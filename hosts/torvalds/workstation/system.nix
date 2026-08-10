@@ -40,6 +40,15 @@ in
     };
   };
 
+  # This trust decision belongs to the concrete capability that consumes the
+  # cache, rather than to a repository-wide registry.
+  nix.settings = {
+    extra-substituters = [ "https://noctalia.cachix.org" ];
+    extra-trusted-public-keys = [
+      "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
+    ];
+  };
+
   i18n.inputMethod = {
     # niri-nix enables XDG autostart for window-manager sessions, and this
     # module publishes Fcitx's desktop entry. Niri must not start a duplicate.

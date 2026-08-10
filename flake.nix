@@ -23,8 +23,9 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     noctalia = {
-      url = "github:noctalia-dev/noctalia";
-      inputs.nixpkgs.follows = "nixpkgs";
+      # Upstream Nixpkgs pin is part of the Cachix artifact identity.
+      # Do not add inputs.nixpkgs.follows here.
+      url = "github:noctalia-dev/noctalia/cachix";
     };
     noctalia-greeter = {
       url = "github:noctalia-dev/noctalia-greeter";
