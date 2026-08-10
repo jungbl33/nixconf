@@ -1,0 +1,157 @@
+{ lib, pkgs, ... }:
+{
+  # Fish is an implementation dependency of the Nushell completer, not a
+  # second interactive shell policy.
+  home.packages = [ pkgs.fish ];
+
+  # Bash is only a user-scoped login trampoline. Program integrations belong
+  # to Nushell and must not make the trampoline stateful.
+  home.shell.enableBashIntegration = false;
+
+  programs = {
+    bash = {
+      enable = true;
+      enableCompletion = false;
+      initExtra = lib.mkBefore ''
+        # Home Manager has already returned from non-interactive Bash above.
+        # From Nushell, use `bash --norc` when an explicit recovery shell is
+        # needed without re-entering this trampoline.
+        if [[ ''${TERM-} != dumb ]]; then
+          exec ${lib.getExe pkgs.nushell}
+        fi
+      '';
+    };
+
+    carapace = {
+      enable = true;
+      # The generated integration installs a second external completer. The
+      # dispatcher below is the single owner of Nushell completion policy.
+      enableNushellIntegration = false;
+    };
+
+    eza.enable = true;
+    fzf.enable = true;
+
+    nushell = {
+      enable = true;
+
+      shellAliases = {
+        a = "zellij a -c main";
+        cd = "z";
+        cdi = "zi";
+        nano = "hx";
+        vi = "hx";
+        vim = "hx";
+      };
+
+      extraConfig = ''
+        def l [...args] {
+          ls ...(if ($args | is-empty) { ["."] } else { $args })
+          | sort-by type name -i
+        }
+
+        def ll [...args] {
+          ls -l ...(if ($args | is-empty) { ["."] } else { $args })
+          | sort-by type name -i
+        }
+
+        def la [...args] {
+          ls -a ...(if ($args | is-empty) { ["."] } else { $args })
+          | sort-by type name -i
+        }
+
+        def lla [...args] {
+          ls -la ...(if ($args | is-empty) { ["."] } else { $args })
+          | sort-by type name -i
+        }
+
+        $env.CARAPACE_BRIDGES = "fish,bash"
+        $env.CARAPACE_LENIENT = 1
+
+        let carapace_completer = {|spans: list<string>|
+          carapace $spans.0 nushell ...$spans | from json
+        }
+
+        let fish_completer = {|spans|
+          ${lib.getExe pkgs.fish} --command $"complete '--do-complete=($spans | str replace --all "'" "\\'" | str join ' ')'"
+          | from tsv --flexible --noheaders --no-infer
+          | rename value description
+          | update value {|row|
+            let value = $row.value
+            let need_quote = [
+              '\'
+              ','
+              '['
+              ']'
+              '('
+              ')'
+              ' '
+              '\t'
+              "'"
+              '"'
+              '`'
+            ] | any { $in in $value }
+
+            if ($need_quote and ($value | path exists)) {
+              let expanded_path = if ($value starts-with ~) {
+                $value | path expand --no-symlink
+              } else {
+                $value
+              }
+
+              let escaped_path = $expanded_path | str replace --all '"' '\"'
+              $'"($escaped_path)"'
+            } else {
+              $value
+            }
+          }
+        }
+
+        let zoxide_completer = {|spans|
+          $spans
+          | skip 1
+          | zoxide query -l ...$in
+          | lines
+          | where {|path| $path != $env.PWD }
+        }
+
+        let multiple_completers = {|spans|
+          match $spans.0 {
+            __zoxide_z | __zoxide_zi => $zoxide_completer
+            git | nu => $fish_completer
+            _ => $carapace_completer
+          } | do $in $spans
+        }
+
+        $env.config.show_banner = false
+        $env.config.completions.case_sensitive = false
+        $env.config.completions.quick = true
+        $env.config.completions.partial = true
+        $env.config.completions.algorithm = "fuzzy"
+        $env.config.completions.external.enable = true
+        $env.config.completions.external.max_results = 100
+        $env.config.completions.external.completer = $multiple_completers
+      '';
+    };
+
+    starship = {
+      enable = true;
+      enableBashIntegration = false;
+      enableNushellIntegration = true;
+      settings = { };
+      presets = [ ];
+    };
+
+    yazi = {
+      enable = true;
+      enableNushellIntegration = true;
+    };
+
+    zellij.enable = true;
+
+    zoxide = {
+      enable = true;
+      enableNushellIntegration = true;
+    };
+  };
+}

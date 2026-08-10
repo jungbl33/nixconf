@@ -1,0 +1,153 @@
+# nixconf
+
+Personal NixOS configurations for two machines.
+
+| Host | Nixpkgs / Home Manager | Deployment |
+| --- | --- | --- |
+| `orion` | 26.05 / 26.05 | Headless remote server |
+| `torvalds` | unstable / master | Niri + Noctalia workstation |
+
+## Architecture
+
+The repository uses explicit host manifests and concrete capability modules:
+
+- `flake.nix` owns input versions, channel pairing, external module binding,
+  host construction, and whole-system checks.
+- `hosts/<name>/default.nix` is an auditable bill of materials. Hardware facts,
+  deployment history, host policy, and enabled capabilities remain visible there.
+- `users/jungblee/default.nix` atomically provides the system account and the
+  shared Home Manager environment for the channel selected by its host.
+- `hosts/torvalds/workstation/` atomically provides the NixOS and Home Manager
+  halves of the graphical session, including Zen, the 1Password trust boundary,
+  and its concrete SSH signer binding.
+- `hosts/torvalds/gaming.nix` owns Steam's runtime prerequisites while leaving
+  network exposure explicit at its call site.
+- `hosts/torvalds/performance.nix` owns one measured memory and power policy.
+- `profiles/` contains concrete system policies; only `baseline.nix` is shared,
+  while the SSH daemon policy is selected by Orion alone.
+
+Only an explicit import activates configuration. There is no filesystem scan,
+module catalogue, global input injection, implicit channel repinning, or generic
+host/feature DSL.
+
+## 1Password SSH agent
+
+The Torvalds Niri session points local clients at `~/.1password/agent.sock`;
+remote SSH sessions continue to use their forwarded agent. Niri starts
+1Password directly so Ghostty and its Nushell children inherit the same scoped
+socket. After the first login, enable **Use the SSH Agent** under 1Password's
+Developer settings and leave 1Password's own **Start at login** disabled. That
+preference is the proprietary runtime side of the signer contract; Niri is the
+single owner of graphical startup.
+
+Jujutsu keeps working-copy mutations independent of that interactive signer:
+local commits drop signatures during rewriting, and `jj git push` signs the
+outgoing mutable commits as the publication boundary. Use `jj git push` rather
+than a direct `git push`, which cannot enforce Jujutsu's sign-on-push policy.
+
+Torvalds declares `ssh orion` as `jungblee@91.200.242.43` with agent forwarding.
+There is deliberately no wildcard `IdentityAgent`: a fixed local 1Password path
+would replace the forwarded socket after entering Orion. Never run `sudo jj` or
+`sudo git`; doing so creates root-owned repository metadata and also discards
+the user agent environment. If an old invocation already did that, inspect the
+targets and repair only their ownership, for example from the repository root:
+
+```nu
+sudo chown -R $"($env.USER):users" .jj .git
+```
+
+Home Manager now owns `~/.ssh/config`. If the first activation reports a
+collision with the former hand-written file, inspect and archive it once rather
+than forcing an overwrite:
+
+```nu
+open ~/.ssh/config
+mv ~/.ssh/config ~/.ssh/config.pre-nixconf
+```
+
+## Dynamic theme ownership
+
+Nix owns one shared Starship prompt policy. Orion asks Home Manager to render it
+as a static configuration. Torvalds gives the same policy to Noctalia, which
+renders the complete live configuration in Noctalia's XDG state directory
+whenever the palette changes. It first renders a staging file and then publishes
+with a same-directory atomic rename, so Starship never observes a partially
+written document.
+
+The workstation's dynamic-theme capsule applies the same ownership rule to all
+declared consumers. Home Manager owns stable root selectors; Noctalia owns only
+their mutable leaves:
+
+- Btop, Ghostty, GTK 3/4, Helix, Niri, and Qt use explicit templates from the
+  pinned Noctalia package.
+- Vesktop uses a local pinned template instead of a runtime community download.
+- Starship uses the complete-document renderer described above.
+
+Built-in and community templates are disabled in the declared topology, so their
+root-config mutators and runtime downloads are not competing writers. Do not use
+the Templates UI to re-enable or change that topology. On the first Niri start, a
+versioned pre-start migration parses Noctalia's mutable state, removes only the
+old template-topology override, and then permanently returns that file to
+Noctalia. Wallpaper, palette, mode, layout, and other UI state remain mutable.
+The Templates page is therefore not a second configuration surface for this
+host; change projection topology in the dynamic-theme capsule instead.
+
+The repository does not globally back up conflicting Home files: an ownership
+collision stops activation and must be migrated explicitly. After rebuilding,
+log out and enter Niri once so the pre-start migration runs, then re-render and
+verify from Nushell:
+
+```nu
+noctalia msg templates-apply
+$env.STARSHIP_CONFIG
+open $env.STARSHIP_CONFIG | select palette palettes.noctalia
+jj config get signing.behavior
+```
+
+The expected path is inside Noctalia's state directory and Jujutsu should report
+`drop`. An old `~/.config/starship.toml.bak` is only migration history; inspect
+and remove it manually when it is no longer useful.
+
+## Editor and development tooling
+
+The shared user capsule owns Helix itself and makes it the default editor.
+`nil` and `nixfmt` are available in Helix's own environment on both hosts. This
+repository's `.helix/languages.toml` selects `nil`, enables Nix formatting, and
+auto-formats Nix buffers. The Torvalds workstation adds Basedpyright and Ruff
+for Python plus clangd for C/C++; those broader tools are deliberately not part
+of Orion's headless user environment.
+
+The formatter processes one Nix file at a time. Use `nix fmt -- flake.nix` for
+an individual file; the formatting check in `nix flake check` walks the whole
+repository safely.
+
+## Boundary rules
+
+- Repeat selection facts in host manifests; hide their implementation and
+  invariants in the narrowest concrete capability.
+- Prefer valid-by-construction composition over defensive assertions. Assertions
+  are reserved for relationships between independently owned values, especially
+  security and recovery boundaries.
+- Personal applications and behavior belong to Home Manager. System services,
+  hardware support, global trust, and recovery tools belong to NixOS.
+- Nix may own a generated policy or template while a runtime theme provider owns
+  its mutable projection, but every live file has exactly one writer.
+- Keep `system.stateVersion` and `home.stateVersion` with the deployment that owns
+  their migration history. Do not update them as part of a channel upgrade.
+- Do not add a reusable option interface until a second real consumer exposes a
+  stable degree of freedom.
+
+## Validate
+
+```nu
+nix flake check --keep-going
+nix build .#nixosConfigurations.orion.config.system.build.toplevel
+nix build .#nixosConfigurations.torvalds.config.system.build.toplevel
+nu scripts/doctor.nu
+```
+
+The doctor checks the evaluated/runtime seam: Helix Nix support, the scoped
+1Password socket and signing key, `ssh orion`, repository ownership, effective
+Jujutsu signing policy, the absence of a mutable Noctalia template override,
+Noctalia's generated leaves, atomic Starship output, and failed user services.
+Its canonical checkout path is `~/nixconf`, matching `NH_FLAKE` on both hosts.
