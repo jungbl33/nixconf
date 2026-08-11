@@ -33,10 +33,16 @@ in
     enable = true;
     package = noctaliaGreeterPackage;
     greeter-args = "--session niri";
-    settings.cursor = {
-      theme = appearance.cursor.name;
-      size = appearance.cursor.size;
-      package = pkgs.maplestory-cursor;
+
+    settings = {
+      appearance.scheme = "Synced";
+      output.scale = 1;
+
+      cursor = {
+        theme = appearance.cursor.name;
+        size = appearance.cursor.size;
+        path = "${pkgs.maplestory-cursor}/share/icons";
+      };
     };
   };
 

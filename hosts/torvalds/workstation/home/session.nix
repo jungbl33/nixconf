@@ -110,6 +110,11 @@ in
         XMODIFIERS = "@im=fcitx";
       };
 
+      output = {
+        _args = [ "eDP-1" ];
+        scale = 1;
+      };
+
       spawn-at-startup = [
         [ (toString noctaliaLauncher) ]
         [ niriusd ]

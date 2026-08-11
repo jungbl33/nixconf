@@ -145,7 +145,10 @@ in
   programs = {
     noctalia = {
       package = noctaliaPackage;
-      settings.theme.templates = templatePolicy;
+      settings = {
+        shell.greeter_sync.auto_sync = true;
+        theme.templates = templatePolicy;
+      };
     };
 
     btop.settings.color_theme = "noctalia";
@@ -239,6 +242,11 @@ in
   };
 
   wayland.windowManager.niri.settings = {
+    cursor = {
+      xcursor-theme = appearance.cursor.name;
+      xcursor-size = appearance.cursor.size;
+    };
+
     # The palette leaf is created after Niri starts. Optional includes remain
     # watched, so the first Noctalia render triggers a compositor reload.
     include = {
