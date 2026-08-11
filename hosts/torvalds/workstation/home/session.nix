@@ -16,8 +16,8 @@ let
 
   noctaliaStateDirectory = "${config.xdg.stateHome}/noctalia";
   noctaliaSettingsState = "${noctaliaStateDirectory}/settings.toml";
-  runtimeContractMarker = "${noctaliaStateDirectory}/.nixconf-runtime-contracts-v1";
-  migrateRuntimeContracts = pkgs.writeText "migrate-noctalia-runtime-contracts-v1.nu" ''
+  runtimeContractMarker = "${noctaliaStateDirectory}/.nixconf-runtime-contracts-v2";
+  migrateRuntimeContracts = pkgs.writeText "migrate-noctalia-runtime-contracts-v2.nu" ''
     def main [path next] {
       let data = (open $path)
       let theme = ($data.theme? | default {})
@@ -38,8 +38,13 @@ let
       } else {
         $without_enabled
       }
+      let without_fingerprint = if (($without_suspend | columns) | any { |name| $name == "fingerprint" }) {
+        $without_suspend | reject fingerprint
+      } else {
+        $without_suspend
+      }
       let cleaned = if (($data | columns) | any { |name| $name == "lockscreen" }) {
-        $without_templates | upsert lockscreen $without_suspend
+        $without_templates | upsert lockscreen $without_fingerprint
       } else {
         $without_templates
       }
@@ -51,7 +56,7 @@ let
   # This versioned pre-start migration removes only values now owned by Nix:
   # template topology and the lockscreen security boundary. Noctalia retains
   # sole steady-state ownership of every other mutable setting.
-  noctaliaLauncher = pkgs.writeShellScript "start-noctalia-with-runtime-contracts-v1" ''
+  noctaliaLauncher = pkgs.writeShellScript "start-noctalia-with-runtime-contracts-v2" ''
     set -eu
 
     state_directory=${lib.escapeShellArg noctaliaStateDirectory}
@@ -67,7 +72,7 @@ let
           exit 1
         fi
 
-        staged="$settings.nixconf-runtime-contracts-v1.$$"
+        staged="$settings.nixconf-runtime-contracts-v2.$$"
         cleanup() {
           ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
         }

@@ -21,7 +21,7 @@ The repository uses explicit host manifests and concrete capability modules:
   capability.
 - `hosts/torvalds/workstation/` atomically provides the NixOS and Home Manager
   halves of the graphical session, including Zen, Obsidian, Zed, the 1Password
-  trust boundary, and their concrete runtime bindings.
+  trust boundary, fingerprint unlock, and their concrete runtime bindings.
 - `hosts/torvalds/gaming.nix` owns Steam's runtime prerequisites while leaving
   network exposure explicit at its call site.
 - `hosts/torvalds/memory.nix` owns the measured reclaim policy; `power.nix`
@@ -114,6 +114,28 @@ systemd-inhibit --list --mode=delay
 noctalia config export full | from toml | get lockscreen
 ```
 
+Fingerprint authentication is intentionally limited to Noctalia's lockscreen
+and Polkit authorization. Noctalia talks to fprintd directly, while PAM
+fingerprint authentication is enabled only for `polkit-1`; greetd, login, sudo,
+su, and remote administration remain password- or key-authenticated. After the
+first rebuild, update the reader firmware and enroll one finger as mutable
+machine state:
+
+```nu
+lsusb | find 06cb:00bd
+fwupdmgr get-devices
+sudo fwupdmgr refresh
+sudo fwupdmgr get-updates
+sudo fwupdmgr update
+fprintd-enroll -f right-index-finger jungblee
+fprintd-list jungblee
+fprintd-verify -f right-index-finger jungblee
+```
+
+Firmware changes may require a complete shutdown and power-on. Nix enables the
+service and constrains its consumers; it never attempts to flash firmware or
+enroll biometric data during activation.
+
 ## Dynamic theme ownership
 
 Nix owns one shared Starship prompt policy. Orion asks Home Manager to render it
@@ -137,11 +159,11 @@ root-config mutators and runtime downloads are not competing writers. Do not use
 the Templates UI to re-enable or change that topology. On the first Niri start, a
 versioned pre-start migration parses Noctalia's mutable state and removes only
 the old template topology plus the lockscreen values now owned by Nix
-(`enabled` and `lock_before_suspend`). It then permanently returns that file to
-Noctalia. Wallpaper, palette, mode, layout, and other UI state remain mutable.
-The Templates page and those two lockscreen controls are therefore not second
-configuration surfaces for this host; change their policy in the workstation
-modules instead.
+(`enabled`, `lock_before_suspend`, and `fingerprint`). It then permanently
+returns that file to Noctalia. Wallpaper, palette, mode, layout, and other UI
+state remain mutable. The Templates page and those three lockscreen controls are
+therefore not second configuration surfaces for this host; change their policy
+in the workstation modules instead.
 
 The repository does not globally back up conflicting Home files: an ownership
 collision stops activation and must be migrated explicitly. After rebuilding,
@@ -199,7 +221,7 @@ nu scripts/doctor.nu
 
 The doctor checks the evaluated/runtime seam: Helix Nix support, the scoped
 1Password socket and signing key, `ssh orion`, repository ownership, effective
-Jujutsu signing policy, laptop suspend policy, the absence of mutable Noctalia
-overrides for Nix-owned runtime contracts, Noctalia's generated leaves, atomic
-Starship output, and failed user services.
+Jujutsu signing policy, laptop suspend policy, fingerprint enrollment, the
+absence of mutable Noctalia overrides for Nix-owned runtime contracts,
+Noctalia's generated leaves, atomic Starship output, and failed user services.
 Its canonical checkout path is `~/nixconf`, matching `NH_FLAKE` on both hosts.

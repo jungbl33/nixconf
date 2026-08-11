@@ -37,6 +37,7 @@ in
     niriNixosModule
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit userName zenPackage; })
+    (import ./fingerprint.nix { inherit userName; })
     (import ./system.nix { inherit appearance noctaliaGreeterPackage; })
     (import ./onepassword-ssh-signer.nix { inherit userName; })
   ];

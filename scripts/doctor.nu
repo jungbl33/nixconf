@@ -69,7 +69,7 @@ let runtime_contract_overrides = if ($noctalia_state | path exists) {
     } else {
       []
     }
-    let lockscreen_overrides = ["enabled" "lock_before_suspend"]
+    let lockscreen_overrides = ["enabled" "lock_before_suspend" "fingerprint"]
       | where { |name| ($lockscreen | columns) | any { |column| $column == $name } }
       | each { |name| $"lockscreen.($name)" }
 
@@ -140,6 +140,7 @@ let effective_lockscreen = if ($noctalia_config.exit_code == 0) {
 let lockscreen_contract_ok = (
   (($effective_lockscreen.enabled? | default false) == true)
   and (($effective_lockscreen.lock_before_suspend? | default false) == true)
+  and (($effective_lockscreen.fingerprint? | default false) == true)
 )
 let delay_inhibitors = (^systemd-inhibit --list --mode=delay | complete)
 let delay_inhibitor_text = ($delay_inhibitors.stdout | str downcase)
@@ -149,6 +150,14 @@ let noctalia_sleep_inhibitor_ok = (
   and ($delay_inhibitor_text | str contains "sleep")
   and ($delay_inhibitor_text | str contains "lock before sleep")
 )
+let fingerprint = (^fprintd-list jungblee | complete)
+let fingerprint_detail = (
+  [$fingerprint.stdout $fingerprint.stderr]
+  | each { |part| $part | str trim }
+  | where { |part| $part | is-not-empty }
+  | str join ", "
+)
+
 let checks = [
   (check "Helix Nix tooling" ($helix.exit_code == 0) ($helix.stderr | str trim))
   (check "1Password agent socket" ($socket.exit_code == 0) $agent_socket)
@@ -176,6 +185,7 @@ let checks = [
   (check "Noctalia sleep inhibitor" $noctalia_sleep_inhibitor_ok (
     $delay_inhibitors.stdout | str trim
   ))
+  (check "fingerprint enrollment" ($fingerprint.exit_code == 0) $fingerprint_detail)
   (check "Noctalia runtime contracts" $runtime_contracts_clean (
     $runtime_contract_overrides | str join ", "
   ))

@@ -1,0 +1,72 @@
+{ userName }:
+{ config, lib, ... }:
+let
+  # Noctalia consumes fprintd directly so password and fingerprint remain
+  # parallel choices. PAM paths stay password-only to avoid serial timeouts
+  # and competing ownership of the sensor.
+  passwordOnlyPamServices = [
+    "chfn"
+    "chpasswd"
+    "chsh"
+    "greetd"
+    "groupadd"
+    "groupdel"
+    "groupmems"
+    "groupmod"
+    "login"
+    "other"
+    "passwd"
+    "runuser"
+    "runuser-l"
+    "su"
+    "sudo"
+    "systemd-run0"
+    "systemd-user"
+    "useradd"
+    "userdel"
+    "usermod"
+    "vlock"
+  ];
+
+  allowedFingerprintPamServices = [ "polkit-1" ];
+
+  # The explicit list above avoids a module fixed-point dependency. This
+  # derived postcondition makes a newly enabled PAM service fail evaluation
+  # instead of silently broadening biometric authority.
+  fingerprintPamServices = builtins.filter (
+    name:
+    let
+      service = config.security.pam.services.${name};
+    in
+    service.enable && service.fprintAuth
+  ) (builtins.attrNames config.security.pam.services);
+in
+{
+  services = {
+    fprintd.enable = true;
+    # Firmware updates remain an explicit operator action; enabling fwupd does
+    # not flash the Synaptics reader automatically.
+    fwupd.enable = true;
+  };
+
+  security.pam.services =
+    (lib.genAttrs passwordOnlyPamServices (_: {
+      fprintAuth = false;
+    }))
+    // {
+      polkit-1.fprintAuth = true;
+    };
+  home-manager.users.${userName}.programs.noctalia.settings.lockscreen.fingerprint = true;
+
+  assertions = [
+    {
+      assertion = fingerprintPamServices == allowedFingerprintPamServices;
+
+      message = ''
+        Only polkit may use PAM fingerprint authentication.
+        Noctalia uses fprintd directly; login, sudo, su, and remote
+        administration must remain password- or key-authenticated.
+      '';
+    }
+  ];
+}
