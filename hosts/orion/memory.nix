@@ -7,7 +7,7 @@
 
   swapDevices = [
     {
-      device = "/swap/swapfile";
+      device = "/var/lib/swapfile";
       size = 2048;
       priority = 10;
     }
