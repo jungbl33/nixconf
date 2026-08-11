@@ -12,6 +12,7 @@ let
   playerctl = lib.getExe pkgs.playerctl;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
   yazi = lib.getExe config.programs.yazi.package;
+  ghosttyService = "app-com.mitchellh.ghostty.service";
 in
 {
   wayland.windowManager.niri = {
@@ -95,7 +96,10 @@ in
       overview.workspace-shadow.off = [ ];
 
       binds = {
-        "Mod+Return".spawn = [ ghostty ];
+        "Mod+Return".spawn = [
+          ghostty
+          "+new-window"
+        ];
         "Mod+E".spawn = [
           ghostty
           "-e"
@@ -261,6 +265,21 @@ in
     };
   };
 
+  xdg.configFile = {
+    "systemd/user/${ghosttyService}.d/50-nixconf-session.conf".text = ''
+      [Unit]
+      After=graphical-session.target
+      PartOf=graphical-session.target
+
+      [Service]
+      Environment="SSH_AUTH_SOCK=${config.home.homeDirectory}/.1password/agent.sock"
+      Environment="STARSHIP_CONFIG=${config.programs.starship.configPath}"
+    '';
+
+    "systemd/user/graphical-session.target.wants/${ghosttyService}".source =
+      "${config.programs.ghostty.package}/share/systemd/user/${ghosttyService}";
+  };
+
   programs = {
     noctalia = {
       enable = true;
@@ -296,10 +315,11 @@ in
 
     ghostty = {
       enable = true;
-      # Ghostty must remain a direct Niri child so its shell inherits the
-      # compositor-scoped 1Password SSH_AUTH_SOCK instead of systemd's env.
-      systemd.enable = false;
+      systemd.enable = true;
+
       settings = {
+        quit-after-last-window-closed = false;
+
         window-padding-x = 12;
         window-padding-y = 12;
         window-padding-balance = true;

@@ -20,7 +20,7 @@ let
     ${lib.getExe' pkgs.procps "pkill"} -SIGUSR2 -x btop || true
   '';
   reloadGhostty = pkgs.writeShellScript "reload-ghostty-theme" ''
-    ${lib.getExe' pkgs.procps "pkill"} -SIGUSR2 -u "$USER" ghostty || true
+    ${lib.getExe' pkgs.systemd "systemctl"} --user reload app-com.mitchellh.ghostty.service || true
   '';
   reloadHelix = pkgs.writeShellScript "reload-helix-theme" ''
     ${lib.getExe' pkgs.procps "pkill"} -USR1 -u "$USER" -x '(hx|\.hx-wrapped)' || true

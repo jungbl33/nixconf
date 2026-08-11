@@ -1,5 +1,12 @@
 { pkgs, ... }:
 {
+  # The FHS wrapper is an explicit compatibility boundary for extensions and
+  # agent binaries downloaded by Zed rather than packaged by Nix.
+  programs.zed-editor = {
+    enable = true;
+    package = pkgs.zed-editor.fhs;
+  };
+
   # Torvalds supplies editor backends, while each project owns its compiler,
   # checker versions, formatting policy, and language-specific build inputs.
   programs.helix = {
@@ -7,7 +14,10 @@
       basedpyright
       clang-tools
       ruff
+      wl-clipboard
     ];
+
+    settings.editor."clipboard-provider" = "wayland";
 
     languages = {
       language-server = {

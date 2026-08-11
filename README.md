@@ -20,8 +20,8 @@ The repository uses explicit host manifests and concrete capability modules:
   is installed here for both hosts; its package pin and Cachix trust remain one
   capability.
 - `hosts/torvalds/workstation/` atomically provides the NixOS and Home Manager
-  halves of the graphical session, including Zen, the 1Password trust boundary,
-  and its concrete SSH signer binding.
+  halves of the graphical session, including Zen, Obsidian, Zed, the 1Password
+  trust boundary, and their concrete runtime bindings.
 - `hosts/torvalds/gaming.nix` owns Steam's runtime prerequisites while leaving
   network exposure explicit at its call site.
 - `hosts/torvalds/performance.nix` owns one measured memory and power policy.
@@ -73,6 +73,10 @@ Codex is a user capability on both hosts. Its flake deliberately retains the
 upstream Nixpkgs edge because that edge is part of the artifact identity
 published to `codex-cli.cachix.org`; adding `inputs.nixpkgs.follows` would turn
 routine updates into local rebuilds.
+
+Torvalds uses Home Manager's Obsidian module with its desktop CLI enabled and
+Zed's FHS package for compatibility with downloaded extensions and agent
+binaries. Their commands are `obsidian`, `obsidian-cli`, and `zeditor`.
 
 Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
 an already-running GUI application. Nix instead provides Node.js and places

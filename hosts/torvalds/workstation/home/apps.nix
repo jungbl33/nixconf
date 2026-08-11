@@ -1,5 +1,10 @@
 { pkgs, ... }:
 {
+  programs.obsidian = {
+    enable = true;
+    cli.enable = true;
+  };
+
   programs.vesktop = {
     enable = true;
     settings = {
