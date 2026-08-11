@@ -41,7 +41,7 @@
     useGlobalPkgs = true;
     useUserPackages = true;
     users.jungblee = {
-      imports = [ ./prompt.nix ];
+      imports = [ ./home.nix ];
       home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
     };
   };

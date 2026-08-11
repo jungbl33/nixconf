@@ -74,6 +74,21 @@ upstream Nixpkgs edge because that edge is part of the artifact identity
 published to `codex-cli.cachix.org`; adding `inputs.nixpkgs.follows` would turn
 routine updates into local rebuilds.
 
+Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
+an already-running GUI application. Nix instead provides Node.js and places
+`~/.local/bin` on `PATH`; it does not declaratively install Obsidian Headless.
+After the first activation, install it once as mutable operator state:
+
+```nu
+npm install --global --prefix ~/.local obsidian-headless
+ob login
+ob sync
+```
+
+Note content remains ordinary Markdown for Codex and other tools. The npm
+package, authentication, and vault state are mutable operator data under the
+user's home and XDG directories, not Nix configuration.
+
 ## Dynamic theme ownership
 
 Nix owns one shared Starship prompt policy. Orion asks Home Manager to render it
