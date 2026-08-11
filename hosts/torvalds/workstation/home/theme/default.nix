@@ -14,7 +14,6 @@ let
   };
 
   noctaliaTemplateDirectory = "${noctaliaPackage}/share/noctalia/assets/templates";
-  noctaliaExecutable = lib.getExe noctaliaPackage;
 
   reloadBtop = pkgs.writeShellScript "reload-btop-theme" ''
     ${lib.getExe' pkgs.procps "pkill"} -SIGUSR2 -x btop || true
@@ -141,64 +140,6 @@ let
     };
   };
 
-  noctaliaSettingsState = "${noctaliaStateDirectory}/settings.toml";
-  themeTopologyMarker = "${noctaliaStateDirectory}/.nixconf-theme-topology-v1";
-  migrateThemeTopology = pkgs.writeText "migrate-noctalia-theme-topology-v1.nu" ''
-    def main [path next] {
-      let data = (open $path)
-      let cleaned = if ((($data.theme? | default {}) | columns) | any { |name| $name == "templates" }) {
-        $data | upsert theme ($data.theme | reject templates)
-      } else {
-        $data
-      }
-
-      $cleaned | to toml | save --force $next
-    }
-  '';
-
-  # This is a versioned migration, not a steady-state writer. It runs before
-  # Noctalia can open its state, removes only the legacy topology override, and
-  # then permanently returns settings.toml ownership to Noctalia.
-  noctaliaLauncher = pkgs.writeShellScript "start-noctalia-with-theme-topology-v1" ''
-    set -eu
-
-    state_directory=${lib.escapeShellArg noctaliaStateDirectory}
-    settings=${lib.escapeShellArg noctaliaSettingsState}
-    marker=${lib.escapeShellArg themeTopologyMarker}
-
-    if [ ! -e "$marker" ]; then
-      ${lib.getExe' pkgs.coreutils "mkdir"} -p -- "$state_directory"
-
-      if [ -e "$settings" ]; then
-        if [ ! -f "$settings" ]; then
-          echo "Noctalia settings path is not a regular file: $settings" >&2
-          exit 1
-        fi
-
-        staged="$settings.nixconf-theme-topology-v1.$$"
-        cleanup() {
-          ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
-        }
-        trap cleanup EXIT
-
-        ${lib.getExe pkgs.nushell} ${lib.escapeShellArg (toString migrateThemeTopology)} \
-          "$settings" "$staged"
-        ${noctaliaExecutable} config validate "$staged"
-        ${lib.getExe' pkgs.coreutils "chmod"} --reference="$settings" "$staged"
-
-        if ${lib.getExe' pkgs.diffutils "cmp"} -s -- "$settings" "$staged"; then
-          ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
-        else
-          ${lib.getExe' pkgs.coreutils "mv"} -f -- "$staged" "$settings"
-        fi
-        trap - EXIT
-      fi
-
-      ${lib.getExe' pkgs.coreutils "touch"} "$marker"
-    fi
-
-    exec ${lib.escapeShellArg noctaliaExecutable} "$@"
-  '';
 in
 {
   programs = {
@@ -305,9 +246,6 @@ in
       _props.optional = true;
     };
     environment.STARSHIP_CONFIG = config.programs.starship.configPath;
-    spawn-at-startup = lib.mkBefore [
-      [ (toString noctaliaLauncher) ]
-    ];
   };
 
   assertions = [

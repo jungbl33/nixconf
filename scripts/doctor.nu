@@ -59,23 +59,35 @@ let ownership_detail = (
 )
 
 let noctalia_state = ($state_home | path join "noctalia" "settings.toml")
-let runtime_template_override = if ($noctalia_state | path exists) {
+let runtime_contract_overrides = if ($noctalia_state | path exists) {
   try {
-    open $noctalia_state | get -o theme.templates
+    let state = (open $noctalia_state)
+    let theme = ($state.theme? | default {})
+    let lockscreen = ($state.lockscreen? | default {})
+    let theme_overrides = if (($theme | columns) | any { |name| $name == "templates" }) {
+      ["theme.templates"]
+    } else {
+      []
+    }
+    let lockscreen_overrides = ["enabled" "lock_before_suspend"]
+      | where { |name| ($lockscreen | columns) | any { |column| $column == $name } }
+      | each { |name| $"lockscreen.($name)" }
+
+    $theme_overrides ++ $lockscreen_overrides
   } catch {
-    "invalid Noctalia state"
+    ["invalid Noctalia state"]
   }
 } else {
-  null
+  []
 }
-let template_topology_clean = ($runtime_template_override == null)
-let apply_theme = if $template_topology_clean {
+let runtime_contracts_clean = ($runtime_contract_overrides | is-empty)
+let apply_theme = if $runtime_contracts_clean {
   (^noctalia msg templates-apply | complete)
 } else {
   {
     exit_code: 1
     stdout: ""
-    stderr: $"mutable template override found in ($noctalia_state)"
+    stderr: $"mutable contract overrides found in ($noctalia_state): ($runtime_contract_overrides | str join ', ')"
   }
 }
 let starship_config = ($env.STARSHIP_CONFIG? | default ($state_home | path join "noctalia" "starship.toml"))
@@ -102,7 +114,41 @@ let theme_outputs = [
 let missing_theme_outputs = ($theme_outputs | where { |path| not ($path | path exists) })
 
 let failed_units = (^systemctl --user --failed --no-legend --plain | complete)
-
+let mem_sleep = try {
+  open /sys/power/mem_sleep | str trim
+} catch {
+  ""
+}
+let power_key = (
+  ^busctl get-property
+    org.freedesktop.login1
+    /org/freedesktop/login1
+    org.freedesktop.login1.Manager
+    HandlePowerKey
+  | complete
+)
+let noctalia_config = (^noctalia config export full | complete)
+let effective_lockscreen = if ($noctalia_config.exit_code == 0) {
+  try {
+    $noctalia_config.stdout | from toml | get -o lockscreen | default {}
+  } catch {
+    {}
+  }
+} else {
+  {}
+}
+let lockscreen_contract_ok = (
+  (($effective_lockscreen.enabled? | default false) == true)
+  and (($effective_lockscreen.lock_before_suspend? | default false) == true)
+)
+let delay_inhibitors = (^systemd-inhibit --list --mode=delay | complete)
+let delay_inhibitor_text = ($delay_inhibitors.stdout | str downcase)
+let noctalia_sleep_inhibitor_ok = (
+  ($delay_inhibitors.exit_code == 0)
+  and ($delay_inhibitor_text | str contains "noctalia")
+  and ($delay_inhibitor_text | str contains "sleep")
+  and ($delay_inhibitor_text | str contains "lock before sleep")
+)
 let checks = [
   (check "Helix Nix tooling" ($helix.exit_code == 0) ($helix.stderr | str trim))
   (check "1Password agent socket" ($socket.exit_code == 0) $agent_socket)
@@ -120,7 +166,19 @@ let checks = [
   (check "JJ publication signing" (
     ($jj_push_signing.exit_code == 0) and (($jj_push_signing.stdout | str trim) == "true")
   ) ($jj_push_signing.stdout | str trim))
-  (check "Noctalia template topology" $template_topology_clean $noctalia_state)
+  (check "deep suspend" ($mem_sleep | str contains "[deep]") $mem_sleep)
+  (check "power-button suspend" (
+    ($power_key.exit_code == 0) and ($power_key.stdout | str contains '"suspend"')
+  ) ($power_key.stdout | str trim))
+  (check "lock-before-suspend policy" $lockscreen_contract_ok (
+    $effective_lockscreen | to json
+  ))
+  (check "Noctalia sleep inhibitor" $noctalia_sleep_inhibitor_ok (
+    $delay_inhibitors.stdout | str trim
+  ))
+  (check "Noctalia runtime contracts" $runtime_contracts_clean (
+    $runtime_contract_overrides | str join ", "
+  ))
   (check "Noctalia template apply" ($apply_theme.exit_code == 0) ($apply_theme.stderr | str trim))
   (check "dynamic theme outputs" ($missing_theme_outputs | is-empty) (
     $missing_theme_outputs | str join ", "

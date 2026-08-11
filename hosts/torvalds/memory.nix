@@ -15,10 +15,6 @@
     }
   ];
 
-  # tuned is the sole power/performance profile manager on this host.
-  services.tuned.enable = true;
-  services.tlp.enable = false;
-
   boot.kernel.sysctl = {
     # Prefer reclaim into compressed zram before memory pressure becomes acute.
     "vm.swappiness" = 150;

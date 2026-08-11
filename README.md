@@ -24,7 +24,8 @@ The repository uses explicit host manifests and concrete capability modules:
   trust boundary, and their concrete runtime bindings.
 - `hosts/torvalds/gaming.nix` owns Steam's runtime prerequisites while leaving
   network exposure explicit at its call site.
-- `hosts/torvalds/performance.nix` owns one measured memory and power policy.
+- `hosts/torvalds/memory.nix` owns the measured reclaim policy; `power.nix`
+  owns the laptop profile manager and physical power-button behavior.
 - `profiles/` contains concrete system policies; only `baseline.nix` is shared,
   while the SSH daemon policy is selected by Orion alone.
 
@@ -93,6 +94,26 @@ Note content remains ordinary Markdown for Codex and other tools. The npm
 package, authentication, and vault state are mutable operator data under the
 user's home and XDG directories, not Nix configuration.
 
+## Laptop power and fingerprint
+
+The T14s hardware module already selects Linux `deep` suspend. Keep the BIOS
+setting **Config → Power → Sleep State** on **Linux**; do not duplicate that
+kernel parameter or add a second power tuner. TuneD is the sole profile owner
+and TLP stays explicitly disabled because the shared laptop profile would
+otherwise enable it by default.
+
+logind translates a short physical power-button press into suspend. Noctalia
+holds a delay inhibitor until Niri's session lock is established, so the lock
+and suspend remain one ordered transaction. Verify the declared and runtime
+sides from Nushell:
+
+```nu
+open /sys/power/mem_sleep | str trim
+busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandlePowerKey
+systemd-inhibit --list --mode=delay
+noctalia config export full | from toml | get lockscreen
+```
+
 ## Dynamic theme ownership
 
 Nix owns one shared Starship prompt policy. Orion asks Home Manager to render it
@@ -114,11 +135,13 @@ their mutable leaves:
 Built-in and community templates are disabled in the declared topology, so their
 root-config mutators and runtime downloads are not competing writers. Do not use
 the Templates UI to re-enable or change that topology. On the first Niri start, a
-versioned pre-start migration parses Noctalia's mutable state, removes only the
-old template-topology override, and then permanently returns that file to
+versioned pre-start migration parses Noctalia's mutable state and removes only
+the old template topology plus the lockscreen values now owned by Nix
+(`enabled` and `lock_before_suspend`). It then permanently returns that file to
 Noctalia. Wallpaper, palette, mode, layout, and other UI state remain mutable.
-The Templates page is therefore not a second configuration surface for this
-host; change projection topology in the dynamic-theme capsule instead.
+The Templates page and those two lockscreen controls are therefore not second
+configuration surfaces for this host; change their policy in the workstation
+modules instead.
 
 The repository does not globally back up conflicting Home files: an ownership
 collision stops activation and must be migrated explicitly. After rebuilding,
@@ -176,6 +199,7 @@ nu scripts/doctor.nu
 
 The doctor checks the evaluated/runtime seam: Helix Nix support, the scoped
 1Password socket and signing key, `ssh orion`, repository ownership, effective
-Jujutsu signing policy, the absence of a mutable Noctalia template override,
-Noctalia's generated leaves, atomic Starship output, and failed user services.
+Jujutsu signing policy, laptop suspend policy, the absence of mutable Noctalia
+overrides for Nix-owned runtime contracts, Noctalia's generated leaves, atomic
+Starship output, and failed user services.
 Its canonical checkout path is `~/nixconf`, matching `NH_FLAKE` on both hosts.

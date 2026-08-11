@@ -13,6 +13,84 @@ let
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
   yazi = lib.getExe config.programs.yazi.package;
   ghosttyService = "app-com.mitchellh.ghostty.service";
+
+  noctaliaStateDirectory = "${config.xdg.stateHome}/noctalia";
+  noctaliaSettingsState = "${noctaliaStateDirectory}/settings.toml";
+  runtimeContractMarker = "${noctaliaStateDirectory}/.nixconf-runtime-contracts-v1";
+  migrateRuntimeContracts = pkgs.writeText "migrate-noctalia-runtime-contracts-v1.nu" ''
+    def main [path next] {
+      let data = (open $path)
+      let theme = ($data.theme? | default {})
+      let without_templates = if (($theme | columns) | any { |name| $name == "templates" }) {
+        $data | upsert theme ($theme | reject templates)
+      } else {
+        $data
+      }
+
+      let lockscreen = ($data.lockscreen? | default {})
+      let without_enabled = if (($lockscreen | columns) | any { |name| $name == "enabled" }) {
+        $lockscreen | reject enabled
+      } else {
+        $lockscreen
+      }
+      let without_suspend = if (($without_enabled | columns) | any { |name| $name == "lock_before_suspend" }) {
+        $without_enabled | reject lock_before_suspend
+      } else {
+        $without_enabled
+      }
+      let cleaned = if (($data | columns) | any { |name| $name == "lockscreen" }) {
+        $without_templates | upsert lockscreen $without_suspend
+      } else {
+        $without_templates
+      }
+
+      $cleaned | to toml | save --force $next
+    }
+  '';
+
+  # This versioned pre-start migration removes only values now owned by Nix:
+  # template topology and the lockscreen security boundary. Noctalia retains
+  # sole steady-state ownership of every other mutable setting.
+  noctaliaLauncher = pkgs.writeShellScript "start-noctalia-with-runtime-contracts-v1" ''
+    set -eu
+
+    state_directory=${lib.escapeShellArg noctaliaStateDirectory}
+    settings=${lib.escapeShellArg noctaliaSettingsState}
+    marker=${lib.escapeShellArg runtimeContractMarker}
+
+    if [ ! -e "$marker" ]; then
+      ${lib.getExe' pkgs.coreutils "mkdir"} -p -- "$state_directory"
+
+      if [ -e "$settings" ]; then
+        if [ ! -f "$settings" ]; then
+          echo "Noctalia settings path is not a regular file: $settings" >&2
+          exit 1
+        fi
+
+        staged="$settings.nixconf-runtime-contracts-v1.$$"
+        cleanup() {
+          ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
+        }
+        trap cleanup EXIT
+
+        ${lib.getExe pkgs.nushell} ${lib.escapeShellArg (toString migrateRuntimeContracts)} \
+          "$settings" "$staged"
+        ${noctalia} config validate "$staged"
+        ${lib.getExe' pkgs.coreutils "chmod"} --reference="$settings" "$staged"
+
+        if ${lib.getExe' pkgs.diffutils "cmp"} -s -- "$settings" "$staged"; then
+          ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
+        else
+          ${lib.getExe' pkgs.coreutils "mv"} -f -- "$staged" "$settings"
+        fi
+        trap - EXIT
+      fi
+
+      ${lib.getExe' pkgs.coreutils "touch"} "$marker"
+    fi
+
+    exec ${lib.escapeShellArg noctalia} "$@"
+  '';
 in
 {
   wayland.windowManager.niri = {
@@ -28,6 +106,7 @@ in
       };
 
       spawn-at-startup = [
+        [ (toString noctaliaLauncher) ]
         [ niriusd ]
       ];
 
@@ -290,7 +369,12 @@ in
           polkit_agent = true;
         };
         notification.enable_daemon = true;
-        lockscreen.enabled = true;
+        lockscreen = {
+          enabled = true;
+          # Keep the compositor lock and suspend in one ordered transaction.
+          # Noctalia releases its logind delay inhibitor after ext-session-lock.
+          lock_before_suspend = true;
+        };
         idle = {
           pre_action_fade_seconds = 2.0;
           behavior_order = [

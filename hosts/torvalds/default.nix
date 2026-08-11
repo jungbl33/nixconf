@@ -21,7 +21,8 @@
       lanTransfers = false;
       dedicatedServer = false;
     })
-    ./performance.nix
+    ./memory.nix
+    ./power.nix
   ];
 
   boot.loader = {
