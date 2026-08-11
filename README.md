@@ -16,7 +16,9 @@ The repository uses explicit host manifests and concrete capability modules:
 - `hosts/<name>/default.nix` is an auditable bill of materials. Hardware facts,
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
-  shared Home Manager environment for the channel selected by its host.
+  shared Home Manager environment for the channel selected by its host. Codex
+  is installed here for both hosts; its package pin and Cachix trust remain one
+  capability.
 - `hosts/torvalds/workstation/` atomically provides the NixOS and Home Manager
   halves of the graphical session, including Zen, the 1Password trust boundary,
   and its concrete SSH signer binding.
@@ -64,6 +66,13 @@ than forcing an overwrite:
 open ~/.ssh/config
 mv ~/.ssh/config ~/.ssh/config.pre-nixconf
 ```
+
+## Applications and command-line tools
+
+Codex is a user capability on both hosts. Its flake deliberately retains the
+upstream Nixpkgs edge because that edge is part of the artifact identity
+published to `codex-cli.cachix.org`; adding `inputs.nixpkgs.follows` would turn
+routine updates into local rebuilds.
 
 ## Dynamic theme ownership
 

@@ -5,6 +5,12 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05";
 
+    codex-cli-nix = {
+      # Upstream Nixpkgs is part of the published Cachix artifact identity.
+      # Do not add inputs.nixpkgs.follows here.
+      url = "github:sadjow/codex-cli-nix";
+    };
+
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -45,6 +51,7 @@
     {
       nixpkgs,
       nixpkgs-stable,
+      codex-cli-nix,
       home-manager,
       home-manager-stable,
       nixos-hardware,
@@ -58,6 +65,7 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+      codexPackage = codex-cli-nix.packages.${system}.default;
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
@@ -76,6 +84,7 @@
         inherit system;
         modules = [
           (import ./hosts/orion {
+            inherit codexPackage;
             homeManagerModule = home-manager-stable.nixosModules.home-manager;
           })
         ];
@@ -85,9 +94,9 @@
         inherit system;
         modules = [
           (import ./hosts/torvalds {
+            inherit codexPackage workstationModule;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
-            inherit workstationModule;
           })
         ];
       };

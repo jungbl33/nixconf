@@ -1,4 +1,5 @@
 {
+  codexPackage,
   hardwareModule,
   homeManagerModule,
   workstationModule,
@@ -9,7 +10,7 @@
     ./hardware-configuration.nix
     ../../profiles/baseline.nix
     (import ../../users/jungblee {
-      inherit homeManagerModule;
+      inherit codexPackage homeManagerModule;
       homeStateVersion = "26.05";
     })
     workstationModule

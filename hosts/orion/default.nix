@@ -1,11 +1,14 @@
-{ homeManagerModule }:
+{
+  codexPackage,
+  homeManagerModule,
+}:
 {
   imports = [
     ./hardware.nix
     ../../profiles/baseline.nix
     ../../profiles/sshd-policy.nix
     (import ../../users/jungblee {
-      inherit homeManagerModule;
+      inherit codexPackage homeManagerModule;
       homeStateVersion = "26.05";
     })
   ];
