@@ -5,6 +5,7 @@
 {
   imports = [
     ./hardware.nix
+    ./memory.nix
     ../../profiles/baseline.nix
     ../../profiles/sshd-policy.nix
     (import ../../users/jungblee {
