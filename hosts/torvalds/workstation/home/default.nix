@@ -7,7 +7,7 @@
     ./session.nix
     (import ./dynamic-theme.nix { inherit appearance noctaliaPackage; })
     ./apps.nix
-    ./development.nix
+    (import ./development.nix { inherit appearance; })
     ./remote-access.nix
   ];
 }
