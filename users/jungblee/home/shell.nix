@@ -16,7 +16,10 @@
         # Home Manager has already returned from non-interactive Bash above.
         # From Nushell, use `bash --norc` when an explicit recovery shell is
         # needed without re-entering this trampoline.
-        if [[ ''${TERM-} != dumb ]]; then
+        # Start Nushell only for a human interactive terminal. Zed and other
+        # tools may start interactive Bash without a TTY to capture the login
+        # environment.
+        if [[ -t 0 && -t 1 && -z "''${BASH_EXECUTION_STRING-}" && "''${TERM-}" != dumb ]]; then
           exec ${lib.getExe pkgs.nushell}
         fi
       '';

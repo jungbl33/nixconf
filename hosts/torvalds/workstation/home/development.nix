@@ -4,9 +4,23 @@
   # agent binaries downloaded by Zed rather than packaged by Nix.
   programs.zed-editor = {
     enable = true;
-    package = pkgs.zed-editor.fhs;
-  };
+    package = pkgs.zed-editor;
 
+    userSettings = {
+      languages.Nix = {
+        language_servers = [
+          "nil"
+          "!nixd"
+        ];
+        formatter = "language_server";
+        format_on_save = "on";
+      };
+
+      lsp.nil.initialization_options.formatting.command = [
+        "nixfmt"
+      ];
+    };
+  };
   # Torvalds supplies editor backends, while each project owns its compiler,
   # checker versions, formatting policy, and language-specific build inputs.
   programs.helix = {
