@@ -1,24 +1,25 @@
 { pkgs, ... }:
 {
-  # The FHS wrapper is an explicit compatibility boundary for extensions and
-  # agent binaries downloaded by Zed rather than packaged by Nix.
+  # Home Manager contributes only the stable Zed baseline. Activation
+  # reasserts these keys while leaving the rest of the settings file mutable.
   programs.zed-editor = {
     enable = true;
     package = pkgs.zed-editor;
+    mutableUserSettings = true;
+    extensions = [ "nix" ];
 
     userSettings = {
       languages.Nix = {
         language_servers = [
-          "nil"
-          "!nixd"
+          "nixd"
+          "!nil"
         ];
-        formatter = "language_server";
+        formatter.external = {
+          command = "nixfmt";
+          arguments = [ ];
+        };
         format_on_save = "on";
       };
-
-      lsp.nil.initialization_options.formatting.command = [
-        "nixfmt"
-      ];
     };
   };
   # Torvalds supplies editor backends, while each project owns its compiler,
@@ -32,6 +33,13 @@
     ];
 
     settings.editor."clipboard-provider" = "wayland";
+    # Keep the clipboard commands explicit: plain yank/paste use Helix's
+    # internal register, whereas Space-y/p/P must use the Wayland clipboard.
+    settings.keys.normal.space = {
+      y = "yank_to_clipboard";
+      p = "paste_clipboard_after";
+      P = "paste_clipboard_before";
+    };
 
     languages = {
       language-server = {

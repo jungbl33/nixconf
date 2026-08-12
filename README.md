@@ -76,8 +76,10 @@ published to `codex-cli.cachix.org`; adding `inputs.nixpkgs.follows` would turn
 routine updates into local rebuilds.
 
 Torvalds uses Home Manager's Obsidian module with its desktop CLI enabled and
-Zed's FHS package for compatibility with downloaded extensions and agent
-binaries. Their commands are `obsidian`, `obsidian-cli`, and `zeditor`.
+Zed as its graphical development editor. Their commands are `obsidian`,
+`obsidian-cli`, and `zeditor`. Both hosts enable `nix-ld` as the compatibility
+fallback for ordinary Linux binaries downloaded by trusted editor extensions;
+Nix packages remain the preferred source for stable language tooling.
 
 Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
 an already-running GUI application. Nix instead provides Node.js and places
@@ -183,16 +185,52 @@ and remove it manually when it is no longer useful.
 
 ## Editor and development tooling
 
-The shared user capsule owns Helix itself and makes it the default editor.
-`nil` and `nixfmt` are available in Helix's own environment on both hosts. This
-repository's `.helix/languages.toml` selects `nil`, enables Nix formatting, and
-auto-formats Nix buffers. The Torvalds workstation adds Basedpyright and Ruff
-for Python plus clangd for C/C++; those broader tools are deliberately not part
-of Orion's headless user environment.
+The shared user capsule provides Helix, `nixd`, and `nixfmt` on both hosts and
+owns only stable cross-project behavior. This also makes the server available
+inside Orion when Zed Remote opens a project there. Torvalds additionally
+provides Zed and desktop language backends. Home Manager merges the declared
+Zed baseline into its mutable settings file at activation: declared keys are
+reasserted then, while other settings remain directly editable without a
+rebuild.
+
+This repository tracks `.zed/settings.json` and `.helix/languages.toml` for
+nixconf-specific option graphs. Their expressions evaluate the current
+worktree instead of a hard-coded `~/nixconf`, and use the broader Torvalds
+NixOS and integrated Home Manager graphs as the default editing lens. Zed
+applies project settings only after the worktree is trusted. Try local editor
+changes in the current Jujutsu change; promote a value into Home Manager only
+after it proves to be a stable cross-project default. `nix flake check` remains
+the whole-repository contract for both hosts.
 
 The formatter processes one Nix file at a time. Use `nix fmt -- flake.nix` for
 an individual file; the formatting check in `nix flake check` walks the whole
 repository safely.
+
+## Change workflow
+
+A Jujutsu working change is the experiment boundary. Routine configuration
+work never updates inputs implicitly.
+
+```nu
+nix fmt -- path/to/file.nix
+nh os build   # build without activation
+nh os test    # activate without changing the boot default
+nh os switch  # persist an accepted configuration
+```
+
+Use only the stage needed. Update inputs in a separate change so cache misses
+and failures keep one cause:
+
+```nu
+jj new -m "Update noctalia"
+nix flake update noctalia
+nh os build
+nh os test
+```
+
+Run `nh os switch` only after accepting the update. Do not add a permanent
+`experimental.nix` or a second Home Manager activation path: experiment in the
+canonical file, then abandon or refine the JJ change.
 
 ## Boundary rules
 
@@ -209,6 +247,8 @@ repository safely.
   their migration history. Do not update them as part of a channel upgrade.
 - Do not add a reusable option interface until a second real consumer exposes a
   stable degree of freedom.
+- Declare proven invariants while preserving a direct mutable surface for cheap
+  experiments; promote repeated choices into the narrowest stable owner.
 
 ## Validate
 

@@ -122,8 +122,9 @@
       formatter.${system} = pkgs.nixfmt;
       devShells.${system}.default = pkgs.mkShell {
         packages = [
-          pkgs.nil
+          pkgs.nixd
           pkgs.nixfmt
+          pkgs.nushell
         ];
       };
     };

@@ -1,0 +1,19 @@
+{
+  "lsp": {
+    "nixd": {
+      "settings": {
+        "nixpkgs": {
+          "expr": "(builtins.getFlake (builtins.toString ./.)).nixosConfigurations.torvalds.pkgs"
+        },
+        "options": {
+          "nixos": {
+            "expr": "(builtins.getFlake (builtins.toString ./.)).nixosConfigurations.torvalds.options"
+          },
+          "home-manager": {
+            "expr": "(builtins.getFlake (builtins.toString ./.)).nixosConfigurations.torvalds.options.home-manager.users.type.getSubOptions []"
+          }
+        }
+      }
+    }
+  }
+}
