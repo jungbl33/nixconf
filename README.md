@@ -89,8 +89,23 @@ After the first activation, install it once as mutable operator state:
 ```nu
 npm install --global --prefix ~/.local obsidian-headless
 ob login
+```
+
+Run the continuous sync inside the shared tmux session so an SSH disconnect
+does not stop it. Reconnect once after the first rebuild so the new alias and
+logout-persistent socket policy are present in the shell:
+
+```nu
+a
 ob sync
 ```
+
+`a` creates or reattaches the `main` session. Detach with `Ctrl-a d`, then use
+`a` to return. The other primary bindings are `Ctrl-a c` for a window,
+`Ctrl-a |` / `Ctrl-a -` for panes, `Ctrl-a h/j/k/l` to move between panes,
+`Ctrl-a H/J/K/L` to resize them, `Ctrl-a z` to zoom, and `Ctrl-a [` for vi-style
+copy mode. The tmux server and `ob sync` survive an SSH logout, but not a host
+reboot or a crashed sync process.
 
 Note content remains ordinary Markdown for Codex and other tools. The npm
 package, authentication, and vault state are mutable operator data under the
