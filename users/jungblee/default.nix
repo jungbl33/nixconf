@@ -30,8 +30,6 @@
     ];
   };
 
-  # Zed와 에이전트가 내려받은 일반 Linux 실행 파일은
-  # 실제 실행 호스트에서도 동작해야 한다.
   programs.nix-ld.enable = true;
 
   home-manager.users.jungblee = {
