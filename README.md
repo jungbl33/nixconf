@@ -185,8 +185,8 @@ and remove it manually when it is no longer useful.
 
 ## Editor and development tooling
 
-The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, and Ruff
-on both hosts. These are host-local runtime tools: local editors use the
+The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, Ruff,
+and `ty` on both hosts. These are host-local runtime tools: local editors use the
 Torvalds copies, while a Zed Remote project uses the Orion copies. The same
 capsule writes only Zed's cross-host language baseline and defaults its package
 to `null`; the Torvalds development module adds the graphical client, fonts,
@@ -197,10 +197,19 @@ client/server settings boundary rather than dividing settings by file type.
 
 BasedPyright uses `all`, workspace diagnostics, and automatic import completion
 as the personal fallback for loose Python files. Ruff is the only Python
-formatter and import organizer. A Python repository must still put its actual
-checking and lint rules in `pyproject.toml` (`[tool.basedpyright]` and
-`[tool.ruff]`), so CLI runs, Helix, and Zed share one project contract instead
-of editor-specific copies.
+formatter and import organizer. Zed keeps `ty` diagnostics off and uses it as a
+secondary language server for Python-aware folding, including docstrings. A
+Python repository must still put its actual checking and lint rules in
+`pyproject.toml` (`[tool.basedpyright]` and `[tool.ruff]`), so CLI runs, Helix,
+and Zed share one project contract instead of editor-specific copies.
+
+Torvalds declaratively installs the Python Snippets and Python Auto-Doc Zed
+extensions. Snippets are local editor data; Zed propagates Auto-Doc to Orion
+when a remote project needs its PEP 257 completion server. Auto-Doc is an editor
+convenience rather than a project contract: the extension follows the Zed
+marketplace and downloads its own release binary, with the shared `nix-ld`
+policy providing the NixOS compatibility boundary. Snippets are insertion aids,
+not a typing policy; BasedPyright and Ruff still validate the resulting code.
 
 Home Manager merges the declared Zed baseline into its mutable settings file at
 activation: declared keys are reasserted then, while other settings remain

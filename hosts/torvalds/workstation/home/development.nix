@@ -11,7 +11,11 @@
     # separately because the remote Zed server cannot read these settings.
     zed-editor = {
       package = pkgs.zed-editor;
-      extensions = [ "nix" ];
+      extensions = [
+        "nix"
+        "python-autodoc-lsp"
+        "python-snippets"
+      ];
       # The local client must not depend on non-interactive shell environment
       # capture. Orion's remote server resolves the same tools from the shared
       # user PATH instead.
@@ -21,6 +25,7 @@
         nixd
         nixfmt
         ruff
+        ty
       ];
 
       userSettings = {

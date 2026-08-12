@@ -20,6 +20,7 @@ in
     nixd
     nixfmt
     ruff
+    ty
   ];
 
   programs = {
@@ -106,18 +107,27 @@ in
           };
 
           Python = {
+            document_folding_ranges = "on";
             language_servers = [
               "basedpyright"
+              "python-autodoc-lsp"
               "ruff"
+              "ty"
             ];
             formatter.language_server.name = "ruff";
             format_on_save = "on";
           };
         };
 
-        # Zed serializes this as one literal dotted JSON key. Helix needs the
-        # nested form above, so only the semantic value is shared.
-        lsp.basedpyright.settings."basedpyright.analysis" = basedpyrightAnalysis;
+        lsp = {
+          # Zed serializes this as one literal dotted JSON key. Helix needs the
+          # nested form above, so only the semantic value is shared.
+          basedpyright.settings."basedpyright.analysis" = basedpyrightAnalysis;
+
+          # BasedPyright remains the diagnostic authority. ty diagnostics stay
+          # off while Zed consumes its services, including docstring folding.
+          ty.settings.diagnosticMode = "off";
+        };
       };
     };
   };
