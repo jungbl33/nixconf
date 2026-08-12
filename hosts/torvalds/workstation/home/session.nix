@@ -412,6 +412,10 @@ in
       systemd.enable = true;
 
       settings = {
+        # Remote OSC 52 writes are allowed; reads require an explicit prompt.
+        # This is the terminal-side half of Orion's Helix clipboard provider.
+        clipboard-read = "ask";
+        clipboard-write = "allow";
         quit-after-last-window-closed = false;
 
         window-padding-x = 12;

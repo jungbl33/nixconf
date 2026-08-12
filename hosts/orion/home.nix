@@ -4,6 +4,9 @@
   pkgs,
   ...
 }:
+let
+  osc = lib.getExe pkgs.osc;
+in
 {
   # Orion has no dynamic theme provider, so Home Manager owns the complete
   # static Starship configuration for this host.
@@ -11,9 +14,30 @@
     inherit lib pkgs;
   };
 
-  # Nix owns the runtime; npm owns this optional interactive CLI.
+  # Orion provides Zed's remote settings without installing a graphical
+  # client. The Torvalds client installs and manages its remote server.
+  programs.zed-editor.package = null;
+
+  # Helix's built-in termcode provider can write OSC 52 but cannot read it.
+  # The explicit provider makes Space-y and Space-p bidirectional through the
+  # local Ghostty session; clipboard reads still require Ghostty approval.
+  programs.helix.settings.editor."clipboard-provider".custom = {
+    yank = {
+      command = osc;
+      args = [ "paste" ];
+    };
+    paste = {
+      command = osc;
+      args = [ "copy" ];
+    };
+  };
+
+  # Nix owns the runtimes; npm owns the optional Obsidian Headless CLI.
   home = {
-    packages = [ pkgs.nodejs_22 ];
+    packages = [
+      pkgs.nodejs_22
+      pkgs.osc
+    ];
     sessionPath = [ "${config.home.homeDirectory}/.local/bin" ];
   };
 }

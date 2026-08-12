@@ -185,13 +185,27 @@ and remove it manually when it is no longer useful.
 
 ## Editor and development tooling
 
-The shared user capsule provides Helix, `nixd`, and `nixfmt` on both hosts and
-owns only stable cross-project behavior. This also makes the server available
-inside Orion when Zed Remote opens a project there. Torvalds additionally
-provides Zed and desktop language backends. Home Manager merges the declared
-Zed baseline into its mutable settings file at activation: declared keys are
-reasserted then, while other settings remain directly editable without a
-rebuild.
+The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, and Ruff
+on both hosts. These are host-local runtime tools: local editors use the
+Torvalds copies, while a Zed Remote project uses the Orion copies. The same
+capsule writes only Zed's cross-host language baseline and defaults its package
+to `null`; the Torvalds development module adds the graphical client, fonts,
+local UI behavior, and a direct PATH wrapper for those same tools. The wrapper
+keeps local language servers independent of shell-environment capture, while
+Orion's remote server uses its shared user PATH. This split follows Zed's real
+client/server settings boundary rather than dividing settings by file type.
+
+BasedPyright uses `all`, workspace diagnostics, and automatic import completion
+as the personal fallback for loose Python files. Ruff is the only Python
+formatter and import organizer. A Python repository must still put its actual
+checking and lint rules in `pyproject.toml` (`[tool.basedpyright]` and
+`[tool.ruff]`), so CLI runs, Helix, and Zed share one project contract instead
+of editor-specific copies.
+
+Home Manager merges the declared Zed baseline into its mutable settings file at
+activation: declared keys are reasserted then, while other settings remain
+directly editable without a rebuild. A key removed from Nix is not deleted from
+the mutable file automatically; retire such a key once in Zed's settings UI.
 
 This repository tracks `.zed/settings.json` and `.helix/languages.toml` for
 nixconf-specific option graphs. Their expressions evaluate the current
@@ -201,6 +215,11 @@ applies project settings only after the worktree is trusted. Try local editor
 changes in the current Jujutsu change; promote a value into Home Manager only
 after it proves to be a stable cross-project default. `nix flake check` remains
 the whole-repository contract for both hosts.
+
+Helix keeps its stable editing behavior in the shared capsule. Torvalds selects
+the Wayland clipboard provider; Orion uses an OSC 52 provider so Space-y and
+Space-p cross the SSH terminal boundary. Ghostty prompts before allowing a
+remote clipboard read.
 
 The formatter processes one Nix file at a time. Use `nix fmt -- flake.nix` for
 an individual file; the formatting check in `nix flake check` walks the whole
@@ -254,8 +273,6 @@ canonical file, then abandon or refine the JJ change.
 
 ```nu
 nix flake check --keep-going
-nix build .#nixosConfigurations.orion.config.system.build.toplevel
-nix build .#nixosConfigurations.torvalds.config.system.build.toplevel
 nu scripts/doctor.nu
 ```
 

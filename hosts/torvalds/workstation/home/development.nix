@@ -1,90 +1,58 @@
 { appearance }:
 { pkgs, ... }:
 {
-  home.packages = with pkgs; [
-    basedpyright
-    clang-tools
-    ruff
-    wl-clipboard
-  ];
+  # clangd is a Torvalds development capability used by both Zed and CLI
+  # workflows. Python and Nix backends live in the shared editor capsule
+  # because they also execute inside Zed Remote on Orion.
+  home.packages = [ pkgs.clang-tools ];
 
-  # Home Manager contributes only the stable Zed baseline. Activation
-  # reasserts these keys while leaving the rest of the settings file mutable.
-  programs.zed-editor = {
-    enable = true;
-    package = pkgs.zed-editor;
-    mutableUserSettings = true;
-    extensions = [ "nix" ];
+  programs = {
+    # This module owns the local Zed client. Language-server policy is shared
+    # separately because the remote Zed server cannot read these settings.
+    zed-editor = {
+      package = pkgs.zed-editor;
+      extensions = [ "nix" ];
+      # The local client must not depend on non-interactive shell environment
+      # capture. Orion's remote server resolves the same tools from the shared
+      # user PATH instead.
+      extraPackages = with pkgs; [
+        basedpyright
+        clang-tools
+        nixd
+        nixfmt
+        ruff
+      ];
 
-    userSettings = {
-      helix_mode = true;
-      relative_line_numbers = "enabled";
-      show_whitespaces = "all";
-      show_completions_on_input = true;
-      snippet_sort_order = "top";
-      cli_default_open_behavior = "existing_window";
+      userSettings = {
+        helix_mode = true;
+        relative_line_numbers = "enabled";
+        show_whitespaces = "all";
+        show_completions_on_input = true;
+        show_edit_predictions = false;
+        snippet_sort_order = "top";
+        cli_default_open_behavior = "existing_window";
 
-      buffer_font_family = appearance.fonts.monospace;
-      buffer_font_size = 13;
+        buffer_font_family = appearance.fonts.monospace;
+        buffer_font_size = 13;
 
-      ui_font_family = appearance.fonts.sansSerif;
-      ui_font_size = 15;
+        ui_font_family = appearance.fonts.sansSerif;
+        ui_font_size = 15;
 
-      agent_font_size = 13;
+        agent_buffer_font_size = 13;
+        agent_ui_font_size = 13;
 
-      terminal = {
-        font_family = appearance.fonts.monospace;
-        font_size = 13;
-      };
-
-      languages = {
-        Nix = {
-          language_servers = [
-            "nixd"
-            "!nil"
-          ];
-          formatter.external = {
-            command = "nixfmt";
-            arguments = [ ];
-          };
-          format_on_save = "on";
-        };
-        Python = {
-          hard_tabs = false;
-          language_servers = [
-            "basedpyright"
-            "ruff"
-          ];
+        terminal = {
+          font_family = appearance.fonts.monospace;
+          font_size = 13;
         };
       };
     };
-  };
-  # Torvalds supplies editor backends, while each project owns its compiler,
-  # checker versions, formatting policy, and language-specific build inputs.
-  programs.helix = {
-    settings.editor."clipboard-provider" = "wayland";
 
-    languages = {
-      language-server = {
-        basedpyright = {
-          command = "basedpyright-langserver";
-          args = [ "--stdio" ];
-        };
-        ruff = {
-          command = "ruff";
-          args = [ "server" ];
-        };
-      };
-
-      language = [
-        {
-          name = "python";
-          language-servers = [
-            "basedpyright"
-            "ruff"
-          ];
-        }
-      ];
+    # Clipboard transport is a graphical-host integration, not general Helix
+    # behavior. Space-y/p/P already use this provider in Helix's default map.
+    helix = {
+      extraPackages = [ pkgs.wl-clipboard ];
+      settings.editor."clipboard-provider" = "wayland";
     };
   };
 }
