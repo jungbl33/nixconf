@@ -39,7 +39,7 @@
       enable = true;
 
       shellAliases = {
-        # Preserve Zellij's attach-or-create workflow under one short command.
+        # Keep the main attach-or-create workflow under one short command.
         a = "tmux new-session -A -s main";
         tn = "tmux new-session -A -s";
         cd = "z";
@@ -159,11 +159,6 @@
       mouse = true;
       prefix = "C-a";
       terminal = "tmux-256color";
-
-      # The main use on Orion is keeping `ob sync` alive across SSH logouts.
-      # A runtime-directory socket disappears with the last login session, so
-      # retain tmux's private, permission-protected socket below /tmp instead.
-      secureSocket = false;
 
       extraConfig = ''
         set -g renumber-windows on

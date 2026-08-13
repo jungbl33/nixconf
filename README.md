@@ -96,7 +96,14 @@ After the first activation, install it once as mutable operator state:
 ```nu
 npm install --global --prefix ~/.local obsidian-headless
 ob login
+ob sync-list-remote
+ob sync-setup --vault "REMOTE_VAULT_NAME_OR_ID" --path /absolute/path/to/local-vault
 ```
+
+Replace the example vault identifier and absolute path with the intended remote
+and local vault. `sync-setup` prompts for the end-to-end encryption password
+when it is not supplied; do not put that password in this repository or shell
+history.
 
 Run the continuous sync inside the shared tmux session so an SSH disconnect
 does not stop it. Reconnect once after the first rebuild so the new alias and
@@ -104,15 +111,28 @@ logout-persistent socket policy are present in the shell:
 
 ```nu
 a
-ob sync
+ob sync --path /absolute/path/to/local-vault --continuous
 ```
 
 `a` creates or reattaches the `main` session. Detach with `Ctrl-a d`, then use
 `a` to return. The other primary bindings are `Ctrl-a c` for a window,
 `Ctrl-a |` / `Ctrl-a -` for panes, `Ctrl-a h/j/k/l` to move between panes,
 `Ctrl-a H/J/K/L` to resize them, `Ctrl-a z` to zoom, and `Ctrl-a [` for vi-style
-copy mode. The tmux server and `ob sync` survive an SSH logout, but not a host
-reboot or a crashed sync process.
+copy mode. Always pass the configured absolute vault path: without `--path`,
+`ob` treats the tmux pane's current directory as the vault. The tmux server and
+`ob sync --path … --continuous` survive an SSH logout, but not a host reboot or
+a crashed sync process. There is no automatic health monitor or restart policy.
+After either failure, reconnect and recover explicitly:
+
+```nu
+a
+ob sync --path /absolute/path/to/local-vault --continuous
+```
+
+Run the host-aware doctor afterward to observe the new session; it does not
+start tmux, authenticate Obsidian, or restart sync for you. This intentionally
+manual lifecycle and its promotion trigger are recorded in
+[ADR 0004](docs/adr/0004-run-obsidian-sync-manually-in-tmux.md).
 
 Note content remains ordinary Markdown for Codex and other tools. The npm
 package, authentication, and vault state are mutable operator data under the
@@ -204,6 +224,12 @@ jj config get signing.behavior
 The expected path is inside Noctalia's state directory and Jujutsu should report
 `drop`. An old `~/.config/starship.toml.bak` is only migration history; inspect
 and remove it manually when it is no longer useful.
+
+The versioned Noctalia launcher is transitional. Keep it through this structural
+change. Once a post-activation Niri session reports the migration marker and no
+forbidden mutable override, retire the launcher, migration code, marker check,
+and this migration procedure together in a separate reviewed change; only then
+remove the obsolete marker from mutable state.
 
 ## Editor and development tooling
 
@@ -310,7 +336,8 @@ canonical file, then abandon or refine the JJ change.
 
 ```nu
 nix flake check --keep-going
-nu scripts/doctor.nu
+nu scripts/doctor.nu                 # infer the current host
+nu scripts/doctor.nu --host orion   # select Orion; reject a known-host mismatch
 ```
 
 `nix flake check` builds both hosts, checks formatting and doctor syntax,
@@ -318,9 +345,26 @@ compares the Zed and Helix nixd project expressions, verifies the derived Orion
 access contract, and exercises invalid compositions against their owning
 assertions.
 
-The doctor checks the evaluated/runtime seam: Helix Nix support, the scoped
-1Password socket and signing key, `ssh orion`, repository ownership, effective
-Jujutsu signing policy, laptop suspend policy, fingerprint enrollment, the
-absence of mutable Noctalia overrides for Nix-owned runtime contracts,
-Noctalia's generated leaves, atomic Starship output, and failed user services.
-Its canonical checkout path is `~/nixconf`, matching `NH_FLAKE` on both hosts.
+The doctor accepts `auto`, `orion`, or `torvalds` and is read-only. `auto` uses
+the observed short hostname and fails when it is unknown. An explicit selector
+is allowed in a recovery or container context with an unknown hostname, but a
+known Orion/Torvalds mismatch and an invalid selector fail immediately. Results are `PASS`,
+`FAIL`, `SKIP` for a check that does not apply, or `UNPROVEN` when mutable or
+external state cannot be established. It exits 1 for any failure, 2 when only
+unproven results remain, and 0 otherwise. Neither `SKIP` nor `UNPROVEN` is
+reported as success.
+
+Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
+ownership, Jujutsu policy, and failed user units. Torvalds adds its 1Password,
+SSH, suspend, fingerprint, Noctalia migration and theme contracts. Orion adds
+the forwarded agent, mutable Obsidian provider and setup, per-vault status, and
+the `main` tmux session, socket, and continuous-sync process. These are boundary
+observations, not proof of complete end-to-end health. The canonical checkout
+path is `~/nixconf`, matching `NH_FLAKE` on both hosts.
+
+The doctor never applies templates, enrolls a fingerprint, logs into Obsidian,
+creates a tmux session, or restarts a process. After inspecting a failure or
+unproven prerequisite, use the narrow recovery command documented in the
+relevant section above, then rerun the doctor in a fresh real host session.
+Runtime validation must still be performed after activation; this document does
+not claim that those checks have already passed.

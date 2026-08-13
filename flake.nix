@@ -112,6 +112,28 @@
         // {
           doctor-syntax = pkgs.runCommand "nixconf-doctor-syntax" { } ''
             ${pkgs.nushell}/bin/nu --no-config-file -c 'if not (nu-check "${./scripts/doctor.nu}") { exit 1 }'
+            ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/doctor.nu} --help >/dev/null
+            ${pkgs.nushell}/bin/nu --no-config-file -c '
+              source "${./scripts/doctor.nu}"
+              let pass = (observation "pass" "PASS" "fixture")
+              let skip = (observation "skip" "SKIP" "fixture")
+              let fail = (observation "fail" "FAIL" "fixture")
+              let unproven = (observation "unproven" "UNPROVEN" "fixture")
+              if (result-exit-code [$pass $skip]) != 0 { exit 1 }
+              if (result-exit-code [$pass $unproven]) != 2 { exit 1 }
+              if (result-exit-code [$pass $fail $unproven]) != 1 { exit 1 }
+              if (helix-health-confirms-tools "nixd: /bin/nixd\nnixfmt: /bin/nixfmt") != true { exit 1 }
+              if (helix-health-confirms-tools "nixd: not found\nnixfmt: not found") != false { exit 1 }
+              if (has-enrolled-fingerprint "no fingers enrolled") != false { exit 1 }
+              if (has-enrolled-fingerprint "- #0: right-index-finger") != true { exit 1 }
+              if (explicit-sync-path ["ob" "sync" "--continuous"]) != "" { exit 1 }
+              if (explicit-sync-path ["ob" "sync" "--path" "/vault" "--continuous"]) != "/vault" { exit 1 }
+              if (explicit-sync-path ["node" "cli.js" "sync" "--path=/vault" "--continuous"]) != "/vault" { exit 1 }
+            '
+            if ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/doctor.nu} --host invalid >/dev/null 2>&1; then
+              echo "doctor accepted an invalid host selector" >&2
+              exit 1
+            fi
             touch "$out"
           '';
           formatting = pkgs.runCommand "nixconf-formatting" { } ''
