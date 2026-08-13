@@ -30,8 +30,8 @@ concrete host capabilities:
   network exposure explicit at its call site.
 - `hosts/torvalds/memory.nix` owns the measured reclaim policy; `power.nix`
   owns the laptop profile manager and physical power-button behavior.
-- `profiles/` contains concrete system policies; only `baseline.nix` is shared,
-  while the SSH daemon policy is selected by Orion alone.
+- `profiles/baseline.nix` is the common operator baseline. Both hosts explicitly
+  select `profiles/nix-ld.nix`; the SSH daemon policy is selected by Orion alone.
 
 Only an explicit import activates configuration. There is no filesystem scan,
 module catalogue, global input injection, implicit channel repinning, or generic
@@ -82,8 +82,11 @@ routine updates into local rebuilds.
 Torvalds uses Home Manager's Obsidian module with its desktop CLI enabled and
 Zed as its graphical development editor. Their commands are `obsidian`,
 `obsidian-cli`, and `zeditor`. Both hosts enable `nix-ld` as the compatibility
-fallback for ordinary Linux binaries downloaded by trusted editor extensions;
-Nix packages remain the preferred source for stable language tooling.
+fallback for ordinary Linux binaries downloaded by trusted editor extensions.
+Each host selects that ABI policy explicitly; nix-ld neither trusts nor
+sandboxes a binary, and Nix packages remain the preferred source for stable
+language tooling. The bounded exception and its removal triggers are recorded
+in [ADR 0002](docs/adr/0002-enable-host-wide-nix-ld-compatibility.md).
 
 Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
 an already-running GUI application. Nix instead provides Node.js and places

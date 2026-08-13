@@ -9,6 +9,7 @@
     hardwareModule
     ./hardware-configuration.nix
     ../../profiles/baseline.nix
+    ../../profiles/nix-ld.nix
     (import ../../users/jungblee {
       inherit codexPackage homeManagerModule;
       homeStateVersion = "26.05";

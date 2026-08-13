@@ -7,6 +7,7 @@
     ./hardware.nix
     ./memory.nix
     ../../profiles/baseline.nix
+    ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
     (import ../../users/jungblee {
       inherit codexPackage homeManagerModule;

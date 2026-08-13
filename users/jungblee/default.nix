@@ -30,8 +30,6 @@
     ];
   };
 
-  programs.nix-ld.enable = true;
-
   home-manager.users.jungblee = {
     imports = [ ./home ];
     home = {
