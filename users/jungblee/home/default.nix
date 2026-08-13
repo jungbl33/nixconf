@@ -13,6 +13,7 @@
     packages = with pkgs; [
       dust
       fd
+      python3
       tree
     ];
   };
