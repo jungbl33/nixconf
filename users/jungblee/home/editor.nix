@@ -36,7 +36,7 @@ in
           color-modes = true;
 
           whitespace.render = {
-            space = "all";
+            space = "none";
             tab = "all";
           };
 

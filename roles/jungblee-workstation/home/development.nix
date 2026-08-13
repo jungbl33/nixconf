@@ -32,6 +32,12 @@
         helix_mode = true;
         relative_line_numbers = "enabled";
         show_whitespaces = "all";
+        # Zed cannot toggle spaces and tabs independently. Render spaces with
+        # their ordinary blank glyph so only real tab characters stay visible.
+        whitespace_map = {
+          space = " ";
+          tab = "→";
+        };
         show_completions_on_input = true;
         show_edit_predictions = false;
         snippet_sort_order = "top";
