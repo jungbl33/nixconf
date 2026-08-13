@@ -37,6 +37,11 @@ Only an explicit import activates configuration. There is no filesystem scan,
 module catalogue, global input injection, implicit channel repinning, or generic
 host/feature DSL.
 
+The [design handbook](docs/README.md) defines the decision method, while
+[accepted ADRs](docs/adr/README.md) record this repository's concrete choices
+and the evidence that should reopen them. Evaluated configuration and runtime
+observation remain the authority for current mechanical facts.
+
 ## 1Password SSH agent
 
 The Torvalds Niri session points local clients at `~/.1password/agent.sock`;
@@ -331,6 +336,10 @@ canonical file, then abandon or refine the JJ change.
   when its prevented failure and review trigger are recorded.
 - Declare proven invariants while preserving a direct mutable surface for cheap
   experiments; promote repeated choices into the narrowest stable owner.
+- Treat evaluated Nix and runtime observation as current facts, the
+  [handbook](docs/README.md) as method, and [ADRs](docs/adr/README.md) as accepted
+  project decisions. Repair drift instead of letting one surface silently
+  impersonate another.
 
 ## Validate
 

@@ -1,0 +1,10 @@
+# Architecture Decision Records
+
+이 디렉터리는 `nixconf`의 현재 아키텍처 결정을 누적한다. 새 ADR은 기존 기록을 삭제하지 않고 후속 ADR로 대체하며, 상태·근거·감수한 비용·검증·재검토 trigger를 남긴다.
+
+## Accepted
+
+1. [명시적 조합과 Jungblee workstation role](0001-use-explicit-jungblee-workstation-role.md)
+2. [호스트 전체 nix-ld 호환 경계](0002-enable-host-wide-nix-ld-compatibility.md)
+3. [키 범위와 시간으로 Zed 설정 권위 분리](0003-split-zed-settings-authority-by-key-and-time.md)
+4. [Orion의 tmux 기반 Obsidian Sync 수명 주기](0004-run-obsidian-sync-manually-in-tmux.md)
