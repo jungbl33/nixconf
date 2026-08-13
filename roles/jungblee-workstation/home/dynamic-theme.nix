@@ -1,5 +1,6 @@
 {
   appearance,
+  communityThemeIds,
   noctaliaPackage,
 }:
 {
@@ -7,7 +8,7 @@
   # stable selectors; Noctalia owns live palette, mode, wallpaper, and leaves.
   imports = [
     (import ./theme {
-      inherit appearance noctaliaPackage;
+      inherit appearance communityThemeIds noctaliaPackage;
     })
   ];
 }

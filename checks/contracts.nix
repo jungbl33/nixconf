@@ -8,6 +8,8 @@ let
   zedSettings = builtins.fromJSON (builtins.readFile ../.zed/settings.json);
   helixLanguages = builtins.fromTOML (builtins.readFile ../.helix/languages.toml);
 
+  torvaldsHome = torvalds.config.home-manager.users.jungblee;
+
   zedNixd = zedSettings.lsp.nixd.settings;
   helixNixd = helixLanguages.language-server.nixd.config.nixd;
   projectExpressionContract = value: {
@@ -17,6 +19,109 @@ let
       home-manager.expr = value.options.home-manager.expr;
     };
   };
+
+  expectedCommunityThemeIds = [
+    "bat"
+    "discord"
+    "fastfetch"
+    "lazygit"
+    "obsidian"
+    "yazi"
+    "zed"
+    "zen-browser"
+  ];
+  expectedPinnedThemeIds = [
+    "nix_btop"
+    "nix_ghostty"
+    "nix_gtk3"
+    "nix_gtk4"
+    "nix_helix"
+    "nix_niri"
+    "nix_qt"
+    "nix_starship"
+  ];
+  themeTemplates = torvaldsHome.programs.noctalia.settings.theme.templates;
+  installedPackageNames = map (
+    package: package.pname or package.name or ""
+  ) torvaldsHome.home.packages;
+  themeConsumers = {
+    bat = torvaldsHome.programs.bat.enable;
+    discord = torvaldsHome.programs.vesktop.enable;
+    fastfetch = torvaldsHome.programs.fastfetch.enable;
+    lazygit = torvaldsHome.programs.lazygit.enable;
+    obsidian = torvaldsHome.programs.obsidian.enable;
+    yazi = torvaldsHome.programs.yazi.enable;
+    zed = torvaldsHome.programs.zed-editor.enable;
+    zen-browser = builtins.elem "zen-browser" installedPackageNames;
+  };
+  enabledThemeConsumerIds = builtins.attrNames (lib.filterAttrs (_: enabled: enabled) themeConsumers);
+  expectedZedThemeSelector = {
+    mode = "system";
+    dark = "Noctalia Dark";
+    light = "Noctalia Light";
+  };
+  zedThemeSelector = torvaldsHome.programs.zed-editor.userSettings.theme or { };
+  lazygitRoot = "${torvaldsHome.home.homeDirectory}/.config/lazygit/config.yml";
+  lazygitHomeFileEnabled =
+    (lib.attrByPath [ lazygitRoot "enable" ] false torvaldsHome.home.file) == true;
+  themeContractResults = [
+    {
+      label = "community template inventory";
+      assertion =
+        themeTemplates.enable_community_templates
+        && themeTemplates.community_ids == expectedCommunityThemeIds;
+    }
+    {
+      label = "community template consumers";
+      assertion = enabledThemeConsumerIds == expectedCommunityThemeIds;
+    }
+    {
+      label = "community template runtime prerequisites";
+      assertion = builtins.elem "jq" installedPackageNames;
+    }
+    {
+      label = "pinned template inventory";
+      assertion =
+        !themeTemplates.enable_builtin_templates
+        && themeTemplates.builtin_ids == [ ]
+        && builtins.attrNames themeTemplates.user == expectedPinnedThemeIds;
+    }
+    {
+      label = "Vesktop theme writer and selector";
+      assertion =
+        !(builtins.hasAttr "nix_vesktop" themeTemplates.user)
+        && !torvaldsHome.stylix.targets.vesktop.enable
+        && torvaldsHome.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
+    }
+    {
+      label = "Zed dynamic theme selector";
+      assertion = zedThemeSelector == expectedZedThemeSelector;
+    }
+    # These community hooks mutate their consumer roots. Keeping the matching
+    # Home Manager projections empty leaves each root with a single writer.
+    {
+      label = "Bat theme writer exclusivity";
+      assertion =
+        torvaldsHome.programs.bat.config == { } && !torvaldsHome.programs.ghostty.installBatSyntax;
+    }
+    {
+      label = "Fastfetch theme writer exclusivity";
+      assertion = torvaldsHome.programs.fastfetch.settings == { };
+    }
+    {
+      label = "Lazygit theme writer exclusivity";
+      # The HM module retains a disabled file node even with empty settings;
+      # verify the activation graph, not only the input option.
+      assertion = torvaldsHome.programs.lazygit.settings == { } && !lazygitHomeFileEnabled;
+    }
+    {
+      label = "Yazi theme writer exclusivity";
+      assertion = torvaldsHome.programs.yazi.theme == { };
+    }
+  ];
+  failedThemeContracts = map (entry: entry.label) (
+    builtins.filter (entry: !entry.assertion) themeContractResults
+  );
 
   orionAddresses = orion.config.networking.interfaces.ens3.ipv4.addresses;
   orionAddress =
@@ -87,6 +192,18 @@ let
       home-manager.users.jungblee.programs.btop.enable = lib.mkForce false;
     }
   );
+  invalidCommunityThemeConsumers = extend torvalds (
+    { lib, ... }:
+    {
+      home-manager.users.jungblee.programs.bat.enable = lib.mkForce false;
+    }
+  );
+  invalidCommunityThemeWriter = extend torvalds (
+    { lib, ... }:
+    {
+      home-manager.users.jungblee.programs.bat.config = lib.mkForce { theme = "invalid"; };
+    }
+  );
   invalidStarshipWriter = extend torvalds (
     { lib, ... }:
     {
@@ -140,6 +257,12 @@ let
     (falseAssertion "theme consumer pairing" (homeAssertions invalidThemeConsumers)
       "Jungblee's workstation theme requires Btop and Helix from the shared Home environment."
     )
+    (falseAssertion "community theme consumer pairing" (homeAssertions invalidCommunityThemeConsumers)
+      "Noctalia community themes require every declared workstation consumer."
+    )
+    (falseAssertion "community theme writer exclusivity" (homeAssertions invalidCommunityThemeWriter)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
     (falseAssertion "Starship writer exclusivity" (homeAssertions invalidStarshipWriter)
       "Noctalia owns the complete Starship document; Home Manager settings and presets must stay empty."
     )
@@ -176,6 +299,16 @@ in
         ""
       else
         throw "At least one invalid composition was not rejected by its owning assertion."
+    }
+    touch "$out"
+  '';
+
+  theme-projection-contract = pkgs.runCommand "theme-projection-contract" { } ''
+    ${
+      if failedThemeContracts == [ ] then
+        ""
+      else
+        throw "Theme projection contracts failed: ${lib.concatStringsSep ", " failedThemeContracts}"
     }
     touch "$out"
   '';

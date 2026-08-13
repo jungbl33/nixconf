@@ -129,6 +129,10 @@
               if (explicit-sync-path ["ob" "sync" "--continuous"]) != "" { exit 1 }
               if (explicit-sync-path ["ob" "sync" "--path" "/vault" "--continuous"]) != "/vault" { exit 1 }
               if (explicit-sync-path ["node" "cli.js" "sync" "--path=/vault" "--continuous"]) != "/vault" { exit 1 }
+              let uninitialized = (rendered-projection-observation "theme" false ["/missing"])
+              let missing = (rendered-projection-observation "theme" true ["/missing"])
+              if $uninitialized.status != "UNPROVEN" { exit 1 }
+              if $missing.status != "FAIL" { exit 1 }
             '
             if ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/doctor.nu} --host invalid >/dev/null 2>&1; then
               echo "doctor accepted an invalid host selector" >&2

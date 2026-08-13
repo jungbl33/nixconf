@@ -1,5 +1,6 @@
 {
   appearance,
+  communityThemeIds,
   noctaliaPackage,
 }:
 {
@@ -61,7 +62,6 @@ let
     (lib.escapeShellArg starshipStatePath)
   ];
 
-  vesktopThemePath = "${config.xdg.configHome}/vesktop/themes/noctalia.theme.css";
   qt5ThemePath = "${config.xdg.configHome}/qt5ct/colors/noctalia.conf";
   qt6ThemePath = "${config.xdg.configHome}/qt6ct/colors/noctalia.conf";
 
@@ -71,8 +71,11 @@ let
   templatePolicy = {
     enable_builtin_templates = false;
     builtin_ids = [ ];
-    enable_community_templates = false;
-    community_ids = [ ];
+    # Noctalia has no wildcard. This reviewed inventory follows every
+    # compatible consumer installed by the role while excluding templates
+    # whose mutable roots or prerequisites are not yet under contract.
+    enable_community_templates = true;
+    community_ids = communityThemeIds;
     user = {
       nix_btop = {
         enabled = true;
@@ -123,12 +126,6 @@ let
         ];
         index = 600;
       };
-      nix_vesktop = {
-        enabled = true;
-        input_path = ./vesktop.css;
-        output_path = vesktopThemePath;
-        index = 900;
-      };
       nix_starship = {
         enabled = true;
         input_path = toString starshipTemplate;
@@ -152,11 +149,24 @@ in
     };
 
     btop.settings.color_theme = "noctalia";
+    # Keep Ghostty's syntax definition declarative without letting its module
+    # claim Bat's root config, which the community theme hook must update.
+    ghostty.installBatSyntax = false;
+    bat.syntaxes.ghostty = {
+      src = config.programs.ghostty.package;
+      file = "share/bat/syntaxes/ghostty.sublime-syntax";
+    };
     ghostty.settings.theme = "noctalia";
     helix.settings.theme = "noctalia";
     starship.configPath = starshipStatePath;
+    # The official Discord community template renders three variants. Keep a
+    # single color authority and select its broadly compatible Midnight leaf.
     vesktop.vencord.settings.enabledThemes = [ "noctalia.theme.css" ];
   };
+
+  # The Fastfetch community hook parses and rewrites its mutable JSON root.
+  # Its only non-core runtime dependency is declared with the projection.
+  home.packages = [ pkgs.jq ];
 
   # Stable, Home Manager-owned roots select or include Noctalia-owned leaves.
   gtk.gtk2.enable = false;
@@ -222,10 +232,9 @@ in
         enable = true;
         colors.enable = false;
       };
-      vesktop = {
-        enable = true;
-        colors.enable = false;
-      };
+      # The community Discord theme owns both color and typography. Enabling
+      # Stylix here would add a second Vencord stylesheet to the cascade.
+      vesktop.enable = false;
     };
   };
 
@@ -260,6 +269,26 @@ in
     {
       assertion = config.programs.btop.enable && config.programs.helix.enable;
       message = "Jungblee's workstation theme requires Btop and Helix from the shared Home environment.";
+    }
+    {
+      assertion =
+        config.programs.bat.enable
+        && config.programs.fastfetch.enable
+        && config.programs.lazygit.enable
+        && config.programs.obsidian.enable
+        && config.programs.vesktop.enable
+        && config.programs.yazi.enable
+        && config.programs.zed-editor.enable;
+      message = "Noctalia community themes require every declared workstation consumer.";
+    }
+    {
+      assertion =
+        config.programs.bat.config == { }
+        && !config.programs.ghostty.installBatSyntax
+        && config.programs.fastfetch.settings == { }
+        && config.programs.lazygit.settings == { }
+        && config.programs.yazi.theme == { };
+      message = "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots.";
     }
     {
       assertion = config.programs.starship.settings == { } && config.programs.starship.presets == [ ];

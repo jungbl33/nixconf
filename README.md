@@ -199,16 +199,53 @@ declared consumers. Home Manager owns stable root selectors; Noctalia owns only
 their mutable leaves:
 
 - Btop, Ghostty, GTK 3/4, Helix, Niri, and Qt use explicit templates from the
-  pinned Noctalia package.
-- Vesktop uses a local pinned template instead of a runtime community download.
+  pinned Noctalia package and retain their local, bounded projections.
+- The reviewed community inventory explicitly selects `bat`, `discord`,
+  `fastfetch`, `lazygit`, `obsidian`, `yazi`, `zed`, and `zen-browser`. These
+  are all currently installed consumers with compatible catalog entries. There
+  is no wildcard, catalog-wide opt-in, or automatic adoption of a new entry.
+- Vesktop selects only the official Discord Midnight output
+  (`noctalia.theme.css`); the other Discord variants are rendered but are not
+  enabled.
 - Starship uses the complete-document renderer described above.
 
-Built-in and community templates are disabled in the declared topology, so their
-root-config mutators and runtime downloads are not competing writers. Do not use
-the Templates UI to re-enable or change that topology. On the first Niri start, a
-versioned pre-start migration parses Noctalia's mutable state and removes only
-the old template topology plus the lockscreen values now owned by Nix
-(`enabled`, `lock_before_suspend`, and `fingerprint`). It then permanently
+Nix owns that inventory and the stable consumer selections. Home Manager keeps
+the Bat, Fastfetch, and Lazygit settings roots absent and mutable instead of
+placing store-backed files where their reviewed community hooks must merge
+colors. The session bootstrap creates a strict `{}` Fastfetch root only when it
+is missing, never replaces an existing file, and supplies the hook's declared
+`jq` prerequisite. Community hooks are likewise delegated the bounded root
+mutations needed to enable the generated theme in Obsidian vaults, Yazi, and
+discovered Zen profiles. These roots are runtime-owned rather than competing
+Home Manager files.
+Vesktop and Zed watch their generated leaves and are the consumers for which the
+topology claims live color refresh. Generated-file presence proves projection;
+the live claim additionally requires a running instance to observe a palette
+change. Bat, Fastfetch, Lazygit, Obsidian, Yazi, and Zen have next-process or
+next-load semantics; an already-running consumer may still need its own reload
+or restart.
+
+Community metadata and template files arrive asynchronously. A bounded session
+retry waits for Noctalia and the selected cache, then requests one forced
+template application so a clean profile does not require a manual first render.
+It also removes the exact legacy partial Vesktop leaf before waiting; other CSS
+and every community-rendered Midnight leaf are left untouched.
+Normal palette changes use Noctalia's hot-reload path afterwards. If the catalog
+or the Discord Midnight stylesheet import is unreachable, the desktop remains
+usable but community coverage is degraded; Vesktop in particular may show only
+partial or default styling because Midnight imports its maintained base over the
+network.
+
+Steam is the only installed catalog consumer deliberately excluded because its
+template requires an undeclared Millennium and Material Theme setup. Every
+other unselected catalog ID belongs to an absent application. Catalog presence
+alone is not enough to add an ID: install its consumer and assign its root
+owner, prerequisites, activation semantics, and evidence first.
+
+Do not use the Templates UI to re-enable or change the declared topology. On the
+first Niri start, a versioned pre-start migration parses Noctalia's mutable state
+and removes only the old template topology plus the Nix-owned lockscreen values
+`enabled`, `lock_before_suspend`, and `fingerprint`. It then permanently
 returns that file to Noctalia. Wallpaper, palette, mode, layout, and other UI
 state remain mutable. The Templates page and those three lockscreen controls are
 therefore not second configuration surfaces for this host; change their policy
@@ -216,8 +253,9 @@ in the Jungblee workstation role instead.
 
 The repository does not globally back up conflicting Home files: an ownership
 collision stops activation and must be migrated explicitly. After rebuilding,
-log out and enter Niri once so the pre-start migration runs, then re-render and
-verify from Nushell:
+log out and enter Niri once so the pre-start migration and bounded community
+retry run. The apply command below is an idempotent recovery action rather than
+a required normal-start step; use it when verifying from Nushell:
 
 ```nu
 noctalia msg templates-apply

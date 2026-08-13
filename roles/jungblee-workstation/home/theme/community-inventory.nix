@@ -1,0 +1,10 @@
+[
+  "bat"
+  "discord"
+  "fastfetch"
+  "lazygit"
+  "obsidian"
+  "yazi"
+  "zed"
+  "zen-browser"
+]

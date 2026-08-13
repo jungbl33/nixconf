@@ -56,6 +56,14 @@
           font_family = appearance.fonts.monospace;
           font_size = 13;
         };
+
+        # The stable selector follows system light/dark mode while Noctalia's
+        # community projection hot-reloads both theme documents in place.
+        theme = {
+          mode = "system";
+          dark = "Noctalia Dark";
+          light = "Noctalia Light";
+        };
       };
     };
 
