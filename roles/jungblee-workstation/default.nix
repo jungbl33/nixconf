@@ -11,8 +11,8 @@
 let
   userName = "jungblee";
 
-  # Share semantic appearance values here while concrete consumers resolve
-  # their packages at the workstation boundary.
+  # Share semantic appearance values inside this exact persona role while its
+  # concrete consumers resolve packages at the composition boundary.
   appearance = {
     colorScheme = "gruvbox-light";
     cursor = {
@@ -37,28 +37,29 @@ in
     niriNixosModule
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit userName zenPackage; })
-    (import ./fingerprint.nix { inherit userName; })
     (import ./system.nix { inherit appearance noctaliaGreeterPackage; })
     (import ./onepassword-ssh-signer.nix { inherit userName; })
   ];
 
-  # The account capsule and the workstation are independent owners. Assert
-  # only the relationship between them; the facade owns the remaining pairing.
+  # The account capsule and Jungblee's workstation role are independent
+  # owners. Assert only their relationship; the role owns the graphical pair.
   assertions = [
     {
       assertion = builtins.hasAttr userName config.users.users && (ownerAccount.isNormalUser or false);
-      message = "The Torvalds workstation requires Jungblee's user capsule.";
+      message = "Jungblee's workstation role requires Jungblee's user capsule.";
     }
     {
       assertion = ownerHome.programs.yazi.enable or false;
-      message = "The Torvalds workstation requires Yazi from Jungblee's shared Home environment.";
+      message = "Jungblee's workstation role requires Yazi from the shared Home environment.";
     }
   ];
 
-  # A workstation is one deployment capability: its system integration and
-  # graphical Home configuration must not be activated independently. Its
-  # Home modules use the host package set; concrete external packages that
-  # must stay pinned are passed directly rather than reconstructed by overlay.
+  # This is Jungblee's exact P7 persona composition, not a reusable option
+  # interface or feature catalogue. Only the graphical NixOS integration and
+  # its Home session form an atomic capability; the nested Home modules are
+  # explicit persona selections. They use the host package set, while external
+  # packages that must stay pinned are passed directly instead of reconstructed
+  # by an overlay.
   home-manager.useGlobalPkgs = true;
   home-manager.users.${userName}.imports = [
     niriHomeModule

@@ -9,7 +9,7 @@
   ...
 }:
 let
-  promptPolicy = import ../../../../../users/jungblee/home/prompt-policy.nix {
+  promptPolicy = import ../../../../users/jungblee/home/prompt-policy.nix {
     inherit lib pkgs;
   };
 
@@ -259,7 +259,7 @@ in
   assertions = [
     {
       assertion = config.programs.btop.enable && config.programs.helix.enable;
-      message = "The Torvalds dynamic theme requires Btop and Helix from Jungblee's shared Home environment.";
+      message = "Jungblee's workstation theme requires Btop and Helix from the shared Home environment.";
     }
     {
       assertion = config.programs.starship.settings == { } && config.programs.starship.presets == [ ];

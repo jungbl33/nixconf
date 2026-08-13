@@ -69,7 +69,7 @@
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
-      workstationModule = import ./hosts/torvalds/workstation {
+      jungbleeWorkstationRole = import ./roles/jungblee-workstation {
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
         noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
@@ -94,7 +94,7 @@
         inherit system;
         modules = [
           (import ./hosts/torvalds {
-            inherit codexPackage workstationModule;
+            inherit codexPackage jungbleeWorkstationRole;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
           })

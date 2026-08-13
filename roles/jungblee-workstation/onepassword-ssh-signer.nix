@@ -7,7 +7,7 @@ in
 {
   # niri-nix enables GNOME Keyring by default, which otherwise also enables a
   # competing GCR SSH agent. Keep the secret portal while selecting exactly one
-  # SSH signing provider for this workstation.
+  # SSH signing provider for Jungblee's workstation role.
   services.gnome.gcr-ssh-agent.enable = false;
 
   home-manager.users.${userName}.wayland.windowManager.niri.settings = {

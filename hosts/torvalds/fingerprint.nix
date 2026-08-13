@@ -1,6 +1,9 @@
-{ userName }:
 { config, lib, ... }:
 let
+  userName = "jungblee";
+
+  # This host security capability consumes the Noctalia lockscreen supplied by
+  # Jungblee's workstation role, but Torvalds remains its composition authority.
   # Noctalia consumes fprintd directly so password and fingerprint remain
   # parallel choices. PAM paths stay password-only to avoid serial timeouts
   # and competing ownership of the sensor.

@@ -86,7 +86,7 @@ in
 
     # Zed Remote reads the remote host's main settings, not Torvalds's. The
     # shared capsule therefore owns only the language/runtime half on both
-    # hosts. A workstation module supplies the concrete graphical package.
+    # hosts. Jungblee's workstation role supplies the graphical package.
     zed-editor = {
       enable = true;
       package = lib.mkDefault null;

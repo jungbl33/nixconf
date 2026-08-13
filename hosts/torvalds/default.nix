@@ -2,7 +2,7 @@
   codexPackage,
   hardwareModule,
   homeManagerModule,
-  workstationModule,
+  jungbleeWorkstationRole,
 }:
 {
   imports = [
@@ -13,7 +13,10 @@
       inherit codexPackage homeManagerModule;
       homeStateVersion = "26.05";
     })
-    workstationModule
+    jungbleeWorkstationRole
+    # Biometric authority is a Torvalds host decision. Its implementation
+    # consumes the Noctalia lockscreen supplied by the workstation role.
+    ./fingerprint.nix
     (import ./gaming.nix {
       # Opening these ports is a network-trust decision, not a prerequisite
       # for running Steam on an intermittently untrusted laptop network.

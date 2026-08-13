@@ -1,9 +1,9 @@
 { appearance }:
 { pkgs, ... }:
 {
-  # clangd is a Torvalds development capability used by both Zed and CLI
-  # workflows. Python and Nix backends live in the shared editor capsule
-  # because they also execute inside Zed Remote on Orion.
+  # clangd is a local capability of Jungblee's workstation role, used by both
+  # Zed and CLI workflows. Python and Nix backends live in the shared editor
+  # capsule because they also execute inside Zed Remote on Orion.
   home.packages = [ pkgs.clang-tools ];
 
   programs = {

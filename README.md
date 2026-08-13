@@ -9,7 +9,8 @@ Personal NixOS configurations for two machines.
 
 ## Architecture
 
-The repository uses explicit host manifests and concrete capability modules:
+The repository uses explicit host manifests, one exact persona role, and
+concrete host capabilities:
 
 - `flake.nix` owns input versions, channel pairing, external module binding,
   host construction, and whole-system checks.
@@ -19,9 +20,12 @@ The repository uses explicit host manifests and concrete capability modules:
   shared Home Manager environment for the channel selected by its host. Codex
   is installed here for both hosts; its package pin and Cachix trust remain one
   capability.
-- `hosts/torvalds/workstation/` atomically provides the NixOS and Home Manager
-  halves of the graphical session, including Zen, Obsidian, Zed, the 1Password
-  trust boundary, fingerprint unlock, and their concrete runtime bindings.
+- `roles/jungblee-workstation/` is Jungblee's exact graphical persona, not a
+  generic workstation interface. It pairs the NixOS and Home Manager session
+  and explicitly selects Niri, Noctalia, Stylix, Zen, Obsidian, Zed, the
+  1Password signer, and Orion access without exposing their private assembly.
+- `hosts/torvalds/fingerprint.nix` owns the host's biometric authority. It uses
+  the role's Noctalia lockscreen but remains a separate Torvalds selection.
 - `hosts/torvalds/gaming.nix` owns Steam's runtime prerequisites while leaving
   network exposure explicit at its call site.
 - `hosts/torvalds/memory.nix` owns the measured reclaim policy; `power.nix`
@@ -180,7 +184,7 @@ the old template topology plus the lockscreen values now owned by Nix
 returns that file to Noctalia. Wallpaper, palette, mode, layout, and other UI
 state remain mutable. The Templates page and those three lockscreen controls are
 therefore not second configuration surfaces for this host; change their policy
-in the workstation modules instead.
+in the Jungblee workstation role instead.
 
 The repository does not globally back up conflicting Home files: an ownership
 collision stops activation and must be migrated explicitly. After rebuilding,
@@ -204,7 +208,7 @@ The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, Ruff,
 and `ty` on both hosts. These are host-local runtime tools: local editors use the
 Torvalds copies, while a Zed Remote project uses the Orion copies. The same
 capsule writes only Zed's cross-host language baseline and defaults its package
-to `null`; the Torvalds development module adds the graphical client, fonts,
+to `null`; the workstation role's development module adds the graphical client, fonts,
 local UI behavior, and a direct PATH wrapper for those same tools. The wrapper
 keeps local language servers independent of shell-environment capture, while
 Orion's remote server uses its shared user PATH. This split follows Zed's real
