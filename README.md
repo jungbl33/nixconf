@@ -234,9 +234,11 @@ policy providing the NixOS compatibility boundary. Snippets are insertion aids,
 not a typing policy; BasedPyright and Ruff still validate the resulting code.
 
 Home Manager merges the declared Zed baseline into its mutable settings file at
-activation: declared keys are reasserted then, while other settings remain
-directly editable without a rebuild. A key removed from Nix is not deleted from
-the mutable file automatically; retire such a key once in Zed's settings UI.
+activation. Nix is the semantic authority for declared keys and reasserts them
+then; Zed owns undeclared keys and direct experiments between activations. A key
+removed from Nix is not deleted from the mutable file automatically; retire such
+a key once in Zed's settings UI. This key-and-time ownership contract is
+recorded in [ADR 0003](docs/adr/0003-split-zed-settings-authority-by-key-and-time.md).
 
 This repository tracks `.zed/settings.json` and `.helix/languages.toml` for
 nixconf-specific option graphs. Their expressions evaluate the current
@@ -292,11 +294,15 @@ canonical file, then abandon or refine the JJ change.
 - Personal applications and behavior belong to Home Manager. System services,
   hardware support, global trust, and recovery tools belong to NixOS.
 - Nix may own a generated policy or template while a runtime theme provider owns
-  its mutable projection, but every live file has exactly one writer.
+  its mutable projection. For a shared mutable file such as Zed settings,
+  ownership is instead disjoint by semantic key and effective time: Nix
+  reasserts declared keys at activation and the application owns the rest.
 - Keep `system.stateVersion` and `home.stateVersion` with the deployment that owns
   their migration history. Do not update them as part of a channel upgrade.
 - Do not add a reusable option interface until a second real consumer exposes a
-  stable degree of freedom.
+  stable degree of freedom. An established public contract, a security or
+  ownership boundary, or costly irreversibility may justify an earlier boundary
+  when its prevented failure and review trigger are recorded.
 - Declare proven invariants while preserving a direct mutable surface for cheap
   experiments; promote repeated choices into the narrowest stable owner.
 
