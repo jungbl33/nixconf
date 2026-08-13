@@ -307,6 +307,11 @@ nix flake check --keep-going
 nu scripts/doctor.nu
 ```
 
+`nix flake check` builds both hosts, checks formatting and doctor syntax,
+compares the Zed and Helix nixd project expressions, verifies the derived Orion
+access contract, and exercises invalid compositions against their owning
+assertions.
+
 The doctor checks the evaluated/runtime seam: Helix Nix support, the scoped
 1Password socket and signing key, `ssh orion`, repository ownership, effective
 Jujutsu signing policy, laptop suspend policy, fingerprint enrollment, the

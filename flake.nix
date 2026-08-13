@@ -104,20 +104,25 @@
     {
       nixosConfigurations = { inherit orion torvalds; };
 
-      checks.${system} = {
-        doctor-syntax = pkgs.runCommand "nixconf-doctor-syntax" { } ''
-          ${pkgs.nushell}/bin/nu --no-config-file -c 'if not (nu-check "${./scripts/doctor.nu}") { exit 1 }'
-          touch "$out"
-        '';
-        formatting = pkgs.runCommand "nixconf-formatting" { } ''
-          while IFS= read -r -d "" file; do
-            ${pkgs.nixfmt}/bin/nixfmt --check "$file"
-          done < <(${pkgs.findutils}/bin/find ${./.} -type f -name '*.nix' -print0)
-          touch "$out"
-        '';
-        orion = orion.config.system.build.toplevel;
-        torvalds = torvalds.config.system.build.toplevel;
-      };
+      checks.${system} =
+        (import ./checks/contracts.nix {
+          inherit orion pkgs torvalds;
+          lib = nixpkgs.lib;
+        })
+        // {
+          doctor-syntax = pkgs.runCommand "nixconf-doctor-syntax" { } ''
+            ${pkgs.nushell}/bin/nu --no-config-file -c 'if not (nu-check "${./scripts/doctor.nu}") { exit 1 }'
+            touch "$out"
+          '';
+          formatting = pkgs.runCommand "nixconf-formatting" { } ''
+            while IFS= read -r -d "" file; do
+              ${pkgs.nixfmt}/bin/nixfmt --check "$file"
+            done < <(${pkgs.findutils}/bin/find ${./.} -type f -name '*.nix' -print0)
+            touch "$out"
+          '';
+          orion = orion.config.system.build.toplevel;
+          torvalds = torvalds.config.system.build.toplevel;
+        };
 
       formatter.${system} = pkgs.nixfmt;
       devShells.${system}.default = pkgs.mkShell {
