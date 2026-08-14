@@ -388,6 +388,19 @@ The formatter processes one Nix file at a time. Use `nix fmt -- flake.nix` for
 an individual file; the formatting check in `nix flake check` walks the whole
 repository safely.
 
+Both hosts integrate direnv with Nushell and nix-direnv so entering this
+repository can realize the existing default dev shell. Approval remains
+explicit after a clone or `.envrc` change:
+
+```nu
+direnv allow
+```
+
+The checked-in `.envrc` disables nix-direnv's last-known-good fallback before
+calling `use flake`: a broken current dev shell is an error, not a silently
+successful older environment. The weekly `nh clean` policy may remove direnv
+GC roots, after which the next entry safely realizes the shell again.
+
 ## Change workflow
 
 A Jujutsu working change is the experiment boundary. Routine configuration

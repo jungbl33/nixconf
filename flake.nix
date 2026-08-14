@@ -120,6 +120,10 @@
             inherit orion pkgs torvalds;
             lib = nixpkgs.lib;
           };
+          project-shell = import ./checks/project-shell.nix {
+            inherit orion pkgs torvalds;
+            lib = nixpkgs.lib;
+          };
           doctor-syntax =
             let
               yaziFlavorFixture = pkgs.writeText "doctor-yazi-flavor.toml" ''

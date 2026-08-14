@@ -32,6 +32,17 @@
       enableNushellIntegration = false;
     };
 
+    # Nushell is the sole interactive owner of directory transitions. Keep the
+    # Bash trampoline and Fish completion helper free of direnv hooks.
+    direnv = {
+      enable = true;
+      enableBashIntegration = false;
+      enableFishIntegration = false;
+      enableNushellIntegration = true;
+      enableZshIntegration = false;
+      nix-direnv.enable = true;
+    };
+
     eza.enable = true;
     fzf.enable = true;
 
