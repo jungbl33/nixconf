@@ -33,7 +33,7 @@
     nameservers = [ "8.8.8.8" ];
   };
 
-  time.timeZone = "Europe/London";
+  time.timeZone = "Asia/Seoul";
   users.motd = "Welcome to orion — declared, locked, and tracked.";
 
   # Deployment history and local paths belong to this Home instance, not to
