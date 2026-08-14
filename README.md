@@ -28,6 +28,9 @@ concrete host capabilities:
   the role's Noctalia lockscreen but remains a separate Torvalds selection.
 - `hosts/torvalds/gaming.nix` owns Steam's runtime prerequisites while leaving
   network exposure explicit at its call site.
+- `hosts/torvalds/package-search.nix` owns the unstable package-file index,
+  Nushell command discovery, and ephemeral comma execution. Orion deliberately
+  does not import that unstable-only data source.
 - `hosts/torvalds/memory.nix` owns the measured reclaim policy; `power.nix`
   owns the laptop profile manager and physical power-button behavior.
 - `profiles/baseline.nix` is the common operator baseline. Both hosts explicitly
@@ -99,6 +102,25 @@ feature that needs another binary cache must therefore declare its URL and
 exact public key at the same ownership boundary; the configuration does not
 grant blanket trust to nix-community or automatically trust arbitrary flake
 `nixConfig` values.
+
+Torvalds uses the locked nix-index-database Home Manager module for
+`nix-locate`, Nushell command-not-found suggestions, and comma. The database is
+generated from nixos-unstable, so Orion's 26.05 package universe intentionally
+does not consume it. The database advances only when its flake input is
+updated and the system is rebuilt; it is not downloaded into mutable user
+state on a timer. Use `nix-locate` to find the package containing a file and an
+explicit comma to run a command without adding it to the profile:
+
+```nu
+nix-locate bin/cowsay
+, cowsay hello
+```
+
+Comma caches the selected provider but re-evaluates its realized path against
+the current `nixpkgs` reference (`COMMA_CACHING=1`). This trades some repeat
+latency for avoiding an old executable merely because garbage collection has
+not removed it yet. Plain `comma` and `nix-index` packages are not installed in
+parallel with the database-provided wrappers.
 
 Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
 an already-running GUI application. Nix instead provides Node.js and places

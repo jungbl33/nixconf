@@ -19,6 +19,10 @@
       url = "github:nix-community/home-manager/release-26.05";
       inputs.nixpkgs.follows = "nixpkgs-stable";
     };
+    nix-index-database = {
+      url = "github:nix-community/nix-index-database";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     nixos-hardware = {
       url = "github:NixOS/nixos-hardware";
@@ -54,6 +58,7 @@
       codex-cli-nix,
       home-manager,
       home-manager-stable,
+      nix-index-database,
       nixos-hardware,
       niri-nix,
       noctalia,
@@ -97,6 +102,7 @@
             inherit codexPackage jungbleeWorkstationRole;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
+            nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
           })
         ];
       };
@@ -110,6 +116,10 @@
           lib = nixpkgs.lib;
         })
         // {
+          package-search = import ./checks/package-search.nix {
+            inherit orion pkgs torvalds;
+            lib = nixpkgs.lib;
+          };
           doctor-syntax =
             let
               yaziFlavorFixture = pkgs.writeText "doctor-yazi-flavor.toml" ''

@@ -3,6 +3,7 @@
   hardwareModule,
   homeManagerModule,
   jungbleeWorkstationRole,
+  nixIndexDatabaseHomeModule,
 }:
 {
   imports = [
@@ -26,6 +27,7 @@
       dedicatedServer = false;
     })
     ./memory.nix
+    (import ./package-search.nix { inherit nixIndexDatabaseHomeModule; })
     ./power.nix
   ];
 
