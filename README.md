@@ -93,6 +93,13 @@ sandboxes a binary, and Nix packages remain the preferred source for stable
 language tooling. The bounded exception and its removal triggers are recorded
 in [ADR 0002](docs/adr/0002-enable-host-wide-nix-ld-compatibility.md).
 
+The common baseline does not accept flake-provided Nix configuration without
+explicit confirmation, and it requires signatures for substituted paths. A
+feature that needs another binary cache must therefore declare its URL and
+exact public key at the same ownership boundary; the configuration does not
+grant blanket trust to nix-community or automatically trust arbitrary flake
+`nixConfig` values.
+
 Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
 an already-running GUI application. Nix instead provides Node.js and places
 `~/.local/bin` on `PATH`; it does not declaratively install Obsidian Headless.

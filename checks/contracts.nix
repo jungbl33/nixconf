@@ -328,6 +328,18 @@ let
       };
     }
   );
+  invalidFlakeConfigTrust = extend orion (
+    { lib, ... }:
+    {
+      nix.settings.accept-flake-config = lib.mkForce true;
+    }
+  );
+  invalidSubstituteSignatures = extend orion (
+    { lib, ... }:
+    {
+      nix.settings.require-sigs = lib.mkForce false;
+    }
+  );
   invalidGamingGraphics = extend torvalds (
     { lib, ... }:
     {
@@ -485,6 +497,12 @@ let
   homeAssertions = system: system.config.home-manager.users.jungblee.assertions;
 
   assertionResults = [
+    (falseAssertion "flake-provided Nix configuration" (nixosAssertions invalidFlakeConfigTrust)
+      "The fleet trust policy must not accept flake-provided Nix configuration without prompting."
+    )
+    (falseAssertion "substitute signature enforcement" (nixosAssertions invalidSubstituteSignatures)
+      "The fleet trust policy must require signatures for substituted paths."
+    )
     (falseAssertion "Orion key-only administrator" (nixosAssertions invalidOrionSsh)
       "Key-only SSH requires a normal wheel user with a declared authorized key."
     )
