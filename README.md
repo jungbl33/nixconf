@@ -194,9 +194,13 @@ whenever the palette changes. It first renders a staging file and then publishes
 with a same-directory atomic rename, so Starship never observes a partially
 written document.
 
-The workstation's dynamic-theme capsule applies the same ownership rule to all
-declared consumers. Home Manager owns stable root selectors; Noctalia owns only
-their mutable leaves:
+The workstation's dynamic-theme capsule assigns each declared consumer an
+explicit writer boundary. Nix owns the reviewed selected-ID inventory and
+declarative consumer selectors. For an already selected ID, the trusted
+community upstream owns the runtime-updated manifest, generated leaves, and
+hook commands and fields; selecting an ID therefore accepts later same-ID
+topology changes unless that ID is removed or pinned locally. Noctalia owns the
+cache and apply lifecycle plus the runtime fields and lines named below:
 
 - Btop, Ghostty, GTK 3/4, Helix, Niri, and Qt use explicit templates from the
   pinned Noctalia package and retain their local, bounded projections.
@@ -209,28 +213,50 @@ their mutable leaves:
   enabled.
 - Starship uses the complete-document renderer described above.
 
-Nix owns that inventory and the stable consumer selections. Home Manager keeps
+Nix owns that selected-ID inventory and the stable consumer selections. Home Manager keeps
 the Bat, Fastfetch, and Lazygit settings roots absent and mutable instead of
 placing store-backed files where their reviewed community hooks must merge
-colors. The session bootstrap creates a strict `{}` Fastfetch root only when it
+colors. The Niri-managed startup launcher creates a strict `{}` Fastfetch root only when it
 is missing, never replaces an existing file, and supplies the hook's declared
 `jq` prerequisite. Community hooks are likewise delegated the bounded root
 mutations needed to enable the generated theme in Obsidian vaults, Yazi, and
 discovered Zen profiles. These roots are runtime-owned rather than competing
 Home Manager files.
 Vesktop and Zed watch their generated leaves and are the consumers for which the
-topology claims live color refresh. Generated-file presence proves projection;
-the live claim additionally requires a running instance to observe a palette
+topology claims live color refresh. The Doctor's representative structure checks
+only show that a plausible generated leaf is present; the live claim additionally
+requires a running instance to observe a palette
 change. Bat, Fastfetch, Lazygit, Obsidian, Yazi, and Zen have next-process or
 next-load semantics; an already-running consumer may still need its own reload
 or restart.
 
 Community metadata and template files arrive asynchronously. A bounded session
-retry waits for Noctalia and the selected cache, then requests one forced
-template application so a clean profile does not require a manual first render.
-It also removes the exact legacy partial Vesktop leaf before waiting; other CSS
+retry observes each selected cache independently for the full 90-second window,
+even when an already-current cache succeeds immediately. Whenever the set of complete
+ID-plus-catalog-content generations grows, it requests another forced template
+application. One failed download therefore does not prevent scheduling an apply
+request for another current ID, and a same-ID upstream update is not confused
+with old work.
+Each request records its starting frontier and the preceding terminal receipt.
+After Noctalia atomically publishes a newer receipt, only generations present
+in both the request-start and receipt-time frontiers are locally retired from
+the retry set. A generation that arrives while the worker runs therefore
+requires another request. Once all eight current generations have this
+scheduling-plus-later-terminal observation, the retry atomically publishes a
+status tied to the active inspector, exact receipt bytes, and cache frontier.
+Noctalia exposes no request identifier, so a pre-existing concurrent worker may
+have produced that receipt; Doctor deliberately keeps exact bootstrap
+correlation `UNPROVEN`. The status and Vesktop/Zed color comparison also do not prove the current Noctalia
+palette, every community hook, or running-consumer refresh. Later normal palette
+receipts update the status receipt hash only while that exact cache frontier
+remains unchanged; a content update deliberately returns the evidence to
+`UNPROVEN` until the bounded retry observes it.
+The startup launcher also removes the exact legacy partial Vesktop leaf; other CSS
 and every community-rendered Midnight leaf are left untouched.
-Normal palette changes use Noctalia's hot-reload path afterwards. If the catalog
+Because Noctalia exposes only a global apply operation, the current frontier is
+scheduling evidence rather than execution scoping: each expansion attempts every
+selected cached manifest, including a stale-but-runnable one. Normal palette changes use
+Noctalia's hot-reload path afterwards. If the catalog
 or the Discord Midnight stylesheet import is unreachable, the desktop remains
 usable but community coverage is degraded; Vesktop in particular may show only
 partial or default styling because Midnight imports its maintained base over the
@@ -241,19 +267,26 @@ template requires an undeclared Millennium and Material Theme setup. Every
 other unselected catalog ID belongs to an absent application. Catalog presence
 alone is not enough to add an ID: install its consumer and assign its root
 owner, prerequisites, activation semantics, and evidence first.
+That review is reactive, not an enforcement gate, for a later manifest change
+inside an already selected ID.
 
-Do not use the Templates UI to re-enable or change the declared topology. On the
-first Niri start, a versioned pre-start migration parses Noctalia's mutable state
-and removes only the old template topology plus the Nix-owned lockscreen values
-`enabled`, `lock_before_suspend`, and `fingerprint`. It then permanently
-returns that file to Noctalia. Wallpaper, palette, mode, layout, and other UI
-state remain mutable. The Templates page and those three lockscreen controls are
-therefore not second configuration surfaces for this host; change their policy
-in the Jungblee workstation role instead.
+The Niri-managed Noctalia launcher reconciles its mutable state before each
+normal graphical-session process start.
+It removes only `theme.templates` and the Nix-owned lockscreen values `enabled`,
+`lock_before_suspend`, and `fingerprint`, validates a same-directory staged
+document, and atomically publishes it only when the semantic state changed.
+Wallpaper, palette, mode, layout, and every other UI value remain mutable.
+
+The Templates UI can still write an override during the current process. That
+is an explicitly degraded, observable state rather than a second policy path:
+Doctor reports it as `FAIL`, and the next Niri-managed start removes it before
+the configuration is loaded. Launching the raw `noctalia` executable directly
+is an unsupported bypass of this enforcement boundary. Change durable selected
+IDs and lock policy in the Jungblee workstation role.
 
 The repository does not globally back up conflicting Home files: an ownership
 collision stops activation and must be migrated explicitly. After rebuilding,
-log out and enter Niri once so the pre-start migration and bounded community
+log out and enter Niri once so startup reconciliation and the bounded community
 retry run. The apply command below is an idempotent recovery action rather than
 a required normal-start step; use it when verifying from Nushell:
 
@@ -268,11 +301,10 @@ The expected path is inside Noctalia's state directory and Jujutsu should report
 `drop`. An old `~/.config/starship.toml.bak` is only migration history; inspect
 and remove it manually when it is no longer useful.
 
-The versioned Noctalia launcher is transitional. Keep it through this structural
-change. Once a post-activation Niri session reports the migration marker and no
-forbidden mutable override, retire the launcher, migration code, marker check,
-and this migration procedure together in a separate reviewed change; only then
-remove the obsolete marker from mutable state.
+The launcher is the permanent enforcement boundary while upstream lacks managed
+or read-only settings keys. The separate 90-second first-fetch retry remains a
+temporary compatibility mechanism and can be removed under the trigger recorded
+in [ADR 0005](docs/adr/0005-use-reviewed-noctalia-community-theme-inventory.md).
 
 ## Editor and development tooling
 
@@ -403,7 +435,7 @@ reported as success.
 
 Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
 ownership, Jujutsu policy, and failed user units. Torvalds adds its 1Password,
-SSH, suspend, fingerprint, Noctalia migration and theme contracts. Orion adds
+SSH, suspend, fingerprint, Noctalia override and theme contracts. Orion adds
 the forwarded agent, mutable Obsidian provider and setup, per-vault status, and
 the `main` tmux session, socket, and continuous-sync process. These are boundary
 observations, not proof of complete end-to-end health. The canonical checkout

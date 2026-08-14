@@ -79,51 +79,765 @@ def has-enrolled-fingerprint [detail: string] {
   $finger_names | any { |finger| $normalized | str contains $finger }
 }
 
+def resolved-template-text [text: string] {
+  let unresolved = [
+    ($text =~ '\{\{[^{}\n]+\}\}')
+    ($text =~ '\{%[^%\n]+%\}')
+    ($text =~ '<\*[^*\n]+\*>')
+  ] | any { |matched| $matched }
+  (
+    ($text | str trim | is-not-empty)
+    and not $unresolved
+  )
+}
+
+def contains-all [text: string, markers: list<string>] {
+  $markers | all { |marker| $text | str contains $marker }
+}
+
+def strip-css-comments [text: string] {
+  $text
+  | str replace --all --regex '(?s)/\*.*?\*/' ''
+  | str replace --regex '(?s)/\*.*$' ''
+}
+
+def active-store-projection [path: string] {
+  if not ($path | path exists) or (($path | path type) != "symlink") {
+    false
+  } else {
+    let resolved = try { $path | path expand --strict } catch { "" }
+    $resolved | str starts-with "/nix/store/"
+  }
+}
+
+def guarded-runtime-file-state [path: string] {
+  let kind = try { $path | path type } catch { "" }
+  if $kind == "symlink" {
+    { state: "unsafe", kind: $kind }
+  } else if not ($path | path exists) {
+    { state: "absent", kind: $kind }
+  } else if $kind == "file" {
+    { state: "file", kind: $kind }
+  } else {
+    { state: "unsafe", kind: $kind }
+  }
+}
+
+def resolved-css-variable-count [text: string, variable: string] {
+  let pattern = ('(?m)^\s*' + $variable + ':\s*#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?\s*;')
+  $text | parse --regex $pattern | length
+}
+
+def text-projection-valid [text: string, markers: list<string>] {
+  (resolved-template-text $text) and (contains-all $text $markers)
+}
+
+def css-projection-valid [
+  text: string
+  markers: list<string>
+  variables: list<string>
+  --each-variable-count: int = 1
+] {
+  let active_css = (strip-css-comments $text)
+  (
+    (resolved-template-text $text)
+    and (contains-all $active_css $markers)
+    and ($variables | all { |variable|
+      (resolved-css-variable-count $active_css $variable) == $each_variable_count
+    })
+  )
+}
+
+def yazi-flavor-toml-valid [text: string] {
+  if not (resolved-template-text $text) {
+    false
+  } else {
+    let parsed = try { { ok: true, value: ($text | from toml) } } catch { { ok: false, value: {} } }
+    if not $parsed.ok {
+      false
+    } else {
+      let colors = try {
+        [
+          $parsed.value.mgr.cwd.fg
+          $parsed.value.status.overall.fg
+          $parsed.value.mode.normal_main.bg
+          $parsed.value.input.border.fg
+          $parsed.value.tabs.active.bg
+        ]
+      } catch {
+        []
+      }
+      (($colors | length) == 5) and ($colors | all { |color|
+        (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+      })
+    }
+  }
+}
+
+def tmtheme-valid [text: string] {
+  let doctype = '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+  if not (
+    (resolved-template-text $text)
+    and ($text | lines | any { |line| ($line | str trim) == $doctype })
+  ) {
+    false
+  } else {
+    # Nushell deliberately rejects DTDs by default. Remove only the exact,
+    # fixed Apple plist declaration in memory and keep DTD expansion disabled.
+    let without_doctype = (
+      $text
+      | lines
+      | where { |line| ($line | str trim) != $doctype }
+      | str join "\n"
+    )
+    try {
+      let parsed = ($without_doctype | from xml)
+      let active_xml = ($without_doctype | str replace --all --regex '(?s)<!--.*?-->' '')
+      let color_values = (
+        $active_xml
+        | parse --regex '<string>(#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?)</string>'
+        | length
+      )
+      let root_ok = ($parsed.tag == "plist")
+      let markers_ok = (contains-all $active_xml [
+        '<key>name</key>'
+        '<string>Noctalia</string>'
+        '<key>semanticClass</key>'
+        '<string>theme.noctalia</string>'
+        '<key>settings</key>'
+        '<array>'
+      ])
+      $root_ok and $markers_ok and ($color_values > 0)
+    } catch { false }
+  }
+}
+
+def lazygit-theme-yaml-valid [text: string] {
+  if not (resolved-template-text $text) {
+    false
+  } else {
+    let parsed = try { { ok: true, value: ($text | from yaml) } } catch { { ok: false, value: {} } }
+    let colors = try {
+      [
+        ($parsed.value.gui.theme.activeBorderColor | first)
+        ($parsed.value.gui.theme.inactiveBorderColor | first)
+        ($parsed.value.gui.theme.searchingActiveBorderColor | first)
+        ($parsed.value.gui.theme.defaultFgColor | first)
+      ]
+    } catch {
+      []
+    }
+    (
+      $parsed.ok
+      and (($colors | length) == 4)
+      and ($colors | all { |color| $color =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$' })
+    )
+  }
+}
+
+def zed-theme-json-valid [text: string] {
+  if not (resolved-template-text $text) {
+    false
+  } else {
+    let parsed = try { { ok: true, value: ($text | from json) } } catch { { ok: false, value: {} } }
+    let themes = try { $parsed.value.themes } catch { [] }
+    let dark = ($themes | where name == "Noctalia Dark")
+    let light = ($themes | where name == "Noctalia Light")
+    let dark_transparent = ($themes | where name == "Noctalia Dark Transparent")
+    let light_transparent = ($themes | where name == "Noctalia Light Transparent")
+    let dark_ok = try { (
+      (($dark | length) == 1)
+      and (($dark | first).appearance == "dark")
+      and (($dark | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+    )
+    } catch {
+      false
+    }
+    let light_ok = try { (
+      (($light | length) == 1)
+      and (($light | first).appearance == "light")
+      and (($light | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+    )
+    } catch {
+      false
+    }
+    let transparent_ok = try { (
+      (($dark_transparent | length) == 1)
+      and (($dark_transparent | first).appearance == "dark")
+      and (($dark_transparent | first).style.background =~ '^#[0-9A-Fa-f]{8}$')
+      and (($light_transparent | length) == 1)
+      and (($light_transparent | first).appearance == "light")
+      and (($light_transparent | first).style.background =~ '^#[0-9A-Fa-f]{8}$')
+    ) } catch {
+      false
+    }
+    $parsed.ok and (($themes | length) == 4) and $dark_ok and $light_ok and $transparent_ok
+  }
+}
+
+def vesktop-css-valid [text: string] {
+  ($text | str contains "@name Noctalia Midnight") and (css-projection-valid $text [
+      "@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');"
+      "body {"
+      ":root {"
+    ] ["--text-0" "--bg-4" "--accent-1"])
+}
+
+def zen-chrome-css-valid [text: string] {
+  css-projection-valid $text [
+    "@media (prefers-color-scheme: dark)"
+    "@media (prefers-color-scheme: light)"
+    ":root {"
+    "--zen-primary-color: var(--primary) !important;"
+    "#navigator-toolbox,"
+  ] ["--base" "--primary"] --each-variable-count 2
+}
+
+def zen-content-css-valid [text: string] {
+  css-projection-valid $text [
+    "@media (prefers-color-scheme: dark)"
+    "@media (prefers-color-scheme: light)"
+    '@-moz-document url-prefix("about:")'
+    "--in-content-page-background: var(--overlay) !important;"
+  ] ["--base" "--primary"] --each-variable-count 2
+}
+
+def obsidian-css-valid [text: string] {
+  ($text | str contains "/* Obsidian theme snippet generated by noctalia */") and (css-projection-valid $text [
+      ".theme-dark {"
+      ".theme-light {"
+    ] ["--background-primary" "--text-normal" "--interactive-accent"] --each-variable-count 2)
+}
+
+def fastfetch-theme-record-valid [theme: record] {
+  let colors = try {
+    [
+      $theme.logo.color."1"
+      $theme.logo.color."2"
+      $theme.display.color.keys
+      $theme.display.color.title
+      $theme.display.percent.color.green
+      $theme.display.percent.color.yellow
+      $theme.display.percent.color.red
+    ]
+  } catch {
+    []
+  }
+  (($colors | length) == 7) and ($colors | all { |color|
+    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
+  })
+}
+
+def inspect-rendered-file [path: string, validator: closure] {
+  if not ($path | path exists) {
+    { exists: false, ok: false }
+  } else if (($path | path type) != "file") {
+    { exists: true, ok: false }
+  } else {
+    let text = try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
+    {
+      exists: true
+      ok: ($text.ok and (try { do $validator $text.value } catch { false }))
+    }
+  }
+}
+
+def strict-json-object-inspection [path: string] {
+  if not ($path | path exists) {
+    { exists: false, ok: false, value: {} }
+  } else if (($path | path type) != "file") {
+    { exists: true, ok: false, value: {} }
+  } else if not (external-command-exists "jq") {
+    { exists: true, ok: false, value: {} }
+  } else {
+    let strict = (^jq -e 'type == "object"' $path | complete)
+    if $strict.exit_code != 0 {
+      { exists: true, ok: false, value: {} }
+    } else {
+      try {
+        { exists: true, ok: true, value: (open --raw $path | from json) }
+      } catch {
+        { exists: true, ok: false, value: {} }
+      }
+    }
+  }
+}
+
+def nudge-fastfetch-logo-color [color: string] {
+  let normalized = ($color | str trim | str downcase)
+  if not ($normalized =~ '^#[0-9a-f]{6}$') {
+    ""
+  } else {
+    let raw = ($normalized | str substring 1..6)
+    let r_hex = ($raw | str substring 0..1)
+    let g_hex = ($raw | str substring 2..3)
+    let b_hex = ($raw | str substring 4..5)
+    let r = ($r_hex | into int --radix 16)
+    let g = ($g_hex | into int --radix 16)
+    let b = ($b_hex | into int --radix 16)
+    if ($r >= 100) and ($g >= 100) and ($b >= 100) {
+      if ($r <= $g) and ($r <= $b) {
+        $"#63($g_hex)($b_hex)"
+      } else if ($g <= $r) and ($g <= $b) {
+        $"#($r_hex)63($b_hex)"
+      } else {
+        $"#($r_hex)($g_hex)63"
+      }
+    } else {
+      $normalized
+    }
+  }
+}
+
+def fastfetch-theme-applied [root: record, theme: record] {
+  let theme_logo_1 = try { $theme.logo.color."1" | into string } catch { "" }
+  let theme_logo_2 = try { $theme.logo.color."2" | into string } catch { "" }
+  let expected_logo_1 = (nudge-fastfetch-logo-color $theme_logo_1)
+  let expected_logo_2 = (nudge-fastfetch-logo-color $theme_logo_2)
+  if ($expected_logo_1 | is-empty) or ($expected_logo_2 | is-empty) {
+    false
+  } else {
+    let expected_logo = (
+      $theme.logo
+      | upsert color."1" $expected_logo_1
+      | upsert color."2" $expected_logo_2
+    )
+    try {
+      ($root.logo == $expected_logo) and ($root.display == $theme.display)
+    } catch {
+      false
+    }
+  }
+}
+
+def bat-theme-selector-valid [text: string] {
+  let selectors = (
+    $text
+    | lines
+    | each { |line| $line | str trim }
+    | where { |line| (
+      ($line | is-not-empty)
+      and not ($line | str starts-with "#")
+      and ($line =~ '^--theme(?:=|\s+)')
+    ) }
+  )
+  (($selectors | length) == 1) and (($selectors | first) == "--theme=noctalia")
+}
+
+def exact-trimmed-line-count [text: string, expected: string] {
+  (strip-css-comments $text)
+  | lines
+  | each { |line| $line | str trim }
+  | where { |line| $line == $expected }
+  | length
+}
+
+def zen-user-pref-valid [text: string, key: string] {
+  let active_text = (strip-css-comments $text)
+  let escaped_key = ($key | str replace --all "." '\.')
+  let assignment_pattern = ('(?m)^\s*user_pref\s*\(\s*"' + $escaped_key + '"\s*,')
+  let enabled_pattern = ($assignment_pattern + '\s*true\s*\)\s*;\s*$')
+  let assignment_count = ($active_text | parse --regex $assignment_pattern | length)
+  let enabled_count = ($active_text | parse --regex $enabled_pattern | length)
+  ($assignment_count == 1) and ($enabled_count == 1)
+}
+
 def rendered-projection-observation [
   name: string
-  cache_initialized: bool
-  outputs: list<string>
-  markers: list<string> = []
-  --json
-  --yaml
+  cache_observed: bool
+  inspections: list<record>
 ] {
-  let existing = ($outputs | where { |path| $path | path exists })
-  let inspected = ($existing | each { |path|
-    try {
-      let text = (open --raw $path)
-      let parsed = if $json {
-        try { $text | from json | ignore; true } catch { false }
-      } else if $yaml {
-        try { $text | from yaml | ignore; true } catch { false }
-      } else {
-        true
-      }
-      {
-        ok: (
-          ($text | str trim | is-not-empty)
-          and not ($text | str contains "{{")
-          and not ($text | str contains "{%")
-          and not ($text | str contains "<*")
-          and $parsed
-        )
-        text: $text
-      }
-    } catch {
-      { ok: false, text: "" }
-    }
-  })
-  let combined = ($inspected | each { |item| $item.text } | str join "\n")
-  let markers_ok = ($markers | all { |marker| $combined | str contains $marker })
-  let invalid_count = ($inspected | where ok == false | length)
+  let existing_count = ($inspections | where exists == true | length)
+  let invalid_count = ($inspections | where ok == false | length)
 
-  if (($existing | length) == ($outputs | length)) and ($invalid_count == 0) and $markers_ok {
-    observation $name "PASS" $"($outputs | length) rendered outputs are readable and structurally complete"
-  } else if ($existing | is-not-empty) {
-    observation $name "FAIL" "one or more rendered outputs are absent, unreadable, unresolved, or lack required markers"
-  } else if not $cache_initialized {
-    observation $name "UNPROVEN" "the selected community template cache is not initialized"
+  if ($inspections | is-not-empty) and ($invalid_count == 0) {
+    observation $name "PASS" $"all ($inspections | length) rendered outputs pass their format-specific representative structure checks"
+  } else if $existing_count > 0 {
+    observation $name "FAIL" "one or more rendered outputs are absent, unreadable, unresolved, or structurally invalid"
+  } else if not $cache_observed {
+    observation $name "UNPROVEN" "the selected community template cache has not been observed"
   } else {
-    observation $name "FAIL" $"all ($outputs | length) expected rendered outputs are absent"
+    observation $name "FAIL" $"all ($inspections | length) expected rendered outputs are absent"
+  }
+}
+
+def community-cache-inspection [
+  helper: string
+  root: string
+  ids: list<string>
+] {
+  if not (external-command-exists "python3") {
+    { ok: false, reason: "python3 is absent", catalog_observed: false, catalog_valid: false, states: [] }
+  } else if not ($helper | path exists) {
+    { ok: false, reason: "the repository cache inspector is absent", catalog_observed: false, catalog_valid: false, states: [] }
+  } else {
+    let result = (^python3 $helper --json $root ...$ids | complete)
+    if $result.exit_code != 0 {
+      { ok: false, reason: "the repository cache inspector failed", catalog_observed: false, catalog_valid: false, states: [] }
+    } else {
+      let parsed = try { { ok: true, value: ($result.stdout | from json) } } catch { { ok: false, value: {} } }
+      let reported_ids = try { $parsed.value.ids } catch { [] }
+      let selected_ids = try { $parsed.value.selected_ids } catch { [] }
+      let catalog_observed = try { $parsed.value.catalog_observed } catch { false }
+      let catalog_valid = try { $parsed.value.catalog_valid } catch { false }
+      let states = ($reported_ids | each { |state|
+        try {
+          let flags = [
+            $state.observed
+            $state.rerender_ready
+            $state.catalog_current
+            $state.metadata_current
+            $state.bytes_current
+            $state.current
+          ]
+          {
+            id: ($state.id | into string)
+            observed: ($state.observed == true)
+            rerender_ready: ($state.rerender_ready == true)
+            catalog_current: ($state.catalog_current == true)
+            metadata_current: ($state.metadata_current == true)
+            bytes_current: ($state.bytes_current == true)
+            content_fingerprint: ($state.content_fingerprint | into string)
+            reason: ($state.reason | into string)
+            current: (
+              ($state.rerender_ready == true)
+              and ($state.catalog_current == true)
+              and ($state.metadata_current == true)
+              and ($state.bytes_current == true)
+              and ($state.current == true)
+            )
+            valid: (
+              ($flags | all { |flag| ($flag | describe) == "bool" })
+              and (
+                ($state.current != true)
+                or (($state.content_fingerprint | into string) =~ '^[0-9a-f]{64}$')
+              )
+            )
+          }
+        } catch {
+          {
+            id: ""
+            observed: false
+            rerender_ready: false
+            catalog_current: false
+            metadata_current: false
+            bytes_current: false
+            content_fingerprint: ""
+            current: false
+            reason: "invalid_inspector_state"
+            valid: false
+          }
+        }
+      })
+      let state_ids = ($states | get id)
+      let shape_ok = (
+        $parsed.ok
+        and (($parsed.value.version? | default 0) == 1)
+        and ($selected_ids == $ids)
+        and ($state_ids == $ids)
+        and (($states | where id == "") | is-empty)
+        and ($states | all { |state| $state.valid })
+        and (($catalog_observed | describe) == "bool")
+        and (($catalog_valid | describe) == "bool")
+        and ($catalog_observed or not $catalog_valid)
+      )
+      if $shape_ok {
+        {
+          ok: true
+          reason: ""
+          catalog_observed: $catalog_observed
+          catalog_valid: $catalog_valid
+          states: ($states | reject valid)
+        }
+      } else {
+        { ok: false, reason: "the cache inspector returned an invalid contract", catalog_observed: false, catalog_valid: false, states: [] }
+      }
+    }
+  }
+}
+
+def community-state-flag [states: list<record>, id: string, field: string] {
+  let matching = ($states | where { |state| $state.id == $id })
+  if ($matching | is-empty) {
+    false
+  } else {
+    try { (($matching | first) | get $field) == true } catch { false }
+  }
+}
+
+def community-cache-observation [inspection: record] {
+  if not $inspection.ok {
+    observation "Noctalia community template cache" "FAIL" $inspection.reason
+  } else if $inspection.catalog_observed and not $inspection.catalog_valid {
+    observation "Noctalia community template cache" "FAIL" "the observed community catalog is invalid"
+  } else if not $inspection.catalog_observed {
+    observation "Noctalia community template cache" "UNPROVEN" "the community catalog has not been observed"
+  } else {
+    let contract_failure_reasons = [
+      "invalid_selected_id"
+      "catalog_invalid"
+      "catalog_entry_absent"
+      "catalog_entry_ambiguous"
+      "catalog_entry_invalid"
+      "inline_catalog_topology_unsupported"
+    ]
+    let contract_failures = ($inspection.states | where { |state|
+      ($state.reason? | default "") in $contract_failure_reasons
+    })
+    let observed = ($inspection.states | where observed == true)
+    let unobserved = ($inspection.states | where observed == false)
+    let drifted = ($observed | where current == false)
+    if not ($contract_failures | is-empty) {
+      let details = ($contract_failures | each { |state|
+        $"($state.id):($state.reason)"
+      } | str join ", ")
+      observation "Noctalia community template cache" "FAIL" $details
+    } else if not ($drifted | is-empty) {
+      let details = ($drifted | each { |state|
+        let reason = ($state.reason? | default "not_current")
+        $"($state.id):($reason)"
+      } | str join ", ")
+      observation "Noctalia community template cache" "FAIL" $details
+    } else if not ($unobserved | is-empty) {
+      observation "Noctalia community template cache" "UNPROVEN" $"($unobserved | length) selected caches have no initialized artifacts"
+    } else {
+      observation "Noctalia community template cache" "PASS" $"all ($inspection.states | length) selected caches match catalog, metadata, and actual bytes"
+    }
+  }
+}
+
+def theme-apply-receipt-valid [value: any] {
+  let mode = try { $value.mode | into string } catch { "" }
+  let inspector_candidate = try { $value.inspector_sha256 } catch { null }
+  let inspector_sha256 = if (($inspector_candidate | describe) == "string") {
+    $inspector_candidate
+  } else {
+    ""
+  }
+  let colors = try {
+    [
+      $value.palette.primary
+      $value.palette.on_primary
+      $value.palette.background
+      $value.palette.on_background
+      $value.palette.surface
+      $value.palette.on_surface
+      $value.palette.error
+    ]
+  } catch {
+    []
+  }
+  let frontier = try { $value.frontier } catch { [] }
+  let frontier_is_list = ($frontier | describe | str starts-with "list")
+  let frontier_entries_ok = if $frontier_is_list {
+    $frontier | all { |entry|
+      (($entry | describe) == "string") and ($entry =~ '^[A-Za-z0-9_.-]+:[0-9a-f]{64}$')
+    }
+  } else {
+    false
+  }
+  let frontier_sorted_unique = if $frontier_is_list {
+    [
+      (($frontier | sort) == $frontier)
+      (($frontier | uniq | length) == ($frontier | length))
+    ] | all { |valid| $valid }
+  } else {
+    false
+  }
+  [
+    (($value.schema? | default 0) == 1)
+    ($mode in ["dark" "light"])
+    (($colors | length) == 7)
+    ($colors | all { |color|
+      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
+    })
+    $frontier_is_list
+    $frontier_entries_ok
+    $frontier_sorted_unique
+    ($inspector_sha256 =~ '^[0-9a-f]{64}$')
+  ] | all { |valid| $valid }
+}
+
+def theme-bootstrap-status-valid [value: any] {
+  let frontier = try { $value.frontier } catch { [] }
+  let inspector_candidate = try { $value.inspector_sha256 } catch { null }
+  let receipt_candidate = try { $value.receipt_sha256 } catch { null }
+  let inspector = if (($inspector_candidate | describe) == "string") {
+    $inspector_candidate
+  } else {
+    ""
+  }
+  let receipt = if (($receipt_candidate | describe) == "string") {
+    $receipt_candidate
+  } else {
+    ""
+  }
+  let strings_ok = [
+    (($inspector_candidate | describe) == "string")
+    (($receipt_candidate | describe) == "string")
+  ] | all { |valid| $valid }
+  let frontier_is_list = ($frontier | describe | str starts-with "list")
+  let frontier_entries_ok = if $frontier_is_list {
+    $frontier | all { |entry|
+      (($entry | describe) == "string") and ($entry =~ '^[A-Za-z0-9_.-]+:[0-9a-f]{64}$')
+    }
+  } else {
+    false
+  }
+  let frontier_sorted_unique = if $frontier_is_list {
+    [
+      (($frontier | sort) == $frontier)
+      (($frontier | uniq | length) == ($frontier | length))
+    ] | all { |valid| $valid }
+  } else {
+    false
+  }
+  [
+    (($value.schema? | default 0) == 1)
+    $strings_ok
+    ($inspector =~ '^[0-9a-f]{64}$')
+    ($receipt =~ '^[0-9a-f]{64}$')
+    $frontier_is_list
+    $frontier_entries_ok
+    $frontier_sorted_unique
+  ] | all { |valid| $valid }
+}
+
+def community-current-frontier [states: list<record>] {
+  $states
+  | where current == true
+  | each { |state| $"($state.id):($state.content_fingerprint)" }
+  | sort
+}
+
+def btop-theme-valid [text: string] {
+  (resolved-template-text $text) and ([
+      'theme[main_bg]="'
+      'theme[main_fg]="'
+      'theme[title]="'
+    ] | all { |marker|
+      let escaped = ($marker | str replace --all "[" '\[' | str replace --all "]" '\]')
+      ($text | parse --regex ('(?m)^' + $escaped + '#[0-9A-Fa-f]{6}"$') | length) == 1
+    })
+}
+
+def ghostty-theme-valid [text: string] {
+  let palette_count = ($text | parse --regex '(?m)^palette = (?:[0-9]|1[0-5])=#[0-9A-Fa-f]{6}$' | length)
+  let scalar_count = ($text | parse --regex '(?m)^(?:background|foreground|cursor-color|cursor-text) = #[0-9A-Fa-f]{6}$' | length)
+  (resolved-template-text $text) and ($palette_count == 16) and ($scalar_count == 4)
+}
+
+def gtk-theme-valid [text: string] {
+  let active = (strip-css-comments $text)
+  (resolved-template-text $text) and ([
+      "accent_color"
+      "window_bg_color"
+      "window_fg_color"
+    ] | all { |name|
+      ($active | parse --regex ('(?m)^@define-color\s+' + $name + '\s+#[0-9A-Fa-f]{6};$') | length) == 1
+    })
+}
+
+def helix-theme-valid [text: string] {
+  if not (resolved-template-text $text) {
+    false
+  } else {
+    let parsed = try { { ok: true, value: ($text | from toml) } } catch { { ok: false, value: {} } }
+    let colors = try {
+      [
+        $parsed.value.palette.primary
+        $parsed.value.palette.background
+        $parsed.value.palette.error
+        $parsed.value.palette.onSurface
+      ]
+    } catch {
+      []
+    }
+    $parsed.ok and (($colors | length) == 4) and ($colors | all { |color|
+      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
+    })
+  }
+}
+
+def niri-theme-valid [text: string] {
+  let color_count = ($text | parse --regex '(?m)^\s*(?:active|inactive|urgent)-color\s+"#[0-9A-Fa-f]{6}"' | length)
+  (
+    (resolved-template-text $text)
+    and (contains-all $text ["layout {" "focus-ring {" "border {"])
+    and ($color_count >= 6)
+  )
+}
+
+def qt-theme-valid [text: string] {
+  (
+    (resolved-template-text $text)
+    and ($text | str contains "[ColorScheme]")
+    and (["active_colors" "disabled_colors" "inactive_colors"] | all { |name|
+      ($text | parse --regex ('(?m)^' + $name + '=.*#[0-9A-Fa-f]{6}.*$') | length) == 1
+    })
+  )
+}
+
+def starship-theme-valid [value: any] {
+  let palette = try { $value.palettes.noctalia } catch { {} }
+  let colors = try {
+    [
+      $palette.blue
+      $palette.red
+      $palette.green
+      $palette.yellow
+      $palette.cyan
+      $palette.magenta
+      $palette.white
+      $palette.black
+      $palette.text
+      $palette.base
+    ]
+  } catch {
+    []
+  }
+  (
+    (($value.palette? | default "") == "noctalia")
+    and (($colors | length) == 10)
+    and ($colors | all { |color|
+      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
+    })
+  )
+}
+
+def css-variable-value [text: string, variable: string] {
+  let active = (strip-css-comments $text)
+  let matches = ($active | parse --regex ('(?m)^\s*' + $variable + ':\s*(?P<color>#[0-9A-Fa-f]{6})\s*;'))
+  if ($matches | length) == 1 {
+    ($matches | first).color | str downcase
+  } else {
+    ""
+  }
+}
+
+def live-theme-projections-match-receipt [receipt: any, vesktop_text: string, zed_text: string] {
+  if not (theme-apply-receipt-valid $receipt) {
+    false
+  } else {
+    let mode = ($receipt.mode | into string)
+    let theme_name = if $mode == "dark" { "Noctalia Dark" } else { "Noctalia Light" }
+    let zed = try { $zed_text | from json } catch { {} }
+    let selected = try { $zed.themes | where name == $theme_name } catch { [] }
+    let zed_background = if ($selected | length) == 1 {
+      try { ($selected | first | get style.background | str downcase) } catch { "" }
+    } else {
+      ""
+    }
+    let primary = ($receipt.palette.primary | str downcase)
+    let background = ($receipt.palette.background | str downcase)
+    let surface = ($receipt.palette.surface | str downcase)
+    let on_background = ($receipt.palette.on_background | str downcase)
+    (
+      (css-variable-value $vesktop_text "--accent-1") == $primary
+      and (css-variable-value $vesktop_text "--bg-4") == $surface
+      and (css-variable-value $vesktop_text "--text-1") == $on_background
+      and $zed_background == $background
+    )
   }
 }
 
@@ -192,7 +906,7 @@ def main [
     observation "Python 3 executable" "FAIL" "python3 is absent from PATH"
   } else {
     let result = (^python3 --version | complete)
-    if ($result.exit_code == 0) and ((command-detail $result) starts-with "Python 3.") {
+    if ($result.exit_code == 0) and (command-detail $result | str starts-with "Python 3.") {
       observation "Python 3 executable" "PASS" (command-detail $result)
     } else {
       observation "Python 3 executable" "FAIL" (command-detail $result)
@@ -516,8 +1230,11 @@ def main [
     }
 
     let noctalia_state = ($state_home | path join "noctalia" "settings.toml")
-    let mutable_check = if not ($noctalia_state | path exists) {
+    let noctalia_state_guard = (guarded-runtime-file-state $noctalia_state)
+    let mutable_check = if $noctalia_state_guard.state == "absent" {
       observation "Noctalia mutable overrides" "UNPROVEN" "settings.toml is absent"
+    } else if $noctalia_state_guard.state == "unsafe" {
+      observation "Noctalia mutable overrides" "FAIL" "settings.toml is not a mutable regular non-symlink file"
     } else {
       let parsed = try { { ok: true, value: (open $noctalia_state) } } catch { { ok: false, value: {} } }
       if not $parsed.ok {
@@ -537,52 +1254,105 @@ def main [
       }
     }
 
-    let marker = ($state_home | path join "noctalia" ".nixconf-runtime-contracts-v2")
-    let marker_check = if ($marker | path exists) {
-      observation "Noctalia migration marker" "PASS" "runtime-contracts-v2 migration was observed"
-    } else {
-      observation "Noctalia migration marker" "UNPROVEN" "migration marker is absent"
-    }
-
     let community_cache_root = ($state_home | path join "noctalia" "community-templates")
-    let community_manifest_states = ($noctalia_community_template_ids | each { |id|
-      let manifest = ($community_cache_root | path join $id "template.toml")
-      if not ($manifest | path exists) {
-        { id: $id, state: "uninitialized" }
-      } else {
-        let parsed = try { { ok: true, value: (open $manifest) } } catch { { ok: false, value: {} } }
-        let catalog = ($parsed.value.catalog? | default {})
-        let templates = ($parsed.value.templates? | default {})
-        let structurally_valid = (
-          $parsed.ok
-          and ($id in (config-columns $catalog))
-          and not ((config-columns $templates) | is-empty)
-        )
-        if $structurally_valid {
-          { id: $id, state: "ready" }
-        } else {
-          { id: $id, state: "broken" }
-        }
-      }
-    })
-    let ready_community_ids = ($community_manifest_states | where state == "ready" | get id)
-    let initialized_community_ids = ($community_manifest_states | where state != "uninitialized" | get id)
-    let uninitialized_manifests = ($community_manifest_states | where state == "uninitialized" | length)
-    let broken_manifests = ($community_manifest_states | where state == "broken" | length)
-    let community_cache_check = if $broken_manifests > 0 {
-      observation "Noctalia community template cache" "FAIL" $"($broken_manifests) selected manifests are invalid"
-    } else if $uninitialized_manifests > 0 {
-      observation "Noctalia community template cache" "UNPROVEN" $"($uninitialized_manifests) selected manifests are not initialized"
+    let community_cache_helper = ($config_home | path join "nixconf" "community-cache-ready.py")
+    let helper_is_active = (active-store-projection $community_cache_helper)
+    let helper_sha256 = if $helper_is_active {
+      try { open --raw $community_cache_helper | hash sha256 } catch { "" }
     } else {
-      observation "Noctalia community template cache" "PASS" $"all ($ready_community_ids | length) selected manifests are structurally valid"
+      ""
+    }
+    let community_cache = if $helper_is_active {
+      (community-cache-inspection
+        $community_cache_helper
+        $community_cache_root
+        $noctalia_community_template_ids)
+    } else {
+      {
+        ok: false
+        reason: "the active Home Manager generation does not expose a store-backed cache inspector"
+        catalog_observed: false
+        catalog_valid: false
+        states: []
+      }
+    }
+    let community_cache_states = $community_cache.states
+    let community_cache_check = (community-cache-observation $community_cache)
+    let current_cache_frontier = (community-current-frontier $community_cache_states)
+
+    let receipt_path = ($state_home | path join "noctalia" "theme-apply-receipt.json")
+    let receipt_guard = (guarded-runtime-file-state $receipt_path)
+    let receipt_document = if $receipt_guard.state != "file" {
+      { ok: false, value: {} }
+    } else {
+      try { { ok: true, value: (open --raw $receipt_path | from json) } } catch { { ok: false, value: {} } }
+    }
+    let receipt_sha256 = if $receipt_document.ok {
+      try { open --raw $receipt_path | hash sha256 } catch { "" }
+    } else {
+      ""
+    }
+    let receipt_matches_cache = (
+      $receipt_document.ok
+      and (theme-apply-receipt-valid $receipt_document.value)
+      and ($receipt_document.value.inspector_sha256 == $helper_sha256)
+      and ($receipt_document.value.frontier == $current_cache_frontier)
+    )
+    let receipt_check = if $receipt_guard.state == "absent" {
+      observation "Noctalia theme apply receipt" "UNPROVEN" "the render worker has not published a terminal receipt"
+    } else if $receipt_guard.state == "unsafe" {
+      observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt is not a regular non-symlink file"
+    } else if not $receipt_document.ok {
+        observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt is invalid JSON"
+    } else if not (theme-apply-receipt-valid $receipt_document.value) {
+        observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt has an invalid schema, mode, palette, inspector, or frontier"
+    } else if ($receipt_document.value.inspector_sha256 != $helper_sha256) {
+        observation "Noctalia theme apply receipt" "UNPROVEN" "the structurally valid receipt belongs to a different cache-inspector generation"
+    } else if ($receipt_document.value.frontier != $current_cache_frontier) {
+        observation "Noctalia theme apply receipt" "UNPROVEN" "the structurally valid receipt records a different cache frontier"
+    } else {
+        observation "Noctalia theme apply receipt" "PASS" "a terminal batch receipt sampled the active inspector and current cache frontier; request-start correlation, hook success, and live refresh remain unproven"
     }
 
-    let bat_cache_initialized = ("bat" in $initialized_community_ids)
+    let bootstrap_status_path = ($state_home | path join "noctalia" "theme-bootstrap-status.json")
+    let bootstrap_status_guard = (guarded-runtime-file-state $bootstrap_status_path)
+    let bootstrap_status_document = if $bootstrap_status_guard.state != "file" {
+      { ok: false, value: {} }
+    } else {
+      try { { ok: true, value: (open --raw $bootstrap_status_path | from json) } } catch { { ok: false, value: {} } }
+    }
+    let bootstrap_status_matches = (
+      $bootstrap_status_document.ok
+      and (theme-bootstrap-status-valid $bootstrap_status_document.value)
+      and $receipt_matches_cache
+      and ($bootstrap_status_document.value.inspector_sha256 == $helper_sha256)
+      and ($bootstrap_status_document.value.receipt_sha256 == $receipt_sha256)
+      and ($bootstrap_status_document.value.frontier == $current_cache_frontier)
+    )
+    let bootstrap_status_check = if $bootstrap_status_guard.state == "absent" {
+      observation "Noctalia theme bootstrap completion" "UNPROVEN" "the bootstrap has not published a completed request frontier"
+    } else if $bootstrap_status_guard.state == "unsafe" {
+      observation "Noctalia theme bootstrap completion" "FAIL" "the bootstrap status is not a regular non-symlink file"
+    } else if not $bootstrap_status_document.ok or not (theme-bootstrap-status-valid $bootstrap_status_document.value) {
+      observation "Noctalia theme bootstrap completion" "FAIL" "the bootstrap status has invalid JSON or schema"
+    } else if $bootstrap_status_matches {
+      observation "Noctalia theme bootstrap correlation" "UNPROVEN" "the current frontier has request scheduling and a later terminal observation, but upstream exposes no exact queue correlation"
+    } else {
+      observation "Noctalia theme bootstrap correlation" "UNPROVEN" "the scheduling status belongs to another inspector, receipt, or cache frontier"
+    }
+
+    let bat_cache_observed = (community-state-flag $community_cache_states "bat" "observed")
     let bat_root = ($config_home | path join "bat")
     let bat_config = ($bat_root | path join "config")
-    let bat_selector_check = if not ($bat_config | path exists) {
-      if $bat_cache_initialized {
-        observation "Bat theme selector" "FAIL" "the selected cache is ready but Bat's theme selector is absent"
+    let bat_environment_ok = (
+      (($env.BAT_THEME? | default "") in ["" "noctalia"])
+      and (($env.BAT_CONFIG_PATH? | default "") in ["" $bat_config])
+    )
+    let bat_selector_check = if not $bat_environment_ok {
+      observation "Bat theme selector" "FAIL" "BAT_THEME or BAT_CONFIG_PATH competes with the contracted selector"
+    } else if not ($bat_config | path exists) {
+      if $bat_cache_observed {
+        observation "Bat theme selector" "FAIL" "cache artifacts exist but Bat's theme selector is absent"
       } else {
         observation "Bat theme selector" "UNPROVEN" "the community cache has not initialized Bat's selector"
       }
@@ -590,96 +1360,78 @@ def main [
       let config_text = try { { ok: true, value: (open --raw $bat_config) } } catch { { ok: false, value: "" } }
       let selector_ok = (
         $config_text.ok
-        and ($config_text.value | lines | any { |line| $line == "--theme=noctalia" })
+        and $bat_environment_ok
+        and (bat-theme-selector-valid $config_text.value)
       )
       if not $config_text.ok {
         observation "Bat theme selector" "FAIL" "Bat's configuration is unreadable"
       } else if $selector_ok {
-        observation "Bat theme selector" "PASS" "the noctalia theme is selected"
-      } else if $bat_cache_initialized {
-        observation "Bat theme selector" "FAIL" "Bat's exact noctalia theme selector is absent"
+        observation "Bat theme selector" "PASS" "the sole Bat theme selector is noctalia"
       } else {
-        observation "Bat theme selector" "UNPROVEN" "the community cache has not initialized Bat's selector"
+        observation "Bat theme selector" "FAIL" "Bat must have one noctalia selector and no competing environment override"
       }
     }
     let bat_theme = ($bat_root | path join "themes" "noctalia.tmTheme")
     let bat_projection_check = (rendered-projection-observation
       "Bat theme projection"
-      $bat_cache_initialized
-      [$bat_theme]
-      ["<plist" "<string>Noctalia</string>"]
+      $bat_cache_observed
+      [(inspect-rendered-file $bat_theme { |text| tmtheme-valid $text })]
     )
 
-    let fastfetch_cache_initialized = ("fastfetch" in $initialized_community_ids)
+    let fastfetch_cache_observed = (community-state-flag $community_cache_states "fastfetch" "observed")
     let fastfetch_root = ($config_home | path join "fastfetch")
     let fastfetch_config = ($fastfetch_root | path join "config.jsonc")
     let fastfetch_theme = ($fastfetch_root | path join "themes" "noctalia.jsonc")
-    let parsed_fastfetch_config = if ($fastfetch_config | path exists) {
-      try {
-        { ok: true, value: (open --raw $fastfetch_config | from json) }
-      } catch {
-        { ok: false, value: {} }
-      }
-    } else {
-      { ok: false, value: {} }
-    }
-    let parsed_fastfetch_theme = if ($fastfetch_theme | path exists) {
-      try {
-        { ok: true, value: (open --raw $fastfetch_theme | from json) }
-      } catch {
-        { ok: false, value: {} }
-      }
-    } else {
-      { ok: false, value: {} }
-    }
-    let fastfetch_theme_applied = if $parsed_fastfetch_config.ok and $parsed_fastfetch_theme.ok {
-      let logo_colors = try { $parsed_fastfetch_config.value.logo.color } catch { {} }
-      let logo_slots_ok = ["1" "2"] | all { |slot| $slot in (config-columns $logo_colors) }
-      let display_matches = try {
-        $parsed_fastfetch_config.value.display == $parsed_fastfetch_theme.value.display
-      } catch {
-        false
-      }
-      $logo_slots_ok and $display_matches
-    } else {
-      false
-    }
+    let parsed_fastfetch_config = (strict-json-object-inspection $fastfetch_config)
+    let parsed_fastfetch_theme = (strict-json-object-inspection $fastfetch_theme)
+    let fastfetch_theme_structure_ok = (
+      $parsed_fastfetch_theme.ok
+      and (fastfetch-theme-record-valid $parsed_fastfetch_theme.value)
+    )
+    let fastfetch_theme_applied_ok = (
+      $parsed_fastfetch_config.ok
+      and $fastfetch_theme_structure_ok
+      and (fastfetch-theme-applied $parsed_fastfetch_config.value $parsed_fastfetch_theme.value)
+    )
     let fastfetch_selector_check = if not ($fastfetch_config | path exists) {
-      if $fastfetch_cache_initialized {
-        observation "Fastfetch theme root" "FAIL" "the selected cache is ready but Fastfetch's strict JSON root is absent"
+      if $fastfetch_cache_observed {
+        observation "Fastfetch theme root" "FAIL" "cache artifacts exist but Fastfetch's strict JSON root is absent"
       } else {
         observation "Fastfetch theme root" "UNPROVEN" "Fastfetch's strict JSON root has not been initialized"
       }
+    } else if not (external-command-exists "jq") {
+      observation "Fastfetch theme root" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified"
     } else if not $parsed_fastfetch_config.ok {
-      observation "Fastfetch theme root" "FAIL" "Fastfetch's root is not strict JSON"
+      observation "Fastfetch theme root" "FAIL" "Fastfetch's root is not a strict JSON object"
     } else if not ($fastfetch_theme | path exists) {
-      if $fastfetch_cache_initialized {
+      if $fastfetch_cache_observed {
         observation "Fastfetch theme root" "FAIL" "the rendered theme needed to verify Fastfetch's root is absent"
       } else {
         observation "Fastfetch theme root" "UNPROVEN" "the community cache has not initialized Fastfetch's theme"
       }
-    } else if not $parsed_fastfetch_theme.ok {
-      observation "Fastfetch theme root" "FAIL" "the rendered Fastfetch theme is not strict JSON"
-    } else if $fastfetch_theme_applied {
-      observation "Fastfetch theme root" "PASS" "the strict JSON root contains the rendered display theme and logo color slots"
+    } else if not $fastfetch_theme_structure_ok {
+      observation "Fastfetch theme root" "FAIL" "the rendered Fastfetch theme is not a complete strict JSON theme object"
+    } else if $fastfetch_theme_applied_ok {
+      observation "Fastfetch theme root" "PASS" "root logo and display exactly match the rendered theme after the upstream logo nudge"
     } else {
       observation "Fastfetch theme root" "FAIL" "the strict JSON root does not contain the rendered theme structure"
     }
     let fastfetch_projection_check = (rendered-projection-observation
       "Fastfetch theme projection"
-      $fastfetch_cache_initialized
-      [$fastfetch_theme]
-      ["\"logo\"" "\"display\""]
-      --json
+      $fastfetch_cache_observed
+      [{
+        exists: $parsed_fastfetch_theme.exists
+        ok: $fastfetch_theme_structure_ok
+      }]
     )
 
-    let lazygit_cache_initialized = ("lazygit" in $initialized_community_ids)
+    let lazygit_cache_observed = (community-state-flag $community_cache_states "lazygit" "observed")
     let lazygit_root = ($config_home | path join "lazygit")
     let lazygit_config = ($lazygit_root | path join "config.yml")
     let lazygit_theme = ($lazygit_root | path join "themes" "noctalia.yml")
     let lazygit_selector_check = if not ($lazygit_config | path exists) {
-      if $lazygit_cache_initialized {
-        observation "Lazygit theme root" "FAIL" "the selected cache is ready but Lazygit's configuration is absent"
+      if $lazygit_cache_observed {
+        observation "Lazygit theme root" "FAIL" "cache artifacts exist but Lazygit's configuration is absent"
       } else {
         observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's theme block"
       }
@@ -709,7 +1461,7 @@ def main [
       if not $parsed_config.ok {
         observation "Lazygit theme root" "FAIL" "Lazygit's configuration is invalid YAML"
       } else if not ($lazygit_theme | path exists) {
-        if $lazygit_cache_initialized {
+        if $lazygit_cache_observed {
           observation "Lazygit theme root" "FAIL" "the rendered theme needed to verify Lazygit's root is absent"
         } else {
           observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's rendered theme"
@@ -718,7 +1470,7 @@ def main [
         observation "Lazygit theme root" "FAIL" "the rendered Lazygit theme is invalid YAML"
       } else if $theme_matches {
         observation "Lazygit theme root" "PASS" "the effective gui.theme exactly matches the rendered theme block"
-      } else if $lazygit_cache_initialized {
+      } else if $lazygit_cache_observed {
         observation "Lazygit theme root" "FAIL" "the effective gui.theme differs from the rendered theme block"
       } else {
         observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's theme block"
@@ -726,10 +1478,8 @@ def main [
     }
     let lazygit_projection_check = (rendered-projection-observation
       "Lazygit theme projection"
-      $lazygit_cache_initialized
-      [$lazygit_theme]
-      ["gui:" "  theme:"]
-      --yaml
+      $lazygit_cache_observed
+      [(inspect-rendered-file $lazygit_theme { |text| lazygit-theme-yaml-valid $text })]
     )
 
     let vesktop_root = ($config_home | path join "vesktop")
@@ -756,9 +1506,8 @@ def main [
     let vesktop_theme = ($vesktop_root | path join "themes" "noctalia.theme.css")
     let vesktop_projection_check = (rendered-projection-observation
       "Vesktop theme projection"
-      ("discord" in $initialized_community_ids)
-      [$vesktop_theme]
-      ["@name Noctalia Midnight"]
+      (community-state-flag $community_cache_states "discord" "observed")
+      [(inspect-rendered-file $vesktop_theme { |text| vesktop-css-valid $text })]
     )
 
     let zed_root = ($config_home | path join "zed")
@@ -787,11 +1536,24 @@ def main [
     let zed_theme = ($zed_root | path join "themes" "noctalia.json")
     let zed_projection_check = (rendered-projection-observation
       "Zed theme projection"
-      ("zed" in $initialized_community_ids)
-      [$zed_theme]
-      ["Noctalia Dark" "Noctalia Light"]
-      --json
+      (community-state-flag $community_cache_states "zed" "observed")
+      [(inspect-rendered-file $zed_theme { |text| zed-theme-json-valid $text })]
     )
+    let receipt_projection_check = if not $bootstrap_status_matches {
+      observation "Receipt-to-live-leaf palette" "UNPROVEN" "no completed bootstrap status matches the active inspector, receipt, and cache frontier"
+    } else if not ($vesktop_theme | path exists) or not ($zed_theme | path exists) {
+      observation "Receipt-to-live-leaf palette" "UNPROVEN" "Vesktop or Zed has not initialized its rendered leaf"
+    } else {
+      let vesktop_text = try { { ok: true, value: (open --raw $vesktop_theme) } } catch { { ok: false, value: "" } }
+      let zed_text = try { { ok: true, value: (open --raw $zed_theme) } } catch { { ok: false, value: "" } }
+      if not $vesktop_text.ok or not $zed_text.ok {
+        observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf is unreadable"
+      } else if (live-theme-projections-match-receipt $receipt_document.value $vesktop_text.value $zed_text.value) {
+        observation "Receipt-to-live-leaf palette" "PASS" "Vesktop and the receipt-selected Zed variant agree with the terminal receipt palette"
+      } else {
+        observation "Receipt-to-live-leaf palette" "FAIL" "Vesktop or the receipt-selected Zed variant differs from the terminal receipt palette"
+      }
+    }
 
     let yazi_root = ($config_home | path join "yazi")
     let yazi_settings = ($yazi_root | path join "theme.toml")
@@ -818,21 +1580,24 @@ def main [
     let yazi_flavor_root = ($yazi_root | path join "flavors" "noctalia.yazi")
     let yazi_projection_check = (rendered-projection-observation
       "Yazi flavor projection"
-      ("yazi" in $initialized_community_ids)
+      (community-state-flag $community_cache_states "yazi" "observed")
       [
-        ($yazi_flavor_root | path join "flavor.toml")
-        ($yazi_flavor_root | path join "tmtheme.xml")
+        (inspect-rendered-file ($yazi_flavor_root | path join "flavor.toml") { |text| yazi-flavor-toml-valid $text })
+        (inspect-rendered-file ($yazi_flavor_root | path join "tmtheme.xml") { |text| tmtheme-valid $text })
       ]
     )
 
-    let zen_cache_initialized = ("zen-browser" in $initialized_community_ids)
+    let zen_cache_observed = (community-state-flag $community_cache_states "zen-browser" "observed")
     let zen_projection_root = ($cache_home | path join "noctalia" "zen-browser")
     let zen_chrome_leaf = ($zen_projection_root | path join "zen-userChrome.css")
     let zen_content_leaf = ($zen_projection_root | path join "zen-userContent.css")
     let zen_projection_check = (rendered-projection-observation
       "Zen Browser theme projection"
-      $zen_cache_initialized
-      [$zen_chrome_leaf $zen_content_leaf]
+      $zen_cache_observed
+      [
+        (inspect-rendered-file $zen_chrome_leaf { |text| zen-chrome-css-valid $text })
+        (inspect-rendered-file $zen_content_leaf { |text| zen-content-css-valid $text })
+      ]
     )
     let zen_profile_scan = if (external-command-exists "find") {
       ^find ($config_home | path join "zen") ($env.HOME | path join ".zen") -mindepth 2 -maxdepth 2 -type f -name "prefs.js" -print | complete
@@ -857,8 +1622,8 @@ def main [
       let expected_chrome_import = $"@import \"($zen_chrome_leaf)\";"
       let expected_content_import = $"@import \"($zen_content_leaf)\";"
       let expected_prefs = [
-        'user_pref("devtools.chrome.enabled", true);'
-        'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);'
+        "devtools.chrome.enabled"
+        "toolkit.legacyUserProfileCustomizations.stylesheets"
       ]
       let profile_states = ($zen_profile_prefs | each { |prefs|
         let profile_root = ($prefs | path dirname)
@@ -868,15 +1633,17 @@ def main [
         let chrome_text = try { { ok: true, value: (open --raw $user_chrome) } } catch { { ok: false, value: "" } }
         let content_text = try { { ok: true, value: (open --raw $user_content) } } catch { { ok: false, value: "" } }
         let user_text = try { { ok: true, value: (open --raw $user_js) } } catch { { ok: false, value: "" } }
-        let chrome_ok = $chrome_text.ok and ($chrome_text.value | lines | any { |line| $line == $expected_chrome_import })
-        let content_ok = $content_text.ok and ($content_text.value | lines | any { |line| $line == $expected_content_import })
-        let prefs_ok = $user_text.ok and ($expected_prefs | all { |pref| $user_text.value | lines | any { |line| $line == $pref } })
+        let chrome_ok = $chrome_text.ok and ((exact-trimmed-line-count $chrome_text.value $expected_chrome_import) == 1)
+        let content_ok = $content_text.ok and ((exact-trimmed-line-count $content_text.value $expected_content_import) == 1)
+        let prefs_ok = $user_text.ok and ($expected_prefs | all { |key|
+          zen-user-pref-valid $user_text.value $key
+        })
         { ok: ($chrome_ok and $content_ok and $prefs_ok) }
       })
       let broken_profiles = ($profile_states | where ok == false | length)
       if $broken_profiles == 0 {
         observation "Zen Browser theme consumer" "PASS" $"all ($profile_states | length) discovered profiles import both leaves and enable both stylesheet preferences"
-      } else if $zen_cache_initialized {
+      } else if $zen_cache_observed {
         observation "Zen Browser theme consumer" "FAIL" $"($broken_profiles) discovered profiles have incomplete imports or stylesheet preferences"
       } else {
         observation "Zen Browser theme consumer" "UNPROVEN" "the community cache has not initialized discovered Zen Browser profiles"
@@ -897,7 +1664,7 @@ def main [
       | where { |path| $path | is-not-empty }
       | uniq
     )
-    let obsidian_cache_initialized = ("obsidian" in $initialized_community_ids)
+    let obsidian_cache_observed = (community-state-flag $community_cache_states "obsidian" "observed")
     let obsidian_projection_check = if ($obsidian_vaults | is-empty) {
       observation "Obsidian theme projection" "UNPROVEN" (
         if $obsidian_vault_scan.exit_code == 0 {
@@ -912,8 +1679,10 @@ def main [
       })
       (rendered-projection-observation
         "Obsidian theme projection"
-        $obsidian_cache_initialized
-        $snippets
+        $obsidian_cache_observed
+        ($snippets | each { |snippet|
+          inspect-rendered-file $snippet { |text| obsidian-css-valid $text }
+        })
       )
     }
     let obsidian_selector_check = if ($obsidian_vaults | is-empty) {
@@ -939,7 +1708,7 @@ def main [
       let broken_vaults = ($appearance_states | where ok == false | length)
       if $broken_vaults == 0 {
         observation "Obsidian theme selector" "PASS" $"all ($appearance_states | length) discovered vaults enable the noctalia CSS snippet"
-      } else if $obsidian_cache_initialized {
+      } else if $obsidian_cache_observed {
         observation "Obsidian theme selector" "FAIL" $"($broken_vaults) discovered vaults have a missing, invalid, or disabled CSS snippet selector"
       } else {
         observation "Obsidian theme selector" "UNPROVEN" "the community cache has not initialized discovered vault selectors"
@@ -947,32 +1716,30 @@ def main [
     }
 
     let starship_config = ($env.STARSHIP_CONFIG? | default ($state_home | path join "noctalia" "starship.toml"))
-    let theme_outputs = [
-      ($config_home | path join "btop" "themes" "noctalia.theme")
-      ($config_home | path join "ghostty" "themes" "noctalia")
-      ($config_home | path join "gtk-3.0" "noctalia.css")
-      ($config_home | path join "gtk-4.0" "noctalia.css")
-      ($config_home | path join "helix" "themes" "noctalia.toml")
-      ($config_home | path join "niri" "noctalia.kdl")
-      ($config_home | path join "qt5ct" "colors" "noctalia.conf")
-      ($config_home | path join "qt6ct" "colors" "noctalia.conf")
-      $starship_config
+    let output_inspections = [
+      (inspect-rendered-file ($config_home | path join "btop" "themes" "noctalia.theme") { |text| btop-theme-valid $text })
+      (inspect-rendered-file ($config_home | path join "ghostty" "themes" "noctalia") { |text| ghostty-theme-valid $text })
+      (inspect-rendered-file ($config_home | path join "gtk-3.0" "noctalia.css") { |text| gtk-theme-valid $text })
+      (inspect-rendered-file ($config_home | path join "gtk-4.0" "noctalia.css") { |text| gtk-theme-valid $text })
+      (inspect-rendered-file ($config_home | path join "helix" "themes" "noctalia.toml") { |text| helix-theme-valid $text })
+      (inspect-rendered-file ($config_home | path join "niri" "noctalia.kdl") { |text| niri-theme-valid $text })
+      (inspect-rendered-file ($config_home | path join "qt5ct" "colors" "noctalia.conf") { |text| qt-theme-valid $text })
+      (inspect-rendered-file ($config_home | path join "qt6ct" "colors" "noctalia.conf") { |text| qt-theme-valid $text })
     ]
-    let missing_outputs = ($theme_outputs | where { |path| not ($path | path exists) })
-    let output_check = if ($missing_outputs | is-empty) {
-      observation "Dynamic theme outputs" "PASS" "all declared projection files exist"
-    } else {
-      observation "Dynamic theme outputs" "FAIL" $"($missing_outputs | length) declared projection files are absent"
-    }
-
-    let starship = try { { ok: true, value: (open $starship_config) } } catch { { ok: false, value: {} } }
-    let starship_ok = (
-      $starship.ok
-      and (($starship.value.palette? | default "") == "noctalia")
-      and ("noctalia" in (config-columns ($starship.value.palettes? | default {})))
+    let output_check = (rendered-projection-observation
+      "Pinned theme projection structure"
+      true
+      $output_inspections
     )
+
+    let starship = if not ($starship_config | path exists) or (($starship_config | path type) != "file") {
+      { ok: false, value: {} }
+    } else {
+      try { { ok: true, value: (open $starship_config) } } catch { { ok: false, value: {} } }
+    }
+    let starship_ok = $starship.ok and (starship-theme-valid $starship.value)
     let starship_check = if $starship_ok {
-      observation "Starship projection structure" "PASS" "Noctalia palette document is structurally present"
+      observation "Starship projection structure" "PASS" "Noctalia selects a representative complete hex palette"
     } else if not ($starship_config | path exists) {
       observation "Starship projection structure" "FAIL" "Starship projection is absent"
     } else {
@@ -990,8 +1757,9 @@ def main [
       $inhibitor_check
       $fingerprint_check
       $mutable_check
-      $marker_check
       $community_cache_check
+      $receipt_check
+      $bootstrap_status_check
       $output_check
       $starship_check
       $bat_selector_check
@@ -1004,6 +1772,7 @@ def main [
       $vesktop_projection_check
       $zed_selector_check
       $zed_projection_check
+      $receipt_projection_check
       $yazi_selector_check
       $yazi_projection_check
       $zen_projection_check

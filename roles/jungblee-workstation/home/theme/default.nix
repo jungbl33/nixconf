@@ -52,6 +52,9 @@ let
   '';
 
   noctaliaStateDirectory = "${config.xdg.stateHome}/noctalia";
+  communityCacheDirectory = "${noctaliaStateDirectory}/community-templates";
+  communityCacheInspector = ./community-cache-ready.py;
+  communityCacheInspectorSha256 = builtins.hashFile "sha256" communityCacheInspector;
   starshipStatePath = "${noctaliaStateDirectory}/starship.toml";
   stagedStarshipPath = "${starshipStatePath}.next";
   publishStarship = lib.concatStringsSep " " [
@@ -61,9 +64,100 @@ let
     (lib.escapeShellArg stagedStarshipPath)
     (lib.escapeShellArg starshipStatePath)
   ];
+  themeApplyReceiptPath = "${noctaliaStateDirectory}/theme-apply-receipt.json";
+  stagedThemeApplyReceiptPath = "${themeApplyReceiptPath}.next";
+  themeBootstrapStatusPath = "${noctaliaStateDirectory}/theme-bootstrap-status.json";
+  publishThemeApplyReceipt = pkgs.writeShellScript "publish-noctalia-theme-apply-receipt" ''
+    set -eu
+
+    staged=${lib.escapeShellArg stagedThemeApplyReceiptPath}
+    final=${lib.escapeShellArg themeApplyReceiptPath}
+    status=${lib.escapeShellArg themeBootstrapStatusPath}
+    publish="$(${lib.getExe' pkgs.coreutils "mktemp"} "$final.nixconf-publish.XXXXXX")"
+    cleanup() {
+      ${lib.getExe' pkgs.coreutils "rm"} -f -- "$publish"
+    }
+    trap cleanup EXIT
+
+    frontier="$(${lib.getExe pkgs.python3} ${lib.escapeShellArg (toString communityCacheInspector)} \
+      --frontier \
+      ${lib.escapeShellArg communityCacheDirectory} \
+      ${lib.escapeShellArgs communityThemeIds})"
+    frontier_json="$(${lib.getExe' pkgs.coreutils "printf"} '%s' "$frontier" \
+      | ${lib.getExe pkgs.jq} -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+
+    ${lib.getExe pkgs.jq} \
+      --argjson frontier "$frontier_json" \
+      --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
+      '. + { frontier: $frontier, inspector_sha256: $inspector_sha256 }' \
+      "$staged" > "$publish"
+    ${lib.getExe pkgs.jq} -e '
+      (.schema == 1)
+      and (.frontier | type == "array")
+      and (.frontier == (.frontier | sort | unique))
+      and (all(.frontier[]; type == "string" and test("^[A-Za-z0-9_.-]+:[0-9a-f]{64}$")))
+      and (.inspector_sha256 | test("^[0-9a-f]{64}$"))
+    ' "$publish" >/dev/null
+
+    ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$publish" "$final"
+    ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
+
+    # Once startup has proven that every selected generation crossed a full
+    # request-to-terminal boundary, keep that proof correlated with later
+    # normal palette receipts while the exact cache frontier is unchanged.
+    # A changed frontier deliberately leaves the status stale/UNPROVEN.
+    if [ ! -L "$status" ] && [ -f "$status" ] \
+      && ${lib.getExe pkgs.jq} -e \
+        --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
+        --argjson frontier "$frontier_json" '
+          (.schema == 1)
+          and (.inspector_sha256 == $inspector_sha256)
+          and (.receipt_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+          and (.frontier | type == "array")
+          and (.frontier == (.frontier | sort | unique))
+          and (all(.frontier[]; type == "string" and test("^[A-Za-z0-9_.-]+:[0-9a-f]{64}$")))
+          and (.frontier == $frontier)
+        ' "$status" >/dev/null 2>&1; then
+      status_publish="$(${lib.getExe' pkgs.coreutils "mktemp"} "$status.nixconf-publish.XXXXXX")"
+      receipt_sha256="$(${lib.getExe' pkgs.coreutils "sha256sum"} "$final" | ${lib.getExe' pkgs.coreutils "cut"} -d ' ' -f 1)"
+      ${lib.getExe pkgs.jq} --arg receipt_sha256 "$receipt_sha256" \
+        '.receipt_sha256 = $receipt_sha256' "$status" > "$status_publish"
+      ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$status_publish" "$status"
+    fi
+    trap - EXIT
+  '';
 
   qt5ThemePath = "${config.xdg.configHome}/qt5ct/colors/noctalia.conf";
   qt6ThemePath = "${config.xdg.configHome}/qt6ct/colors/noctalia.conf";
+  normalizeHomeFileTarget =
+    target:
+    let
+      absolute = if lib.hasPrefix "/" target then target else "${config.home.homeDirectory}/${target}";
+      components = lib.splitString "/" absolute;
+      normalized = lib.foldl' (
+        stack: component:
+        if component == "" || component == "." then
+          stack
+        else if component == ".." then
+          if stack == [ ] then [ ] else lib.init stack
+        else
+          stack ++ [ component ]
+      ) [ ] components;
+    in
+    "/${lib.concatStringsSep "/" normalized}";
+  pathsOverlap =
+    left: right: left == right || lib.hasPrefix "${left}/" right || lib.hasPrefix "${right}/" left;
+  homeFileOverlaps =
+    target:
+    lib.any (file: file.enable && pathsOverlap target (normalizeHomeFileTarget file.target)) (
+      builtins.attrValues config.home.file
+    );
+  mutableCommunityRoots = [
+    "${config.xdg.configHome}/bat/config"
+    "${config.xdg.configHome}/fastfetch/config.jsonc"
+    "${config.xdg.configHome}/lazygit/config.yml"
+    "${config.xdg.configHome}/yazi/theme.toml"
+  ];
 
   # Template topology is declarative. Noctalia remains the runtime owner of
   # palette, mode, wallpaper, and the generated leaves, but its Templates page
@@ -134,6 +228,15 @@ let
         # Publish the complete prompt document after every other projection.
         index = 1000;
       };
+      nix_apply_receipt = {
+        enabled = true;
+        input_path = ./apply-receipt.json;
+        output_path = stagedThemeApplyReceiptPath;
+        post_hook = toString publishThemeApplyReceipt;
+        # Community templates run before the user-template batch. Within that
+        # batch this receipt publishes last, after every projection and hook.
+        index = 1100;
+      };
     };
   };
 
@@ -167,6 +270,10 @@ in
   # The Fastfetch community hook parses and rewrites its mutable JSON root.
   # Its only non-core runtime dependency is declared with the projection.
   home.packages = [ pkgs.jq ];
+
+  # Runtime evidence must use the same immutable inspector that the activated
+  # session bootstrap embeds, never the mutable repository checkout.
+  xdg.configFile."nixconf/community-cache-ready.py".source = communityCacheInspector;
 
   # Stable, Home Manager-owned roots select or include Noctalia-owned leaves.
   gtk.gtk2.enable = false;
@@ -287,7 +394,8 @@ in
         && !config.programs.ghostty.installBatSyntax
         && config.programs.fastfetch.settings == { }
         && config.programs.lazygit.settings == { }
-        && config.programs.yazi.theme == { };
+        && config.programs.yazi.theme == { }
+        && lib.all (target: !homeFileOverlaps target) mutableCommunityRoots;
       message = "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots.";
     }
     {

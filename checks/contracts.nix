@@ -20,6 +20,121 @@ let
     };
   };
 
+  sanitizeNoctaliaOverrides = ../roles/jungblee-workstation/home/theme/sanitize-noctalia-overrides.nu;
+  communityCacheInspector = ../roles/jungblee-workstation/home/theme/community-cache-ready.py;
+  noctaliaOverrideFixture = pkgs.writeText "noctalia-override-fixture.toml" ''
+    [theme]
+    mode = "light"
+
+    [theme.templates]
+    enable_community_templates = false
+    community_ids = [ "unreviewed" ]
+
+    [lockscreen]
+    enabled = false
+    lock_before_suspend = false
+    fingerprint = false
+    timeout = 37
+
+    [wallpaper]
+    path = "/preserved/wallpaper"
+  '';
+  communityManifestText = ''
+    [catalog.fixture]
+    name = "Fixture"
+    category = "test"
+
+    [templates.fixture]
+    input_path = "theme.css"
+    output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+    post_hook = "bash '{{ config_dir }}/apply.sh'"
+  '';
+  communityThemeText = ":root { --fixture: {{ colors.primary.default.hex }}; }\n";
+  communityHookText = "#!/bin/sh\nexit 0\n";
+  communityManifestFixture = pkgs.writeText "community-template.toml" communityManifestText;
+  communityUncataloguedManifestText = ''
+    [catalog.fixture]
+    name = "Fixture"
+    category = "test"
+
+    [templates.fixture]
+    input_path = "theme.css"
+    output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+    post_hook = "bash '{{ config_dir }}/uncatalogued.sh'"
+  '';
+  communityUncataloguedManifestFixture = pkgs.writeText "community-uncatalogued-template.toml" communityUncataloguedManifestText;
+  communityThemeFixture = pkgs.writeText "community-theme.css" communityThemeText;
+  communityHookFixture = pkgs.writeText "community-apply.sh" communityHookText;
+  communityFiles = [
+    {
+      name = "template.toml";
+      md5 = builtins.hashString "md5" communityManifestText;
+    }
+    {
+      name = "theme.css";
+      md5 = builtins.hashString "md5" communityThemeText;
+    }
+    {
+      name = "apply.sh";
+      md5 = builtins.hashString "md5" communityHookText;
+    }
+  ];
+  communityCatalogFixture = pkgs.writeText "community-catalog.json" (
+    builtins.toJSON [
+      {
+        name = "fixture";
+        files = communityFiles;
+      }
+    ]
+  );
+  communityMetadataFixture = pkgs.writeText "community-metadata.json" (
+    builtins.toJSON {
+      files = builtins.listToAttrs (
+        map (file: {
+          inherit (file) name;
+          value = file.md5;
+        }) communityFiles
+      );
+    }
+  );
+  communityUncataloguedFiles = map (
+    file:
+    if file.name == "template.toml" then
+      file // { md5 = builtins.hashString "md5" communityUncataloguedManifestText; }
+    else
+      file
+  ) communityFiles;
+  communityUncataloguedCatalogFixture = pkgs.writeText "community-uncatalogued-catalog.json" (
+    builtins.toJSON [
+      {
+        name = "fixture";
+        files = communityUncataloguedFiles;
+      }
+    ]
+  );
+  communityUncataloguedMetadataFixture = pkgs.writeText "community-uncatalogued-metadata.json" (
+    builtins.toJSON {
+      files = builtins.listToAttrs (
+        map (file: {
+          inherit (file) name;
+          value = file.md5;
+        }) communityUncataloguedFiles
+      );
+    }
+  );
+  communityInlineCatalogFixture = pkgs.writeText "community-inline-catalog.json" (
+    builtins.toJSON [
+      {
+        name = "fixture";
+        files = communityFiles;
+        templates.fixture = {
+          input_path = "theme.css";
+          output_path = "$XDG_CONFIG_HOME/fixture/theme.css";
+        };
+      }
+    ]
+  );
+
   expectedCommunityThemeIds = [
     "bat"
     "discord"
@@ -31,6 +146,7 @@ let
     "zen-browser"
   ];
   expectedPinnedThemeIds = [
+    "nix_apply_receipt"
     "nix_btop"
     "nix_ghostty"
     "nix_gtk3"
@@ -41,6 +157,11 @@ let
     "nix_starship"
   ];
   themeTemplates = torvaldsHome.programs.noctalia.settings.theme.templates;
+  applyReceiptTemplate = themeTemplates.user.nix_apply_receipt;
+  applyReceiptFinalPath = "${torvaldsHome.xdg.stateHome}/noctalia/theme-apply-receipt.json";
+  applyReceiptStagedPath = "${applyReceiptFinalPath}.next";
+  themeBootstrapStatusPath = "${torvaldsHome.xdg.stateHome}/noctalia/theme-bootstrap-status.json";
+  userTemplateIndexes = map (template: template.index) (builtins.attrValues themeTemplates.user);
   installedPackageNames = map (
     package: package.pname or package.name or ""
   ) torvaldsHome.home.packages;
@@ -61,9 +182,49 @@ let
     light = "Noctalia Light";
   };
   zedThemeSelector = torvaldsHome.programs.zed-editor.userSettings.theme or { };
+  normalizeHomeFileTarget =
+    target:
+    let
+      absolute =
+        if lib.hasPrefix "/" target then target else "${torvaldsHome.home.homeDirectory}/${target}";
+      components = lib.splitString "/" absolute;
+      normalized = lib.foldl' (
+        stack: component:
+        if component == "" || component == "." then
+          stack
+        else if component == ".." then
+          if stack == [ ] then [ ] else lib.init stack
+        else
+          stack ++ [ component ]
+      ) [ ] components;
+    in
+    "/${lib.concatStringsSep "/" normalized}";
+  pathsOverlap =
+    left: right: left == right || lib.hasPrefix "${left}/" right || lib.hasPrefix "${right}/" left;
+  homeFileOverlaps =
+    target:
+    lib.any (file: file.enable && pathsOverlap target (normalizeHomeFileTarget file.target)) (
+      builtins.attrValues torvaldsHome.home.file
+    );
+  batRoot = "${torvaldsHome.home.homeDirectory}/.config/bat/config";
+  fastfetchRoot = "${torvaldsHome.home.homeDirectory}/.config/fastfetch/config.jsonc";
   lazygitRoot = "${torvaldsHome.home.homeDirectory}/.config/lazygit/config.yml";
-  lazygitHomeFileEnabled =
-    (lib.attrByPath [ lazygitRoot "enable" ] false torvaldsHome.home.file) == true;
+  yaziRoot = "${torvaldsHome.home.homeDirectory}/.config/yazi/theme.toml";
+  niriStartupCommands = map (entry: builtins.head entry) (
+    torvaldsHome.wayland.windowManager.niri.settings.spawn-at-startup or [ ]
+  );
+  reconciledNoctaliaLaunchers = builtins.filter (
+    command: builtins.match ".*start-noctalia-with-declarative-contracts.*" command != null
+  ) niriStartupCommands;
+  noctaliaExecutable = lib.getExe torvaldsHome.programs.noctalia.package;
+  rawNoctaliaLaunchers = builtins.filter (command: command == noctaliaExecutable) niriStartupCommands;
+  reconciledNoctaliaLauncher =
+    if builtins.length reconciledNoctaliaLaunchers == 1 then
+      builtins.head reconciledNoctaliaLaunchers
+    else
+      pkgs.writeText "missing-reconciled-noctalia-launcher" "";
+  activeCacheInspectorProjection =
+    torvaldsHome.xdg.configFile."nixconf/community-cache-ready.py" or { };
   themeContractResults = [
     {
       label = "community template inventory";
@@ -77,7 +238,29 @@ let
     }
     {
       label = "community template runtime prerequisites";
-      assertion = builtins.elem "jq" installedPackageNames;
+      assertion =
+        builtins.elem "jq" installedPackageNames && builtins.elem "python3" installedPackageNames;
+    }
+    {
+      label = "Noctalia startup reconciliation";
+      assertion = builtins.length reconciledNoctaliaLaunchers == 1 && rawNoctaliaLaunchers == [ ];
+    }
+    {
+      label = "active Noctalia cache inspector";
+      assertion =
+        (activeCacheInspectorProjection.enable or false)
+        && toString (activeCacheInspectorProjection.source or null) == toString communityCacheInspector;
+    }
+    {
+      label = "Noctalia apply completion receipt";
+      assertion =
+        applyReceiptTemplate.enabled
+        && applyReceiptTemplate.index == lib.foldl' lib.max 0 userTemplateIndexes
+        &&
+          builtins.length (builtins.filter (index: index == applyReceiptTemplate.index) userTemplateIndexes)
+          == 1
+        && applyReceiptTemplate.output_path == applyReceiptStagedPath
+        && builtins.match ".*publish-noctalia-theme-apply-receipt.*" applyReceiptTemplate.post_hook != null;
     }
     {
       label = "pinned template inventory";
@@ -102,21 +285,23 @@ let
     {
       label = "Bat theme writer exclusivity";
       assertion =
-        torvaldsHome.programs.bat.config == { } && !torvaldsHome.programs.ghostty.installBatSyntax;
+        torvaldsHome.programs.bat.config == { }
+        && !torvaldsHome.programs.ghostty.installBatSyntax
+        && !homeFileOverlaps batRoot;
     }
     {
       label = "Fastfetch theme writer exclusivity";
-      assertion = torvaldsHome.programs.fastfetch.settings == { };
+      assertion = torvaldsHome.programs.fastfetch.settings == { } && !homeFileOverlaps fastfetchRoot;
     }
     {
       label = "Lazygit theme writer exclusivity";
       # The HM module retains a disabled file node even with empty settings;
       # verify the activation graph, not only the input option.
-      assertion = torvaldsHome.programs.lazygit.settings == { } && !lazygitHomeFileEnabled;
+      assertion = torvaldsHome.programs.lazygit.settings == { } && !homeFileOverlaps lazygitRoot;
     }
     {
       label = "Yazi theme writer exclusivity";
-      assertion = torvaldsHome.programs.yazi.theme == { };
+      assertion = torvaldsHome.programs.yazi.theme == { } && !homeFileOverlaps yaziRoot;
     }
   ];
   failedThemeContracts = map (entry: entry.label) (
@@ -204,6 +389,75 @@ let
       home-manager.users.jungblee.programs.bat.config = lib.mkForce { theme = "invalid"; };
     }
   );
+  invalidCommunityThemeWriterAlias = extend torvalds (
+    { ... }:
+    {
+      home-manager.users.jungblee.home.file.theme-writer-alias = {
+        target = ".config/bat/config";
+        text = "competing Bat writer";
+      };
+    }
+  );
+  invalidCommunityThemeWriterAncestor = extend torvalds (
+    { ... }:
+    {
+      home-manager.users.jungblee.home.file.theme-writer-ancestor = {
+        target = ".config/fastfetch";
+        text = "competing Fastfetch ancestor writer";
+      };
+    }
+  );
+  invalidCommunityThemeWriterDotDot = extend torvalds (
+    { ... }:
+    {
+      home-manager.users.jungblee.home.file.theme-writer-dot-dot = {
+        target = ".config/other/../bat/config";
+        text = "competing Bat writer through dot-dot";
+      };
+    }
+  );
+  invalidCommunityThemeWriterDoubleSlash = extend torvalds (
+    { ... }:
+    {
+      home-manager.users.jungblee.home.file.theme-writer-double-slash = {
+        target = ".config//bat/config";
+        text = "competing Bat writer through an empty path component";
+      };
+    }
+  );
+  invalidCommunityThemeWriterLeadingDot = extend torvalds (
+    { ... }:
+    {
+      home-manager.users.jungblee.home.file.theme-writer-leading-dot = {
+        target = "./.config/bat/config";
+        text = "competing Bat writer through a leading dot";
+      };
+    }
+  );
+  invalidFastfetchThemeWriter = extend torvalds (
+    { lib, ... }:
+    {
+      home-manager.users.jungblee.programs.fastfetch.settings = lib.mkForce {
+        display.separator = "invalid";
+      };
+    }
+  );
+  invalidLazygitThemeWriter = extend torvalds (
+    { lib, ... }:
+    {
+      home-manager.users.jungblee.programs.lazygit.settings = lib.mkForce {
+        gui.theme.activeBorderColor = [ "invalid" ];
+      };
+    }
+  );
+  invalidYaziThemeWriter = extend torvalds (
+    { lib, ... }:
+    {
+      home-manager.users.jungblee.programs.yazi.theme = lib.mkForce {
+        flavor.dark = "invalid";
+      };
+    }
+  );
   invalidStarshipWriter = extend torvalds (
     { lib, ... }:
     {
@@ -263,6 +517,35 @@ let
     (falseAssertion "community theme writer exclusivity" (homeAssertions invalidCommunityThemeWriter)
       "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
     )
+    (falseAssertion "community theme writer target alias"
+      (homeAssertions invalidCommunityThemeWriterAlias)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
+    (falseAssertion "community theme writer ancestor"
+      (homeAssertions invalidCommunityThemeWriterAncestor)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
+    (falseAssertion "community theme writer dot-dot alias"
+      (homeAssertions invalidCommunityThemeWriterDotDot)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
+    (falseAssertion "community theme writer double-slash alias"
+      (homeAssertions invalidCommunityThemeWriterDoubleSlash)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
+    (falseAssertion "community theme writer leading-dot alias"
+      (homeAssertions invalidCommunityThemeWriterLeadingDot)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
+    (falseAssertion "Fastfetch theme writer exclusivity" (homeAssertions invalidFastfetchThemeWriter)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
+    (falseAssertion "Lazygit theme writer exclusivity" (homeAssertions invalidLazygitThemeWriter)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
+    (falseAssertion "Yazi theme writer exclusivity" (homeAssertions invalidYaziThemeWriter)
+      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
+    )
     (falseAssertion "Starship writer exclusivity" (homeAssertions invalidStarshipWriter)
       "Noctalia owns the complete Starship document; Home Manager settings and presets must stay empty."
     )
@@ -310,6 +593,141 @@ in
       else
         throw "Theme projection contracts failed: ${lib.concatStringsSep ", " failedThemeContracts}"
     }
+
+    verify_launcher() {
+      candidate="$1"
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg (toString sanitizeNoctaliaOverrides)} "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- '--no-config-file' "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg ''${noctaliaExecutable} config validate "$staged"''} "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg ''${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$staged" "$settings"''} "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg ''exec ${noctaliaExecutable} "$@"''} "$candidate" || return 1
+    }
+    verify_launcher ${lib.escapeShellArg (toString reconciledNoctaliaLauncher)}
+
+    cp ${lib.escapeShellArg (toString reconciledNoctaliaLauncher)} broken-launcher
+    ${pkgs.gnused}/bin/sed -i '\|sanitize-noctalia-overrides.nu|d' broken-launcher
+    if verify_launcher broken-launcher; then
+      echo "launcher wiring fixture accepted a missing sanitizer" >&2
+      exit 1
+    fi
+
+    verify_receipt_hook() {
+      candidate="$1"
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg (toString communityCacheInspector)} "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- '--frontier' "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg applyReceiptStagedPath} "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg applyReceiptFinalPath} "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg themeBootstrapStatusPath} "$candidate" || return 1
+      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg ''${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$publish" "$final"''} "$candidate" || return 1
+    }
+    verify_receipt_hook ${lib.escapeShellArg applyReceiptTemplate.post_hook}
+
+    cp ${lib.escapeShellArg applyReceiptTemplate.post_hook} broken-receipt-hook
+    ${pkgs.gnused}/bin/sed -i '/--frontier/d' broken-receipt-hook
+    if verify_receipt_hook broken-receipt-hook; then
+      echo "receipt hook fixture accepted a missing cache frontier" >&2
+      exit 1
+    fi
+
     touch "$out"
   '';
+
+  noctalia-override-contract = pkgs.runCommand "noctalia-override-contract" { } ''
+    cp ${noctaliaOverrideFixture} settings.toml
+    ${pkgs.nushell}/bin/nu --no-config-file ${sanitizeNoctaliaOverrides} settings.toml staged.toml
+
+    export NOCTALIA_SANITIZED="$PWD/staged.toml"
+    ${pkgs.nushell}/bin/nu --no-config-file -c '
+      let data = (open $env.NOCTALIA_SANITIZED)
+      if "templates" in ($data.theme | columns) { exit 1 }
+      for key in [enabled lock_before_suspend fingerprint] {
+        if $key in ($data.lockscreen | columns) { exit 1 }
+      }
+      if $data.theme.mode != "light" { exit 1 }
+      if $data.lockscreen.timeout != 37 { exit 1 }
+      if $data.wallpaper.path != "/preserved/wallpaper" { exit 1 }
+    '
+
+    ${pkgs.nushell}/bin/nu --no-config-file ${sanitizeNoctaliaOverrides} staged.toml second.toml
+    cmp --silent staged.toml second.toml
+
+    printf '[theme\nmode = "broken"\n' > invalid.toml
+    cp invalid.toml invalid-before.toml
+    if ${pkgs.nushell}/bin/nu --no-config-file ${sanitizeNoctaliaOverrides} invalid.toml invalid-output.toml; then
+      echo "invalid Noctalia state was accepted" >&2
+      exit 1
+    fi
+    cmp --silent invalid.toml invalid-before.toml
+    test ! -e invalid-output.toml
+
+    touch "$out"
+  '';
+
+  community-cache-contract =
+    pkgs.runCommand "community-cache-contract"
+      {
+        nativeBuildInputs = [
+          pkgs.jq
+          pkgs.python3
+        ];
+      }
+      ''
+            mkdir -p cache/fixture
+            cp ${communityCatalogFixture} cache/catalog.json
+            cp ${communityManifestFixture} cache/fixture/template.toml
+            cp ${communityThemeFixture} cache/fixture/theme.css
+            cp ${communityHookFixture} cache/fixture/apply.sh
+            cp ${communityMetadataFixture} cache/fixture/.noctalia-cache.json
+
+            python3 ${communityCacheInspector} --json cache fixture missing > report.json
+            jq -e '
+              (.version == 1)
+              and (.selected_ids == ["fixture", "missing"])
+          and (.current_ids == ["fixture"])
+          and (.ids[0].observed and .ids[0].rerender_ready and .ids[0].current)
+          and (.ids[0].content_fingerprint | test("^[0-9a-f]{64}$"))
+          and ((.ids[1].observed | not) and (.ids[1].current | not))
+        ' report.json >/dev/null
+        python3 ${communityCacheInspector} --frontier cache fixture missing > frontier.txt
+        grep -Eq '^fixture:[0-9a-f]{64}$' frontier.txt
+
+            chmod u+w cache/fixture/theme.css
+            printf '\n/* drift */\n' >> cache/fixture/theme.css
+            python3 ${communityCacheInspector} --json cache fixture > drift.json
+        jq -e '
+              (.ids[0].observed and .ids[0].rerender_ready)
+              and (.ids[0].metadata_current)
+              and (.ids[0].bytes_current | not)
+              and (.ids[0].current | not)
+        ' drift.json >/dev/null
+        test -z "$(python3 ${communityCacheInspector} --frontier cache fixture)"
+
+            mkdir -p uncatalogued/fixture
+            cp ${communityUncataloguedCatalogFixture} uncatalogued/catalog.json
+            cp ${communityUncataloguedManifestFixture} uncatalogued/fixture/template.toml
+            cp ${communityThemeFixture} uncatalogued/fixture/theme.css
+            cp ${communityHookFixture} uncatalogued/fixture/apply.sh
+            cp ${communityHookFixture} uncatalogued/fixture/uncatalogued.sh
+            cp ${communityUncataloguedMetadataFixture} uncatalogued/fixture/.noctalia-cache.json
+            python3 ${communityCacheInspector} --json uncatalogued fixture > uncatalogued.json
+            jq -e '
+              (.ids[0].rerender_ready | not)
+              and (.ids[0].current | not)
+              and (.ids[0].reason == "manifest_dependency_not_catalogued")
+            ' uncatalogued.json >/dev/null
+
+            mkdir -p inline/fixture
+            cp ${communityInlineCatalogFixture} inline/catalog.json
+            cp ${communityManifestFixture} inline/fixture/template.toml
+            cp ${communityThemeFixture} inline/fixture/theme.css
+            cp ${communityHookFixture} inline/fixture/apply.sh
+            cp ${communityMetadataFixture} inline/fixture/.noctalia-cache.json
+            python3 ${communityCacheInspector} --json inline fixture > inline.json
+            jq -e '
+              (.ids[0].current | not)
+              and (.ids[0].reason == "inline_catalog_topology_unsupported")
+            ' inline.json >/dev/null
+
+            touch "$out"
+      '';
 }

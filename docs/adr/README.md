@@ -9,3 +9,4 @@
 3. [키 범위와 시간으로 Zed 설정 권위 분리](0003-split-zed-settings-authority-by-key-and-time.md)
 4. [Orion의 tmux 기반 Obsidian Sync 수명 주기](0004-run-obsidian-sync-manually-in-tmux.md)
 5. [검토된 Noctalia community inventory와 runtime projection](0005-use-reviewed-noctalia-community-theme-inventory.md)
+6. [Noctalia 시작 시 정책 수렴과 community 실패 격리](0006-reconcile-noctalia-policy-at-launch.md)

@@ -18,97 +18,56 @@ let
   noctaliaStateDirectory = "${config.xdg.stateHome}/noctalia";
   noctaliaSettingsState = "${noctaliaStateDirectory}/settings.toml";
   communityTemplateDirectory = "${noctaliaStateDirectory}/community-templates";
-  runtimeContractMarker = "${noctaliaStateDirectory}/.nixconf-runtime-contracts-v2";
-  migrateRuntimeContracts = pkgs.writeText "migrate-noctalia-runtime-contracts-v2.nu" ''
-    def main [path next] {
-      let data = (open $path)
-      let theme = ($data.theme? | default {})
-      let without_templates = if (($theme | columns) | any { |name| $name == "templates" }) {
-        $data | upsert theme ($theme | reject templates)
-      } else {
-        $data
-      }
+  themeApplyReceipt = "${noctaliaStateDirectory}/theme-apply-receipt.json";
+  themeBootstrapStatus = "${noctaliaStateDirectory}/theme-bootstrap-status.json";
+  communityCacheInspectorSha256 = builtins.hashFile "sha256" ./theme/community-cache-ready.py;
+  legacyRuntimeContractMarker = "${noctaliaStateDirectory}/.nixconf-runtime-contracts-v2";
+  sanitizeNoctaliaOverrides = ./theme/sanitize-noctalia-overrides.nu;
 
-      let lockscreen = ($data.lockscreen? | default {})
-      let without_enabled = if (($lockscreen | columns) | any { |name| $name == "enabled" }) {
-        $lockscreen | reject enabled
-      } else {
-        $lockscreen
-      }
-      let without_suspend = if (($without_enabled | columns) | any { |name| $name == "lock_before_suspend" }) {
-        $without_enabled | reject lock_before_suspend
-      } else {
-        $without_enabled
-      }
-      let without_fingerprint = if (($without_suspend | columns) | any { |name| $name == "fingerprint" }) {
-        $without_suspend | reject fingerprint
-      } else {
-        $without_suspend
-      }
-      let cleaned = if (($data | columns) | any { |name| $name == "lockscreen" }) {
-        $without_templates | upsert lockscreen $without_fingerprint
-      } else {
-        $without_templates
-      }
-
-      $cleaned | to toml | save --force $next
-    }
-  '';
-
-  # This versioned pre-start migration removes only values now owned by Nix:
-  # template topology and the lockscreen security boundary. Noctalia retains
-  # sole steady-state ownership of every other mutable setting.
-  noctaliaLauncher = pkgs.writeShellScript "start-noctalia-with-runtime-contracts-v2" ''
+  # Reconcile the app-writable override layer before every Noctalia epoch. Its
+  # settings.toml is merged after declarative config, so a one-shot migration
+  # cannot enforce Nix-owned template topology and lockscreen policy.
+  noctaliaLauncher = pkgs.writeShellScript "start-noctalia-with-declarative-contracts" ''
     set -eu
 
-    state_directory=${lib.escapeShellArg noctaliaStateDirectory}
     settings=${lib.escapeShellArg noctaliaSettingsState}
-    marker=${lib.escapeShellArg runtimeContractMarker}
+    legacy_marker=${lib.escapeShellArg legacyRuntimeContractMarker}
 
-    if [ ! -e "$marker" ]; then
-      ${lib.getExe' pkgs.coreutils "mkdir"} -p -- "$state_directory"
-
-      if [ -e "$settings" ]; then
-        if [ ! -f "$settings" ]; then
-          echo "Noctalia settings path is not a regular file: $settings" >&2
-          exit 1
-        fi
-
-        staged="$settings.nixconf-runtime-contracts-v2.$$"
-        cleanup() {
-          ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
-        }
-        trap cleanup EXIT
-
-        ${lib.getExe pkgs.nushell} ${lib.escapeShellArg (toString migrateRuntimeContracts)} \
-          "$settings" "$staged"
-        ${noctalia} config validate "$staged"
-        ${lib.getExe' pkgs.coreutils "chmod"} --reference="$settings" "$staged"
-
-        if ${lib.getExe' pkgs.diffutils "cmp"} -s -- "$settings" "$staged"; then
-          ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
-        else
-          ${lib.getExe' pkgs.coreutils "mv"} -f -- "$staged" "$settings"
-        fi
-        trap - EXIT
-      fi
-
-      ${lib.getExe' pkgs.coreutils "touch"} "$marker"
+    if [ -L "$settings" ] || { [ -e "$settings" ] && [ ! -f "$settings" ]; }; then
+      echo "Noctalia settings path is not a mutable regular file: $settings" >&2
+      exit 1
     fi
 
-    exec ${lib.escapeShellArg noctalia} "$@"
-  '';
+    if [ -f "$settings" ]; then
+      umask 077
+      staged="$(${lib.getExe' pkgs.coreutils "mktemp"} "$settings.nixconf-sanitize.XXXXXX")"
+      cleanup() {
+        ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
+      }
+      trap cleanup EXIT
 
-  communityCacheReady = ./theme/community-cache-ready.py;
+      ${lib.getExe pkgs.nushell} --no-config-file ${lib.escapeShellArg (toString sanitizeNoctaliaOverrides)} \
+        "$settings" "$staged"
+      ${noctalia} config validate "$staged"
+      ${lib.getExe' pkgs.coreutils "chmod"} --reference="$settings" -- "$staged"
 
-  # Community downloads are asynchronous in Noctalia 5.0. Its ready callback
-  # can be deduplicated against the pre-download render, so wait until every
-  # catalog file has matching cache metadata and force one idempotent apply.
-  # The Fastfetch hook additionally needs a mutable strict-JSON root on a clean
-  # profile; this bootstrap creates it once and never rewrites an existing file.
-  applyCommunityThemes = pkgs.writeShellScript "apply-noctalia-community-themes" ''
-    set -eu
+      if ${lib.getExe' pkgs.diffutils "cmp"} -s -- "$settings" "$staged"; then
+        ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
+      else
+        ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$staged" "$settings"
+      fi
+      trap - EXIT
+    fi
 
+    # Bounded compatibility cleanup: retire this branch after generations that
+    # can create the v2 marker are outside the supported rollback window.
+    if [ -f "$legacy_marker" ] && [ ! -L "$legacy_marker" ]; then
+      ${lib.getExe' pkgs.coreutils "rm"} -f -- "$legacy_marker"
+    fi
+
+    # Initialize hook-owned roots before Noctalia's first apply. Keeping this
+    # ordered inside the launcher avoids races with hooks that rewrite roots
+    # from a read-modify-write snapshot.
     bat_config=${lib.escapeShellArg "${config.xdg.configHome}/bat/config"}
     bat_mapping=${lib.escapeShellArg "--map-syntax=${config.xdg.configHome}/ghostty/config:Ghostty Config"}
     if [ -L "$bat_config" ] || { [ -e "$bat_config" ] && [ ! -f "$bat_config" ]; }; then
@@ -128,8 +87,7 @@ let
     fi
 
     # Retire only the exact legacy leaf generated by the removed local
-    # Vesktop template. Without a cached community replacement, leaving that
-    # partial CSS selected would preserve the broken appearance indefinitely.
+    # Vesktop template. A community Midnight leaf or unrelated CSS remains.
     vesktop_theme=${lib.escapeShellArg "${config.xdg.configHome}/vesktop/themes/noctalia.theme.css"}
     legacy_vesktop_marker='@description Palette projection owned by Noctalia and selected by Home Manager.'
     if [ -f "$vesktop_theme" ] && [ ! -L "$vesktop_theme" ] \
@@ -141,25 +99,233 @@ let
     if [ -L "$fastfetch_config" ] || { [ -e "$fastfetch_config" ] && [ ! -f "$fastfetch_config" ]; }; then
       echo "Fastfetch config is not a mutable regular file; only its community hook may be degraded" >&2
     elif [ ! -e "$fastfetch_config" ]; then
-      ${lib.getExe' pkgs.coreutils "mkdir"} -p -- "$(${lib.getExe' pkgs.coreutils "dirname"} "$fastfetch_config")"
+      fastfetch_dir="$(${lib.getExe' pkgs.coreutils "dirname"} "$fastfetch_config")"
+      ${lib.getExe' pkgs.coreutils "mkdir"} -p -- "$fastfetch_dir"
       umask 077
-      ${lib.getExe' pkgs.coreutils "printf"} '{}\n' > "$fastfetch_config"
+      fastfetch_staged="$(${lib.getExe' pkgs.coreutils "mktemp"} "$fastfetch_dir/.nixconf-fastfetch.XXXXXX")"
+      ${lib.getExe' pkgs.coreutils "printf"} '{}\n' > "$fastfetch_staged"
+      if ! ${lib.getExe' pkgs.coreutils "ln"} -- "$fastfetch_staged" "$fastfetch_config" 2>/dev/null; then
+        echo "Fastfetch config appeared during initialization; preserving the existing path" >&2
+      fi
+      ${lib.getExe' pkgs.coreutils "rm"} -f -- "$fastfetch_staged"
     fi
 
-    attempts=0
-    while [ "$attempts" -lt 90 ]; do
-      if ${lib.getExe pkgs.python3} ${lib.escapeShellArg (toString communityCacheReady)} \
-        ${lib.escapeShellArg communityTemplateDirectory} \
-        ${lib.escapeShellArgs communityThemeIds}; then
-        if ${lib.escapeShellArg noctalia} msg templates-apply >/dev/null 2>&1; then
-          exit 0
+    exec ${lib.escapeShellArg noctalia} "$@"
+  '';
+
+  communityCacheReady = ./theme/community-cache-ready.py;
+
+  # Community downloads are asynchronous in Noctalia 5.0. Its ready callback
+  # can be deduplicated against the pre-download render, so wait until every
+  # catalog file has matching cache metadata and bytes. Request an idempotent
+  # apply whenever another selected ID or catalog content generation becomes
+  # ready, so one bad download does not prevent already-ready templates from
+  # being projected and a same-ID catalog update is not mistaken for old work.
+  # The Fastfetch hook additionally needs the mutable strict-JSON root that the
+  # ordered startup launcher initializes once on a clean profile.
+  applyCommunityThemes = pkgs.writeShellScript "apply-noctalia-community-themes" ''
+    set -eu
+
+    receipt=${lib.escapeShellArg themeApplyReceipt}
+    bootstrap_status=${lib.escapeShellArg themeBootstrapStatus}
+
+    receipt_identity() {
+      if [ -L "$receipt" ] || [ ! -f "$receipt" ]; then
+        return 1
+      fi
+      if ! ${lib.getExe pkgs.jq} -e \
+        --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} '
+        (.schema == 1)
+        and ((.mode == "dark") or (.mode == "light"))
+        and (.palette | type == "object")
+        and ([
+          .palette.primary,
+          .palette.on_primary,
+          .palette.background,
+          .palette.on_background,
+          .palette.surface,
+          .palette.on_surface,
+          .palette.error
+        ] | all(.[]; (type == "string" and test("^#[0-9A-Fa-f]{6}$"))))
+        and (.frontier | type == "array")
+        and (.frontier == (.frontier | sort | unique))
+        and (all(.frontier[]; type == "string" and test("^[A-Za-z0-9_.-]+:[0-9a-f]{64}$")))
+        and (.inspector_sha256 == $inspector_sha256)
+      ' "$receipt" >/dev/null 2>&1; then
+        return 1
+      fi
+      ${lib.getExe' pkgs.coreutils "stat"} -c '%d:%i:%Y:%s' -- "$receipt"
+    }
+
+    receipt_frontier() {
+      receipt_identity >/dev/null
+      ${lib.getExe pkgs.jq} -r '.frontier[]' "$receipt"
+    }
+
+    publish_bootstrap_status() {
+      frontier_json="$(${lib.getExe' pkgs.coreutils "printf"} '%s' "$current_frontier" \
+        | ${lib.getExe pkgs.jq} -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+      receipt_sha256="$(${lib.getExe' pkgs.coreutils "sha256sum"} "$receipt" | ${lib.getExe' pkgs.coreutils "cut"} -d ' ' -f 1)"
+      status_staged="$(${lib.getExe' pkgs.coreutils "mktemp"} "$bootstrap_status.nixconf-publish.XXXXXX")"
+      ${lib.getExe pkgs.jq} -n \
+        --argjson frontier "$frontier_json" \
+        --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
+        --arg receipt_sha256 "$receipt_sha256" \
+        '{
+          schema: 1,
+          frontier: $frontier,
+          inspector_sha256: $inspector_sha256,
+          receipt_sha256: $receipt_sha256
+        }' > "$status_staged"
+      ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$status_staged" "$bootstrap_status"
+    }
+
+    completed_frontier=
+    missing_once_frontier=
+    frontier_was_completed() {
+      for completed_entry in $completed_frontier; do
+        if [ "$completed_entry" = "$1" ]; then
+          return 0
+        fi
+      done
+      return 1
+    }
+    remember_completed_frontier() {
+      if ! frontier_was_completed "$1"; then
+        if [ -z "$completed_frontier" ]; then
+          completed_frontier=$1
+        else
+          completed_frontier="$completed_frontier $1"
         fi
       fi
+    }
+
+    selected_count=${toString (builtins.length communityThemeIds)}
+    request_pending=0
+    pending_receipt_identity=
+    pending_current_frontier=
+    status_published_frontier=
+    current_count=0
+    attempts=0
+    while [ "$attempts" -lt 90 ]; do
+      if [ "$request_pending" -eq 1 ]; then
+        published_identity="$(receipt_identity || true)"
+        if [ -n "$published_identity" ] \
+          && [ "$published_identity" != "$pending_receipt_identity" ]; then
+          # Complete only generations that were current both when the request
+          # was sent and when the terminal receipt sampled cache state. A new
+          # generation that appears while the worker runs must cause another
+          # request instead of hitchhiking on this receipt.
+          published_frontier="$(receipt_frontier || true)"
+          for pending_entry in $pending_current_frontier; do
+            for published_entry in $published_frontier; do
+              if [ "$pending_entry" = "$published_entry" ]; then
+                remember_completed_frontier "$pending_entry"
+                break
+              fi
+            done
+          done
+          request_pending=0
+          pending_receipt_identity=
+          pending_current_frontier=
+        fi
+      fi
+
+      current_frontier="$(${lib.getExe pkgs.python3} ${lib.escapeShellArg (toString communityCacheReady)} \
+        --frontier \
+        ${lib.escapeShellArg communityTemplateDirectory} \
+        ${lib.escapeShellArgs communityThemeIds} 2>/dev/null || true)"
+      current_count="$(${lib.getExe' pkgs.coreutils "printf"} '%s\n' "$current_frontier" \
+        | ${lib.getExe' pkgs.gnugrep "grep"} -cve '^$' || true)"
+
+      # A cache generation that leaves current and later re-enters must be
+      # applied again. Require two consecutive misses before forgetting it:
+      # upstream rewrites cache metadata non-atomically, and one transient read
+      # must not churn every global hook. Unchanged current generations remain
+      # completed.
+      pruned_completed_frontier=
+      next_missing_once_frontier=
+      for completed_entry in $completed_frontier; do
+        still_current=0
+        for frontier_entry in $current_frontier; do
+          if [ "$frontier_entry" = "$completed_entry" ]; then
+            still_current=1
+            break
+          fi
+        done
+        was_missing_once=0
+        for missing_entry in $missing_once_frontier; do
+          if [ "$missing_entry" = "$completed_entry" ]; then
+            was_missing_once=1
+            break
+          fi
+        done
+
+        if [ "$still_current" -eq 1 ] || [ "$was_missing_once" -eq 0 ]; then
+          if [ -z "$pruned_completed_frontier" ]; then
+            pruned_completed_frontier=$completed_entry
+          else
+            pruned_completed_frontier="$pruned_completed_frontier $completed_entry"
+          fi
+        fi
+        if [ "$still_current" -eq 0 ] && [ "$was_missing_once" -eq 0 ]; then
+          if [ -z "$next_missing_once_frontier" ]; then
+            next_missing_once_frontier=$completed_entry
+          else
+            next_missing_once_frontier="$next_missing_once_frontier $completed_entry"
+          fi
+        fi
+      done
+      completed_frontier="$pruned_completed_frontier"
+      missing_once_frontier="$next_missing_once_frontier"
+
+      has_new_current_frontier=0
+      for frontier_entry in $current_frontier; do
+        if ! frontier_was_completed "$frontier_entry"; then
+          has_new_current_frontier=1
+          break
+        fi
+      done
+
+      if [ "$request_pending" -eq 0 ] && [ "$has_new_current_frontier" -eq 1 ]; then
+        before_identity="$(receipt_identity || true)"
+        # IPC success means only that Noctalia accepted the apply request; hook
+        # completion and live consumer refresh remain runtime observations. A
+        # later receipt proves that a worker reached the final user template,
+        # but concurrent palette requests prevent exact request correlation.
+        if ${lib.escapeShellArg noctalia} msg templates-apply >/dev/null 2>&1; then
+          request_pending=1
+          pending_receipt_identity="$before_identity"
+          pending_current_frontier="$current_frontier"
+        fi
+      fi
+
+      all_current_frontier_completed=1
+      for frontier_entry in $current_frontier; do
+        if ! frontier_was_completed "$frontier_entry"; then
+          all_current_frontier_completed=0
+          break
+        fi
+      done
+      if [ "$current_count" -eq "$selected_count" ] \
+        && [ "$request_pending" -eq 0 ] \
+        && [ "$all_current_frontier_completed" -eq 1 ]; then
+        if [ "$status_published_frontier" != "$current_frontier" ]; then
+          publish_bootstrap_status
+          status_published_frontier="$current_frontier"
+        fi
+      fi
+
       attempts=$((attempts + 1))
       ${lib.getExe' pkgs.coreutils "sleep"} 1
     done
 
-    echo "Noctalia community templates were not ready after 90 seconds; cached themes remain usable" >&2
+    if [ "$current_count" -ne "$selected_count" ] \
+      || [ "$request_pending" -ne 0 ] \
+      || [ "$all_current_frontier_completed" -ne 1 ]; then
+      unready_count=$((selected_count - current_count))
+      echo "Noctalia community template observation window ended: ready=$current_count unready=$unready_count" >&2
+    fi
     exit 0
   '';
 in
