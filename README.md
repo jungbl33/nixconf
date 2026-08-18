@@ -18,8 +18,9 @@ concrete host capabilities:
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
   shared Home Manager environment for the channel selected by its host. Codex
-  is installed here for both hosts; its package pin and Cachix trust remain one
-  capability.
+  and Claude Code are installed here for both hosts from Numtide's pinned agent
+  package set; BB and Herdr are selected by Orion because their persistent
+  server/agent state belongs there.
 - `roles/jungblee-workstation/` is Jungblee's exact graphical persona, not a
   generic workstation interface. It pairs the NixOS and Home Manager session
   and explicitly selects Niri, Noctalia, Stylix, Zen, Obsidian, Zed, the
@@ -82,10 +83,18 @@ mv ~/.ssh/config ~/.ssh/config.pre-nixconf
 
 ## Applications and command-line tools
 
-Codex is a user capability on both hosts. Its flake deliberately retains the
-upstream Nixpkgs edge because that edge is part of the artifact identity
-published to `codex-cli.cachix.org`; adding `inputs.nixpkgs.follows` would turn
-routine updates into local rebuilds.
+Codex and Claude Code are user capabilities on both hosts. Their packages,
+along with Orion's BB and Herdr runtimes, come from the separately pinned
+`numtide/llm-agents.nix` input. Numtide tests this input against its own
+`nixpkgs-unstable` graph, so this repository intentionally does not make that
+input follow Orion's stable nixpkgs. The explicit `cache.numtide.com` URL and
+public key are declared in the shared user capability; no flake-provided cache
+configuration is accepted implicitly.
+
+BB and Herdr keep their mutable state on Orion. BB's server and host daemon run
+there while Torvalds opens its web control surface; Herdr runs its persistent
+terminal sessions there and can be reached over SSH or a thin client. Provider
+authentication and BB/Herdr state remain operator data rather than Nix policy.
 
 Torvalds uses Home Manager's Obsidian module with its desktop CLI enabled and
 Zed as its graphical development editor. Their commands are `obsidian`,

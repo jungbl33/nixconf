@@ -1,5 +1,8 @@
 {
   codexPackage,
+  claudeCodePackage,
+  bbPackage,
+  herdrPackage,
   homeManagerModule,
 }:
 {
@@ -10,8 +13,16 @@
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
     (import ../../users/jungblee {
-      inherit codexPackage homeManagerModule;
+      inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";
+    })
+    # Orion owns the persistent agent runtime and BB server. Torvalds is a
+    # remote control surface; its graphical role does not own these daemons.
+    ({ ... }: {
+      home-manager.users.jungblee.home.packages = [
+        bbPackage
+        herdrPackage
+      ];
     })
   ];
 

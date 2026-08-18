@@ -1,5 +1,6 @@
 {
   codexPackage,
+  claudeCodePackage,
   hardwareModule,
   homeManagerModule,
   jungbleeWorkstationRole,
@@ -12,7 +13,7 @@
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     (import ../../users/jungblee {
-      inherit codexPackage homeManagerModule;
+      inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";
     })
     jungbleeWorkstationRole

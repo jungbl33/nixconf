@@ -5,10 +5,10 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05";
 
-    codex-cli-nix = {
-      # Upstream Nixpkgs is part of the published Cachix artifact identity.
-      # Do not add inputs.nixpkgs.follows here.
-      url = "github:sadjow/codex-cli-nix";
+    llm-agents = {
+      # Keep Numtide's pinned nixpkgs graph. Its packages are tested against
+      # nixpkgs-unstable; Orion's stable nixpkgs must not be followed here.
+      url = "github:numtide/llm-agents.nix";
     };
 
     home-manager = {
@@ -55,7 +55,7 @@
     {
       nixpkgs,
       nixpkgs-stable,
-      codex-cli-nix,
+      llm-agents,
       home-manager,
       home-manager-stable,
       nix-index-database,
@@ -70,7 +70,11 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      codexPackage = codex-cli-nix.packages.${system}.default;
+      llmAgentsPackages = llm-agents.packages.${system};
+      codexPackage = llmAgentsPackages.codex;
+      claudeCodePackage = llmAgentsPackages.claude-code;
+      bbPackage = llmAgentsPackages.bb-app;
+      herdrPackage = llmAgentsPackages.herdr;
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
@@ -89,7 +93,12 @@
         inherit system;
         modules = [
           (import ./hosts/orion {
-            inherit codexPackage;
+            inherit
+              codexPackage
+              claudeCodePackage
+              bbPackage
+              herdrPackage
+              ;
             homeManagerModule = home-manager-stable.nixosModules.home-manager;
           })
         ];
@@ -99,7 +108,7 @@
         inherit system;
         modules = [
           (import ./hosts/torvalds {
-            inherit codexPackage jungbleeWorkstationRole;
+            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
