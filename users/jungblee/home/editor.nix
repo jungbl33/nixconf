@@ -73,6 +73,8 @@ in
     basedpyright
     nixd
     nixfmt
+    python3Packages.flake8
+    python3Packages.mypy
     ruff
     ty
   ];

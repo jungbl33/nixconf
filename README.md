@@ -347,7 +347,7 @@ in [ADR 0005](docs/adr/0005-use-reviewed-noctalia-community-theme-inventory.md).
 ## Editor and development tooling
 
 The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, Ruff,
-and `ty` on both hosts. These are host-local runtime tools: local editors use the
+`ty`, Flake8, and mypy on both hosts. These are host-local runtime tools: local editors use the
 Torvalds copies, while a Zed Remote project uses the Orion copies. The same
 capsule writes only Zed's cross-host language baseline and defaults its package
 to `null`; the workstation role's development module adds the graphical client, fonts,
@@ -362,7 +362,12 @@ formatter and import organizer. Zed keeps `ty` diagnostics off and uses it as a
 secondary language server for Python-aware folding, including docstrings. A
 Python repository must still put its actual checking and lint rules in
 `pyproject.toml` (`[tool.basedpyright]` and `[tool.ruff]`), so CLI runs, Helix,
-and Zed share one project contract instead of editor-specific copies.
+and Zed share one project contract instead of editor-specific copies. Flake8
+and mypy are explicit CLI checks, not additional language servers; they add
+closure size and consume CPU/RAM only when invoked, while BasedPyright and Ruff
+remain the editor diagnostic authorities. Running all four on the same project
+can duplicate diagnostics, so Flake8 and mypy are not attached to the editor
+language-server list.
 
 Torvalds declaratively installs the Python Snippets and Python Auto-Doc Zed
 extensions. Snippets are local editor data; Zed propagates Auto-Doc to Orion
