@@ -1,5 +1,8 @@
-{ ... }:
+{ pkgs, ... }:
 {
+  # Jujutsu invokes the Watchman CLI for large working-copy snapshots.
+  home.packages = [ pkgs.watchman ];
+
   programs = {
     gh.enable = true;
 
@@ -20,6 +23,15 @@
           behavior = "drop";
           backend = "ssh";
           key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBMcC3Kw9vXOtBbZXf2Xb1M06E58weWBzSupj6gCElA6";
+        };
+
+        # Use Watchman for change discovery. Keep its optional background
+        # snapshot trigger off: that would add wakeups and jj metadata writes
+        # for every edit, while explicit jj commands remain the snapshot
+        # boundary for this repository.
+        fsmonitor = {
+          backend = "watchman";
+          watchman."register-snapshot-trigger" = false;
         };
 
         git.sign-on-push = true;

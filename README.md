@@ -415,6 +415,29 @@ calling `use flake`: a broken current dev shell is an error, not a silently
 successful older environment. The weekly `nh clean` policy may remove direnv
 GC roots, after which the next entry safely realizes the shell again.
 
+Jujutsu uses Watchman as its filesystem-monitor backend on both hosts. The
+backend lets `jj` ask for changed paths instead of rescanning a large working
+tree on every snapshot. Watchman starts a per-user persistent service when a
+repository is first watched, so its cost is a resident process plus memory for
+the watched directory tree and kernel inotify watches; there is no honest fixed
+RAM number because it depends on the cloned repository and other watches. The
+official Watchman guidance calls out `max_user_instances`, `max_user_watches`,
+and `max_queued_events` as the relevant Linux limits and notes that overflow
+causes an expensive recrawl. See [Jujutsu's Watchman configuration](https://docs.jj-vcs.dev/latest/config/#watchman)
+and [Watchman's Linux limits](https://facebook.github.io/watchman/docs/install#linux-inotify-limits).
+
+`fsmonitor.watchman.register-snapshot-trigger = false` is deliberate. Setting
+it to `true` would make Watchman trigger background `jj` snapshots on file
+changes, adding wakeups, metadata writes, and concurrency with explicit jj
+commands. The backend still accelerates explicit snapshots while the working
+change remains the experiment boundary. If automatic snapshots become a
+separate requirement, enable that trigger only after measuring its operation
+and memory cost.
+
+Use `jj debug watchman status` to inspect the integration. Watchman is intended
+for local filesystems; its upstream documentation warns that remote or
+distributed filesystems can behave poorly.
+
 ## Change workflow
 
 A Jujutsu working change is the experiment boundary. Routine configuration
