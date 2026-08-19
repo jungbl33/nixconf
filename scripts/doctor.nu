@@ -1,9 +1,9 @@
 #!/usr/bin/env nu
 
-# Read-only post-activation observations for Orion and Torvalds. These checks
+# Read-only post-activation observations for Orion and the graphical hosts. These checks
 # cover selected runtime boundaries; they are not proof of end-to-end health.
 
-const known_hosts = ["orion" "torvalds"]
+const known_hosts = ["orion" "torvalds" "turing"]
 const noctalia_community_template_ids = [
   "bat"
   "discord"
@@ -867,10 +867,10 @@ def explicit-sync-path [argv: list<string>] {
 }
 
 def main [
-  --host: string = "auto" # auto, orion, or torvalds
+  --host: string = "auto" # auto, orion, torvalds, or turing
 ] {
   if not ($host in (["auto"] ++ $known_hosts)) {
-    error make { msg: $"invalid host '($host)'; expected auto, orion, or torvalds" }
+    error make { msg: $"invalid host '($host)'; expected auto, orion, torvalds, or turing" }
   }
 
   let observed_host = (short-hostname)
@@ -887,7 +887,7 @@ def main [
       $observed_host
     } else {
       error make {
-        msg: $"cannot infer a supported host from observed hostname '($observed_host)'; use --host orion or --host torvalds"
+        msg: $"cannot infer a supported host from observed hostname '($observed_host)'; use --host orion, --host torvalds, or --host turing"
       }
     }
   } else {
@@ -1054,7 +1054,7 @@ def main [
     $user_units_check
   ]
 
-  let host_checks = if $target_host == "torvalds" {
+  let host_checks = if $target_host in ["torvalds" "turing"] {
     let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
     let expected_agent_socket = ($env.HOME | path join ".1password" "agent.sock")
     let expected_agent_live = (($agent_socket == $expected_agent_socket) and (is-socket $expected_agent_socket))
@@ -1146,17 +1146,24 @@ def main [
     } else {
       {}
     }
+    let fingerprint_required = $target_host == "torvalds"
     let lockscreen_ok = (
       (($effective_lockscreen.enabled? | default false) == true)
       and (($effective_lockscreen.lock_before_suspend? | default false) == true)
-      and (($effective_lockscreen.fingerprint? | default false) == true)
+      and (($effective_lockscreen.fingerprint? | default false) == $fingerprint_required)
     )
     let lockscreen_check = if $noctalia_config.exit_code != 0 {
       observation "Noctalia lock contract" "UNPROVEN" (command-detail $noctalia_config)
     } else if not $parsed_noctalia_config.ok {
       observation "Noctalia lock contract" "FAIL" "the effective configuration is invalid TOML"
     } else if $lockscreen_ok {
-      observation "Noctalia lock contract" "PASS" "lock, lock-before-suspend, and fingerprint are enabled"
+      observation "Noctalia lock contract" "PASS" (
+        if $fingerprint_required {
+          "lock, lock-before-suspend, and fingerprint are enabled"
+        } else {
+          "lock and lock-before-suspend are enabled; fingerprint is not selected"
+        }
+      )
     } else {
       observation "Noctalia lock contract" "FAIL" "effective lock contract differs from policy"
     }
@@ -1207,26 +1214,30 @@ def main [
       observation "Noctalia sleep inhibitor" "FAIL" "required delay inhibitor is absent"
     }
 
-    let fprintd_active = if (command-exists "systemctl") {
-      ^systemctl is-active --quiet fprintd.service | complete
+    let fingerprint_check = if not $fingerprint_required {
+      observation "Fingerprint enrollment" "SKIP" "this host has no declared fingerprint capability"
     } else {
-      { exit_code: 127, stdout: "", stderr: "systemctl is unavailable" }
-    }
-    # fprintd is D-Bus activated and owns mutable state. Avoid making the
-    # observation itself start the daemon or initialize its state directory.
-    let fingerprint = if ($fprintd_active.exit_code == 0) and (command-exists "fprintd-list") {
-      ^fprintd-list jungblee | complete
-    } else {
-      { exit_code: 127, stdout: "", stderr: "active fprintd or fprintd-list is unavailable" }
-    }
-    let fingerprint_output = ((command-detail $fingerprint) | str downcase)
-    let enrolled_fingerprint = (has-enrolled-fingerprint $fingerprint_output)
-    let fingerprint_check = if $fprintd_active.exit_code != 0 {
-      observation "Fingerprint enrollment" "UNPROVEN" "fprintd is not already active; enrollment query skipped"
-    } else if ($fingerprint.exit_code == 0) and $enrolled_fingerprint {
-      observation "Fingerprint enrollment" "PASS" "at least one enrolled fingerprint is observable"
-    } else {
-      observation "Fingerprint enrollment" "UNPROVEN" "operator enrollment or fprintd observation is unavailable"
+      let fprintd_active = if (command-exists "systemctl") {
+        ^systemctl is-active --quiet fprintd.service | complete
+      } else {
+        { exit_code: 127, stdout: "", stderr: "systemctl is unavailable" }
+      }
+      # fprintd is D-Bus activated and owns mutable state. Avoid making the
+      # observation itself start the daemon or initialize its state directory.
+      let fingerprint = if ($fprintd_active.exit_code == 0) and (command-exists "fprintd-list") {
+        ^fprintd-list jungblee | complete
+      } else {
+        { exit_code: 127, stdout: "", stderr: "active fprintd or fprintd-list is unavailable" }
+      }
+      let fingerprint_output = ((command-detail $fingerprint) | str downcase)
+      let enrolled_fingerprint = (has-enrolled-fingerprint $fingerprint_output)
+      if $fprintd_active.exit_code != 0 {
+        observation "Fingerprint enrollment" "UNPROVEN" "fprintd is not already active; enrollment query skipped"
+      } else if ($fingerprint.exit_code == 0) and $enrolled_fingerprint {
+        observation "Fingerprint enrollment" "PASS" "at least one enrolled fingerprint is observable"
+      } else {
+        observation "Fingerprint enrollment" "UNPROVEN" "operator enrollment or fprintd observation is unavailable"
+      }
     }
 
     let noctalia_state = ($state_home | path join "noctalia" "settings.toml")
@@ -2102,7 +2113,7 @@ def main [
     ]
   }
 
-  let skipped_host = if $target_host == "torvalds" { "Orion" } else { "Torvalds" }
+  let skipped_host = if $target_host == "orion" { "graphical workstation" } else { "Orion" }
   let checks = $common_checks ++ $host_checks ++ [
     (observation $"($skipped_host) checks" "SKIP" $"not applicable to ($target_host)")
   ]

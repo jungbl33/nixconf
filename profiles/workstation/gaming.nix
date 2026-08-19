@@ -10,11 +10,11 @@
   assertions = [
     {
       assertion = config.hardware.graphics.enable;
-      message = "Torvalds gaming requires the workstation graphics stack.";
+      message = "Workstation gaming requires the graphics stack.";
     }
     {
       assertion = config.services.pipewire.enable && config.services.pipewire.alsa.enable;
-      message = "Torvalds gaming requires PipeWire with ALSA support.";
+      message = "Workstation gaming requires PipeWire with ALSA support.";
     }
   ];
 

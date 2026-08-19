@@ -5,18 +5,18 @@
 
 ## 맥락
 
-Zed marketplace extension이 내려받는 일반 Linux 동적 바이너리는 전통적 FHS loader를 기대할 수 있다. Torvalds의 local Zed와 Orion의 Zed Remote 실행 경계 모두에서 이 호환 경로가 필요하다. 이는 사용자 Home 편의가 아니라 호스트 ABI 정책이다.
+Zed marketplace extension이 내려받는 일반 Linux 동적 바이너리는 전통적 FHS loader를 기대할 수 있다. Torvalds와 Turing의 local Zed, Orion의 Zed Remote 실행 경계에서 이 호환 경로가 필요하다. 이는 사용자 Home 편의가 아니라 호스트 ABI 정책이다.
 
 ## 결정
 
 - `profiles/nix-ld.nix`가 `programs.nix-ld.enable`을 소유한다.
-- Orion과 Torvalds manifest가 이 profile을 각각 명시적으로 import한다. user capsule이 암묵적으로 호스트 ABI를 바꾸지 않는다.
+- Orion, Torvalds, Turing manifest가 이 profile을 각각 명시적으로 import한다. user capsule이 암묵적으로 호스트 ABI를 바꾸지 않는다.
 - Nixpkgs package나 project dev shell을 안정된 도구의 기본 provider로 유지하고, nix-ld는 신뢰하는 editor-managed 바이너리의 호환 fallback으로만 사용한다.
 - nix-ld는 바이너리의 신뢰성을 검증하거나 sandbox하지 않는다. 활성화된 호스트의 모든 local user에게 호환 표면을 연다.
 
 ## 결과와 검증
 
-두 호스트의 ABI 정책이 선택 지점에 보이는 대신, 기본 NixOS보다 넓은 실행 표면을 감수한다. 두 호스트 평가·build 후 local·remote editor extension의 실제 provider 경로를 새 세션에서 확인한다. 이 ADR은 그 runtime 검증이 이미 완료되었다고 주장하지 않는다.
+세 호스트의 ABI 정책이 선택 지점에 보이는 대신, 기본 NixOS보다 넓은 실행 표면을 감수한다. 세 호스트 평가·build 후 local·remote editor extension의 실제 provider 경로를 새 세션에서 확인한다. 이 ADR은 그 runtime 검증이 이미 완료되었다고 주장하지 않는다.
 
 ## 재검토 trigger
 

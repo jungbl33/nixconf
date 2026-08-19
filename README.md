@@ -1,11 +1,12 @@
 # nixconf
 
-Personal NixOS configurations for two machines.
+Personal NixOS configurations for three machines.
 
 | Host | Nixpkgs / Home Manager | Deployment |
 | --- | --- | --- |
 | `orion` | 26.05 / 26.05 | Headless remote server |
 | `torvalds` | unstable / master | Niri + Noctalia workstation |
+| `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
 
 ## Architecture
 
@@ -18,7 +19,7 @@ concrete host capabilities:
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
   shared Home Manager environment for the channel selected by its host. Codex
-  and Claude Code are installed here for both hosts from Numtide's pinned agent
+  and Claude Code are installed here for every host from Numtide's pinned agent
   package set; BB and Herdr are selected by Orion because their persistent
   server/agent state belongs there.
 - `roles/jungblee-workstation/` is Jungblee's exact graphical persona, not a
@@ -27,14 +28,12 @@ concrete host capabilities:
   1Password signer, and Orion access without exposing their private assembly.
 - `hosts/torvalds/fingerprint.nix` owns the host's biometric authority. It uses
   the role's Noctalia lockscreen but remains a separate Torvalds selection.
-- `hosts/torvalds/gaming.nix` owns Steam's runtime prerequisites while leaving
-  network exposure explicit at its call site.
-- `hosts/torvalds/package-search.nix` owns the unstable package-file index,
-  Nushell command discovery, and ephemeral comma execution. Orion deliberately
-  does not import that unstable-only data source.
-- `hosts/torvalds/memory.nix` owns the measured reclaim policy; `power.nix`
-  owns the laptop profile manager and physical power-button behavior.
-- `profiles/baseline.nix` is the common operator baseline. Both hosts explicitly
+- `profiles/workstation/{gaming,package-search,memory,power}.nix` are the
+  shared unstable-workstation policies selected by Torvalds and Turing. Orion
+  deliberately does not import those workstation-only policies. The host
+  manifests select this neutral policy boundary; Turing does not import
+  Torvalds' host files.
+- `profiles/baseline.nix` is the common operator baseline. All hosts explicitly
   select `profiles/nix-ld.nix`; the SSH daemon policy is selected by Orion alone.
 
 Only an explicit import activates configuration. There is no filesystem scan,
@@ -48,7 +47,7 @@ observation remain the authority for current mechanical facts.
 
 ## 1Password SSH agent
 
-The Torvalds Niri session points local clients at `~/.1password/agent.sock`;
+The Torvalds and Turing Niri sessions point local clients at `~/.1password/agent.sock`;
 remote SSH sessions continue to use their forwarded agent. Niri starts
 1Password directly so Ghostty and its Nushell children inherit the same scoped
 socket. After the first login, enable **Use the SSH Agent** under 1Password's
@@ -83,7 +82,7 @@ mv ~/.ssh/config ~/.ssh/config.pre-nixconf
 
 ## Applications and command-line tools
 
-Codex and Claude Code are user capabilities on both hosts. Their packages,
+Codex and Claude Code are user capabilities on every host. Their packages,
 along with Orion's BB and Herdr runtimes, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
@@ -111,9 +110,9 @@ there while Torvalds opens its web control surface; Herdr runs its persistent
 terminal sessions there and can be reached over SSH or a thin client. Provider
 authentication and BB/Herdr state remain operator data rather than Nix policy.
 
-Torvalds uses Home Manager's Obsidian module with its desktop CLI enabled and
-Zed as its graphical development editor. Their commands are `obsidian`,
-`obsidian-cli`, and `zeditor`. Both hosts enable `nix-ld` as the compatibility
+Torvalds and Turing use Home Manager's Obsidian module with its desktop CLI
+enabled and Zed as their graphical development editor. Their commands are `obsidian`,
+`obsidian-cli`, and `zeditor`. All hosts enable `nix-ld` as the compatibility
 fallback for ordinary Linux binaries downloaded by trusted editor extensions.
 Each host selects that ABI policy explicitly; nix-ld neither trusts nor
 sandboxes a binary, and Nix packages remain the preferred source for stable
@@ -127,7 +126,7 @@ exact public key at the same ownership boundary; the configuration does not
 grant blanket trust to nix-community or automatically trust arbitrary flake
 `nixConfig` values.
 
-Torvalds uses the locked nix-index-database Home Manager module for
+Torvalds and Turing use the locked nix-index-database Home Manager module for
 `nix-locate`, Nushell command-not-found suggestions, and comma. The database is
 generated from nixos-unstable, so Orion's 26.05 package universe intentionally
 does not consume it. The database advances only when its flake input is
@@ -198,6 +197,9 @@ user's home and XDG directories, not Nix configuration.
 
 ## Laptop power and fingerprint
 
+The workstation TuneD/TLP/logind policy is identical on Torvalds and Turing;
+only hardware-specific suspend facts remain in each host's hardware module.
+
 The T14s hardware module already selects Linux `deep` suspend. Keep the BIOS
 setting **Config → Power → Sleep State** on **Linux**; do not duplicate that
 kernel parameter or add a second power tuner. TuneD is the sole profile owner
@@ -241,8 +243,8 @@ enroll biometric data during activation.
 ## Dynamic theme ownership
 
 Nix owns one shared Starship prompt policy. Orion asks Home Manager to render it
-as a static configuration. Torvalds gives the same policy to Noctalia, which
-renders the complete live configuration in Noctalia's XDG state directory
+as a static configuration. Torvalds and Turing give the same policy to
+Noctalia, which renders the complete live configuration in Noctalia's XDG state directory
 whenever the palette changes. It first renders a staging file and then publishes
 with a same-directory atomic rename, so Starship never observes a partially
 written document.
@@ -362,8 +364,8 @@ in [ADR 0005](docs/adr/0005-use-reviewed-noctalia-community-theme-inventory.md).
 ## Editor and development tooling
 
 The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, Ruff,
-`ty`, Flake8, and mypy on both hosts. These are host-local runtime tools: local editors use the
-Torvalds copies, while a Zed Remote project uses the Orion copies. The same
+`ty`, Flake8, and mypy on every host. These are host-local runtime tools: local editors use the
+Torvalds or Turing copies, while a Zed Remote project uses the Orion copies. The same
 capsule writes only Zed's cross-host language baseline and defaults its package
 to `null`; the workstation role's development module adds the graphical client, fonts,
 local UI behavior, and a direct PATH wrapper for those same tools. The wrapper
@@ -406,7 +408,7 @@ NixOS and integrated Home Manager graphs as the default editing lens. Zed
 applies project settings only after the worktree is trusted. Try local editor
 changes in the current Jujutsu change; promote a value into Home Manager only
 after it proves to be a stable cross-project default. `nix flake check` remains
-the whole-repository contract for both hosts.
+the whole-repository contract for all three hosts.
 
 Helix keeps its stable editing behavior in the shared capsule. Torvalds selects
 the Wayland clipboard provider; Orion uses an OSC 52 provider so Space-y and
@@ -417,7 +419,7 @@ The formatter processes one Nix file at a time. Use `nix fmt -- flake.nix` for
 an individual file; the formatting check in `nix flake check` walks the whole
 repository safely.
 
-Both hosts integrate direnv with Nushell and nix-direnv so entering this
+All hosts integrate direnv with Nushell and nix-direnv so entering this
 repository can realize the existing default dev shell. Approval remains
 explicit after a clone or `.envrc` change:
 
@@ -430,7 +432,7 @@ calling `use flake`: a broken current dev shell is an error, not a silently
 successful older environment. The weekly `nh clean` policy may remove direnv
 GC roots, after which the next entry safely realizes the shell again.
 
-Jujutsu uses Watchman as its filesystem-monitor backend on both hosts. The
+Jujutsu uses Watchman as its filesystem-monitor backend on all hosts. The
 backend lets `jj` ask for changed paths instead of rescanning a large working
 tree on every snapshot. Watchman starts a per-user persistent service when a
 repository is first watched, so its cost is a resident process plus memory for
@@ -511,17 +513,18 @@ canonical file, then abandon or refine the JJ change.
 nix flake check --keep-going
 nu scripts/doctor.nu                 # infer the current host
 nu scripts/doctor.nu --host orion   # select Orion; reject a known-host mismatch
+nu scripts/doctor.nu --host turing  # select the GX701GX workstation
 ```
 
-`nix flake check` builds both hosts, checks formatting and doctor syntax,
+`nix flake check` builds all three hosts, checks formatting and doctor syntax,
 compares the Zed and Helix nixd project expressions, verifies the derived Orion
 access contract, and exercises invalid compositions against their owning
 assertions.
 
-The doctor accepts `auto`, `orion`, or `torvalds` and is read-only. `auto` uses
+The doctor accepts `auto`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
 the observed short hostname and fails when it is unknown. An explicit selector
 is allowed in a recovery or container context with an unknown hostname, but a
-known Orion/Torvalds mismatch and an invalid selector fail immediately. Results are `PASS`,
+known host mismatches and an invalid selector fail immediately. Results are `PASS`,
 `FAIL`, `SKIP` for a check that does not apply, or `UNPROVEN` when mutable or
 external state cannot be established. It exits 1 for any failure, 2 when only
 unproven results remain, and 0 otherwise. Neither `SKIP` nor `UNPROVEN` is
@@ -529,11 +532,13 @@ reported as success.
 
 Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
 ownership, Jujutsu policy, and failed user units. Torvalds adds its 1Password,
-SSH, suspend, fingerprint, Noctalia override and theme contracts. Orion adds
+SSH, suspend, fingerprint, Noctalia override and theme contracts. Turing adds
+the same workstation checks but skips fingerprint enrollment because GX701GX
+has no declared fingerprint capability. Orion adds
 the forwarded agent, mutable Obsidian provider and setup, per-vault status, and
 the `main` tmux session, socket, and continuous-sync process. These are boundary
 observations, not proof of complete end-to-end health. The canonical checkout
-path is `~/nixconf`, matching `NH_FLAKE` on both hosts.
+path is `~/nixconf`, matching `NH_FLAKE` on all hosts.
 
 The doctor never applies templates, enrolls a fingerprint, logs into Obsidian,
 creates a tmux session, or restarts a process. After inspecting a failure or

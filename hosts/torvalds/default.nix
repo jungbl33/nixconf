@@ -20,16 +20,18 @@
     # Biometric authority is a Torvalds host decision. Its implementation
     # consumes the Noctalia lockscreen supplied by the workstation role.
     ./fingerprint.nix
-    (import ./gaming.nix {
+    (import ../../profiles/workstation/gaming.nix {
       # Opening these ports is a network-trust decision, not a prerequisite
       # for running Steam on an intermittently untrusted laptop network.
       remotePlay = false;
       lanTransfers = false;
       dedicatedServer = false;
     })
-    ./memory.nix
-    (import ./package-search.nix { inherit nixIndexDatabaseHomeModule; })
-    ./power.nix
+    ../../profiles/workstation/memory.nix
+    (import ../../profiles/workstation/package-search.nix {
+      inherit nixIndexDatabaseHomeModule;
+    })
+    ../../profiles/workstation/power.nix
   ];
 
   boot.loader = {

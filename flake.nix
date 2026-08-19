@@ -1,5 +1,5 @@
 {
-  description = "Explicit NixOS configurations for Orion and Torvalds";
+  description = "Explicit NixOS configurations for Orion, Torvalds, and Turing";
 
   # Bootstrap projection for the caches consumed by this flake.  The same
   # URLs and keys are retained in the evaluated NixOS modules so the running
@@ -132,9 +132,27 @@
           })
         ];
       };
+
+      turing = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          (import ./hosts/turing {
+            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            hardwareModules = [
+              "${nixos-hardware}/common/gpu/nvidia/turing"
+              nixos-hardware.nixosModules.common-cpu-intel
+              nixos-hardware.nixosModules.common-gpu-nvidia
+              nixos-hardware.nixosModules.common-pc-laptop
+              nixos-hardware.nixosModules.common-pc-ssd
+            ];
+            homeManagerModule = home-manager.nixosModules.home-manager;
+            nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
+          })
+        ];
+      };
     in
     {
-      nixosConfigurations = { inherit orion torvalds; };
+      nixosConfigurations = { inherit orion torvalds turing; };
 
       checks.${system} =
         (import ./checks/contracts.nix {
@@ -538,6 +556,7 @@
           '';
           orion = orion.config.system.build.toplevel;
           torvalds = torvalds.config.system.build.toplevel;
+          turing = turing.config.system.build.toplevel;
         };
 
       formatter.${system} = pkgs.nixfmt;
