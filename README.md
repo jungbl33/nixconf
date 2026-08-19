@@ -87,9 +87,24 @@ Codex and Claude Code are user capabilities on both hosts. Their packages,
 along with Orion's BB and Herdr runtimes, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
-input follow Orion's stable nixpkgs. The explicit `cache.numtide.com` URL and
-public key are declared in the shared user capability; no flake-provided cache
-configuration is accepted implicitly.
+input follow Orion's stable nixpkgs. The root flake projects the already
+audited Numtide and Noctalia URLs/keys on the client side; the evaluated host
+modules retain the same settings after activation. NixOS also allowlists those
+exact URLs as
+`trusted-substituters`, so an ordinary user can use the approved caches without
+being made a trusted Nix user. Because the fleet policy does not implicitly
+accept flake configuration, the first deployment should use:
+
+```nu
+nh os switch --accept-flake-config
+```
+
+This is an explicit trust acknowledgement, not a required local package
+bootstrap build once the allowlist is active. On a machine whose current
+generation predates this daemon policy, activating the policy itself is an
+unavoidable bootstrap step; it does not need to build every later external
+package locally. Do not add an unreviewed cache or public key merely because
+an input contains `nixConfig`.
 
 BB and Herdr keep their mutable state on Orion. BB's server and host daemon run
 there while Torvalds opens its web control surface; Herdr runs its persistent

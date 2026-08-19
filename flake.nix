@@ -1,6 +1,23 @@
 {
   description = "Explicit NixOS configurations for Orion and Torvalds";
 
+  # Bootstrap projection for the caches consumed by this flake.  The same
+  # URLs and keys are retained in the evaluated NixOS modules so the running
+  # system keeps using them after activation.  This is only the client-side
+  # bootstrap projection; the daemon allowlist below is what permits an
+  # unprivileged client to use the URLs. Fleet policy still leaves
+  # accept-flake-config disabled, so the operator must explicitly opt in.
+  nixConfig = {
+    extra-substituters = [
+      "https://cache.numtide.com"
+      "https://noctalia.cachix.org"
+    ];
+    extra-trusted-public-keys = [
+      "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
+      "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05";

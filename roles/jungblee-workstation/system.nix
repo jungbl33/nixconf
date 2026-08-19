@@ -53,6 +53,7 @@ in
     extra-trusted-public-keys = [
       "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
     ];
+    trusted-substituters = [ "https://noctalia.cachix.org" ];
   };
 
   i18n.inputMethod = {

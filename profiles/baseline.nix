@@ -19,8 +19,16 @@
       "nix-command"
       "flakes"
     ];
+    # Agent packages come from Numtide's separately pinned graph. Keep the
+    # daemon allowlist here so an unprivileged client may opt into this exact
+    # substituter without becoming a trusted user.
+    extra-substituters = [ "https://cache.numtide.com" ];
+    extra-trusted-public-keys = [
+      "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
+    ];
     require-sigs = true;
     show-trace = true;
+    trusted-substituters = [ "https://cache.numtide.com" ];
     # A colocated Jujutsu repository routinely makes Git report a dirty tree.
     warn-dirty = false;
   };
