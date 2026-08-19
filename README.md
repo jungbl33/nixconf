@@ -28,11 +28,12 @@ concrete host capabilities:
   1Password signer, and Orion access without exposing their private assembly.
 - `hosts/torvalds/fingerprint.nix` owns the host's biometric authority. It uses
   the role's Noctalia lockscreen but remains a separate Torvalds selection.
-- `profiles/workstation/{gaming,package-search,memory,power}.nix` are the
-  shared unstable-workstation policies selected by Torvalds and Turing. Orion
-  deliberately does not import those workstation-only policies. The host
-  manifests select this neutral policy boundary; Turing does not import
-  Torvalds' host files.
+- `profiles/workstation/{gaming,package-search}.nix` are the shared
+  unstable-workstation policies selected by Torvalds and Turing. Their
+  `memory.nix` and `power.nix` modules remain host-local because hardware,
+  firmware, storage, and power behavior are independent change axes. The two
+  files currently carry the same declared values intentionally; that is not a
+  claim of shared ownership. Turing does not import Torvalds' host files.
 - `profiles/baseline.nix` is the common operator baseline. All hosts explicitly
   select `profiles/nix-ld.nix`; the SSH daemon policy is selected by Orion alone.
 
@@ -197,14 +198,16 @@ user's home and XDG directories, not Nix configuration.
 
 ## Laptop power and fingerprint
 
-The workstation TuneD/TLP/logind policy is identical on Torvalds and Turing;
-only hardware-specific suspend facts remain in each host's hardware module.
+Torvalds and Turing currently select the same TuneD/TLP/logind values in their
+own host-local power modules. The values may diverge when hardware-specific
+power evidence requires it; that is why the modules are not in the shared
+profile directory.
 
 The T14s hardware module already selects Linux `deep` suspend. Keep the BIOS
 setting **Config → Power → Sleep State** on **Linux**; do not duplicate that
 kernel parameter or add a second power tuner. TuneD is the sole profile owner
-and TLP stays explicitly disabled because the shared laptop profile would
-otherwise enable it by default.
+on each workstation, and TLP stays explicitly disabled because the hardware
+profile would otherwise enable it by default.
 
 logind translates a short physical power-button press into suspend. Noctalia
 holds a delay inhibitor until Niri's session lock is established, so the lock

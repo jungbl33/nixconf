@@ -12,13 +12,28 @@
 - `hosts/<name>/default.nix`가 hardware, role, host-local capability와 예외를 명시적으로 선택한다. 파일 스캔과 암묵적 discovery는 사용하지 않는다.
 - `roles/jungblee-workstation/`은 일반 workstation 추상화가 아니라 현재 persona의 정확한 그래픽 환경을 조립하는 public role이다. NixOS 그래픽 통합과 Home session의 쌍은 원자적이며, 내부 Home 모듈은 persona의 명시적 선택이다.
 - fingerprint는 Torvalds에만 남긴다. GX701GX의 GPU, 디스크, CPU와 같은 물리 사실은 Turing manifest에 남긴다.
-- Torvalds와 Turing이 실제로 동일하게 선택하는 `gaming`, `memory`, `power`, `package-search` 정책은 `profiles/workstation/`의 중립적인 명시적 모듈이 소유한다. 두 host manifest가 이를 선택하고 Orion은 선택하지 않는다. Turing은 Torvalds host 파일을 import하지 않는다.
+- Torvalds와 Turing이 동일하게 선택하는 `gaming`, `package-search` 정책은 `profiles/workstation/`의 중립적인 명시적 모듈이 소유한다. 두 host manifest가 이를 선택하고 Orion은 선택하지 않는다. 반대로 `memory`와 `power`는 RAM·물리 swap·스토리지·펌웨어·배터리·전원 버튼이라는 독립 변화축 때문에 각 host가 소유한다. 현재 두 파일의 선언값은 의도적으로 같지만 이는 P9의 intentional duplication이며, Turing은 Torvalds host 파일을 import하지 않는다.
 - 한 사용자와 한 persona를 위한 generic option, host DSL, user registry를 만들지 않는다.
 - `profiles/baseline.nix`는 세 호스트가 실제로 공유하는 최소 운영 정책으로 유지한다. 현재 차이가 없는 base/tool profile로 미리 나누지 않는다.
 
+## 경계 판정표
+
+| 경계 | 적용 대상 | 주된 변화 원인·권위 | 현재 위치와 이유 |
+|---|---|---|---|
+| 하드웨어 사실 | 각 host | 장치 교체·재설치·펌웨어, host manifest | `hosts/<name>/hardware*`; UUID·CPU·GPU·물리 swap은 정책으로 공통화하지 않는다. |
+| 그래픽 persona 결과 | Torvalds·Turing | Jungblee의 동일한 Niri/Noctalia 결과와 그 필수 조립 | `roles/jungblee-workstation`; 두 소비자가 같은 결과 계약을 채택한다. |
+| operator baseline | Orion·Torvalds·Turing | 공통 복구·Nix 운영·서명 정책 | `profiles/baseline.nix`; host가 생략하거나 lifecycle을 달리하면 재검토한다. |
+| host ABI 예외 | Orion·Torvalds·Turing | 신뢰한 editor extension의 ABI 호환성 | `profiles/nix-ld.nix`; 적용 범위와 신뢰 경계를 명시적으로 승인한다. |
+| workstation 기능 정책 | Torvalds·Turing | 동일한 Steam/package-search 선택과 사용자 권위 | `profiles/workstation/{gaming,package-search}.nix`; network 예외는 manifest에서 선택한다. |
+| 자원·전원 정책 | 각 workstation | RAM·물리 swap·스토리지·펌웨어·배터리·전원장치 | `hosts/<name>/{memory,power}.nix`; 현재 값이 같아도 독립 변화축이므로 P9 중복이다. |
+| 생체 인증 | Torvalds | 장치 capability와 biometric 신뢰 경계 | `hosts/torvalds/fingerprint.nix`; Turing은 capability를 선언하지 않는다. |
+| 지속 runtime | Orion | VPS 수명주기·SSH disconnect·mutable credential | `hosts/orion/{home,memory}.nix`와 Orion 선택 모듈; workstation role이 소유하지 않는다. |
+
+이 표의 “현재 값이 같다”는 공통 경계의 증거가 아니다. 공통화는 같은 의미 권위와 변화 원인이 확인된 정책에만 적용하고, hardware-sensitive 정책은 같은 초기 선언을 복제하더라도 각 host의 수명주기와 재검토 권위를 보존한다.
+
 ## 결과와 검증
 
-호스트의 선택 차이는 manifest에 남고, role 내부의 필수 조립은 호출자에게 누출되지 않는다. workstation 정책은 두 실제 consumer가 동일한 결과를 받아야 하므로 중립 profile 하나가 권위를 가진다. 대신 role은 지금의 persona 전체에 결합되며 부분 재사용을 약속하지 않는다. Orion·Torvalds·Turing 평가와 build, role 관계의 부정 assertion fixture로 조립 계약을 검증한다.
+호스트의 선택 차이는 manifest에 남고, role 내부의 필수 조립은 호출자에게 누출되지 않는다. 동일한 의미 권위와 변화 원인을 가진 workstation 정책만 중립 profile 하나로 수렴한다. hardware-sensitive 정책은 같은 초기값을 쓰더라도 각 host의 변화·수명주기 권위를 보존한다. 대신 role은 지금의 persona 전체에 결합되며 부분 재사용을 약속하지 않는다. Orion·Torvalds·Turing 평가와 build, role 관계의 부정 assertion fixture로 조립 계약을 검증한다.
 
 ## 재검토 trigger
 

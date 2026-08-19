@@ -27,11 +27,11 @@
       lanTransfers = false;
       dedicatedServer = false;
     })
-    ../../profiles/workstation/memory.nix
+    ./memory.nix
     (import ../../profiles/workstation/package-search.nix {
       inherit nixIndexDatabaseHomeModule;
     })
-    ../../profiles/workstation/power.nix
+    ./power.nix
   ];
 
   boot.loader = {

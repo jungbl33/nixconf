@@ -1,6 +1,6 @@
 { config, pkgs, ... }:
 {
-  # Fleet-wide operator contract: both hosts expose the same base locale,
+  # Fleet-wide operator contract: every host exposes the same base locale,
   # terminal knowledge, Nix workflow, recovery tools, and bounded GC policy.
   # Keep this assembly intact while every real host adopts it as one result;
   # extract a narrower profile only after a host independently omits or changes
