@@ -361,6 +361,7 @@ in
           variant = "kr104";
         };
         mouse.accel-profile = "flat";
+        touchpad.tap = [ ];
         touchpad.natural-scroll = [ ];
         trackpoint.accel-profile = "flat";
       };
