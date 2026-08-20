@@ -1,0 +1,169 @@
+# Portable Noctalia v5 user-interface profile extracted from the current
+# merged configuration. Nix-owned template/lockscreen policy and host-local
+# display, wallpaper, plugin, and suspend state deliberately remain outside.
+
+[bar.default]
+center = [
+    "screenshot",
+    "clipboard",
+    "notifications",
+    "spacer_2",
+    "clock",
+    "spacer_3",
+    "caffeine",
+    "power_profile",
+    "theme_mode",
+]
+end = [
+    "media",
+    "tray",
+    "divider",
+    "audio_visualizer",
+    "divider",
+    "group:g3",
+    "divider",
+    "network",
+    "bluetooth",
+    "brightness",
+    "group:g2",
+    "divider",
+    "group:g1",
+    "session",
+]
+margin_ends = 40
+scale = 0.9
+start = ["control-center", "launcher", "workspaces", "taskbar"]
+
+[[bar.default.capsule_group]]
+accordion = false
+accordion_direction = "end"
+enabled = true
+fill = "surface_variant"
+id = "g1"
+members = ["battery"]
+opacity = 1.0
+padding = 6.0
+
+[[bar.default.capsule_group]]
+accordion = false
+accordion_direction = "end"
+enabled = true
+fill = "surface_variant"
+id = "g2"
+members = ["volume", "input_volume"]
+opacity = 1.0
+padding = 6.0
+
+[[bar.default.capsule_group]]
+accordion = false
+accordion_direction = "end"
+enabled = true
+fill = "surface_variant"
+id = "g3"
+members = ["privacy", "cpu", "ram"]
+opacity = 1.0
+padding = 6.0
+
+[control_center.calendar]
+show_week_numbers = true
+
+[dock]
+enabled = true
+icon_size = 24
+inactive_opacity = 0.6
+launcher_position = "start"
+magnification_scale = 1.25
+position = "left"
+
+[hot_corners]
+enabled = true
+
+[hot_corners.bottom_right]
+action = "launcher"
+
+[keybinds]
+cancel = ["Escape"]
+down = ["Ctrl+j"]
+left = ["Ctrl+h"]
+right = ["Ctrl+l"]
+up = ["Ctrl+k"]
+validate = ["Return"]
+
+[location]
+auto_locate = true
+
+[shell]
+font_family = "Sarasa UI J"
+niri_overview_type_to_launch_enabled = true
+settings_show_advanced = true
+
+[shell.panel]
+polkit_placement = "attached"
+
+[shell.screen_corners]
+enabled = true
+
+[theme]
+builtin = "Rosé Pine"
+community_palette = "Cream Autumn"
+mode = "light"
+source = "builtin"
+wallpaper_scheme = "vibrant"
+
+[widget.audio_visualizer]
+enabled = false
+
+[widget.battery]
+display_mode = "graphic"
+
+[widget.brightness]
+show_label = false
+
+[widget.clock]
+anchor = true
+format = "{:%a %d %b  %H:%M}"
+
+[widget.control-center]
+glyph = "snowflake"
+
+[widget.cpu]
+scale = 0.9
+show_value = false
+
+[widget.divider]
+text = " | "
+type = "text"
+
+[widget.input_volume]
+show_label = false
+
+[widget.media]
+hide_when_no_media = true
+
+[widget.network]
+show_label = false
+
+[widget.ram]
+scale = 0.9
+show_value = false
+
+[widget.spacer_2]
+type = "spacer"
+
+[widget.spacer_3]
+type = "spacer"
+
+[widget.taskbar]
+group_by_workspace = true
+group_single_icon_per_app = true
+hide_empty_workspaces = true
+inactive_opacity = 0.6
+show_window_title = true
+show_workspace_label = false
+
+[widget.tray]
+capsule = true
+drawer = true
+
+[widget.volume]
+show_label = false
