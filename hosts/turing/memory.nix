@@ -1,20 +1,13 @@
 {
-  # This is intentionally host-local: RAM capacity, physical swap, storage
-  # pressure, and the preferred reclaim policy are hardware-sensitive facts.
-  # Turing currently uses the same values as Torvalds, but that equality is a
-  # deliberate initial policy, not a shared ownership boundary.
+  # This is intentionally host-local: RAM capacity and reclaim policy may
+  # match Torvalds today, while Turing's physical swap device remains the
+  # hardware-discovered partition declared in hardware-configuration.nix.
   zramSwap = {
     enable = true;
     memoryPercent = 150;
-    priority = 10;
+    # Prefer compressed RAM, then fall back to the hardware swap partition.
+    priority = 100;
   };
-
-  swapDevices = [
-    {
-      device = "/swap/swapfile";
-      size = 32768;
-    }
-  ];
 
   boot.kernel.sysctl = {
     "vm.swappiness" = 150;

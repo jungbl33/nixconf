@@ -37,7 +37,10 @@
   };
 
   swapDevices = [
-    { device = "/dev/disk/by-uuid/7b5c4cb0-8718-4478-ba5d-e382bdd534a1"; }
+    {
+      device = "/dev/disk/by-uuid/7b5c4cb0-8718-4478-ba5d-e382bdd534a1";
+      priority = 10;
+    }
   ];
 
   networking.useDHCP = lib.mkDefault true;
