@@ -86,10 +86,11 @@ in
         globalOptions = {
           Hotkey.EnumerateSkipFirst = true;
           "Hotkey/TriggerKeys" = {
-            "0" = "Alt_R";
-            "1" = "Hangul";
+            # Niri maps the physical right Alt key to Hangul.  A non-modifier
+            # trigger fires on press, so rapid typing cannot turn it into an
+            # accidental Alt chord before Fcitx sees the release.
+            "0" = "Hangul";
           };
-          "Hotkey/EnumerateForwardKeys"."0" = "Alt+Hangul";
         };
       };
     };

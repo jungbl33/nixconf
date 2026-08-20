@@ -354,6 +354,12 @@ in
       ];
 
       input = {
+        # `kr(kr104)` is a US-compatible Korean layout with physical right
+        # Alt as the dedicated Hangul key (and right Ctrl as Hanja).
+        keyboard.xkb = {
+          layout = "kr";
+          variant = "kr104";
+        };
         mouse.accel-profile = "flat";
         touchpad.natural-scroll = [ ];
         trackpoint.accel-profile = "flat";
