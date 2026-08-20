@@ -15,6 +15,7 @@ let
   };
 
   noctaliaTemplateDirectory = "${noctaliaPackage}/share/noctalia/assets/templates";
+  noctalia = lib.getExe noctaliaPackage;
 
   reloadBtop = pkgs.writeShellScript "reload-btop-theme" ''
     ${lib.getExe' pkgs.procps "pkill"} -SIGUSR2 -x btop || true
@@ -26,15 +27,25 @@ let
     ${lib.getExe' pkgs.procps "pkill"} -USR1 -u "$USER" -x '(hx|\.hx-wrapped)' || true
   '';
 
-  # The pinned GTK helper returns before touching gtk.css when invoked in this
-  # mode. Run it once, after both palette leaves exist, to keep the desktop's
-  # dark/light preference aligned with Noctalia.
-  syncGtkAppearance = lib.concatStringsSep " " [
-    (lib.getExe pkgs.bash)
-    (lib.escapeShellArg "${noctaliaTemplateDirectory}/gtk/apply.sh")
-    "--appearance-only"
-    "{{ mode }}"
-  ];
+  # Noctalia also writes GSettings asynchronously while resolving a theme.
+  # Query the mode only when this terminal hook runs, after every local leaf
+  # has rendered, so an earlier wallpaper transition cannot reapply stale mode.
+  syncGtkAppearance = pkgs.writeShellScript "sync-noctalia-gtk-appearance" ''
+    set -eu
+
+    mode="$(${noctalia} msg theme-mode-get)"
+    case "$mode" in
+      dark|light) ;;
+      *)
+        echo "Noctalia returned an invalid resolved theme mode: $mode" >&2
+        exit 1
+        ;;
+    esac
+
+    export PATH=${lib.makeBinPath [ pkgs.glib ]}:$PATH
+    exec ${lib.getExe pkgs.bash} ${lib.escapeShellArg "${noctaliaTemplateDirectory}/gtk/apply.sh"} \
+      --appearance-only "$mode"
+  '';
 
   starshipTemplate = pkgs.runCommand "noctalia-starship-template.toml" { } ''
     ${lib.getExe' pkgs.coreutils "cat"} ${
@@ -98,6 +109,11 @@ let
       and (all(.frontier[]; type == "string" and test("^[A-Za-z0-9_.-]+:[0-9a-f]{64}$")))
       and (.inspector_sha256 | test("^[0-9a-f]{64}$"))
     ' "$publish" >/dev/null
+
+    # This is the final local-template hook. Do not race Noctalia's wallpaper
+    # transition with a per-GTK-leaf mode snapshot; sync the current resolved
+    # mode only after GTK3 and GTK4 palette leaves are both rendered.
+    ${lib.escapeShellArg (toString syncGtkAppearance)}
 
     ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$publish" "$final"
     ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
@@ -195,7 +211,6 @@ let
         enabled = true;
         input_path = "${noctaliaTemplateDirectory}/gtk/gtk4.css";
         output_path = "${config.xdg.configHome}/gtk-4.0/noctalia.css";
-        post_hook = syncGtkAppearance;
         index = 310;
       };
       nix_helix = {
