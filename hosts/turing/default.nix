@@ -9,6 +9,7 @@
 {
   imports = hardwareModules ++ [
     ./hardware-configuration.nix
+    ./input.nix
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     (import ../../users/jungblee {
