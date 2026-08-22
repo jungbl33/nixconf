@@ -10,6 +10,7 @@
   imports = [
     ./hardware.nix
     ./memory.nix
+    ./secondbrain-runtime.nix
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix

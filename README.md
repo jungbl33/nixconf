@@ -182,34 +182,47 @@ and local vault. `sync-setup` prompts for the end-to-end encryption password
 when it is not supplied; do not put that password in this repository or shell
 history.
 
-Run the continuous sync inside the shared tmux session so an SSH disconnect
-does not stop it. Reconnect once after the first rebuild so the new alias and
-logout-persistent socket policy are present in the shell:
+Orion now owns the continuous-sync lifecycle as a `jungblee` systemd user
+service. Before the first switch from the former tmux lifecycle, stop the old
+`ob sync` pane with `Ctrl-C` and verify that no continuous process remains; the
+declarative unit does not kill or adopt an independently started writer.
+After switching, use:
 
 ```nu
-a
-ob sync --path /absolute/path/to/local-vault --continuous
+systemctl --user status obsidian-sync.service
+journalctl --user -u obsidian-sync.service -f
+systemctl --user restart obsidian-sync.service
 ```
 
-`a` creates or reattaches the `main` session. Detach with `Ctrl-a d`, then use
-`a` to return. The other primary bindings are `Ctrl-a c` for a window,
-`Ctrl-a |` / `Ctrl-a -` for panes, `Ctrl-a h/j/k/l` to move between panes,
-`Ctrl-a H/J/K/L` to resize them, `Ctrl-a z` to zoom, and `Ctrl-a [` for vi-style
-copy mode. Always pass the configured absolute vault path: without `--path`,
-`ob` treats the tmux pane's current directory as the vault. The tmux server and
-`ob sync --path … --continuous` survive an SSH logout, but not a host reboot or
-a crashed sync process. There is no automatic health monitor or restart policy.
-After either failure, reconnect and recover explicitly:
+The unit uses Nix's Node.js runtime and the mutable `~/.local/bin/ob`, token,
+vault mapping, and vault content owned by `jungblee`. It passes the exact
+`/home/jungblee/Projects/SecondBrain` path, starts from the user manager's
+`default.target`, and restarts ordinary exits after 15 seconds. Linger keeps
+that user manager independent of SSH login sessions. Missing executable, token,
+or vault directory prevents startup rather than creating fake state. After a
+repeated-failure start limit, repair the prerequisite and recover with:
 
 ```nu
-a
-ob sync --path /absolute/path/to/local-vault --continuous
+systemctl --user reset-failed obsidian-sync.service
+systemctl --user restart obsidian-sync.service
 ```
 
-Run the host-aware doctor afterward to observe the new session; it does not
-start tmux, authenticate Obsidian, or restart sync for you. This intentionally
-manual lifecycle and its promotion trigger are recorded in
+`ob sync-status` currently exposes vault configuration, not a stable last
+successful transfer timestamp or replication lag. Therefore an active process
+is lifecycle evidence, not proof that the remote replica is current; the doctor
+reports replication freshness as `UNPROVEN`. It observes linger, the loaded
+unit, its main PID, one exact continuous process and mutable prerequisites, but
+never installs the npm package, logs in, starts, or restarts the service. The
+current lifecycle and recovery boundary are recorded in
+[ADR 0008](docs/adr/0008-run-secondbrain-sync-as-an-orion-user-service.md),
+which supersedes the historical manual decision in
 [ADR 0004](docs/adr/0004-run-obsidian-sync-manually-in-tmux.md).
+
+The shared `a` alias and tmux bindings remain general interactive tools; they
+no longer own Obsidian Sync. `a` creates or reattaches the `main` session.
+Detach with `Ctrl-a d`; use `Ctrl-a c` for a window, `Ctrl-a |` / `Ctrl-a -`
+for panes, `Ctrl-a h/j/k/l` to move, `Ctrl-a H/J/K/L` to resize, `Ctrl-a z` to
+zoom, and `Ctrl-a [` for vi-style copy mode.
 
 Note content remains ordinary Markdown for Codex and other tools. The npm
 package, authentication, and vault state are mutable operator data under the
@@ -556,14 +569,16 @@ Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
 ownership, Jujutsu policy, and failed user units. Torvalds adds its 1Password,
 SSH, suspend, fingerprint, Noctalia override and theme contracts. Turing adds
 the same workstation checks but skips fingerprint enrollment because GX701GX
-has no declared fingerprint capability. Orion adds
-the forwarded agent, mutable Obsidian provider and setup, per-vault status, and
-the `main` tmux session, socket, and continuous-sync process. These are boundary
-observations, not proof of complete end-to-end health. The canonical checkout
-path is `~/nixconf`, matching `NH_FLAKE` on all hosts.
+has no declared fingerprint capability. Orion adds the forwarded agent, mutable
+Obsidian provider and setup, exact SecondBrain mapping, user-manager linger,
+the user service and its sole explicit continuous-sync process. It separately
+reports remote replication freshness as `UNPROVEN` because the provider has no
+stable last-success contract. These are boundary observations, not proof of
+complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
+`NH_FLAKE` on all hosts.
 
 The doctor never applies templates, enrolls a fingerprint, logs into Obsidian,
-creates a tmux session, or restarts a process. After inspecting a failure or
+starts a user service, or restarts a process. After inspecting a failure or
 unproven prerequisite, use the narrow recovery command documented in the
 relevant section above, then rerun the doctor in a fresh real host session.
 Runtime validation must still be performed after activation; this document does

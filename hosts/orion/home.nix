@@ -18,11 +18,6 @@ in
   # client. The Torvalds client installs and manages its remote server.
   programs.zed-editor.package = null;
 
-  # Orion keeps `ob sync --path … --continuous` in tmux across SSH logouts. A
-  # runtime-directory socket disappears with the last login session, so retain
-  # tmux's private, permission-protected socket below /tmp on this host only.
-  programs.tmux.secureSocket = false;
-
   # Helix's built-in termcode provider can write OSC 52 but cannot read it.
   # The explicit provider makes Space-y and Space-p bidirectional through the
   # local Ghostty session; clipboard reads still require Ghostty approval.

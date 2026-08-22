@@ -1857,6 +1857,7 @@ def main [
       { ok: false, vaults: [] }
     }
     let vault_count = ($local_vaults_parse.vaults | length)
+    let expected_vault_path = ($env.HOME | path join "Projects" "SecondBrain" | path expand)
     let configured_vault_paths = if $local_vaults_parse.ok {
       $local_vaults_parse.vaults
       | each { |vault|
@@ -1871,15 +1872,15 @@ def main [
     } else {
       []
     }
-    let complete_vault_inventory = (($configured_vault_paths | length) == $vault_count)
+    let expected_vault_configured = ($expected_vault_path in $configured_vault_paths)
     let vaults_check = if not $ob_available {
-      observation "Obsidian local vaults" "UNPROVEN" "ob is unavailable"
+      observation "SecondBrain sync mapping" "UNPROVEN" "ob is unavailable"
     } else if not $local_vaults_parse.ok {
-      observation "Obsidian local vaults" "UNPROVEN" "local vault JSON is unavailable or invalid"
-    } else if $vault_count == 0 {
-      observation "Obsidian local vaults" "UNPROVEN" "no local vault is configured"
+      observation "SecondBrain sync mapping" "UNPROVEN" "local vault JSON is unavailable or invalid"
+    } else if $expected_vault_configured {
+      observation "SecondBrain sync mapping" "PASS" "the expected local vault is configured; identifiers and paths suppressed"
     } else {
-      observation "Obsidian local vaults" "PASS" $"($vault_count) configured vaults observed; identifiers and paths suppressed"
+      observation "SecondBrain sync mapping" "FAIL" "the expected local vault is not configured"
     }
 
     let vault_status_results = if $local_vaults_parse.ok {
@@ -1917,83 +1918,57 @@ def main [
       observation "Obsidian vault status" "PASS" $"configuration status observed for ($vault_count) vaults; not an end-to-end sync-health claim"
     }
 
-    let tmux_available = (command-exists "tmux")
-    let socket_parent = if ($uid | is-empty) { "" } else { $"/tmp/tmux-($uid)" }
-    let expected_tmux_socket = if ($socket_parent | is-empty) { "" } else { $socket_parent | path join "default" }
-    let socket_parent_exists = (($socket_parent | is-not-empty) and ($socket_parent | path exists))
-    let expected_socket_live = ($socket_parent_exists and (is-socket $expected_tmux_socket))
-    # A default tmux client creates its socket parent even for a failed query.
-    # Probe only the already-existing Orion socket by its explicit path.
-    let main_panes = if $tmux_available and $expected_socket_live {
-      ^tmux -S $expected_tmux_socket list-panes -t main -F "#{pane_pid}" | complete
-    } else {
-      { exit_code: 127, stdout: "", stderr: "expected tmux socket is unavailable" }
-    }
-    let main_exists = ($main_panes.exit_code == 0)
-    let main_error = (command-detail $main_panes | str downcase)
-    let main_known_absent = not $main_exists and (
-      ($tmux_available and ($uid | is-not-empty) and not $expected_socket_live)
-      or (
-        ($main_error | str contains "can't find session")
-        or ($main_error | str contains "no server running")
-        or ($main_error | str contains "no such file or directory")
-      )
+    let ob_executable = ($env.HOME | path join ".local" "bin" "ob")
+    let executable_probe = (^test -x $ob_executable | complete)
+    let vault_directory_ready = try { ($expected_vault_path | path type) == "dir" } catch { false }
+    let runtime_prerequisites_ready = (
+      ($executable_probe.exit_code == 0)
+      and ($auth_token | path exists)
+      and $vault_directory_ready
+      and $expected_vault_configured
     )
-    let tmux_check = if not $tmux_available {
-      observation "Tmux main session" "UNPROVEN" "tmux is absent from PATH"
-    } else if $main_exists {
-      observation "Tmux main session" "PASS" "main session is observable"
-    } else if $main_known_absent and ($vault_count > 0) {
-      observation "Tmux main session" "FAIL" "configured vault exists but main session is absent"
-    } else if $main_known_absent {
-      observation "Tmux main session" "UNPROVEN" "main session has not been initialized"
+
+    let linger_result = if (command-exists "loginctl") and ($uid | is-not-empty) {
+      ^loginctl show-user $uid --property=Linger --value | complete
     } else {
-      observation "Tmux main session" "UNPROVEN" "main session state is unobservable"
+      { exit_code: 127, stdout: "", stderr: "loginctl or numeric user ID is unavailable" }
+    }
+    let linger_value = ($linger_result.stdout | str trim | str downcase)
+    let linger_check = if $linger_result.exit_code != 0 {
+      observation "Orion user-manager persistence" "UNPROVEN" "login linger state is unobservable"
+    } else if $linger_value == "yes" {
+      observation "Orion user-manager persistence" "PASS" "the user manager is enabled independently of SSH login sessions"
+    } else {
+      observation "Orion user-manager persistence" "FAIL" "login linger is not enabled"
     }
 
-    let main_socket = if $main_exists {
-      ^tmux -S $expected_tmux_socket display-message -p -t main "#{socket_path}" | complete
+    let service_show = if (command-exists "systemctl") {
+      ^systemctl --user show obsidian-sync.service --property=LoadState --property=ActiveState --property=SubState --property=MainPID --property=Result | complete
     } else {
-      { exit_code: 1, stdout: "", stderr: "main session is unavailable" }
+      { exit_code: 127, stdout: "", stderr: "systemctl is unavailable" }
     }
-    let main_socket_path = ($main_socket.stdout | str trim)
-    let socket_path_check = if not $main_exists {
-      observation "Tmux main socket path" "UNPROVEN" "main session is unavailable"
-    } else if $main_socket.exit_code != 0 {
-      observation "Tmux main socket path" "FAIL" "tmux could not report the main session socket"
-    } else {
-      let expected_path = ($main_socket_path == $expected_tmux_socket)
-      let live_socket = (is-socket $main_socket_path)
-      if $expected_path and $live_socket {
-        observation "Tmux main socket path" "PASS" "main uses the expected live /tmp/tmux-UID/default socket"
-      } else {
-        observation "Tmux main socket path" "FAIL" "main does not use the expected /tmp/tmux-UID/default socket"
-      }
-    }
-    let socket_parent_check = if ($uid | is-empty) {
-      observation "Tmux socket parent" "UNPROVEN" "numeric user ID is unavailable"
-    } else if not ($socket_parent | path exists) {
-      if $vault_count > 0 {
-        observation "Tmux socket parent" "FAIL" "configured vault exists but socket parent is absent"
-      } else {
-        observation "Tmux socket parent" "UNPROVEN" "socket parent has not been initialized"
-      }
-    } else {
-      let stat_result = (^stat -c "%U:%u:%a:%F" $socket_parent | complete)
-      let fields = ($stat_result.stdout | str trim | split row ":")
-      let owner_ok = (($fields | length) >= 4) and (($fields | get 1) == $uid) and (($fields | get 2) == "700") and (($fields | get 3) == "directory")
-      if ($stat_result.exit_code == 0) and $owner_ok {
-        observation "Tmux socket parent" "PASS" $"owned by ($user_name), mode 0700"
-      } else {
-        observation "Tmux socket parent" "FAIL" "socket parent owner, type, or mode differs from the contract"
-      }
-    }
-
-    let pane_pids = if $main_exists {
-      $main_panes.stdout | lines | each { |line| try { $line | into int } catch { -1 } } | where { |pid| $pid >= 0 }
+    let service_properties = if $service_show.exit_code == 0 {
+      $service_show.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
     } else {
       []
     }
+    let load_state = try { $service_properties | where key == "LoadState" | first | get value } catch { "" }
+    let active_state = try { $service_properties | where key == "ActiveState" | first | get value } catch { "" }
+    let sub_state = try { $service_properties | where key == "SubState" | first | get value } catch { "" }
+    let service_result = try { $service_properties | where key == "Result" | first | get value } catch { "" }
+    let main_pid = try {
+      $service_properties | where key == "MainPID" | first | get value | into int
+    } catch {
+      0
+    }
+    let service_running = (
+      ($service_show.exit_code == 0)
+      and ($load_state == "loaded")
+      and ($active_state == "active")
+      and ($sub_state == "running")
+      and ($main_pid > 0)
+    )
+
     let process_table = if (external-command-exists "ps") {
       ^ps -u $uid -o pid=,ppid=,args= | complete
     } else {
@@ -2025,79 +2000,66 @@ def main [
           } else {
             []
           }
+          let invokes_ob = (
+            $argv
+            | any { |argument|
+                ($argument == "ob")
+                or ($argument | str ends-with "/ob")
+                or ($argument | str ends-with "/cli.js")
+              }
+          )
           let is_sync = (
             ($argv | any { |argument| $argument == "sync" })
             and ($argv | any { |argument| $argument == "--continuous" })
-            and ($process.command =~ '(?:^|/)(?:ob|cli\\.js)(?:\\s|$)')
+            and $invokes_ob
           )
           if $is_sync {
-            $process | merge { sync_path: (explicit-sync-path $argv) }
+            let cwd_result = (^readlink -f $"/proc/($process.pid)/cwd" | complete)
+            $process | merge {
+              sync_path: (explicit-sync-path $argv)
+              cwd: (if $cwd_result.exit_code == 0 { $cwd_result.stdout | str trim } else { "" })
+            }
           } else {
             null
           }
         }
       | compact
     )
-    let ancestry = if ($process_table.exit_code == 0) {
-      $continuous_syncs | each { |process|
-        mut parent = $process.ppid
-        mut seen = []
-        mut reaches_pane = false
-        for _ in 1..64 {
-          if $parent in $pane_pids {
-            $reaches_pane = true
-            break
-          }
-          if ($parent <= 1) or ($parent in $seen) {
-            break
-          }
-          $seen = ($seen | append $parent)
-          let parent_rows = ($processes | where pid == $parent)
-          if ($parent_rows | is-empty) {
-            break
-          }
-          $parent = ($parent_rows | first | get ppid)
+    let service_processes = ($continuous_syncs | where pid == $main_pid)
+    let exact_service_processes = (
+      $service_processes
+      | where { |process|
+          (try { ($process.sync_path | path expand) == $expected_vault_path } catch { false })
+          and ($process.cwd == $expected_vault_path)
         }
-        {
-          reaches_pane: $reaches_pane
-          sync_path: (try { $process.sync_path | path expand } catch { "" })
-        }
-      }
-    } else {
-      []
-    }
-    let sync_descendants = ($ancestry | where reaches_pane == true)
-    let covered_vault_paths = (
-      $sync_descendants
-      | get sync_path
-      | where { |path| $path | is-not-empty }
-      | uniq
     )
-    let uncovered_vaults = if $complete_vault_inventory {
-      $configured_vault_paths | where { |path| $path not-in $covered_vault_paths }
-    } else {
-      []
-    }
     let sync_process_check = if not $ob_available {
-      observation "Continuous Obsidian sync" "UNPROVEN" "ob is unavailable"
-    } else if not $local_vaults_parse.ok {
-      observation "Continuous Obsidian sync" "UNPROVEN" "local vault configuration is unobservable"
-    } else if $vault_count == 0 {
-      observation "Continuous Obsidian sync" "UNPROVEN" "no configured vault is available for continuous sync"
-    } else if not $tmux_available {
-      observation "Continuous Obsidian sync" "UNPROVEN" "tmux is unavailable"
-    } else if $main_known_absent {
-      observation "Continuous Obsidian sync" "FAIL" "configured vault exists but main tmux session is absent"
-    } else if not $main_exists {
-      observation "Continuous Obsidian sync" "UNPROVEN" "main tmux session state is unobservable"
+      observation "Obsidian sync service" "UNPROVEN" "ob is unavailable"
+    } else if not $runtime_prerequisites_ready {
+      observation "Obsidian sync service" "UNPROVEN" "one or more mutable runtime prerequisites are absent"
+    } else if $service_show.exit_code != 0 {
+      observation "Obsidian sync service" "UNPROVEN" "the user service state is unobservable"
+    } else if $load_state != "loaded" {
+      observation "Obsidian sync service" "FAIL" "the declared user service is not loaded"
+    } else if ($active_state == "failed") or ($service_result == "failed") {
+      observation "Obsidian sync service" "FAIL" "the user service reports a failed result"
+    } else if not $service_running {
+      observation "Obsidian sync service" "FAIL" $"the user service is ($active_state)/($sub_state), not active/running"
     } else if $process_table.exit_code != 0 {
-      observation "Continuous Obsidian sync" "UNPROVEN" "process ancestry is unobservable"
-    } else if not $complete_vault_inventory {
-      observation "Continuous Obsidian sync" "UNPROVEN" "configured vault paths are incomplete"
-    } else if ($uncovered_vaults | is-empty) {
-      observation "Continuous Obsidian sync" "PASS" $"all ($vault_count) configured vaults have an explicit continuous sync descendant; not end-to-end health"
+      observation "Obsidian sync service" "UNPROVEN" "the user process table is unobservable"
+    } else if ($continuous_syncs | length) != 1 {
+      observation "Obsidian sync service" "FAIL" $"expected one continuous-sync process but observed (($continuous_syncs | length))"
+    } else if ($exact_service_processes | length) == 1 {
+      observation "Obsidian sync service" "PASS" "one active user service owns the explicit SecondBrain continuous-sync process"
     } else {
-      observation "Continuous Obsidian sync" "FAIL" $"($uncovered_vaults | length) configured vaults lack an explicit continuous sync descendant of a main pane"
+      observation "Obsidian sync service" "FAIL" "the service process, explicit vault path, or working directory differs from the contract"
+    }
+    let remote_freshness_check = if not $runtime_prerequisites_ready {
+      observation "Obsidian replication freshness" "UNPROVEN" "runtime prerequisites are incomplete"
+    } else if not $service_running {
+      observation "Obsidian replication freshness" "UNPROVEN" "the continuous-sync service is not running"
+    } else {
+      observation "Obsidian replication freshness" "UNPROVEN" "the provider exposes configuration status but no stable last-success or replication-lag contract"
     }
 
     [
@@ -2106,10 +2068,9 @@ def main [
       $login_check
       $vaults_check
       $vault_status_check
-      $tmux_check
-      $socket_path_check
-      $socket_parent_check
+      $linger_check
       $sync_process_check
+      $remote_freshness_check
     ]
   }
 

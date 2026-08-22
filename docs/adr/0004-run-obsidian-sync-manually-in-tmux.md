@@ -1,7 +1,11 @@
 # ADR 0004: Orion의 Obsidian Sync를 수동 tmux 수명 주기로 운영한다
 
-- 상태: Accepted
+- 상태: Superseded by ADR 0008
 - 날짜: 2026-08-13
+
+무인 boot·crash 복구 요구가 생겨 이 결정의 재검토 trigger가 충족되었다.
+현재 결정은 [ADR 0008](0008-run-secondbrain-sync-as-an-orion-user-service.md)이
+대체한다. 아래 내용은 이전 수명 주기의 기록으로 보존한다.
 
 ## 맥락
 
