@@ -3,6 +3,7 @@
   claudeCodePackage,
   bbPackage,
   herdrPackage,
+  t3CodePackage,
   homeManagerModule,
 }:
 {
@@ -16,10 +17,12 @@
       inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";
     })
-    # Orion owns the persistent agent runtime and BB server. Torvalds is a
-    # remote control surface; its graphical role does not own these daemons.
+    # Orion is the explicit evaluation host for these orchestration clients.
+    # This package selection does not declare a daemon, network listener, or
+    # persistent lifecycle; ADR 0007 gates T3's canonical runtime activation.
     ({ ... }: {
       home-manager.users.jungblee.home.packages = [
+        t3CodePackage
         bbPackage
         herdrPackage
       ];

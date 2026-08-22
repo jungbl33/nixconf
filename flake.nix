@@ -92,6 +92,7 @@
       claudeCodePackage = llmAgentsPackages.claude-code;
       bbPackage = llmAgentsPackages.bb-app;
       herdrPackage = llmAgentsPackages.herdr;
+      t3CodePackage = llmAgentsPackages.t3code;
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
@@ -115,6 +116,7 @@
               claudeCodePackage
               bbPackage
               herdrPackage
+              t3CodePackage
               ;
             homeManagerModule = home-manager-stable.nixosModules.home-manager;
           })

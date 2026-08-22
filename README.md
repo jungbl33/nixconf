@@ -20,8 +20,8 @@ concrete host capabilities:
 - `users/jungblee/default.nix` atomically provides the system account and the
   shared Home Manager environment for the channel selected by its host. Codex
   and Claude Code are installed here for every host from Numtide's pinned agent
-  package set; BB and Herdr are selected by Orion because their persistent
-  server/agent state belongs there.
+  package set; T3 Code, BB, and Herdr are Orion-only evaluation capabilities.
+  None of those three package selections declares a persistent service.
 - `roles/jungblee-workstation/` is Jungblee's exact graphical persona, not a
   generic workstation interface. It pairs the NixOS and Home Manager session
   and explicitly selects Niri, Noctalia, Stylix, Zen, Obsidian, Zed, the
@@ -84,7 +84,7 @@ mv ~/.ssh/config ~/.ssh/config.pre-nixconf
 ## Applications and command-line tools
 
 Codex and Claude Code are user capabilities on every host. Their packages,
-along with Orion's BB and Herdr runtimes, come from the separately pinned
+along with Orion's T3 Code, BB, and Herdr packages, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
 input follow Orion's stable nixpkgs. The root flake projects the already
@@ -106,10 +106,29 @@ unavoidable bootstrap step; it does not need to build every later external
 package locally. Do not add an unreviewed cache or public key merely because
 an input contains `nixConfig`.
 
-BB and Herdr keep their mutable state on Orion. BB's server and host daemon run
-there while Torvalds opens its web control surface; Herdr runs its persistent
-terminal sessions there and can be reached over SSH or a thin client. Provider
-authentication and BB/Herdr state remain operator data rather than Nix policy.
+Orion's evaluated configuration selects T3 Code, BB, and Herdr as evaluation
+tools only. It declares no server, host daemon, listener, restart policy, or
+boot persistence for any of them. If they are run manually, their
+authentication and runtime databases are mutable operator state, not task,
+schedule, or knowledge authority.
+
+[ADR 0007](docs/adr/0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
+selects T3 Code as the target web/mobile orchestration surface but deliberately
+keeps the canonical SecondBrain runtime inactive. The pinned T3 v0.0.33 starts
+new threads in Full access and cannot disable its Git checkpoint/revert path;
+its Jujutsu driver is discovery-only. Until those controls and a committed
+SecondBrain reconciliation interface exist, evaluate T3 only against a
+disposable checkout and explicitly select **Supervised** before the first
+message:
+
+```nu
+t3 serve --host 127.0.0.1 --base-dir ~/.local/state/t3code-evaluation /absolute/path/to/disposable-checkout
+```
+
+Do not use T3's `service install`, updater, `npx ...@latest`, Tailscale Serve
+mutation, or point this evaluation runtime at SecondBrain, nixconf, or another
+canonical checkout. Nix owns the pinned executable; no T3 network or service
+lifecycle has been adopted yet.
 
 Torvalds and Turing use Home Manager's Obsidian module with its desktop CLI
 enabled and Zed as their graphical development editor. Their commands are `obsidian`,
