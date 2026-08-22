@@ -128,7 +128,11 @@ t3 serve --host 127.0.0.1 --base-dir ~/.local/state/t3code-evaluation /absolute/
 Do not use T3's `service install`, updater, `npx ...@latest`, Tailscale Serve
 mutation, or point this evaluation runtime at SecondBrain, nixconf, or another
 canonical checkout. Nix owns the pinned executable; no T3 network or service
-lifecycle has been adopted yet.
+lifecycle has been adopted yet. A T3 Project is a writable filesystem boundary,
+not a conversation topic or agent role. Production must keep that boundary
+explicit rather than hiding every repository behind one broad inbox. The
+package-only state is therefore an evaluation result, not the requested
+web/mobile user experience.
 
 Torvalds and Turing use Home Manager's Obsidian module with its desktop CLI
 enabled and Zed as their graphical development editor. Their commands are `obsidian`,

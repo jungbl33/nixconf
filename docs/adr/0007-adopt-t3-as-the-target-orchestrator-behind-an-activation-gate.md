@@ -18,6 +18,17 @@ runtime metadata를 제공하므로 이 실행 역할에 가장 가까운 기존
 application이다. T3의 SQLite와 Git checkpoint는 실행 metadata일 수 있지만
 task, 일정, 지식, 학습 상태와 reconciliation 의미의 권위는 될 수 없다.
 
+이 오케스트레이션은 부가 UI가 아니라 목표 경험의 일부다. native SSH
+Codex만으로는 mobile web 진입, 여러 독립 thread의 재접속, approval과
+provider-process lifecycle을 한 표면에서 제공하지 못한다. 반대로 T3의
+Project는 주제나 agent 역할이 아니라 writable filesystem workspace 경계다.
+따라서 사용자가 매 대화마다 역할을 고를 필요는 없지만, 어느 repository를
+수정할 수 있는지는 숨겨서는 안 된다. SecondBrain을 일반 질문의 기본
+Project로 쓰는 것은 가능하지만, 모든 repository를 포함하는 broad inbox를
+만들어 project 선택을 없애지는 않는다. 다른 repository 작업은 그 root의
+Project에서 시작하고, 향후 provider-neutral SecondBrain interface를 통해
+필요한 semantic context만 공유하는 구조가 목표다.
+
 반면 현재 판본에는 canonical repository에 바로 연결하기 어려운 두 가지
 구체적인 쓰기 위험이 있다.
 
@@ -40,6 +51,14 @@ cross-project operation과 `reconciled`, `no-op`, `needs-review`, `pending`을
 worktree에만 있는 script를 Orion service의 안정된 interface로 간주하지
 않는다.
 
+2026-08-22의 repository 관찰에서 committed 실행 표면은 project-local
+`.codex/hooks.json`, SessionStart temporal briefing, vault lint, hook selfcheck와
+completion receipt verifier였다. TaskNotes API와 MCP는 committed configuration에서
+비활성이고, task reconcile·rolling planner 구현은 현재 local working copy에만
+있었다. 따라서 이 표면은 SecondBrain checkout 안의 native Codex 보호에는
+의미가 있지만, 다른 Project의 thread가 호출할 공용 semantic interface나
+unattended writer 계약은 아니다.
+
 OpenAI는 Codex App Server의 thread, turn, approval, event와 version-specific
 schema 생성을 공식 문서화한다. 따라서 별도 thin gateway는 기술적으로
 가능하다. 그러나 App Server의 WebSocket transport는 아직 experimental이고,
@@ -58,8 +77,9 @@ application이 된다. T3가 이미 제공하는 오케스트레이션을 다시
 - `nixconf`는 T3 package pin, Orion 선택, 향후 user service, private ingress,
   writable state, restart/resource policy와 runtime observation을 소유한다.
 - 현재 수직 결과는 Orion Home에 pinned T3 CLI를 공급하는 **격리 평가
-  capability**다. daemon, linger, listener, firewall opening, Tailscale,
-  Obsidian sync 승격과 audit timer는 활성화하지 않는다.
+  capability**다. T3 daemon, listener, firewall opening, T3-specific private
+  ingress와 audit timer는 활성화하지 않는다. 이는 목표 사용자 경험의
+  완성이 아니라 activation gate를 검증하기 위한 현재 상태다.
 - 평가는 canonical repository가 아닌 disposable checkout과 별도
   `T3CODE_HOME`에서만 수행한다. 매 새 thread의 첫 메시지 전에 Supervised를
   명시한다. T3의 service installer, self-updater, `npx ...@latest`와 자체
@@ -68,9 +88,9 @@ application이 된다. T3가 이미 제공하는 오케스트레이션을 다시
   실제 대체 경로가 검증되기 전에는 이 ADR이 그 package를 제거하는 근거가
   아니다. Claude Code 역시 별도의 기존 사용자 capability이며 이번 결정이
   제거하지 않는다.
-- Obsidian continuous sync의 수명 주기는 ADR 0004가 계속 소유한다. T3
-  채택만으로 sync service, Tailscale 또는 semantic timer를 함께 승격하지
-  않는다. 이들은 writer concurrency, credential, network와 missed-run
+- Obsidian continuous sync의 수명 주기는 T3와 독립적으로 ADR 0008이
+  소유한다. T3 채택만으로 private ingress나 semantic timer를 함께 승격하지
+  않는다. 이들은 credential, network, writer concurrency와 missed-run
   계약이 각각 확정될 때 별도 결과로 변경한다.
 
 ## 활성화 gate
@@ -98,14 +118,35 @@ canonical SecondBrain을 대상으로 boot-persistent T3 user service를 만들�
 권한 경계를 먼저 닫지 않은 반쪽 service가 정상처럼 노출되는 것을 막는
 activation boundary다.
 
+## SecondBrain에 필요한 다음 계약
+
+`nixconf`가 T3 service나 audit timer를 연결하기 전에 SecondBrain은 다음을
+committed executable interface로 소유해야 한다.
+
+- repository 밖에서도 호출할 수 있는 versioned read/context operation과
+  bounded 결과 형식,
+- task·일정·학습·결정 변경의 operation과 expected-revision 또는 동등한
+  concurrent-write 보호,
+- turn identifier에 대해 `reconciled`, `no-op`, `needs-review`, `pending` 중
+  하나를 기록하고 다시 조회하는 receipt,
+- read-only structural audit와 proposal-only semantic audit의 분리된 command,
+  JSON 결과, exit code와 lock/missed-run 계약.
+
+이 interface는 Codex hook과 cross-project MCP가 같은 semantic core를 호출하게
+해야 한다. T3 내부 event나 SQLite schema는 이 계약의 권위가 될 수 없으며,
+공개 lifecycle seam이 없다면 instruction·receipt·background audit의 eventual
+consistency를 명시적으로 선택한다.
+
 ## 후보 비교
 
 ### T3 Code
 
 원하는 새 chat, reconnect, approval와 process lifecycle을 이미 함께
 제공한다. 대신 alpha upstream의 SQLite/event model, injected developer
-instruction, Git checkpoint와 provider adapter를 받아들여야 한다. 목표로
-채택하되 현재는 gate 뒤에 둔다.
+instruction, mandatory project boundary, Git checkpoint와 provider adapter를
+받아들여야 한다. Project 선택은 filesystem 권한을 분명하게 하는 장점이지만
+“어디서든 무엇이든 말한다”는 진입에는 한 단계의 비용이다. 이 비용을 넓은
+filesystem 권한으로 숨기지 않고, 목표로 채택하되 현재는 gate 뒤에 둔다.
 
 ### Codex App Server 위의 thin gateway
 
@@ -120,20 +161,24 @@ approval UI를 새 application으로 만들어야 한다. 안정된 독립 appli
 web/mobile의 공통 thread UI와 client disconnect 뒤 reconnect를 제공하지
 않으므로 목표 오케스트레이터를 대체하지 못한다.
 
-## 상태 계약
+## 현재 상태와 목표 상태 계약
 
-- **선언된 완전 상태**: Orion Home은 pinned `t3` executable을 isolated
+- **현재 선언 상태**: Orion Home은 pinned `t3` executable을 isolated
   evaluation capability로 선택하고, 어떤 T3 daemon이나 listener도 자동
-  생성하지 않는다. 실제 Orion generation 활성화와 CLI 실행은 별도 증거다.
-- **허용 열화**: web/mobile production surface가 아직 없으며 Orion 접근과
-  Codex 복구는 기존 key-only SSH 경로를 사용한다. Obsidian Sync는 ADR
-  0004의 수동 tmux 복구를 유지한다.
+  생성하지 않는다. package 선택은 완성된 web/mobile 결과가 아니다.
+- **목표 완전 상태**: private client에서 repository Project를 명시한 fresh
+  Codex thread를 만들고 재접속할 수 있다. T3는 runtime만 소유하며 bounded
+  SecondBrain context와 reconciliation은 committed provider-neutral contract를
+  통해 처리한다. T3 장애 시에도 SSH native Codex와 local vault가 남는다.
+- **현재 허용 열화**: web/mobile production surface가 아직 없으며 Orion
+  접근과 Codex 복구는 기존 key-only SSH session 경로를 사용한다. Obsidian
+  transport의 boot/crash lifecycle은 ADR 0008이 별도로 소유한다.
 - **금지 상태**: evaluation을 production으로 보고, canonical checkout에
-  연결하고, public port를 열고, T3 installer/updater를 쓰거나 T3 DB를
-  semantic authority로 취급한다.
+  연결하고, broad filesystem inbox나 public port를 열고, T3
+  installer/updater를 쓰거나 T3 DB를 semantic authority로 취급한다.
 - **미증명**: 실제 pairing, Codex login 재사용, hooks/subagent/MCP parity,
-  mobile access, reboot/crash recovery, sync와 reconciliation은 아직
-  `UNPROVEN`이다.
+  mobile access, T3 reboot/crash recovery와 reconciliation은 아직
+  `UNPROVEN`이다. Obsidian service의 별도 증거가 이 항목을 대신하지 않는다.
 
 ## 검증과 재검토
 
