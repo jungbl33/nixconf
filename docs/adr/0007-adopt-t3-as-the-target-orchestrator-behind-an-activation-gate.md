@@ -45,13 +45,13 @@ Jujutsu working copy, index와 bookmark를 바꾸지 않고 hidden ref만 추가
 SecondBrain의 동시 writer에 안전하다는 증거는 아니다. 같은 날의 upstream
 main도 Full access 기본값과 미구현 Jujutsu driver를 유지했다.
 
-SecondBrain에는 project-local Codex hooks와 instruction이 존재하지만,
+결정 당시 SecondBrain에는 project-local Codex hooks와 instruction이 존재하지만,
 cross-project operation과 `reconciled`, `no-op`, `needs-review`, `pending`을
 발행하는 committed provider-neutral CLI/MCP 계약은 아직 없다. 로컬 dirty
 worktree에만 있는 script를 Orion service의 안정된 interface로 간주하지
 않는다.
 
-2026-08-22의 repository 관찰에서 committed 실행 표면은 project-local
+2026-08-22의 결정 당시 repository 관찰에서 committed 실행 표면은 project-local
 `.codex/hooks.json`, SessionStart temporal briefing, vault lint, hook selfcheck와
 completion receipt verifier였다. TaskNotes API와 MCP는 committed configuration에서
 비활성이고, task reconcile·rolling planner 구현은 현재 local working copy에만
@@ -118,6 +118,28 @@ canonical SecondBrain을 대상으로 boot-persistent T3 user service를 만들�
 권한 경계를 먼저 닫지 않은 반쪽 service가 정상처럼 노출되는 것을 막는
 activation boundary다.
 
+## gate 층위와 strict lint 재판정
+
+위 여섯 조건은 canonical repository와 boot-persistent runtime을 연결하기
+위한 **production activation gate**다. 반면 disposable integration을 시작할
+수 있는지는 다음의 더 작은 안전 prerequisite로 판정한다.
+
+- 폐기 가능한 SecondBrain checkout과 unrelated Git repository를 쓴다.
+- T3 runtime과 SecondBrain state root를 각각 분리하고 mode `0700`으로 둔다.
+- loopback listener만 사용하고 첫 message 전에 Supervised를 명시한다.
+- canonical vault, 실제 project, production service와 private ingress를
+  변경하지 않는다.
+- 현재 SecondBrain head의 전체 test discovery, non-strict lint의 error 0,
+  hook selfcheck와 regression suite가 통과한다.
+
+Strict lint의 만료 planning block, overdue task와 due-without-schedule warning은
+현재 생활 상태의 semantic drift다. 위 prerequisite가 닫힌 disposable data
+시험에서 이것만으로 transport와 authority boundary의 기술적 안전성이 깨지는
+것은 아니다. 따라서 warning을 숨기지는 않지만 격리 시험을 중단시키지도
+않는다. 반대로 schema error, test나 hook failure, canonical path 사용 또는
+unsafe state boundary는 T3를 시작하기 전의 중단 조건이다. 이 판정은 strict
+warning을 production canonical adoption에서 면제하지 않는다.
+
 ## 2026-08-23 격리 평가 1차 시도
 
 첫 통합 시도는 SecondBrain `agent-neutral-interface` branch의
@@ -129,10 +151,12 @@ Code v0.0.33을 대상으로 했다. SecondBrain checkout은
 `/tmp/nixconf-t3-e2e.t4EFcG/eval-home`에 격리했다. 어느 경로도 canonical
 working copy가 아니며 인증 material을 복사하지 않았다.
 
-명시된 선행 gate가 실패했으므로 T3 process, Codex thread, T3-integrated MCP
-process, T3 database와 integration용 conversation state root를 만들기 전에
-평가를 중단했다. direct test가 소유한 임시 MCP와 state fixture는 이 종단
-runtime과 별개다.
+당시 실행 절차가 strict-clean을 disposable prerequisite로 두었으므로 T3
+process, Codex thread, T3-integrated MCP process, T3 database와 integration용
+conversation state root를 만들기 전에 평가를 중단했다. 이는 SecondBrain
+preflight가 실행됐고 T3 integration은 실행되지 않았다는 역사적 사실이지,
+T3 integration의 실패 증거가 아니다. direct test가 소유한 임시 MCP와 state
+fixture는 이 종단 runtime과 별개다.
 
 - SecondBrain test discovery는 30개를 발견했고 30개 모두 통과했다.
 - non-strict vault lint는 `errors=0`, advisory warning 6개로 통과했다.
@@ -152,7 +176,9 @@ strict 실패는 versioned CLI/MCP 구현 결함이나 runtime dependency 부재
 평가 계약은 선행 검사가 하나라도 실패하면 T3로 넘어가지 않도록 했으므로,
 통과한 unit/harness 검사로 아래 integration 경로를 추론하지 않는다.
 
-| Activation question | 판정 | 증거와 남은 경계 |
+아래 표는 1차 시도 직후의 역사적 snapshot이며 최신 gate 판정 권위가 아니다.
+
+| 당시 activation question | 당시 판정 | 증거와 남은 경계 |
 |---|---|---|
 | 1. 강제 가능한 permission default | **FAIL** | pinned T3는 새 thread를 Full access로 시작하며 Supervised를 강제하는 안정된 server/project policy가 없다. 이 exact 경로에서 첫 message 전 UI 선택 가능성은 실행하지 않았다. |
 | 2. checkpoint/Jujutsu 안전성 | **PARTIAL** | 이전 disposable 관찰은 hidden-ref capture만 다뤘다. 이번에는 T3 turn이나 revert를 실행하지 않았고 Jujutsu driver는 여전히 discovery-only다. |
@@ -165,18 +191,175 @@ strict 실패는 versioned CLI/MCP 구현 결함이나 runtime dependency 부재
 | 5. canonical-writer 적합성 | **PARTIAL** | revision-aware cooperative write, crash recovery와 replay는 direct test가 다룬다. read-only capability profile이 없고 Obsidian/Sync 비협력 writer race는 미증명이며 strict semantic drift도 정리해야 한다. |
 | 6. private ingress | **UNPROVEN** | 이번 범위 밖이며 listener나 Tailscale mutation을 만들지 않았다. |
 
-다음 시도는 여섯 strict finding이 SecondBrain owner에 의해 reconcile되거나
-선행 정책이 명시적으로 바뀐 뒤 시작한다. 가장 작은 수직 목표는 unrelated
-disposable Git Project의 fresh Supervised Codex thread가 disposable
-SecondBrain stdio MCP에서 bounded context를 얻고, caller-owned no-op receipt를
-멱등적으로 기록하며, client disconnect/reconnect 뒤에도 T3 state를 semantic
-authority로 만들지 않는 결과다.
+이후 gate 층위를 위와 같이 교정했다. 다음 실행은 warning을 그대로 보고하되
+canonical data를 사용하지 않는다는 경계를 prerequisite로 삼았다. 가장 작은
+수직 목표는 unrelated disposable Git Project의 fresh Supervised Codex thread가
+disposable SecondBrain stdio MCP에서 bounded context를 얻고, caller-owned
+no-op receipt를 멱등적으로 기록하며, client disconnect/reconnect 뒤에도 T3
+state를 semantic authority로 만들지 않는 결과다.
+
+## 2026-08-23 격리 평가 2차 실행 evidence
+
+2차 실행은 SecondBrain commit
+`259ed95ac70f181747734cca27a9a43ab2622c2c`, `llm-agents.nix` commit
+`50e05f7a7cc039d39d53bc77c132d9457f990375`, T3 Code v0.0.33
+(`3b72d17cbca691f0b64e6d4a10c9e349f42873a5`)과 그 package에 포함된 Codex
+0.147.0을 사용했다. 전체 격리 root는 `/tmp/t3-e2e-sb.L581yT`였다. 격리
+root와 writable private roots는 mode `0700`이고, clean SecondBrain checkout은
+그 `0700` 부모 안의 일반 `0755` tree였다.
+
+- `secondbrain`: candidate branch의 clean disposable checkout
+- `unrelated-project`: 별도 Git repository와 colocated Jujutsu working copy
+- `secondbrain-state`: receipt와 lock을 소유하는 SecondBrain-owned private
+  reconciliation/runtime evidence; canonical semantic authority는 아님
+- `t3-state`: T3 SQLite, provider log와 checkpoint metadata
+- `codex-home`: evaluation-only Codex config, session과 cache
+
+`codex-home/auth.json`은 기존 user auth 파일을 가리키는 symlink만 두어 secret을
+복사하거나 Nix store에 넣지 않았다. evaluation config는 두 disposable Project만
+trust하고 disposable SecondBrain MCP의 absolute executable, vault와 state root를
+지정했다. T3는 `127.0.0.1:39773`에서 transient하게 실행했고 service, public
+listener, Tailscale mutation과 canonical path를 만들지 않았다. raw provider와
+hook log는 prompt나 vault data를 포함할 수 있어 이 private temp root 밖으로
+반출하지 않았다.
+
+현재 head의 SecondBrain preflight는 다음과 같았다.
+
+- test discovery 30/30 통과,
+- non-strict lint `errors=0`, warning 7개로 통과하고 strict lint는 같은 semantic
+  warning 7개 때문에 exit 1,
+- hook selfcheck 12개와 `lint_tests.py`의 194개 assertion 통과,
+- structural release preflight 통과, warning 7개는 advisory로 유지,
+- direct CLI와 MCP initialize, `tools/list` 11개, bounded context,
+  `conversation.open` → `no-op` → 동일 replay → `conversation.get` 통과.
+
+같은 commit의 1차 warning 6개와 2차 warning 7개 차이는 두 실행 사이 13:30
+planning block이 추가로 만료된 time-dependent observation이다. Candidate code가
+달라졌다는 뜻이 아니다.
+
+MCP는 mutation tool까지 11개 모두 광고하므로 read-only capability profile은
+아직 없다. 이 때문에 direct와 T3 integration은 disposable vault만 대상으로
+했다.
+
+### T3, Codex와 SecondBrain 종단 trace
+
+Unrelated Project에서 WebSocket의 실제 `orchestration.dispatchCommand` bootstrap
+경로로 첫 message 전에 `runtimeMode=approval-required`를 두었다. T3 thread
+`ef33a9c4-5e93-44e6-8d9d-9dd90e4178f8`, native Codex thread
+`01a02dce-64b3-77b3-9fcb-11af383e4c56`, Codex turn
+`01a02dce-659d-76f1-8168-98f9edc7592c`와 caller-owned conversation
+`caller-t3-supervised-e2e-20260823-003`은 서로 다른 identity였다. T3가 기존
+auth로 provider를 시작했고 Codex App Server가 unrelated cwd에서 disposable
+MCP를 `ready`로 보고했다.
+
+Pinned Codex의 기본 MCP approval은 `mcpServer/elicitation/request`를 보내지만
+T3 v0.0.33은 이 request handler를 등록하지 않는다. 기본 설정의 두 Supervised
+attempt는 즉시 method-not-found가 Codex의 decline으로 변환되어
+`user rejected MCP tool call`로 끝났다. T3는 새
+`item/permissions/requestApproval` 응답 형식도 모델링하지 않는다. 이는 client
+subscription timing이나 SecondBrain transport 결함이 아니며 production
+기본 parity의 **FAIL** 증거다.
+
+종단 계약 자체를 분리 평가하기 위해 evaluation Codex config에서만 공식
+feature switch `features.tool_call_mcp_elicitation=false`를 사용했다. 이 switch는
+Supervised의 `approvalPolicy=untrusted`, read-only sandbox와 user reviewer를
+바꾸지 않고 MCP approval transport를 T3가 지원하는
+`item/tool/requestUserInput`으로 되돌린다. T3가 낸 5개의 blocking user-input
+approval prompt를 각각 `thread.user-input.respond`의 `Allow`로 처리한 뒤 다음
+경로가 완료됐다.
+
+- `context.get`은 `max_items=4`, `max_chars=3000`에서 bounded retrieval item
+  2개와 mandatory temporal owner reference 3개, 총 2661자를 반환했다. 각
+  reference에 owner revision과 provenance가 있었다.
+- `conversation.open` 뒤 첫 `no-op` reconcile은 replay가 아니었고, request ID만
+  바꾼 동일 reconciliation은 `idempotent_replay=true`였다.
+- `conversation.get`은 `state=no-op`, unresolved 0과 runtime reference를 가진
+  receipt 하나를 반환했다.
+- 첫 WebSocket client를 끊은 뒤 pending `item/tool/requestUserInput` request가
+  유지됐다. 새 ticket과 새 WebSocket subscription은 catch-up chunk와
+  `synchronized` marker를 받고 같은 thread에서 user-input 응답과 turn을
+  완료했다.
+- T3 process를 종료하고 같은 `t3-state`로 수동 재시작한 뒤 같은 thread가
+  Supervised/completed metadata로 다시 조회됐다. Post-restart provider resume,
+  in-flight turn continuation과 pending request recovery는 실행하지 않았다.
+- 별도의 새 T3 state에는 project 1개와 thread 0개만 있었지만,
+  `secondbrain-state`의 caller-owned receipt는 direct CLI로 계속 조회됐다. 즉
+  T3 runtime DB는 receipt의 owner가 아니며, disposable vault와 core contract가
+  semantic authority로 남는 경계가 확인됐다. Canonical vault의 loss/recovery를
+  시험했다는 뜻은 아니다.
+
+따라서 요구한 disposable 종단 결과는 **평가 호환 경로에서 PASS**했고 전체
+SecondBrain MCP parity는 **PARTIAL**이다. 호환 flag 없는 기본 elicitation
+protocol compatibility 자체는 두 번 재현된 **FAIL**이다. raw backend
+WebSocket과 command path를 사용했으므로 실제 React browser/mobile
+presentation, pairing UI와 private ingress는 이 증거에 포함되지 않는다. HTTP
+dispatch의 bootstrap은 존재하지 않는 thread 오류를 냈고 atomic bootstrap은
+T3 UI와 같은 WebSocket 경로에서만 성공했다.
+
+Disposable SecondBrain Project의 Supervised thread에서는 `AGENTS.md`가 요구한
+`tasknote_auditor`가 첫 backstage action으로 실행되어 `NO_OWNER`와 기존 schedule
+alert를 보고했고, native `semantic_authority` subagent와 그 안의 추가 auditor
+lifecycle도 관찰됐다. 일반 개념 질문 하나가 226.8초와 중첩 auditor 호출을
+사용했으므로 매 turn audit 정책에는 명확한 latency와 recursion 비용이 있다.
+반면 지정한 hook trace directory는 비어 있었고 provider log에도
+SessionStart/PreToolUse/PostToolUse/Stop hook event가 없었다. 따라서 AGENTS와
+native subagent 적용은 관찰됐지만 project hooks, automatic temporal briefing과
+OptMem injection parity는 증명되지 않았다.
+
+### VCS와 장애 관찰
+
+Ordinary no-write turn은
+`refs/t3/checkpoints/<base64url(threadId)>/turn/{0,1}`에 parent 없는 T3 commit을
+만들었다. 두 checkpoint tree는 같았고 Git branch, index, working tree 및
+colocated Jujutsu working copy와 `main` bookmark는 변하지 않았다. 이는
+checkpoint **capture**만의 PASS다. T3의 Jujutsu driver는 여전히
+`implemented: false`다.
+
+별도 disposable thread의 explicit revert에서는 base marker를 commit한 뒤
+tracked marker를 수정하고 untracked 파일을 추가했다. 두 번째 checkpoint 뒤
+turn 1로 revert하자 marker는 base로 복원되고 untracked 파일은 삭제됐으며
+turn 2 hidden ref도 제거됐다. Git HEAD와 `main` bookmark는 유지됐지만 colocated
+Jujutsu working copy의 두 변경은 빈 새 working commit으로 바뀌었다. 즉 T3의
+Git revert가 Jujutsu가 추적하던 사용자 변경을 실제로 폐기하므로 canonical
+Jujutsu repository에 대한 explicit revert gate는 **FAIL**이다. Ordinary turn에
+사용자가 요청하지 않은 revert가 실행되는 것은 관찰되지 않았다.
+
+별도 disposable diagnostic에서는 MCP child를 종료한 뒤 같은 receipt 조회가
+새 MCP child에서 성공했다. T3 process 종료와 수동 재시작도 위와 같이
+확인했다. Direct contract에서 open conversation은 `conversation.list`에 `open`
+상태로 남았다. 그러나 T3가 disconnect나 crash를 자동으로 semantic pending
+receipt로 바꾸는 lifecycle seam은 증명되지 않았다. Codex turn의 명시적
+interrupt, browser approval 화면, reboot와 production ingress/recovery는
+실행하지 않았다.
+
+### 현재 gate 판정
+
+이 표가 현재 candidate의 최신 판정 권위다. `PASS`는 적힌 격리 범위를 넘지
+않는다.
+
+| Gate | 판정 | 현재 증거와 남은 경계 |
+|---|---|---|
+| Permission default | **FAIL** | T3 기본은 Full access다. 수동 Supervised는 provider의 untrusted/read-only까지 전달됐지만 이를 강제하는 안정된 server/project policy가 없다. |
+| Checkpoint capture | **PASS** | ordinary no-write turn에서 hidden refs만 생성되고 Git tree/index/branch와 colocated Jujutsu WC/bookmark는 불변이었다. |
+| Explicit revert와 Jujutsu | **FAIL** | driver는 미구현이며 disposable explicit revert가 tracked/untracked 변경과 colocated Jujutsu working-copy 변경을 실제로 폐기했다. |
+| Codex auth parity | **PASS** | auth를 복사하지 않은 evaluation `CODEX_HOME`에서 fresh T3 Codex thread가 실제 provider turn을 완료했다. |
+| `AGENTS.md`와 hook parity | **PARTIAL** | AGENTS 행동은 관찰됐지만 SessionStart, Pre/PostToolUse, Stop hook과 automatic temporal/OptMem injection은 관찰되지 않았다. |
+| Native subagent parity | **PASS** | `tasknote_auditor`, native semantic subagent와 nested lifecycle이 실행됐다. 226.8초와 중첩 감사 비용은 policy 재검토 근거다. |
+| SecondBrain MCP parity | **PARTIAL** | bounded context와 receipt E2E는 compatibility switch에서 통과했다. Pinned 기본 elicitation protocol은 T3가 처리하지 못한다. |
+| Disconnect/reconnect | **PARTIAL** | Backend live turn의 pending user-input은 새 WebSocket에서 동기화하고 응답해 완료했다. T3 restart 뒤에는 completed metadata만 재조회했다. 실제 browser client, provider resume, in-flight recovery와 reboot는 미증명이다. |
+| Agent-neutral contract implementation | **PASS** | exact candidate commit의 30개 direct test와 CLI/MCP smoke에 한정한다. |
+| Canonical SecondBrain adoption | **UNPROVEN** | 의도적으로 canonical checkout과 vault를 연결하지 않았다. |
+| Cooperative revision-aware writer | **PASS** | disposable direct tests에서 owner revision, expected revision, conflict와 replay 계약을 검증했다. Canonical adoption 증거는 아니다. |
+| Non-cooperating Obsidian writer race | **UNPROVEN** | 실제 concurrent Obsidian/Sync writer와 충돌 시험을 하지 않았다. |
+| Capability profile separation | **FAIL** | MCP가 mutation을 포함한 11개 tool을 모두 노출하며 read-only profile이 없다. |
+| Private ingress | **UNPROVEN** | loopback만 사용했고 firewall, Tailscale와 production credential 경계를 변경하지 않았다. |
 
 ## SecondBrain handoff candidate
 
 SecondBrain의 `agent-neutral-interface` branch는 다음 항목을 committed
 executable candidate로 제공한다. production branch나 canonical vault의
-계약으로 채택하기 전에 위 strict prerequisite와 T3 종단 gate를 통과해야
+계약으로 채택하기 전에 production activation gate와 호환 flag 없는 T3 종단
+gate를 통과해야
 한다.
 
 - repository 밖에서도 호출할 수 있는 versioned read/context operation과
@@ -232,21 +415,31 @@ web/mobile의 공통 thread UI와 client disconnect 뒤 reconnect를 제공하�
 - **금지 상태**: evaluation을 production으로 보고, canonical checkout에
   연결하고, broad filesystem inbox나 public port를 열고, T3
   installer/updater를 쓰거나 T3 DB를 semantic authority로 취급한다.
-- **미증명**: 실제 pairing, Codex login 재사용, hooks/subagent/MCP parity,
-  mobile access, T3 reboot/crash recovery와 reconciliation은 아직
-  `UNPROVEN`이다. Obsidian service의 별도 증거가 이 항목을 대신하지 않는다.
+- **격리 증명**: 기존 Codex auth의 좁은 재사용, AGENTS 적용, native subagent,
+  compatibility switch를 쓴 Supervised MCP/receipt와 backend reconnect는
+  disposable data에서 관찰됐다. 이는 package-only 선언 상태를 production으로
+  승격하지 않는다.
+- **미증명, 부분 증명 또는 실패**: project hooks와 automatic SessionStart
+  context, 기본 Codex MCP approval parity, destructive Jujutsu revert, 실제
+  browser pairing과 mobile access, T3 reboot recovery, private ingress와
+  canonical writer concurrency는 위 최신 gate 표의 `FAIL`, `PARTIAL` 또는
+  `UNPROVEN` 상태다. Obsidian service의 별도 증거가 이 항목을 대신하지
+  않는다.
 
 ## 검증과 재검토
 
 Nix 구성과 평가는 T3 package가 Orion에만 선택되고 service와 listener가
-선언되지 않았다는 사실까지만 증명한다. 격리 평가는 disposable repository에서 provider
-login, hook event, checkpoint refs, approval mode와 reconnect를 관찰한다.
+선언되지 않았다는 사실까지만 증명한다. 격리 평가는 disposable repository에서
+provider login, hook event, checkpoint refs, approval mode와 reconnect를
+각각 별도 판정한다.
 canonical activation 뒤에는 별도로 boot, process crash, private ingress,
 pairing, sync outage와 reconciliation recovery를 실제 Orion에서 시험한다.
 
 다음 중 하나가 생기면 이 결정을 재검토한다.
 
 - upstream이 permission default와 checkpoint/Jujutsu policy를 제공한다.
+- T3가 Codex의 기본 `mcpServer/elicitation/request`와 permission-profile
+  approval을 지원해 evaluation compatibility switch를 제거할 수 있다.
 - 검토 가능한 작은 server-side policy patch가 upstream 수렴 경로와 함께
   필요해진다.
 - T3 injected instruction이나 provider adapter가 SecondBrain hook contract를
