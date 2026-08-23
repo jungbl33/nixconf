@@ -358,6 +358,10 @@
                   ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/doctor.nu} --help >/dev/null
                   ${pkgs.nushell}/bin/nu --no-config-file -c '
                     source "${./scripts/doctor.nu}"
+                    let process = (parse-process-row "   385713    1035 node ob sync --continuous")
+                    if ($process.pid != 385713) or ($process.ppid != 1035) or ($process.command != "node ob sync --continuous") { exit 1 }
+                    let invalid_processes = (["not a process row"] | each { |line| parse-process-row $line } | compact)
+                    if not ($invalid_processes | is-empty) { exit 1 }
                     let pass = (observation "pass" "PASS" "fixture")
                     let skip = (observation "skip" "SKIP" "fixture")
                     let fail = (observation "fail" "FAIL" "fixture")

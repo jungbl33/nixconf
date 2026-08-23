@@ -15,7 +15,7 @@ in
   home-manager.users.${userName}.systemd.user.services.obsidian-sync = {
     Unit = {
       Description = "Continuously synchronize the SecondBrain Obsidian vault";
-      ConditionPathIsExecutable = obExecutable;
+      ConditionFileIsExecutable = obExecutable;
       ConditionPathIsDirectory = vaultPath;
       ConditionPathExists = authToken;
       StartLimitIntervalSec = 300;

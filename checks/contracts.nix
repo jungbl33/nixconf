@@ -8,7 +8,14 @@ let
   zedSettings = builtins.fromJSON (builtins.readFile ../.zed/settings.json);
   helixLanguages = builtins.fromTOML (builtins.readFile ../.helix/languages.toml);
 
+  orionHome = orion.config.home-manager.users.jungblee;
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
+
+  obsidianSyncVaultPath = "/home/jungblee/Projects/SecondBrain";
+  obsidianSyncExecutable = "/home/jungblee/.local/bin/ob";
+  obsidianSyncAuthToken = "/home/jungblee/.config/obsidian-headless/auth_token";
+  obsidianSyncNodeExecutable = lib.getExe orion.pkgs.nodejs_22;
+  obsidianSyncUnit = orionHome.xdg.configFile."systemd/user/obsidian-sync.service".source;
 
   zedNixd = zedSettings.lsp.nixd.settings;
   helixNixd = helixLanguages.language-server.nixd.config.nixd;
@@ -591,6 +598,50 @@ in
         exit 1
       fi
     done
+    touch "$out"
+  '';
+
+  obsidian-sync-unit-contract = pkgs.runCommand "obsidian-sync-unit-contract" { } ''
+    ${
+      if orion.config.users.users.jungblee.linger then
+        ""
+      else
+        throw "The Orion Obsidian Sync lifecycle requires Jungblee's lingering user manager."
+    }
+
+    unit=${lib.escapeShellArg (toString obsidianSyncUnit)}
+    for expected in \
+      ${lib.escapeShellArg "WantedBy=default.target"} \
+      ${lib.escapeShellArg "ConditionFileIsExecutable=${obsidianSyncExecutable}"} \
+      ${lib.escapeShellArg "ConditionPathIsDirectory=${obsidianSyncVaultPath}"} \
+      ${lib.escapeShellArg "ConditionPathExists=${obsidianSyncAuthToken}"} \
+      ${lib.escapeShellArg "ExecStart=${obsidianSyncNodeExecutable} ${obsidianSyncExecutable} sync --path ${obsidianSyncVaultPath} --continuous"} \
+      ${lib.escapeShellArg "WorkingDirectory=${obsidianSyncVaultPath}"} \
+      ${lib.escapeShellArg "Restart=always"} \
+      ${lib.escapeShellArg "RestartSec=15"} \
+      ${lib.escapeShellArg "StartLimitIntervalSec=300"} \
+      ${lib.escapeShellArg "StartLimitBurst=5"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$unit"; then
+        echo "generated Obsidian Sync unit is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    for forbidden in \
+      ${lib.escapeShellArg "ConditionPathIsExecutable="} \
+      ${lib.escapeShellArg "/root"} \
+      ${lib.escapeShellArg "npx"} \
+      ${lib.escapeShellArg "@latest"} \
+      ${lib.escapeShellArg "--token"} \
+      ${lib.escapeShellArg "self-update"} \
+      ${lib.escapeShellArg "ListenStream="} \
+      ${lib.escapeShellArg "--host"}; do
+      if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$unit"; then
+        echo "generated Obsidian Sync unit contains forbidden text: $forbidden" >&2
+        exit 1
+      fi
+    done
+
     touch "$out"
   '';
 

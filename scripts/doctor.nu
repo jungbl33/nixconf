@@ -851,6 +851,16 @@ def result-exit-code [checks: list<record>] {
   }
 }
 
+def parse-process-row [line: string] {
+  let parsed = ($line | parse --regex '^\s*(?<pid>\d+)\s+(?<ppid>\d+)\s+(?<command>.*)$')
+  if ($parsed | is-empty) {
+    null
+  } else {
+    let row = ($parsed | first)
+    { pid: ($row.pid | into int), ppid: ($row.ppid | into int), command: $row.command }
+  }
+}
+
 def explicit-sync-path [argv: list<string>] {
   let separate = ($argv | enumerate | where item == "--path")
   if not ($separate | is-empty) {
@@ -1975,15 +1985,7 @@ def main [
       { exit_code: 127, stdout: "", stderr: "ps is unavailable" }
     }
     let processes = if $process_table.exit_code == 0 {
-      $process_table.stdout | lines | each { |line|
-        let parsed = ($line | parse --regex '^\\s*(?<pid>\\d+)\\s+(?<ppid>\\d+)\\s+(?<command>.*)$')
-        if ($parsed | is-empty) {
-          null
-        } else {
-          let row = ($parsed | first)
-          { pid: ($row.pid | into int), ppid: ($row.ppid | into int), command: $row.command }
-        }
-      } | compact
+      $process_table.stdout | lines | each { |line| parse-process-row $line } | compact
     } else {
       []
     }
@@ -2003,10 +2005,12 @@ def main [
           let invokes_ob = (
             $argv
             | any { |argument|
+              (
                 ($argument == "ob")
                 or ($argument | str ends-with "/ob")
                 or ($argument | str ends-with "/cli.js")
-              }
+              )
+            }
           )
           let is_sync = (
             ($argv | any { |argument| $argument == "sync" })
@@ -2029,8 +2033,10 @@ def main [
     let exact_service_processes = (
       $service_processes
       | where { |process|
-          (try { ($process.sync_path | path expand) == $expected_vault_path } catch { false })
-          and ($process.cwd == $expected_vault_path)
+          (
+            (try { ($process.sync_path | path expand) == $expected_vault_path } catch { false })
+            and ($process.cwd == $expected_vault_path)
+          )
         }
     )
     let sync_process_check = if not $ob_available {
