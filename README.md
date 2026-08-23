@@ -116,10 +116,12 @@ schedule, or knowledge authority.
 selects T3 Code as the target web/mobile orchestration surface but deliberately
 keeps the canonical SecondBrain runtime inactive. The pinned T3 v0.0.33 starts
 new threads in Full access and cannot disable its Git checkpoint/revert path;
-its Jujutsu driver is discovery-only. Until those controls and a committed
-SecondBrain reconciliation interface exist, evaluate T3 only against a
-disposable checkout and explicitly select **Supervised** before the first
-message:
+its Jujutsu driver is discovery-only. SecondBrain's
+`agent-neutral-interface` branch now has a committed reconciliation-interface
+candidate, but it has not passed the T3 integration gate or been connected to
+the canonical vault. Until those controls and the isolated end-to-end gate are
+complete, evaluate T3 only against a disposable checkout and explicitly select
+**Supervised** before the first message:
 
 ```nu
 t3 serve --host 127.0.0.1 --base-dir ~/.local/state/t3code-evaluation /absolute/path/to/disposable-checkout

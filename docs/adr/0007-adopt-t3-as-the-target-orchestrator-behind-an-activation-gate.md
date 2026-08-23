@@ -118,10 +118,66 @@ canonical SecondBrain을 대상으로 boot-persistent T3 user service를 만들�
 권한 경계를 먼저 닫지 않은 반쪽 service가 정상처럼 노출되는 것을 막는
 activation boundary다.
 
-## SecondBrain에 필요한 다음 계약
+## 2026-08-23 격리 평가 1차 시도
 
-`nixconf`가 T3 service나 audit timer를 연결하기 전에 SecondBrain은 다음을
-committed executable interface로 소유해야 한다.
+첫 통합 시도는 SecondBrain `agent-neutral-interface` branch의
+`259ed95ac70f181747734cca27a9a43ab2622c2c` commit과
+`numtide/llm-agents.nix`의
+`50e05f7a7cc039d39d53bc77c132d9457f990375` commit이 공급하는 pinned T3
+Code v0.0.33을 대상으로 했다. SecondBrain checkout은
+`/tmp/nixconf-t3-e2e.t4EFcG/secondbrain`, trusted 평가 config는
+`/tmp/nixconf-t3-e2e.t4EFcG/eval-home`에 격리했다. 어느 경로도 canonical
+working copy가 아니며 인증 material을 복사하지 않았다.
+
+명시된 선행 gate가 실패했으므로 T3 process, Codex thread, T3-integrated MCP
+process, T3 database와 integration용 conversation state root를 만들기 전에
+평가를 중단했다. direct test가 소유한 임시 MCP와 state fixture는 이 종단
+runtime과 별개다.
+
+- SecondBrain test discovery는 30개를 발견했고 30개 모두 통과했다.
+- non-strict vault lint는 `errors=0`, advisory warning 6개로 통과했다.
+- strict vault lint는 같은 warning 6개 때문에 실패했다. Python Module 04의
+  만료된 planning block 3개, overdue 시험감독 TaskNote 1개,
+  due-without-schedule finding 2개다.
+- `selfcheck.py` 최초 실행은 disposable checkout이 operator의 일반 Codex
+  config에서 trusted project가 아니어서 실패했다. 해당 checkout만 trust하고
+  hooks를 활성화한 최소 평가 config로 재실행하자 통과했다. operator auth
+  state는 변경하거나 복사하지 않았다.
+- `lint_tests.py`는 통과했다. `verify_release.py --structural-only`도 여섯 lint
+  warning을 advisory로 보고하고 통과했다. active Codex session의 project는
+  `nixconf`이므로 다른 checkout의 one-use Stop receipt는 만들지 않았다.
+
+strict 실패는 versioned CLI/MCP 구현 결함이나 runtime dependency 부재가
+아니라 candidate branch에 포함된 vault content의 현재 semantic drift다. 이번
+평가 계약은 선행 검사가 하나라도 실패하면 T3로 넘어가지 않도록 했으므로,
+통과한 unit/harness 검사로 아래 integration 경로를 추론하지 않는다.
+
+| Activation question | 판정 | 증거와 남은 경계 |
+|---|---|---|
+| 1. 강제 가능한 permission default | **FAIL** | pinned T3는 새 thread를 Full access로 시작하며 Supervised를 강제하는 안정된 server/project policy가 없다. 이 exact 경로에서 첫 message 전 UI 선택 가능성은 실행하지 않았다. |
+| 2. checkpoint/Jujutsu 안전성 | **PARTIAL** | 이전 disposable 관찰은 hidden-ref capture만 다뤘다. 이번에는 T3 turn이나 revert를 실행하지 않았고 Jujutsu driver는 여전히 discovery-only다. |
+| 3a. Codex auth parity | **UNPROVEN** | T3와 Codex를 시작하지 않았다. |
+| 3b. `AGENTS.md`와 hooks parity | **UNPROVEN** | 평가 config의 direct hook selfcheck는 통과했지만 T3/App Server project thread가 실행하지 않았다. |
+| 3c. native subagent parity | **UNPROVEN** | parent나 `tasknote_auditor` lifecycle을 T3 경로에서 실행하지 않았다. |
+| 3d. MCP parity | **PARTIAL** | candidate의 direct stdio test는 initialize, `tools/list`와 bounded context call을 검증한다. T3-to-Codex MCP 전달과 외부 Project 호출은 실행하지 않았다. |
+| 3e. T3 disconnect/reconnect | **UNPROVEN** | web session과 runtime을 만들지 않았다. |
+| 4. committed provider-neutral executable contract | **PASS** | branch head가 CLI/MCP 계약을 commit했고 direct test 30개가 통과했다. T3 integration이나 canonical activation을 뜻하지 않는다. |
+| 5. canonical-writer 적합성 | **PARTIAL** | revision-aware cooperative write, crash recovery와 replay는 direct test가 다룬다. read-only capability profile이 없고 Obsidian/Sync 비협력 writer race는 미증명이며 strict semantic drift도 정리해야 한다. |
+| 6. private ingress | **UNPROVEN** | 이번 범위 밖이며 listener나 Tailscale mutation을 만들지 않았다. |
+
+다음 시도는 여섯 strict finding이 SecondBrain owner에 의해 reconcile되거나
+선행 정책이 명시적으로 바뀐 뒤 시작한다. 가장 작은 수직 목표는 unrelated
+disposable Git Project의 fresh Supervised Codex thread가 disposable
+SecondBrain stdio MCP에서 bounded context를 얻고, caller-owned no-op receipt를
+멱등적으로 기록하며, client disconnect/reconnect 뒤에도 T3 state를 semantic
+authority로 만들지 않는 결과다.
+
+## SecondBrain handoff candidate
+
+SecondBrain의 `agent-neutral-interface` branch는 다음 항목을 committed
+executable candidate로 제공한다. production branch나 canonical vault의
+계약으로 채택하기 전에 위 strict prerequisite와 T3 종단 gate를 통과해야
+한다.
 
 - repository 밖에서도 호출할 수 있는 versioned read/context operation과
   bounded 결과 형식,
