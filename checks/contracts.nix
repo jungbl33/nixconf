@@ -704,7 +704,7 @@ in
           ${lib.escapeShellArg "--ephemeral"} \
           ${lib.escapeShellArg "-s read-only"} \
           ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain/Extras/SecondBrain/maintenance-prompt.md"} \
-          ${lib.escapeShellArg "check_blob Extras/SecondBrain/maintenance-prompt.md ceb61682dbbe17f70356a9c27e4bb252775c4963"} \
+          ${lib.escapeShellArg "check_blob Extras/SecondBrain/maintenance-prompt.md 1d7ef302781770db1692dffa4090568cdad6e3db"} \
           ${lib.escapeShellArg "operation: \"conversation.get\""} \
           ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"} \
           ${lib.escapeShellArg "no-op:ok|reconciled:ok|needs-review:needs-review"}; do
