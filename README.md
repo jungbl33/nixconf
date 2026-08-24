@@ -114,14 +114,17 @@ schedule, or knowledge authority.
 
 [ADR 0007](docs/adr/0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
 selects T3 Code as the target web/mobile orchestration surface but deliberately
-keeps the canonical SecondBrain runtime inactive. The pinned T3 v0.0.33 starts
-new threads in Full access and cannot disable its Git checkpoint/revert path;
-its Jujutsu driver is discovery-only. SecondBrain's
+keeps the canonical T3/semantic integration inactive. Obsidian Sync remains the
+independent canonical-vault transport described below. The pinned T3 v0.0.33
+starts new threads in Full access and cannot disable its Git checkpoint/revert
+path; its Jujutsu driver is discovery-only. SecondBrain's
 `agent-neutral-interface` branch now has a committed reconciliation-interface
-candidate, but it has not passed the T3 integration gate or been connected to
-the canonical vault. Until those controls and the isolated end-to-end gate are
-complete, evaluate T3 only against a disposable checkout and explicitly select
-**Supervised** before the first message:
+candidate. Its bounded context and receipt path passed an isolated T3 test only
+through an evaluation compatibility switch; T3's default Codex App Server
+elicitation path still fails and the canonical vault remains disconnected.
+Until the production/default-protocol controls are complete, evaluate T3 only
+against disposable data and explicitly select **Supervised** before the first
+message:
 
 ```nu
 t3 serve --host 127.0.0.1 --base-dir ~/.local/state/t3code-evaluation /absolute/path/to/disposable-checkout
@@ -130,11 +133,15 @@ t3 serve --host 127.0.0.1 --base-dir ~/.local/state/t3code-evaluation /absolute/
 Do not use T3's `service install`, updater, `npx ...@latest`, Tailscale Serve
 mutation, or point this evaluation runtime at SecondBrain, nixconf, or another
 canonical checkout. Nix owns the pinned executable; no T3 network or service
-lifecycle has been adopted yet. A T3 Project is a writable filesystem boundary,
-not a conversation topic or agent role. Production must keep that boundary
-explicit rather than hiding every repository behind one broad inbox. The
-package-only state is therefore an evaluation result, not the requested
-web/mobile user experience.
+lifecycle has been adopted yet. A T3 Project is an operational cwd,
+presentation and checkpoint scope, not a filesystem sandbox: actual access is
+controlled separately by the service's Unix identity and hardening plus Codex's
+approval and sandbox policy, whose production composition is still unproven.
+[ADR 0009](docs/adr/0009-separate-t3-conversation-runtime-from-repository-work.md)
+therefore separates a future narrow non-Git conversation workspace from
+explicit repository Projects and a last-stage canonical SecondBrain Project.
+The package-only state is an evaluation result, not the requested web/mobile
+user experience.
 
 Torvalds and Turing use Home Manager's Obsidian module with its desktop CLI
 enabled and Zed as their graphical development editor. Their commands are `obsidian`,

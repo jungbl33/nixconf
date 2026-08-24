@@ -2,6 +2,9 @@
 
 - 상태: Accepted
 - 날짜: 2026-08-22
+- 후속 경계: [ADR 0009](0009-separate-t3-conversation-runtime-from-repository-work.md)이
+  conversation runtime, repository Project와 canonical SecondBrain Project의
+  activation gate를 분리한다.
 
 ## 맥락
 
@@ -20,14 +23,14 @@ task, 일정, 지식, 학습 상태와 reconciliation 의미의 권위는 될 �
 
 이 오케스트레이션은 부가 UI가 아니라 목표 경험의 일부다. native SSH
 Codex만으로는 mobile web 진입, 여러 독립 thread의 재접속, approval과
-provider-process lifecycle을 한 표면에서 제공하지 못한다. 반대로 T3의
-Project는 주제나 agent 역할이 아니라 writable filesystem workspace 경계다.
-따라서 사용자가 매 대화마다 역할을 고를 필요는 없지만, 어느 repository를
-수정할 수 있는지는 숨겨서는 안 된다. SecondBrain을 일반 질문의 기본
-Project로 쓰는 것은 가능하지만, 모든 repository를 포함하는 broad inbox를
-만들어 project 선택을 없애지는 않는다. 다른 repository 작업은 그 root의
-Project에서 시작하고, 향후 provider-neutral SecondBrain interface를 통해
-필요한 semantic context만 공유하는 구조가 목표다.
+provider-process lifecycle을 한 표면에서 제공하지 못한다. T3의 Project는
+주제나 agent 역할이 아니라 working directory, presentation과 checkpoint의
+operational scope다. 그러나 같은 UID가 접근할 수 있는 파일을 격리하는
+security boundary는 아니며 실제 쓰기 권한은 Unix identity/DAC, service
+hardening과 Codex sandbox/approval policy의 조합이 별도로 결정한다. 이 조합은
+production에서 아직 미증명이다. ADR 0009는 일반 질문의 non-Git conversation
+workspace와 실제 repository Project, canonical SecondBrain Project를 서로
+다른 activation 단계와 gate로 분리한다.
 
 반면 현재 판본에는 canonical repository에 바로 연결하기 어려운 두 가지
 구체적인 쓰기 위험이 있다.
@@ -95,8 +98,11 @@ application이 된다. T3가 이미 제공하는 오케스트레이션을 다시
 
 ## 활성화 gate
 
-canonical SecondBrain을 대상으로 boot-persistent T3 user service를 만들기
-전에 다음 조건을 모두 충족해야 한다.
+이 gate는 처음에는 canonical SecondBrain을 대상으로 한 boot-persistent T3
+user service의 합집합 gate로 작성됐다. ADR 0009는 이를 conversation surface,
+repository Project와 canonical SecondBrain Project로 나눈다. 아래 조건과
+평가 evidence는 계속 유효하지만, 모든 항목이 non-Git conversation runtime을
+막는 것은 아니다.
 
 1. 새 thread의 승인·sandbox 기본값을 매번 UI에서 고르지 않고 Nix 또는
    upstream의 안정된 server/project policy로 제한할 수 있다.
@@ -382,10 +388,10 @@ consistency를 명시적으로 선택한다.
 
 원하는 새 chat, reconnect, approval와 process lifecycle을 이미 함께
 제공한다. 대신 alpha upstream의 SQLite/event model, injected developer
-instruction, mandatory project boundary, Git checkpoint와 provider adapter를
-받아들여야 한다. Project 선택은 filesystem 권한을 분명하게 하는 장점이지만
-“어디서든 무엇이든 말한다”는 진입에는 한 단계의 비용이다. 이 비용을 넓은
-filesystem 권한으로 숨기지 않고, 목표로 채택하되 현재는 gate 뒤에 둔다.
+instruction, mandatory project scope, Git checkpoint와 provider adapter를
+받아들여야 한다. Project 선택은 cwd와 checkpoint scope를 드러낼 뿐 실제 권한을
+강제하지는 않는다. ADR 0009의 narrow non-Git conversation workspace와 명시적
+repository 단계로 이 차이를 숨기지 않고 현재는 gate 뒤에 둔다.
 
 ### Codex App Server 위의 thin gateway
 
@@ -405,16 +411,17 @@ web/mobile의 공통 thread UI와 client disconnect 뒤 reconnect를 제공하�
 - **현재 선언 상태**: Orion Home은 pinned `t3` executable을 isolated
   evaluation capability로 선택하고, 어떤 T3 daemon이나 listener도 자동
   생성하지 않는다. package 선택은 완성된 web/mobile 결과가 아니다.
-- **목표 완전 상태**: private client에서 repository Project를 명시한 fresh
-  Codex thread를 만들고 재접속할 수 있다. T3는 runtime만 소유하며 bounded
-  SecondBrain context와 reconciliation은 committed provider-neutral contract를
-  통해 처리한다. T3 장애 시에도 SSH native Codex와 local vault가 남는다.
+- **목표 완전 상태**: private client에서 non-Git conversation workspace의
+  fresh Codex thread를 만들고 재접속할 수 있다. T3는 runtime만 소유하며
+  bounded SecondBrain context와 reconciliation은 committed provider-neutral
+  contract를 통해 처리한다. 실제 repository는 별도 gate 뒤의 명시적 Project로
+  추가하며, T3 장애 시에도 SSH native Codex와 local vault가 남는다.
 - **현재 허용 열화**: web/mobile production surface가 아직 없으며 Orion
   접근과 Codex 복구는 기존 key-only SSH session 경로를 사용한다. Obsidian
   transport의 boot/crash lifecycle은 ADR 0008이 별도로 소유한다.
-- **금지 상태**: evaluation을 production으로 보고, canonical checkout에
-  연결하고, broad filesystem inbox나 public port를 열고, T3
-  installer/updater를 쓰거나 T3 DB를 semantic authority로 취급한다.
+- **금지 상태**: evaluation을 production으로 보고, canonical checkout을 기본
+  Project로 연결하고, broad `$HOME`/multi-repository workspace나 public port를
+  열고, T3 installer/updater를 쓰거나 T3 DB를 semantic authority로 취급한다.
 - **격리 증명**: 기존 Codex auth의 좁은 재사용, AGENTS 적용, native subagent,
   compatibility switch를 쓴 Supervised MCP/receipt와 backend reconnect는
   disposable data에서 관찰됐다. 이는 package-only 선언 상태를 production으로
@@ -438,8 +445,9 @@ pairing, sync outage와 reconciliation recovery를 실제 Orion에서 시험한�
 다음 중 하나가 생기면 이 결정을 재검토한다.
 
 - upstream이 permission default와 checkpoint/Jujutsu policy를 제공한다.
-- T3가 Codex의 기본 `mcpServer/elicitation/request`와 permission-profile
-  approval을 지원해 evaluation compatibility switch를 제거할 수 있다.
+- T3가 Codex의 `mcpServer/elicitation/request`와
+  `item/permissions/requestApproval`을 지원해 evaluation compatibility switch를
+  제거할 수 있다.
 - 검토 가능한 작은 server-side policy patch가 upstream 수렴 경로와 함께
   필요해진다.
 - T3 injected instruction이나 provider adapter가 SecondBrain hook contract를
@@ -454,4 +462,4 @@ pairing, sync outage와 reconciliation recovery를 실제 Orion에서 시험한�
 - [T3 Code v0.0.33 checkpoint reactor](https://github.com/pingdotgg/t3code/blob/v0.0.33/apps/server/src/orchestration/Layers/CheckpointReactor.ts)
 - [T3 Code v0.0.33 Git checkpoint implementation](https://github.com/pingdotgg/t3code/blob/v0.0.33/apps/server/src/vcs/GitVcsDriver.ts)
 - [T3 Code v0.0.33 source-control discovery](https://github.com/pingdotgg/t3code/blob/v0.0.33/apps/server/src/sourceControl/SourceControlDiscovery.ts)
-- [OpenAI Codex App Server](https://developers.openai.com/codex/app-server)
+- [OpenAI Codex App Server](https://learn.chatgpt.com/docs/app-server)

@@ -11,6 +11,7 @@
 6. [Noctalia 시작 시 정책 수렴과 community 실패 격리](0006-reconcile-noctalia-policy-at-launch.md)
 7. [T3를 목표 오케스트레이터로 채택하되 canonical 활성화를 잠근다](0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
 8. [Orion의 SecondBrain Sync user service](0008-run-secondbrain-sync-as-an-orion-user-service.md)
+9. [T3 conversation runtime과 repository 작업의 단계적 분리](0009-separate-t3-conversation-runtime-from-repository-work.md)
 
 ## Superseded
 
