@@ -75,7 +75,10 @@ reconcile한다.
 - 기존 explicit provider instance도 제거해 legacy provider disable을 우회하지
   못하게 한다.
 - provider update check는 disabled다.
-- default model selection은 `gpt-5.6-sol`, reasoning effort는 `max`다.
+- Project와 fresh thread의 default model은 `gpt-5.6-sol`이다. Codex fallback
+  config와 T3 auxiliary text generation은 reasoning effort `max`를 사용하지만,
+  T3가 각 turn에 보낸 selection이 이를 덮을 수 있으므로 fresh-thread effective
+  effort는 UI에서 확인하기 전까지 `UNPROVEN`이다.
 
 T3는 login shell에서 PATH를 다시 합칠 수 있으므로 closed `PATH`만을 provider
 allowlist 근거로 쓰지 않는다. Settings의 explicit disabled state와 absolute Codex
