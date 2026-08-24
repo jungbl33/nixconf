@@ -83,8 +83,9 @@ operation/proposal 또는 명시적 repository handoff로 canonical owner에게
 승격해야 하며, 그러지 못한 종료는 `pending` 또는 `needs-review`다. Durable
 change가 애초에 필요하지 않은 대화만 `no-op`으로 끝낼 수 있다.
 
-일반 대화에는 read-only만으로 충분하지 않다. SecondBrain이 이름과 정확한
-CLI/MCP 표현을 소유하는 **conversation capability**가 필요하다. 이 capability는
+일반 질문은 SecondBrain capability 없이 처리한다. Task·일정·학습 상태나
+durable change가 필요한 대화에는 SecondBrain이 이름과 정확한 CLI/MCP 표현을
+소유하는 **conversation capability**를 사용한다. 이 capability는
 다음만 제공한다.
 
 - bounded context와 owner revision/provenance 조회,
@@ -101,14 +102,16 @@ OptMem code가 trusted mutable vault에서 실행된다면 그 code revision과 
 
 Typed mutation은 cwd와 무관하게 canonical Markdown을 바꾸므로 conversation
 gate에서 writer conflict도 판정한다. Cooperating caller에는 owner revision,
-atomic compare-and-set과 idempotent replay를 요구한다. Obsidian/Sync 같은
-non-cooperating writer와의 실제 conflict 처리까지 증명하지 못했다면 canonical
-mutation은 자동 `reconciled`로 끝내지 않고 proposal/`needs-review`로 열화한다.
+atomic exchange/conflict preservation과 idempotent replay를 요구한다. Foreground
+직접 반영은 현재 사용자가 명시한 mapped fact와 fresh revision으로 제한하고,
+관찰된 competing write는 canonical 선택을 중단해 `needs-review`로 올린다.
+Obsidian/Sync 같은 non-cooperating writer와 완전한 serializability는 증명하지
+못했으므로 unattended runtime은 mutation tool 자체를 받지 않는다.
 
-구조·의미 audit 실행, admin operation, bulk/raw file write와 정책 변경은 이
-capability에서 제외한다. 이 ADR은 아직 존재하지 않는 `--profile` 같은 CLI
-문법을 발명하지 않으며, SecondBrain 쪽의 versioned contract가 생길 때 그
-provider를 소비한다.
+구조·의미 audit tool은 같은 typed MCP에 노출할 수 있지만 일반 대화 adapter가
+호출하지 않고 독립 maintenance가 소비한다. Bulk/raw file write와 정책 변경은
+capability에서 제외한다. 이 ADR은 별도 task database나 아직 존재하지 않는
+`--profile` 같은 CLI 문법을 발명하지 않는다.
 
 Production provider code도 명시적 version authority가 필요하다. private vault
 전체를 Nix source로 가져오지 않고, SecondBrain이 분리한 filtered code-only
@@ -155,34 +158,26 @@ copy를 production T3 Project로 등록하지 않는다.
 - project-local subagent policy의 비용과 실패 방식,
 - raw vault를 대상으로 한 VCS recovery.
 
-### 2. conversation lifecycle은 공개된 semantic contract를 사용한다
+### 2. durable transaction lifecycle은 공개된 semantic contract를 사용한다
 
 T3 SQLite와 내부 event를 scrape하여 reconciliation을 추론하지 않는다. 목표
 경로는 caller-owned conversation ID를 사용하고 다음 외부 결과를 보장해야
 한다.
 
 ```text
-새 T3 thread
-→ conversation open과 bounded context
-→ Codex turn
-→ reconciled | no-op | needs-review | pending receipt
-→ get/list/review로 재발견
+ordinary T3 turn → direct answer
+focused durable state lookup → bounded context only
+durable action → conversation open + bounded owner revision
+               → Codex typed operation/review
+               → reconciled | no-op | needs-review | pending receipt
+               → get/list/review로 재발견
 ```
 
-정상 완료 전에 final receipt를 조회해 검증하고, open 뒤 crash한 conversation은
-background review에서 발견돼야 한다. 다만 instruction만으로 open을 요청하면
-첫 MCP call 전 process crash를 관찰할 수 없다. 따라서 **모든 chat의 receipt**를
-production 완전 상태로 주장하려면 다음 중 하나가 먼저 존재해야 한다.
-
-- T3의 안정된 public thread lifecycle/plugin seam이 SecondBrain의 begin
-  operation을 첫 provider turn 전에 호출한다.
-- SecondBrain이 소유하는 versioned begin-and-context contract를 안정된 T3
-  launch/instruction seam이 실행하고 그 실행을 외부에서 관찰할 수 있다.
-
-그 seam 없이 instruction과 periodic review만 사용하는 상태는 eventual
-consistency를 가진 제한된 평가 상태일 뿐 완전 상태가 아니다. `nixconf`는
-T3 내부 SQLite schema를 구독하는 임시 adapter나 SecondBrain 의미 규칙을
-대신 구현하지 않는다.
+Durable transaction은 응답 전에 receipt를 조회해 검증하고, open 뒤 crash한
+상태는 review/maintenance에서 발견한다. 일반 chat과 read-only lookup에는
+receipt가 없다는 것이 정상이며 T3 thread lifecycle을 semantic lifecycle로
+승격하지 않는다. `nixconf`는 T3 내부 SQLite schema를 구독하거나 SecondBrain
+의미 규칙을 대신 구현하지 않는다.
 
 ### 3. production runtime은 Orion host-local 결과로 둔다
 
@@ -267,29 +262,24 @@ session/port-forward 경로는 평가와 장애 복구 경로로 남는다.
 
 ### 5. reconciliation review와 audit은 T3와 독립된 lifecycle이다
 
-Conversation MCP에서 audit/admin tool을 제거하는 대신 maintenance를 T3
-thread에 의존시키지 않는다. SecondBrain이 stable provider-neutral command와
-lock/revision contract를 제공한 뒤 Orion host-local capsule이 서로 다른 실행을
-별도 user service/timer로 소유한다.
+이 절의 activation 전제는 [ADR 0010](0010-activate-the-orion-t3-loopback-rollout.md)의
+후속 운영 결정으로 충족됐다. Audit tool은 같은 typed MCP에 남기되 foreground
+adapter가 intent로 gate하고, maintenance는 T3 thread에 의존하지 않는 Orion
+user service/timer가 소유한다.
 
 - **Reconciliation review**는 `open`, `pending`과 `needs-review` conversation을
   다시 발견하고 overdue/failure를 보고한다. T3 event를 receipt로 변환하거나
   임의로 final 상태를 만들지 않는다.
-- **Structural audit와 semantic preparation**은 구조를 read-only로 검사하고
-  `audit.semantic.prepare`의 bounded evidence/cursor를 만든다. Preparation 성공을
-  model semantic audit 성공으로 보고하지 않는다.
-- **Semantic model evaluation**은 stable runner가 생긴 뒤 preparation을 소비하고
-  correction proposal 또는 finding만 남긴다. Schema나 canonical content를
-  스스로 변경하지 않는다.
+- **Structural audit**은 plugin/config/schema 진단이나 release 경계에서만
+  read-only로 실행한다. Daily full structural scan은 하지 않는다.
+- **Semantic model evaluation**은 하루 한 번 bounded preparation을 소비하고,
+  clean 또는 proposal 근거를 prepared finding에 저장한다. Unattended runtime은
+  mutation tool을 받지 않으며 모든 cleanup·일정·task 변경을 proposal로 남긴다.
 
-각 실행은 같은 `jungblee` UID와 SecondBrain state root를 사용하되 서로 다른
-cadence, unit status와 last-success evidence를 가진다. Review, structural audit와
-semantic preparation은 T3 DB, pairing credential이나 Codex login을 prerequisite로
-삼지 않는다. 실제 semantic model runner와 provider credential/CODEX_HOME은 아직
-`UNPROVEN`이며, stable adapter가 생길 때 T3와 분리된 lifecycle로 결정한다.
-Missed run 처리와 `Persistent` 정책도 각 stable command의 idempotency/lock
-계약이 채택될 때 정한다. 현재 존재하지 않는 evaluator, command나 unit을 미리
-선언하지 않는다.
+실행은 같은 `jungblee` UID와 SecondBrain state root를 사용하되 T3 DB, pairing,
+thread lifecycle과 독립이다. Semantic runner만 기존 Codex auth와 service-specific
+`CODEX_HOME`을 사용한다. Timer는 `Persistent=true`, stable KST-day identity,
+bounded retry를 사용하고 마지막 typed receipt를 직접 검증한다.
 
 ## 권위와 state 지도
 
@@ -321,9 +311,8 @@ SecondBrain private state의 backup mechanism과 restore evidence는 아직 없�
 3. **현재 — Loopback conversation runtime**: ADR 0010의 Orion user service와 SSH
    port forward로 제한 운영한다. 이는 web/mobile 완전 상태가 아닌 bounded
    rollout이다.
-4. **SecondBrain maintenance runtime**: stable reconciliation-review, structural
-   audit와 semantic-evaluation contract가 생기면 T3와 독립된 Orion user
-   timers로 승격한다.
+4. **현재 — SecondBrain maintenance runtime**: ADR 0010의 daily bounded
+   semantic-evaluation user timer가 T3와 독립적으로 실행된다.
 5. **Private ingress**: 별도 network result와 복구 증거가 닫힐 때 loopback
    service를 web/mobile 완전 상태로 승격한다.
 6. **Repository Projects**: safe checkpoint/Jujutsu/revert와 project instruction
@@ -341,9 +330,10 @@ service 전체를 막지 않는다.
 
 - **Conversation 완전 상태**: private client가 강제 Supervised의 fresh Codex
   thread를 열고, non-Git workspace에서 bounded context와 typed operation을
-  사용하며, 모든 종료가 검증 가능한 receipt로 남는다. Reconciliation review가
-  미완료 상태를 재발견하고 receipt state의 backup/restore가 검증된다. T3는
-  loopback이고 별도 private ingress만 이를 전달한다.
+  사용하며, 모든 durable transaction 종료가 검증 가능한 receipt로 남는다.
+  일반 chat과 read-only lookup에는 receipt가 없다. Reconciliation review가
+  미완료 durable 상태를 재발견하고 receipt state의 backup/restore가 검증된다.
+  T3는 loopback이고 별도 private ingress만 이를 전달한다.
 - **Loopback 제한 상태**: 같은 conversation core를 SSH port forward로만
   운영한다. 실제 browser reconnect는 검증하지만 private ingress, reboot와
   unattended recovery가 닫히기 전에는 완전 상태로 보고하지 않는다.
@@ -380,15 +370,15 @@ service 전체를 막지 않는다.
    노출하고 provider updater를 비활성화한다.
 4. Filtered SecondBrain code-only provider와 lifecycle projection을 exact
    revision으로 공급한다.
-5. Conversation capability가 audit/admin 없이 bounded context, typed operation과
-   receipt만 노출한다.
-6. Cooperative writer의 revision/atomicity/replay와 non-cooperating writer의
-   conflict 판정을 검증한다. 후자가 닫히지 않으면 mutation은 proposal과
-   `needs-review`로만 열화한다.
+5. Conversation capability가 bounded context와 typed operation/review/audit를
+   노출하되 adapter가 intent로 foreground와 maintenance 호출을 분리한다.
+6. Foreground explicit write는 revision/atomicity/replay와 readback을 검증한다.
+   Non-cooperating Obsidian/Sync writer까지 직렬화하지 못하므로 unattended
+   mutation은 tool exposure에서 차단하고 proposal/`needs-review`만 허용한다.
 7. Unrelated cwd에서 canonical temporal briefing과 bounded OptMem을 owner
    revision/provenance와 함께 얻고 trusted code failure를 안전하게 열화한다.
-8. 자연어 chat의 open/context/final receipt를 보장하는 안정된 lifecycle
-   seam과 direct service `CODEX_HOME` credential 경계를 검증한다.
+8. Durable transaction의 lazy open/context/final receipt와 direct service
+   `CODEX_HOME` credential 경계를 검증한다. 일반 chat에는 receipt를 만들지 않는다.
 9. Disposable non-Git Project와 실제 browser를 SSH port forward로 연결해
    fresh thread, approval, disconnect/reconnect와 T3 restart를 종단 확인한다.
 10. Unrelated cwd의 tool이 허용된 conversation workspace와 SecondBrain MCP를

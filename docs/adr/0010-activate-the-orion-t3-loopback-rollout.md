@@ -18,8 +18,8 @@ package-only 상태를 유지했다. 그 결과는 위험을 정확히 드러냈
   Supervised로 바꾸는 공개 설정이 없다.
 - 기본 Codex MCP elicitation request를 처리하지 않아 Codex의 documented
   compatibility feature switch가 필요하다.
-- SecondBrain은 stable cross-project lifecycle artifact나 MCP capability profile을
-  아직 별도로 공급하지 않는다.
+- SecondBrain MCP는 provider-neutral typed context/mutation/audit 계약을
+  공급하지만, T3 자체 lifecycle hook은 없다.
 - private ingress와 browser/mobile recovery는 선언되지 않았다.
 
 따라서 이 결정은 ADR 0009의 완전 상태를 달성했다는 선언이 아니다. 사용 가능한
@@ -101,25 +101,49 @@ content blob을 비교한다. Markdown, task, planning data와 memory projection
 code가 바뀌면 nixconf의 manifest를 함께 review하기 전까지 service가 실패한다.
 
 Codex MCP projection은 canonical executable과 one private state root를 사용하고,
-conversation에 필요한 9개 typed tool만 enable한다. Audit preparation tools은 이
-surface에서 제외한다. MCP mutation은 expected owner revision과 SecondBrain의
-atomic/idempotent contract를 계속 사용한다.
+11개 typed context/conversation/mutation/review/audit tool을 enable한다. Foreground
+MCP는 optional이라 SecondBrain 장애가 일반 질문을 막지 않지만, durable request는
+실패를 사용자에게 드러낸다. MCP mutation은 expected owner revision과
+SecondBrain의 atomic/idempotent contract를 계속 사용한다.
 
 SecondBrain에 독립 lifecycle artifact가 없으므로 `nixconf`는 임시 Codex-specific
 adapter를 제공한다. Adapter는 새로운 schema나 task 의미를 정의하지 않고 이미
 존재하는 typed tool의 호출 순서만 projection한다.
 
 ```text
-caller-owned conversation ID
-→ conversation.open + bounded context
-→ typed operation or proposal
-→ one final receipt + get verification
+ordinary question → direct answer, no SecondBrain audit/receipt
+focused task state → bounded context only
+durable action → lazy conversation.open + current owner revision
+               → typed operation/proposal/review
+               → one transaction receipt + get verification
 ```
 
-이 instruction은 best-effort provider behavior다. 첫 MCP call 전 crash, client
-disconnect와 adversarial instruction에도 receipt를 강제하는 T3 lifecycle hook은
-아니다. Background reconciliation review도 아직 없다. 따라서 모든 chat의
-receipt를 infrastructure가 보장한다고 표현하지 않는다.
+이 instruction은 best-effort provider behavior이고 T3 title/auxiliary call에도
+주입되므로 intent gate가 필수다. Read-only lookup과 일반 답변은 receipt를 만들지
+않는다. 첫 durable MCP call 전 crash를 관찰하는 T3 lifecycle hook은 없으며,
+receipt는 열린 durable transaction만 증명한다.
+
+### 독립 daily maintenance
+
+`secondbrain-maintenance.timer`는 매일 04:15 KST(최대 15분 random delay)에
+T3 thread/HTTP/SQLite를 거치지 않고 pinned `codex exec --ephemeral` one-shot을
+실행한다. 같은 service-specific `CODEX_HOME`, canonical MCP, UID와 state root를
+사용하지만 foreground와 별도 unit/timeout/retry 상태를 가진다. Maintenance
+invocation은 MCP를 required로 override하고 read-only/approval-never를 사용한다.
+Canonical proposal/receipt 기록은 sandbox shell이 아니라 typed MCP server
+경계에서만 일어난다.
+
+Provider는 stable KST-day identity로 `review.list`와 bounded semantic preparation을
+읽고 TaskNotes의 mapped state·schedule·dependency·project·`timeEstimate`와
+`timeEntries`를 평가한다. Maintenance 전용 Codex invocation은
+`secondbrain_mutation_apply`를 enabled tools에서 제외한다. 따라서 cleanup,
+새/변경 일정, task 생성과 lifecycle 판단은 모두 proposal로 남고, 실제 반영은
+다음 관련 foreground 요청에서 사용자 권위와 fresh revision으로 수행한다.
+`rolling_planner.py --apply`와 raw vault filesystem write도 금지한다. Core가 저장한
+completed evaluation과 마지막 `conversation.get`이 `no-op` 또는 `needs-review`를
+증명해야 unit이 성공한다(재시도는 이미 final인 `reconciled`도 읽을 수 있다).
+Structural audit은 계약 진단이 있을 때만 실행해 매일의 불필요한 전체 검사를
+피한다.
 
 ### Permission 열화
 
@@ -161,6 +185,10 @@ semantic state loss가 아니다. SecondBrain private state loss는 canonical ta
 root와 loopback listener를 read-only로 관찰한다. 이는 browser pairing이나
 semantic receipt 성공의 대리 증거가 아니다.
 
+Maintenance는 `systemctl --user status secondbrain-maintenance.timer`와
+`journalctl --user -u secondbrain-maintenance`로 관찰한다. Service의 process exit만
+보지 않고 같은 날의 typed receipt readback을 성공 기준으로 쓴다.
+
 ## 감수한 비용과 재검토 trigger
 
 다음을 명시적으로 감수한다.
@@ -169,6 +197,7 @@ semantic receipt 성공의 대리 증거가 아니다.
 - compatibility feature switch,
 - mutable canonical provider executable의 narrow fingerprint gate,
 - Codex-specific best-effort lifecycle adapter,
+- 하루 한 번의 독립 semantic model turn과 review queue,
 - SSH-forward operator access만 제공하는 제한된 remote UX.
 
 다음 중 하나가 생기면 exception을 제거한다.

@@ -11,7 +11,7 @@
   imports = [
     ./hardware.nix
     ./memory.nix
-    ./secondbrain-runtime.nix
+    (import ./secondbrain-runtime.nix { inherit codexPackage; })
     (import ./t3-runtime.nix {
       inherit codexPackage t3CodePackage t3NodePackage;
     })

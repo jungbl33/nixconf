@@ -115,9 +115,25 @@ The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
 authentication out of store, disables other T3 providers and provider updates,
 and projects the canonical SecondBrain stdio MCP through its current mutable
-checkout. The MCP tool projection is limited to bounded context, conversation,
-typed mutation/proposal, and review operations. T3 SQLite and Codex history are
-runtime presentation; SecondBrain Markdown remains semantic authority.
+checkout. Ordinary questions and learning discussion do not touch SecondBrain.
+Named task/schedule/learning-state lookups use focused TaskNotes context without
+a receipt; task/dependency/learning/today views also surface only their relevant
+outstanding review items, while whole-day views opt into global alerts. Exact
+user-provided task creation, status, schedule, due date, estimate, and priority
+can cross the typed revision boundary; inferred dates and relationship changes
+remain proposals.
+Only a durable mutation, proposal, review, or audit opens and reconciles a
+transaction receipt. T3 SQLite and Codex history are runtime presentation;
+TaskNotes-backed SecondBrain Markdown remains semantic authority.
+
+An independent user timer runs bounded maintenance once per day at 04:15 KST
+with up to 15 minutes of randomized delay. It uses an ephemeral pinned Codex
+turn and the same typed MCP/state root, but no T3 thread or database. It checks
+stale schedules, unfinished/dependency state, learning checkpoints, and mapped
+TaskNotes time-entry totals/open sessions. It cannot apply canonical changes:
+cleanup, calendar, and task changes remain review proposals for the next
+relevant foreground request. The unattended path never exposes the mutation
+tool, invokes `rolling_planner.py --apply`, or invents a future slot.
 
 After switching Orion, obtain a 15-minute pairing URL on Orion:
 
@@ -136,6 +152,13 @@ No public firewall port or Tailscale mutation is involved. Reboot is not needed
 after the switch. Inspect the service with `systemctl --user status t3code` and
 `journalctl --user -u t3code` on Orion. Do not run T3's `service install`, updater,
 or `npx ...@latest`; Nix owns the process lifecycle and package version.
+
+Inspect background maintenance with
+`systemctl --user status secondbrain-maintenance.timer` and
+`journalctl --user -u secondbrain-maintenance`. A manual one-shot is
+`systemctl --user start secondbrain-maintenance.service`; success requires a
+typed `no-op` or `needs-review` receipt readback (an already-final
+`reconciled` receipt is accepted only on retry).
 
 The pinned T3 v0.0.33 still defaults new threads to Full access and has no
 server-level safe-default switch. Select **Supervised before the first message

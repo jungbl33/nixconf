@@ -16,6 +16,10 @@ let
   obsidianSyncAuthToken = "/home/jungblee/.config/obsidian-headless/auth_token";
   obsidianSyncNodeExecutable = lib.getExe orion.pkgs.nodejs_22;
   obsidianSyncUnit = orionHome.xdg.configFile."systemd/user/obsidian-sync.service".source;
+  secondbrainMaintenanceUnit =
+    orionHome.xdg.configFile."systemd/user/secondbrain-maintenance.service".source;
+  secondbrainMaintenanceTimer =
+    orionHome.xdg.configFile."systemd/user/secondbrain-maintenance.timer".source;
   t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
   t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
   t3CodexAuthProjection = orionHome.home.file.".local/state/codex/t3-orion/auth.json".source;
@@ -648,6 +652,84 @@ in
     touch "$out"
   '';
 
+  secondbrain-maintenance-unit-contract =
+    pkgs.runCommand "secondbrain-maintenance-unit-contract" { }
+      ''
+        service=${lib.escapeShellArg (toString secondbrainMaintenanceUnit)}
+        timer=${lib.escapeShellArg (toString secondbrainMaintenanceTimer)}
+
+        for expected in \
+          ${lib.escapeShellArg "ConditionFileIsExecutable=/home/jungblee/Projects/SecondBrain/secondbrain"} \
+          ${lib.escapeShellArg "ConditionPathIsDirectory=/home/jungblee/Projects/SecondBrain"} \
+          ${lib.escapeShellArg "ConditionPathIsDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
+          ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/auth.json"} \
+          ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/config.toml"} \
+          ${lib.escapeShellArg "WorkingDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
+          ${lib.escapeShellArg "Type=oneshot"} \
+          ${lib.escapeShellArg "Restart=on-failure"} \
+          ${lib.escapeShellArg "RestartSec=300"} \
+          ${lib.escapeShellArg "TimeoutStartSec=20min"} \
+          ${lib.escapeShellArg "KillMode=control-group"} \
+          ${lib.escapeShellArg "UMask=0077"}; do
+          if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$service"; then
+            echo "generated SecondBrain maintenance service is missing: $expected" >&2
+            exit 1
+          fi
+        done
+
+        for expected in \
+          ${lib.escapeShellArg "WantedBy=timers.target"} \
+          ${lib.escapeShellArg "OnCalendar=*-*-* 04:15:00"} \
+          ${lib.escapeShellArg "Persistent=true"} \
+          ${lib.escapeShellArg "RandomizedDelaySec=15m"} \
+          ${lib.escapeShellArg "Unit=secondbrain-maintenance.service"}; do
+          if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$timer"; then
+            echo "generated SecondBrain maintenance timer is missing: $expected" >&2
+            exit 1
+          fi
+        done
+
+        runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' "$service")"
+        if ! test -x "$runner"; then
+          echo "maintenance service does not reference one executable runner" >&2
+          exit 1
+        fi
+        for expected in \
+          ${lib.escapeShellArg "export CODEX_HOME=/home/jungblee/.local/state/codex/t3-orion"} \
+          ${lib.escapeShellArg "orion-secondbrain-maintenance:$period"} \
+          ${lib.escapeShellArg "$period 00:00:00 2 days ago"} \
+          ${lib.escapeShellArg "mcp_servers.secondbrain.required=true"} \
+          ${lib.escapeShellArg "mcp_servers.secondbrain.enabled_tools=[\"secondbrain_context\",\"secondbrain_conversation_open\",\"secondbrain_conversation_get\",\"secondbrain_conversation_list\",\"secondbrain_conversation_reconcile\",\"secondbrain_mutation_propose\",\"secondbrain_review_list\",\"secondbrain_review_resolve\",\"secondbrain_structural_audit\",\"secondbrain_semantic_audit_prepare\"]"} \
+          ${lib.escapeShellArg "approval_policy=\"never\""} \
+          ${lib.escapeShellArg "--ephemeral"} \
+          ${lib.escapeShellArg "-s read-only"} \
+          ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain/Extras/SecondBrain/maintenance-prompt.md"} \
+          ${lib.escapeShellArg "check_blob Extras/SecondBrain/maintenance-prompt.md ceb61682dbbe17f70356a9c27e4bb252775c4963"} \
+          ${lib.escapeShellArg "operation: \"conversation.get\""} \
+          ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"} \
+          ${lib.escapeShellArg "no-op:ok|reconciled:ok|needs-review:needs-review"}; do
+          if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$runner"; then
+            echo "SecondBrain maintenance runner is missing: $expected" >&2
+            exit 1
+          fi
+        done
+
+        for forbidden in \
+          ${lib.escapeShellArg "rolling_planner.py --apply"} \
+          ${lib.escapeShellArg "secondbrain_mutation_apply"} \
+          ${lib.escapeShellArg "-s workspace-write"} \
+          ${lib.escapeShellArg "danger-full-access"} \
+          ${lib.escapeShellArg "T3CODE_HOME"} \
+          ${lib.escapeShellArg "127.0.0.1:39773"}; do
+          if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$runner"; then
+            echo "SecondBrain maintenance runner contains forbidden text: $forbidden" >&2
+            exit 1
+          fi
+        done
+
+        touch "$out"
+      '';
+
   t3code-unit-contract = pkgs.runCommand "t3code-unit-contract" { } ''
     ${
       if orion.config.users.users.jungblee.linger then
@@ -734,7 +816,7 @@ in
       ${lib.escapeShellArg "args = [\"mcp\", \"--vault-root\", \"/home/jungblee/Projects/SecondBrain\", \"--state-root\", \"/home/jungblee/.local/state/secondbrain/orion-v1\"]"} \
       ${lib.escapeShellArg "command = \"/home/jungblee/Projects/SecondBrain/secondbrain\""} \
       ${lib.escapeShellArg "default_tools_approval_mode = \"approve\""} \
-      ${lib.escapeShellArg "required = true"} \
+      ${lib.escapeShellArg "required = false"} \
       ${lib.escapeShellArg "startup_timeout_sec = 15"} \
       ${lib.escapeShellArg "tool_timeout_sec = 120"} \
       ${lib.escapeShellArg "[projects.\"/home/jungblee/.local/share/t3code/workspaces/conversation\"]"} \
@@ -748,12 +830,28 @@ in
       ${lib.escapeShellArg "secondbrain_mutation_propose"} \
       ${lib.escapeShellArg "secondbrain_review_list"} \
       ${lib.escapeShellArg "secondbrain_review_resolve"} \
+      ${lib.escapeShellArg "secondbrain_structural_audit"} \
+      ${lib.escapeShellArg "secondbrain_semantic_audit_prepare"} \
       ${lib.escapeShellArg "SecondBrain is the only durable semantic authority."} \
+      ${lib.escapeShellArg "Answer ordinary questions"} \
+      ${lib.escapeShellArg "Never inject the whole review queue"} \
+      ${lib.escapeShellArg "Explicit user facts supported by TaskNotes"} \
+      ${lib.escapeShellArg "Never create a receipt merely because an answer ended."} \
       ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain"} \
       ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"} \
       ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$codex_config"; then
         echo "generated T3 Codex config is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    for forbidden in \
+      ${lib.escapeShellArg "For every fresh user conversation"} \
+      ${lib.escapeShellArg "Before giving a substantive answer"} \
+      ${lib.escapeShellArg "record exactly one reconciliation result"}; do
+      if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$codex_config"; then
+        echo "generated T3 adapter still forces all-turn bookkeeping: $forbidden" >&2
         exit 1
       fi
     done
