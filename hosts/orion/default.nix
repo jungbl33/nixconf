@@ -4,6 +4,7 @@
   bbPackage,
   herdrPackage,
   t3CodePackage,
+  t3NodePackage,
   homeManagerModule,
 }:
 {
@@ -11,6 +12,9 @@
     ./hardware.nix
     ./memory.nix
     ./secondbrain-runtime.nix
+    (import ./t3-runtime.nix {
+      inherit codexPackage t3CodePackage t3NodePackage;
+    })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
@@ -18,12 +22,10 @@
       inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";
     })
-    # Orion is the explicit evaluation host for these orchestration clients.
-    # This package selection does not declare a daemon, network listener, or
-    # persistent lifecycle; ADR 0007 gates T3's canonical runtime activation.
+    # BB and Herdr remain package-only evaluation capabilities. T3's active
+    # lifecycle is owned separately by the host-local t3-runtime capsule.
     ({ ... }: {
       home-manager.users.jungblee.home.packages = [
-        t3CodePackage
         bbPackage
         herdrPackage
       ];
@@ -50,6 +52,11 @@
 
   time.timeZone = "Asia/Seoul";
   users.motd = "Welcome to orion — declared, locked, and tracked.";
+
+  # Orion's user manager owns more than one independent persistent lifecycle
+  # (Obsidian Sync and T3), so linger belongs to the host rather than either
+  # application capsule.
+  users.users.jungblee.linger = true;
 
   # Deployment history and local paths belong to this Home instance, not to
   # the reusable personal environment behind the Jungblee capsule. File

@@ -5,6 +5,8 @@
 - 후속 경계: [ADR 0009](0009-separate-t3-conversation-runtime-from-repository-work.md)이
   conversation runtime, repository Project와 canonical SecondBrain Project의
   activation gate를 분리한다.
+- 후속 실행: [ADR 0010](0010-activate-the-orion-t3-loopback-rollout.md)이 남은
+  열화를 명시한 operator-only loopback 제한 운영을 활성화한다.
 
 ## 맥락
 
@@ -79,10 +81,10 @@ application이 된다. T3가 이미 제공하는 오케스트레이션을 다시
   history는 projection 또는 폐기 가능한 runtime state다.
 - `nixconf`는 T3 package pin, Orion 선택, 향후 user service, private ingress,
   writable state, restart/resource policy와 runtime observation을 소유한다.
-- 현재 수직 결과는 Orion Home에 pinned T3 CLI를 공급하는 **격리 평가
+- 결정 당시 수직 결과는 Orion Home에 pinned T3 CLI를 공급하는 **격리 평가
   capability**다. T3 daemon, listener, firewall opening, T3-specific private
   ingress와 audit timer는 활성화하지 않는다. 이는 목표 사용자 경험의
-  완성이 아니라 activation gate를 검증하기 위한 현재 상태다.
+  완성이 아니라 activation gate를 검증하기 위한 결정 당시 상태다.
 - 평가는 canonical repository가 아닌 disposable checkout과 별도
   `T3CODE_HOME`에서만 수행한다. 매 새 thread의 첫 메시지 전에 Supervised를
   명시한다. T3의 service installer, self-updater, `npx ...@latest`와 자체
@@ -408,17 +410,18 @@ web/mobile의 공통 thread UI와 client disconnect 뒤 reconnect를 제공하�
 
 ## 현재 상태와 목표 상태 계약
 
-- **현재 선언 상태**: Orion Home은 pinned `t3` executable을 isolated
-  evaluation capability로 선택하고, 어떤 T3 daemon이나 listener도 자동
-  생성하지 않는다. package 선택은 완성된 web/mobile 결과가 아니다.
+- **현재 선언 상태**: ADR 0010의 `jungblee` user service가 non-Git
+  conversation workspace에서 pinned T3를 loopback으로 실행한다. 이는
+  operator-only bounded rollout이며 완성된 web/mobile 결과가 아니다.
 - **목표 완전 상태**: private client에서 non-Git conversation workspace의
   fresh Codex thread를 만들고 재접속할 수 있다. T3는 runtime만 소유하며
   bounded SecondBrain context와 reconciliation은 committed provider-neutral
   contract를 통해 처리한다. 실제 repository는 별도 gate 뒤의 명시적 Project로
   추가하며, T3 장애 시에도 SSH native Codex와 local vault가 남는다.
-- **현재 허용 열화**: web/mobile production surface가 아직 없으며 Orion
-  접근과 Codex 복구는 기존 key-only SSH session 경로를 사용한다. Obsidian
-  transport의 boot/crash lifecycle은 ADR 0008이 별도로 소유한다.
+- **현재 허용 열화**: browser 접근은 key-only SSH local forwarding을 사용하며,
+  fresh thread마다 Supervised를 수동 선택하고 compatibility transport와
+  best-effort lifecycle projection을 사용한다. Codex 복구는 기존 SSH session
+  경로이며 Obsidian transport lifecycle은 ADR 0008이 별도로 소유한다.
 - **금지 상태**: evaluation을 production으로 보고, canonical checkout을 기본
   Project로 연결하고, broad `$HOME`/multi-repository workspace나 public port를
   열고, T3 installer/updater를 쓰거나 T3 DB를 semantic authority로 취급한다.
@@ -435,10 +438,10 @@ web/mobile의 공통 thread UI와 client disconnect 뒤 reconnect를 제공하�
 
 ## 검증과 재검토
 
-Nix 구성과 평가는 T3 package가 Orion에만 선택되고 service와 listener가
-선언되지 않았다는 사실까지만 증명한다. 격리 평가는 disposable repository에서
-provider login, hook event, checkpoint refs, approval mode와 reconnect를
-각각 별도 판정한다.
+이 ADR의 결정 당시 Nix 구성은 T3 package 선택까지만 증명했다. 현재 service와
+listener의 선언 권위는 ADR 0010이고, 실제 활성화·pairing·fresh thread와 receipt는
+계속 별도 runtime evidence다. 격리 평가는 disposable repository에서 provider
+login, hook event, checkpoint refs, approval mode와 reconnect를 각각 판정한다.
 canonical activation 뒤에는 별도로 boot, process crash, private ingress,
 pairing, sync outage와 reconciliation recovery를 실제 Orion에서 시험한다.
 

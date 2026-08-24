@@ -1,0 +1,314 @@
+{
+  codexPackage,
+  t3CodePackage,
+  t3NodePackage,
+}:
+{
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  userName = "jungblee";
+  homeDirectory = "/home/${userName}";
+  vaultPath = "${homeDirectory}/Projects/SecondBrain";
+  secondbrainExecutable = "${vaultPath}/secondbrain";
+  secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
+  t3State = "${homeDirectory}/.local/state/t3code/orion";
+  codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
+  conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
+  codexAuth = "${homeDirectory}/.codex/auth.json";
+  t3Server = "${t3CodePackage}/libexec/t3code/apps/server/dist/bin.mjs";
+  listenPort = 39773;
+
+  conversationTools = [
+    "secondbrain_context"
+    "secondbrain_conversation_open"
+    "secondbrain_conversation_get"
+    "secondbrain_conversation_list"
+    "secondbrain_conversation_reconcile"
+    "secondbrain_mutation_apply"
+    "secondbrain_mutation_propose"
+    "secondbrain_review_list"
+    "secondbrain_review_resolve"
+  ];
+
+  codexConfig = (pkgs.formats.toml { }).generate "t3-orion-codex-config.toml" {
+    approval_policy = "untrusted";
+    approvals_reviewer = "auto_review";
+    check_for_update_on_startup = false;
+    developer_instructions = builtins.readFile ./t3-conversation-adapter.md;
+    model = "gpt-5.6-sol";
+    model_reasoning_effort = "max";
+    sandbox_mode = "workspace-write";
+
+    features.tool_call_mcp_elicitation = false;
+
+    projects.${conversationWorkspace}.trust_level = "trusted";
+
+    mcp_servers.secondbrain = {
+      command = secondbrainExecutable;
+      args = [
+        "mcp"
+        "--vault-root"
+        vaultPath
+        "--state-root"
+        secondbrainState
+      ];
+      default_tools_approval_mode = "approve";
+      enabled_tools = conversationTools;
+      required = true;
+      startup_timeout_sec = 15;
+      tool_timeout_sec = 120;
+    };
+  };
+
+  # T3 v0.0.33 keeps provider settings in mutable state and has no settings
+  # CLI. Reconcile only the policy keys owned here, clear explicit instances
+  # that would override them, and preserve unrelated presentation preferences.
+  t3SettingsPolicy = pkgs.writeShellApplication {
+    name = "t3-orion-prepare-runtime";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.jq
+    ];
+    text = ''
+      settings_dir=${lib.escapeShellArg "${t3State}/userdata"}
+      settings_file="$settings_dir/settings.json"
+
+      install -d -m 0700 "$settings_dir"
+      temporary="$(mktemp "$settings_dir/.settings.json.XXXXXX")"
+      trap 'rm -f "$temporary"' EXIT
+
+      if test -e "$settings_file"; then
+        test -f "$settings_file"
+        test ! -L "$settings_file"
+        jq -e 'type == "object"' "$settings_file" >/dev/null
+        input=("$settings_file")
+      else
+        input=(--null-input)
+      fi
+
+      jq \
+        --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
+        --arg codex_home ${lib.escapeShellArg codexHome} \
+        '((. // {}) * {
+          enableProviderUpdateChecks: false,
+          providers: {
+            codex: ((.providers.codex // {}) * {
+              enabled: true,
+              binaryPath: $codex,
+              homePath: $codex_home,
+              shadowHomePath: "",
+              launchArgs: "--strict-config"
+            }),
+            claudeAgent: ((.providers.claudeAgent // {}) * { enabled: false }),
+            cursor: ((.providers.cursor // {}) * { enabled: false }),
+            grok: ((.providers.grok // {}) * { enabled: false }),
+            opencode: ((.providers.opencode // {}) * { enabled: false })
+          },
+          textGenerationModelSelection: {
+            instanceId: "codex",
+            model: "gpt-5.6-sol",
+            options: [{ id: "reasoningEffort", value: "max" }]
+          }
+        }) | .providerInstances = {}' "''${input[@]}" >"$temporary"
+
+      chmod 0600 "$temporary"
+      mv -f "$temporary" "$settings_file"
+      trap - EXIT
+
+      # The pinned CLI has no project-list command. Its exact already-exists
+      # result is the only idempotent success alternative to a new Project.
+      project_output="$(mktemp "$settings_dir/.project-add.XXXXXX")"
+      trap 'rm -f "$project_output"' EXIT
+      if ! ${lib.getExe t3NodePackage} ${lib.escapeShellArg t3Server} \
+        --log-level warn \
+        project add \
+        --base-dir ${lib.escapeShellArg t3State} \
+        --title Conversation \
+        ${lib.escapeShellArg conversationWorkspace} \
+        >"$project_output" 2>&1; then
+        if ! grep -Fq -- \
+          ${lib.escapeShellArg "An active project already exists for '${conversationWorkspace}'."} \
+          "$project_output"; then
+          cat "$project_output" >&2
+          exit 1
+        fi
+      fi
+      rm -f "$project_output"
+      trap - EXIT
+    '';
+  };
+
+  providerPath = lib.makeBinPath [
+    codexPackage
+    pkgs.bashInteractive
+    pkgs.coreutils
+    pkgs.curl
+    pkgs.findutils
+    pkgs.gawk
+    pkgs.gh
+    pkgs.git
+    pkgs.gnugrep
+    pkgs.gnused
+    pkgs.gnutar
+    pkgs.gzip
+    pkgs.jq
+    pkgs.jujutsu
+    pkgs.nix
+    pkgs.openssh
+    pkgs.procps
+    pkgs.python3
+    pkgs.ripgrep
+    pkgs.unzip
+    pkgs.util-linux
+    pkgs.which
+    pkgs.xz
+  ];
+
+  secondbrainPreflight = pkgs.writeShellApplication {
+    name = "t3-orion-secondbrain-preflight";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.git
+      pkgs.jq
+    ];
+    text = ''
+      for private_directory in \
+        ${lib.escapeShellArg t3State} \
+        ${lib.escapeShellArg codexHome} \
+        ${lib.escapeShellArg secondbrainState} \
+        ${lib.escapeShellArg conversationWorkspace}; do
+        test -d "$private_directory"
+        test ! -L "$private_directory"
+        test "$(stat -c '%U:%a' "$private_directory")" = ${lib.escapeShellArg "${userName}:700"}
+      done
+
+      test -x ${lib.escapeShellArg secondbrainExecutable}
+      test -f ${lib.escapeShellArg codexAuth}
+      test ! -L ${lib.escapeShellArg codexAuth}
+      test -s ${lib.escapeShellArg codexAuth}
+      test "$(stat -c '%U:%a' ${lib.escapeShellArg codexAuth})" = ${lib.escapeShellArg "${userName}:600"}
+      jq -e 'type == "object"' ${lib.escapeShellArg codexAuth} >/dev/null
+      # Codex 0.147 validates strict config on App Server startup and exits
+      # cleanly on stdin EOF without creating a conversation or making an API call.
+      HOME=${lib.escapeShellArg homeDirectory} \
+        CODEX_HOME=${lib.escapeShellArg codexHome} \
+        ${lib.getExe codexPackage} --strict-config app-server --listen stdio:// \
+        </dev/null >/dev/null
+
+      check_blob() {
+        local relative_path="$1"
+        local expected="$2"
+        local absolute_path=${lib.escapeShellArg vaultPath}/"$relative_path"
+
+        test -f "$absolute_path"
+        test ! -L "$absolute_path"
+        test "$(git hash-object "$absolute_path")" = "$expected"
+      }
+
+      check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
+      check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
+      check_blob Extras/SecondBrain/cli.py f774c9040c2c189ac1c856b637f29f028b3c900b
+      check_blob Extras/SecondBrain/core.py d5ba8b0331d3a1130a3548bb872c67e956a68e8f
+      check_blob Extras/SecondBrain/mcp.py 22b21c1f84cffeec3a0abce2d511bef03d213ca6
+      check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
+      check_blob Extras/TaskNotes/evidence.py e32aac0bbacf834232e3e21f4199dd10505aef00
+      check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1e8e362c968d12d897be32f6810d76d2a8e8e928
+      check_blob .optmem/memo 8e862c571afdb6fb98e481f30af19e0a21ea5435
+    '';
+  };
+
+  t3Runner = pkgs.writeShellScript "t3-orion" ''
+    export HOME=${lib.escapeShellArg homeDirectory}
+    export CODEX_HOME=${lib.escapeShellArg codexHome}
+    export T3CODE_HOME=${lib.escapeShellArg t3State}
+    export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false
+    export PATH=${lib.escapeShellArg providerPath}
+    export PYTHONUTF8=1
+    export SHELL=${lib.escapeShellArg (lib.getExe pkgs.bashInteractive)}
+
+    exec ${lib.getExe t3NodePackage} ${lib.escapeShellArg t3Server} \
+      --log-level warn \
+      start \
+      --mode web \
+      --host 127.0.0.1 \
+      --port ${toString listenPort} \
+      --base-dir ${lib.escapeShellArg t3State} \
+      --no-browser \
+      ${lib.escapeShellArg conversationWorkspace}
+  '';
+
+  t3Pair = pkgs.writeShellApplication {
+    name = "t3-orion-pair";
+    text = ''
+      umask 0077
+      exec ${lib.getExe t3NodePackage} ${lib.escapeShellArg t3Server} \
+        --log-level warn \
+        pair \
+        --base-dir ${lib.escapeShellArg t3State} \
+        --ttl 15m
+    '';
+  };
+in
+{
+  home-manager.users.${userName} =
+    { config, ... }:
+    {
+      home.file = {
+        ".local/state/codex/t3-orion/auth.json".source = config.lib.file.mkOutOfStoreSymlink codexAuth;
+        ".local/state/codex/t3-orion/config.toml".source = codexConfig;
+      };
+
+      home.packages = [
+        t3CodePackage
+        t3Pair
+      ];
+
+      systemd.user.tmpfiles.rules = [
+        "d ${t3State} 0700 - - -"
+        "d ${codexHome} 0700 - - -"
+        "d ${secondbrainState} 0700 - - -"
+        "d ${conversationWorkspace} 0700 - - -"
+      ];
+
+      systemd.user.services.t3code = {
+        Unit = {
+          Description = "T3 Code conversation surface on Orion";
+          ConditionFileIsExecutable = secondbrainExecutable;
+          ConditionPathExists = codexAuth;
+          StartLimitIntervalSec = 300;
+          StartLimitBurst = 5;
+        };
+
+        Service = {
+          Type = "simple";
+          ExecStartPre = [
+            (lib.getExe secondbrainPreflight)
+            (lib.getExe t3SettingsPolicy)
+          ];
+          ExecStart = t3Runner;
+          WorkingDirectory = conversationWorkspace;
+          Restart = "always";
+          RestartSec = 5;
+          TimeoutStopSec = 30;
+          KillMode = "control-group";
+          UMask = "0077";
+
+          LockPersonality = true;
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectControlGroups = true;
+          ProtectKernelLogs = true;
+          ProtectKernelModules = true;
+          ProtectKernelTunables = true;
+          RestrictSUIDSGID = true;
+        };
+
+        Install.WantedBy = [ "default.target" ];
+      };
+    };
+}

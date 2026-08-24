@@ -12,6 +12,7 @@
 7. [T3를 목표 오케스트레이터로 채택하되 canonical 활성화를 잠근다](0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
 8. [Orion의 SecondBrain Sync user service](0008-run-secondbrain-sync-as-an-orion-user-service.md)
 9. [T3 conversation runtime과 repository 작업의 단계적 분리](0009-separate-t3-conversation-runtime-from-repository-work.md)
+10. [Orion T3 loopback 제한 운영의 즉시 활성화](0010-activate-the-orion-t3-loopback-rollout.md)
 
 ## Superseded
 

@@ -2068,6 +2068,173 @@ def main [
       observation "Obsidian replication freshness" "UNPROVEN" "the provider exposes configuration status but no stable last-success or replication-lag contract"
     }
 
+    let t3_state = ($env.HOME | path join ".local" "state" "t3code" "orion")
+    let t3_codex_home = ($env.HOME | path join ".local" "state" "codex" "t3-orion")
+    let t3_secondbrain_state = ($env.HOME | path join ".local" "state" "secondbrain" "orion-v1")
+    let t3_workspace = ($env.HOME | path join ".local" "share" "t3code" "workspaces" "conversation")
+
+    let t3_show = if (command-exists "systemctl") {
+      ^systemctl --user show t3code.service --property=LoadState --property=ActiveState --property=SubState --property=MainPID --property=Result | complete
+    } else {
+      { exit_code: 127, stdout: "", stderr: "systemctl is unavailable" }
+    }
+    let t3_properties = if $t3_show.exit_code == 0 {
+      $t3_show.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
+    } else {
+      []
+    }
+    let t3_load = try { $t3_properties | where key == "LoadState" | first | get value } catch { "" }
+    let t3_active = try { $t3_properties | where key == "ActiveState" | first | get value } catch { "" }
+    let t3_sub = try { $t3_properties | where key == "SubState" | first | get value } catch { "" }
+    let t3_result = try { $t3_properties | where key == "Result" | first | get value } catch { "" }
+    let t3_pid = try {
+      $t3_properties | where key == "MainPID" | first | get value | into int
+    } catch {
+      0
+    }
+    let t3_running = (
+      ($t3_show.exit_code == 0)
+      and ($t3_load == "loaded")
+      and ($t3_active == "active")
+      and ($t3_sub == "running")
+      and ($t3_pid > 0)
+    )
+    let t3_service_check = if $t3_show.exit_code != 0 {
+      observation "T3 Code user service" "UNPROVEN" "the user service state is unobservable"
+    } else if $t3_load != "loaded" {
+      observation "T3 Code user service" "FAIL" "the declared user service is not loaded"
+    } else if ($t3_active == "failed") or ($t3_result == "failed") {
+      observation "T3 Code user service" "FAIL" "the user service reports a failed result"
+    } else if $t3_running {
+      observation "T3 Code user service" "PASS" "the user service is active/running with one MainPID"
+    } else {
+      observation "T3 Code user service" "FAIL" $"the user service is ($t3_active)/($t3_sub), not active/running"
+    }
+
+    let t3_cmdline = if $t3_running {
+      let cmdline_path = $"/proc/($t3_pid)/cmdline"
+      let executable = (^readlink -f $"/proc/($t3_pid)/exe" | complete)
+      if ($cmdline_path | path exists) and ($executable.exit_code == 0) {
+        try {
+          {
+            observable: true
+            executable: ($executable.stdout | str trim)
+            argv: (
+              open --raw $cmdline_path
+              | split row (char nul)
+              | where { |argument| $argument | is-not-empty }
+            )
+          }
+        } catch {
+          { observable: false, executable: "", argv: [] }
+        }
+      } else {
+        { observable: false, executable: "", argv: [] }
+      }
+    } else {
+      { observable: false, executable: "", argv: [] }
+    }
+    let t3_expected_tail = [
+      "--log-level"
+      "warn"
+      "start"
+      "--mode"
+      "web"
+      "--host"
+      "127.0.0.1"
+      "--port"
+      "39773"
+      "--base-dir"
+      $t3_state
+      "--no-browser"
+      $t3_workspace
+    ]
+    let t3_argv_ok = try {
+      (
+        (($t3_cmdline.argv | length) == 15)
+        and (($t3_cmdline.argv | get 0) == $t3_cmdline.executable)
+        and (($t3_cmdline.argv | get 0) =~ '^/nix/store/[^/]+-nodejs(?:-slim)?-24[^/]*/bin/node$')
+        and (($t3_cmdline.argv | get 1) =~ '^/nix/store/[^/]+-t3code-0\.0\.33/libexec/t3code/apps/server/dist/bin\.mjs$')
+        and (($t3_cmdline.argv | skip 2) == $t3_expected_tail)
+      )
+    } catch {
+      false
+    }
+    let t3_process_check = if not $t3_running {
+      observation "T3 Code process contract" "UNPROVEN" "the service is not running"
+    } else if not $t3_cmdline.observable {
+      observation "T3 Code process contract" "UNPROVEN" "MainPID argv or executable is unreadable"
+    } else if $t3_argv_ok {
+      observation "T3 Code process contract" "PASS" "MainPID is direct pinned Node/T3 with the exact loopback start argv"
+    } else {
+      observation "T3 Code process contract" "FAIL" "MainPID executable or argv differs from the declared direct Node loopback contract"
+    }
+
+    let t3_roots = [
+      { role: "T3 state", path: $t3_state }
+      { role: "T3 Codex home", path: $t3_codex_home }
+      { role: "SecondBrain state", path: $t3_secondbrain_state }
+      { role: "conversation workspace", path: $t3_workspace }
+    ]
+    let t3_root_states = if (external-command-exists "stat") {
+      $t3_roots | each { |root|
+        # `path type` rejects symlinks; `stat -L` is used only to read the mode
+        # after the directory kind has been observed independently.
+        let kind = try { $root.path | path type } catch { "" }
+        let mode = (^stat -Lc '%a' $root.path | complete)
+        $root | merge {
+          ok: (
+            ($kind == "dir")
+            and ($mode.exit_code == 0)
+            and (($mode.stdout | str trim) == "700")
+          )
+        }
+      }
+    } else {
+      []
+    }
+    let t3_bad_roots = (
+      $t3_root_states
+      | where ok == false
+      | each { |root| $root.role }
+    )
+    let t3_state_roots_check = if not (external-command-exists "stat") {
+      observation "T3 Code private state roots" "UNPROVEN" "stat is unavailable"
+    } else if ($t3_bad_roots | is-empty) {
+      observation "T3 Code private state roots" "PASS" "all four runtime roots are non-symlink directories with mode 0700"
+    } else {
+      observation "T3 Code private state roots" "FAIL" $"invalid roots: ($t3_bad_roots | str join ', ')"
+    }
+
+    let t3_socket = if (external-command-exists "ss") {
+      ^ss -H --tcp --listening --numeric "sport = :39773" | complete
+    } else {
+      { exit_code: 127, stdout: "", stderr: "ss is unavailable" }
+    }
+    let t3_listener_lines = (
+      $t3_socket.stdout
+      | lines
+      | where { |line| $line | str trim | is-not-empty }
+    )
+    let t3_loopback_lines = (
+      $t3_listener_lines
+      | where { |line|
+          $line =~ '^\s*LISTEN\s+\d+\s+\d+\s+127\.0\.0\.1:39773\s+'
+        }
+    )
+    let t3_listener_check = if not $t3_running {
+      observation "T3 Code loopback listener" "UNPROVEN" "the service is not running"
+    } else if (
+      ($t3_socket.exit_code != 0)
+      or (($t3_socket.stderr | str trim | is-not-empty) and ($t3_listener_lines | is-empty))
+    ) {
+      observation "T3 Code loopback listener" "UNPROVEN" (command-detail $t3_socket)
+    } else if (($t3_listener_lines | length) == 1) and (($t3_loopback_lines | length) == 1) {
+      observation "T3 Code loopback listener" "PASS" "port 39773 listens only on 127.0.0.1"
+    } else {
+      observation "T3 Code loopback listener" "FAIL" "port 39773 is absent or has a non-loopback/additional listener"
+    }
+
     [
       $forwarded_agent_check
       $ob_check
@@ -2077,6 +2244,10 @@ def main [
       $linger_check
       $sync_process_check
       $remote_freshness_check
+      $t3_service_check
+      $t3_process_check
+      $t3_state_roots_check
+      $t3_listener_check
     ]
   }
 

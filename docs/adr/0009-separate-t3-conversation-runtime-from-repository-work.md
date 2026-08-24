@@ -3,6 +3,9 @@
 - 상태: Accepted
 - 날짜: 2026-08-24
 - 선행 결정: [ADR 0007](0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
+- 후속 결정: [ADR 0010](0010-activate-the-orion-t3-loopback-rollout.md)은
+  완전 gate가 닫히기 전 operator-only loopback 제한 운영을 bounded exception으로
+  활성화한다.
 
 ## 맥락
 
@@ -310,13 +313,14 @@ SecondBrain private state의 backup mechanism과 restore evidence는 아직 없�
 
 ## 단계적 활성화
 
-1. **현재 — package-only evaluation**: disposable data, loopback와 수동
-   Supervised만 사용한다.
-2. **Conversation conformance**: compatibility flag 없이 App Server request,
+1. **완료 — package-only evaluation**: disposable data에서 integration facts를
+   복원했다.
+2. **부분 — Conversation conformance**: compatibility flag 없이 App Server request,
    Codex-only provider, 강제 permission, conversation capability와 lifecycle
    receipt를 disposable non-Git Project에서 검증한다.
-3. **Loopback conversation runtime**: Orion user service를 활성화하고 SSH port
-   forward로 제한 운영한다. 이는 web/mobile 완전 상태가 아닌 bounded rollout이다.
+3. **현재 — Loopback conversation runtime**: ADR 0010의 Orion user service와 SSH
+   port forward로 제한 운영한다. 이는 web/mobile 완전 상태가 아닌 bounded
+   rollout이다.
 4. **SecondBrain maintenance runtime**: stable reconciliation-review, structural
    audit와 semantic-evaluation contract가 생기면 T3와 독립된 Orion user
    timers로 승격한다.
@@ -353,7 +357,8 @@ service 전체를 막지 않는다.
   ADR 0008에 따라 `UNPROVEN`으로 남긴다.
 - **금지 상태**: Full access default, broad `$HOME` Project, canonical vault의
   기본 Project 사용, Jujutsu repository에서 Git revert, public T3 port,
-  upstream mutable updater, compatibility flag를 production fix로 사용하거나
+  upstream mutable updater, compatibility flag를 완전 상태의 protocol fix로
+  표현하거나
   T3 DB를 semantic authority로 취급하는 상태다.
 - **현재 미증명**: filtered SecondBrain provider package, 실제 non-Git Project,
   canonical temporal/OptMem retrieval, automatic lifecycle projection,
@@ -365,7 +370,7 @@ service 전체를 막지 않는다.
 
 ### Loopback 제한 운영 gate
 
-첫 active service 전에 다음을 닫는다.
+제한 운영을 conversation 완전 상태로 승격하기 전에 다음을 닫는다.
 
 1. Supervised를 server/project 수준에서 강제하고 Full access fallback을
    거부할 수 있다.
@@ -431,11 +436,11 @@ consumer 없는 inactive Nix module/check는 거부한다. 이들은 각각 raw-
 
 ## 검증과 재검토
 
-Loopback 제한 운영 gate가 닫히기 전에는 Nix service, unit contract와 doctor
-branch를 미리 만들지 않는다. 활성 consumer가 없는 비활성 module과 check는
-선언과 효력의 차이를 흐리고 유지 비용만 만든다. 첫 runtime commit은 package,
-unit, state root와 관찰을 하나의 수직 결과로 추가한다. Private ingress는
-독립된 network 결과와 증거로 뒤따른다.
+이 ADR의 원래 결정은 Loopback 제한 운영 gate가 닫히기 전 Nix service를 만들지
+않는 것이었다. 사용자는 이후 ADR 0010에서 남은 열화를 명시한 operator-only
+bounded rollout을 먼저 사용하기로 결정했다. ADR 0010의 package, unit, state와
+access path가 현재 실행 권위이며, 이 문서의 gate는 그 제한 운영을 완전 상태로
+승격하기 위한 남은 조건이다. Private ingress는 계속 독립된 network 결과다.
 
 다음 reviewed T3 tag를 package하는 exact `llm-agents.nix` commit과 filtered
 SecondBrain conversation provider가 모두 생기면 disposable conformance를

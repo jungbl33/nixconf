@@ -20,8 +20,8 @@ concrete host capabilities:
 - `users/jungblee/default.nix` atomically provides the system account and the
   shared Home Manager environment for the channel selected by its host. Codex
   and Claude Code are installed here for every host from Numtide's pinned agent
-  package set; T3 Code, BB, and Herdr are Orion-only evaluation capabilities.
-  None of those three package selections declares a persistent service.
+  package set. BB and Herdr are Orion-only evaluation capabilities. Orion's
+  host-local T3 capsule separately owns its persistent user service.
 - `roles/jungblee-workstation/` is Jungblee's exact graphical persona, not a
   generic workstation interface. It pairs the NixOS and Home Manager session
   and explicitly selects Niri, Noctalia, Stylix, Zen, Obsidian, Zed, the
@@ -106,42 +106,48 @@ unavoidable bootstrap step; it does not need to build every later external
 package locally. Do not add an unreviewed cache or public key merely because
 an input contains `nixConfig`.
 
-Orion's evaluated configuration selects T3 Code, BB, and Herdr as evaluation
-tools only. It declares no server, host daemon, listener, restart policy, or
-boot persistence for any of them. If they are run manually, their
-authentication and runtime databases are mutable operator state, not task,
-schedule, or knowledge authority.
+Orion runs the pinned T3 Code as a persistent `jungblee` user service. It binds
+only `127.0.0.1:39773`, starts after a switch and after boot through the lingering
+user manager, and uses a dedicated non-Git `Conversation` Project. BB and Herdr
+remain package-only evaluation tools; neither has a declared daemon or listener.
 
-[ADR 0007](docs/adr/0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
-selects T3 Code as the target web/mobile orchestration surface but deliberately
-keeps the canonical T3/semantic integration inactive. Obsidian Sync remains the
-independent canonical-vault transport described below. The pinned T3 v0.0.33
-starts new threads in Full access and cannot disable its Git checkpoint/revert
-path; its Jujutsu driver is discovery-only. SecondBrain's
-`agent-neutral-interface` branch now has a committed reconciliation-interface
-candidate. Its bounded context and receipt path passed an isolated T3 test only
-through an evaluation compatibility switch; T3's default Codex App Server
-elicitation path still fails and the canonical vault remains disconnected.
-Until the production/default-protocol controls are complete, evaluate T3 only
-against disposable data and explicitly select **Supervised** before the first
-message:
+The T3 service uses the exact Nix Codex executable and a separate
+`~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
+authentication out of store, disables other T3 providers and provider updates,
+and projects the canonical SecondBrain stdio MCP through its current mutable
+checkout. The MCP tool projection is limited to bounded context, conversation,
+typed mutation/proposal, and review operations. T3 SQLite and Codex history are
+runtime presentation; SecondBrain Markdown remains semantic authority.
+
+After switching Orion, obtain a 15-minute pairing URL on Orion:
 
 ```nu
-t3 serve --host 127.0.0.1 --base-dir ~/.local/state/t3code-evaluation /absolute/path/to/disposable-checkout
+t3-orion-pair
 ```
 
-Do not use T3's `service install`, updater, `npx ...@latest`, Tailscale Serve
-mutation, or point this evaluation runtime at SecondBrain, nixconf, or another
-canonical checkout. Nix owns the pinned executable; no T3 network or service
-lifecycle has been adopted yet. A T3 Project is an operational cwd,
-presentation and checkpoint scope, not a filesystem sandbox: actual access is
-controlled separately by the service's Unix identity and hardening plus Codex's
-approval and sandbox policy, whose production composition is still unproven.
+Keep a local SSH forward open on the client and open that URL in the browser:
+
+```nu
+^ssh -NT -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:39773:127.0.0.1:39773 orion
+```
+
+No public firewall port or Tailscale mutation is involved. Reboot is not needed
+after the switch. Inspect the service with `systemctl --user status t3code` and
+`journalctl --user -u t3code` on Orion. Do not run T3's `service install`, updater,
+or `npx ...@latest`; Nix owns the process lifecycle and package version.
+
+The pinned T3 v0.0.33 still defaults new threads to Full access and has no
+server-level safe-default switch. Select **Supervised before the first message
+of every fresh thread**. The service-specific Codex defaults and typed MCP do
+not override a T3 thread's explicit Full-access request. T3 also requires a
+documented Codex compatibility feature switch for MCP elicitation transport,
+and the current conversation lifecycle instruction is best-effort rather than a
+pre-provider transaction. These bounded costs and their removal triggers are
+recorded in [ADR 0010](docs/adr/0010-activate-the-orion-t3-loopback-rollout.md).
+Repository Projects and the canonical raw SecondBrain Project remain behind the separate
 [ADR 0009](docs/adr/0009-separate-t3-conversation-runtime-from-repository-work.md)
-therefore separates a future narrow non-Git conversation workspace from
-explicit repository Projects and a last-stage canonical SecondBrain Project.
-The package-only state is an evaluation result, not the requested web/mobile
-user experience.
+checkpoint, Jujutsu, hook, and writer gates.
 
 Torvalds and Turing use Home Manager's Obsidian module with its desktop CLI
 enabled and Zed as their graphical development editor. Their commands are `obsidian`,

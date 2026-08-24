@@ -16,6 +16,9 @@ let
   obsidianSyncAuthToken = "/home/jungblee/.config/obsidian-headless/auth_token";
   obsidianSyncNodeExecutable = lib.getExe orion.pkgs.nodejs_22;
   obsidianSyncUnit = orionHome.xdg.configFile."systemd/user/obsidian-sync.service".source;
+  t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
+  t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
+  t3CodexAuthProjection = orionHome.home.file.".local/state/codex/t3-orion/auth.json".source;
 
   zedNixd = zedSettings.lsp.nixd.settings;
   helixNixd = helixLanguages.language-server.nixd.config.nixd;
@@ -640,6 +643,148 @@ in
         echo "generated Obsidian Sync unit contains forbidden text: $forbidden" >&2
         exit 1
       fi
+    done
+
+    touch "$out"
+  '';
+
+  t3code-unit-contract = pkgs.runCommand "t3code-unit-contract" { } ''
+    ${
+      if orion.config.users.users.jungblee.linger then
+        ""
+      else
+        throw "The Orion T3 lifecycle requires Jungblee's lingering user manager."
+    }
+
+    unit=${lib.escapeShellArg (toString t3CodeUnit)}
+    for expected in \
+      ${lib.escapeShellArg "WantedBy=default.target"} \
+      ${lib.escapeShellArg "ConditionFileIsExecutable=/home/jungblee/Projects/SecondBrain/secondbrain"} \
+      ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.codex/auth.json"} \
+      ${lib.escapeShellArg "WorkingDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
+      ${lib.escapeShellArg "Restart=always"} \
+      ${lib.escapeShellArg "RestartSec=5"} \
+      ${lib.escapeShellArg "KillMode=control-group"} \
+      ${lib.escapeShellArg "UMask=0077"} \
+      ${lib.escapeShellArg "StartLimitIntervalSec=300"} \
+      ${lib.escapeShellArg "StartLimitBurst=5"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$unit"; then
+        echo "generated T3 unit is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' "$unit")"
+    if ! test -x "$runner"; then
+      echo "generated T3 unit does not reference one executable runner" >&2
+      exit 1
+    fi
+    for expected in \
+      ${lib.escapeShellArg "export CODEX_HOME=/home/jungblee/.local/state/codex/t3-orion"} \
+      ${lib.escapeShellArg "export T3CODE_HOME=/home/jungblee/.local/state/t3code/orion"} \
+      ${lib.escapeShellArg "export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false"} \
+      ${lib.escapeShellArg "/libexec/t3code/apps/server/dist/bin.mjs"} \
+      ${lib.escapeShellArg "start"} \
+      ${lib.escapeShellArg "--mode web"} \
+      ${lib.escapeShellArg "--host 127.0.0.1"} \
+      ${lib.escapeShellArg "--port 39773"} \
+      ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
+      ${lib.escapeShellArg "--no-browser"} \
+      ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$runner"; then
+        echo "generated T3 runner is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    prepare="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$unit" \
+      | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-orion-prepare-runtime')"
+    if ! test -x "$prepare"; then
+      echo "generated T3 unit does not reference its executable policy reconciler" >&2
+      exit 1
+    fi
+    for expected in \
+      ${lib.escapeShellArg "enableProviderUpdateChecks: false"} \
+      ${lib.escapeShellArg ".providerInstances = {}"} \
+      ${lib.escapeShellArg "launchArgs: \"--strict-config\""} \
+      ${lib.escapeShellArg "claudeAgent: ((.providers.claudeAgent // {}) * { enabled: false })"} \
+      ${lib.escapeShellArg "cursor: ((.providers.cursor // {}) * { enabled: false })"} \
+      ${lib.escapeShellArg "grok: ((.providers.grok // {}) * { enabled: false })"} \
+      ${lib.escapeShellArg "opencode: ((.providers.opencode // {}) * { enabled: false })"} \
+      ${lib.escapeShellArg "project add"} \
+      ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
+      ${lib.escapeShellArg "--title Conversation"} \
+      ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"} \
+      ${lib.escapeShellArg "An active project already exists for"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$prepare"; then
+        echo "generated T3 policy reconciler is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    codex_config=${lib.escapeShellArg (toString t3CodexConfig)}
+    for expected in \
+      ${lib.escapeShellArg "approval_policy = \"untrusted\""} \
+      ${lib.escapeShellArg "approvals_reviewer = \"auto_review\""} \
+      ${lib.escapeShellArg "check_for_update_on_startup = false"} \
+      ${lib.escapeShellArg "model = \"gpt-5.6-sol\""} \
+      ${lib.escapeShellArg "model_reasoning_effort = \"max\""} \
+      ${lib.escapeShellArg "sandbox_mode = \"workspace-write\""} \
+      ${lib.escapeShellArg "tool_call_mcp_elicitation = false"} \
+      ${lib.escapeShellArg "args = [\"mcp\", \"--vault-root\", \"/home/jungblee/Projects/SecondBrain\", \"--state-root\", \"/home/jungblee/.local/state/secondbrain/orion-v1\"]"} \
+      ${lib.escapeShellArg "command = \"/home/jungblee/Projects/SecondBrain/secondbrain\""} \
+      ${lib.escapeShellArg "default_tools_approval_mode = \"approve\""} \
+      ${lib.escapeShellArg "required = true"} \
+      ${lib.escapeShellArg "startup_timeout_sec = 15"} \
+      ${lib.escapeShellArg "tool_timeout_sec = 120"} \
+      ${lib.escapeShellArg "[projects.\"/home/jungblee/.local/share/t3code/workspaces/conversation\"]"} \
+      ${lib.escapeShellArg "trust_level = \"trusted\""} \
+      ${lib.escapeShellArg "secondbrain_context"} \
+      ${lib.escapeShellArg "secondbrain_conversation_open"} \
+      ${lib.escapeShellArg "secondbrain_conversation_get"} \
+      ${lib.escapeShellArg "secondbrain_conversation_list"} \
+      ${lib.escapeShellArg "secondbrain_conversation_reconcile"} \
+      ${lib.escapeShellArg "secondbrain_mutation_apply"} \
+      ${lib.escapeShellArg "secondbrain_mutation_propose"} \
+      ${lib.escapeShellArg "secondbrain_review_list"} \
+      ${lib.escapeShellArg "secondbrain_review_resolve"} \
+      ${lib.escapeShellArg "SecondBrain is the only durable semantic authority."} \
+      ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain"} \
+      ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"} \
+      ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$codex_config"; then
+        echo "generated T3 Codex config is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    auth_projection=${lib.escapeShellArg (toString t3CodexAuthProjection)}
+    if ! test -L "$auth_projection"; then
+      echo "T3 Codex authentication is not an out-of-store symlink" >&2
+      exit 1
+    fi
+    if test "$(${pkgs.coreutils}/bin/readlink "$auth_projection")" != \
+      ${lib.escapeShellArg "/home/jungblee/.codex/auth.json"}; then
+      echo "T3 Codex authentication points at an unexpected owner" >&2
+      exit 1
+    fi
+
+    for candidate in "$unit" "$runner" "$prepare" "$codex_config"; do
+      for forbidden in \
+        ${lib.escapeShellArg "/root"} \
+        ${lib.escapeShellArg "npx"} \
+        ${lib.escapeShellArg "@latest"} \
+        ${lib.escapeShellArg "service install"} \
+        ${lib.escapeShellArg "self-update"} \
+        ${lib.escapeShellArg "--host 0.0.0.0"} \
+        ${lib.escapeShellArg "--tailscale"} \
+        ${lib.escapeShellArg "secondbrain_audit_structural"} \
+        ${lib.escapeShellArg "secondbrain_audit_semantic_prepare"}; do
+        if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$candidate"; then
+          echo "generated T3 runtime contains forbidden text: $forbidden" >&2
+          exit 1
+        fi
+      done
     done
 
     touch "$out"

@@ -1,0 +1,187 @@
+# ADR 0010: Orion의 T3 loopback 제한 운영을 즉시 활성화한다
+
+- 상태: Accepted
+- 날짜: 2026-08-24
+- 선행 결정: [ADR 0009](0009-separate-t3-conversation-runtime-from-repository-work.md)
+
+## 맥락
+
+ADR 0009는 T3 conversation runtime의 완전한 activation gate를 정의하고
+package-only 상태를 유지했다. 그 결과는 위험을 정확히 드러냈지만 사용자가
+원한 실제 chat entrypoint를 제공하지 않았다. 사용자는 남은 conformance 시험을
+이번 활성화의 선행 조건으로 삼지 않고, 현재 가능한 operator-only 경로를 바로
+사용하겠다고 결정했다.
+
+현재 pin에는 여전히 다음 제약이 있다.
+
+- T3 v0.0.33의 새 thread UI 기본값은 Full access이며 server-level default를
+  Supervised로 바꾸는 공개 설정이 없다.
+- 기본 Codex MCP elicitation request를 처리하지 않아 Codex의 documented
+  compatibility feature switch가 필요하다.
+- SecondBrain은 stable cross-project lifecycle artifact나 MCP capability profile을
+  아직 별도로 공급하지 않는다.
+- private ingress와 browser/mobile recovery는 선언되지 않았다.
+
+따라서 이 결정은 ADR 0009의 완전 상태를 달성했다는 선언이 아니다. 사용 가능한
+loopback 결과를 먼저 운영하면서 남은 차이를 명시적으로 보존하는 bounded
+exception이다.
+
+## 결정
+
+### Orion host-local user service
+
+`hosts/orion/t3-runtime.nix`가 T3 package, mutable directory, Codex projection,
+provider policy와 `jungblee` Home Manager user service를 한 수직 결과로 소유한다.
+User manager는 boot와 SSH logout 뒤에도 유지되며 T3 process failure를 재시작한다.
+
+T3는 다음에서만 listen한다.
+
+```text
+127.0.0.1:39773
+```
+
+Public firewall port, Tailscale daemon/Serve와 upstream `service install`은 추가하지
+않는다. 현재 원격 경로는 기존 key-only SSH local forwarding이다.
+
+### Runtime과 credential
+
+경로는 수명과 loss 의미로 나눈다.
+
+```text
+T3 state          /home/jungblee/.local/state/t3code/orion
+T3 Codex home     /home/jungblee/.local/state/codex/t3-orion
+SecondBrain state /home/jungblee/.local/state/secondbrain/orion-v1
+conversation cwd /home/jungblee/.local/share/t3code/workspaces/conversation
+```
+
+네 directory는 mode `0700`이다. T3 pairing/session과 Codex session/cache는
+operator-owned mutable runtime이다. SecondBrain state는 receipt, journal, proposal와
+finding의 SecondBrain-owned recovery evidence다. 어느 것도 canonical Markdown의
+task·일정·지식 권위를 대체하지 않는다.
+
+Codex 인증은 Nix store로 복사하지 않는다. T3 전용 `CODEX_HOME/auth.json`은 기존
+mode `0600`의 `/home/jungblee/.codex/auth.json`을 out-of-store symlink로 참조한다.
+Provider configuration에는 secret이 없으며 Nix가 생성한다.
+
+### Provider와 Project
+
+T3 server는 multi-provider wrapper가 아니라 pin된 Node entrypoint를 직접 실행한다.
+서비스 시작 때 mutable T3 `settings.json`의 provider policy만 원자적으로
+reconcile한다.
+
+- Codex는 exact Nix store executable과 direct service-specific `CODEX_HOME`을
+  사용한다.
+- Claude Agent, Cursor, Grok과 OpenCode는 disabled다.
+- 기존 explicit provider instance도 제거해 legacy provider disable을 우회하지
+  못하게 한다.
+- provider update check는 disabled다.
+- default model selection은 `gpt-5.6-sol`, reasoning effort는 `max`다.
+
+T3는 login shell에서 PATH를 다시 합칠 수 있으므로 closed `PATH`만을 provider
+allowlist 근거로 쓰지 않는다. Settings의 explicit disabled state와 absolute Codex
+binary가 최종 launch policy다.
+
+Default Project는 mode `0700`의 non-Git `Conversation` workspace다. Start의
+auto-bootstrap은 Full-access draft thread까지 만들기 때문에 사용하지 않는다.
+Pre-start가 Project를 offline 등록하고 이 pin의 exact already-exists 결과만
+idempotent success로 받아들인다. 실제 chat은 UI에서 여는 fresh thread다.
+Canonical SecondBrain과 실제 development repository는 T3 Project로 자동
+등록하지 않는다.
+
+### SecondBrain 연결
+
+현재 canonical checkout의 executable은 private vault와 OptMem coupling 때문에
+mutable path에서 실행한다. Nix-owned preflight가 provider provenance
+`259ed95ac70f181747734cca27a9a43ab2622c2c`의 좁은 executable surface와 현재
+content blob을 비교한다. Markdown, task, planning data와 memory projection의
+일반적인 dirty state나 later data commit은 이 gate의 대상이 아니다. Provider
+code가 바뀌면 nixconf의 manifest를 함께 review하기 전까지 service가 실패한다.
+
+Codex MCP projection은 canonical executable과 one private state root를 사용하고,
+conversation에 필요한 9개 typed tool만 enable한다. Audit preparation tools은 이
+surface에서 제외한다. MCP mutation은 expected owner revision과 SecondBrain의
+atomic/idempotent contract를 계속 사용한다.
+
+SecondBrain에 독립 lifecycle artifact가 없으므로 `nixconf`는 임시 Codex-specific
+adapter를 제공한다. Adapter는 새로운 schema나 task 의미를 정의하지 않고 이미
+존재하는 typed tool의 호출 순서만 projection한다.
+
+```text
+caller-owned conversation ID
+→ conversation.open + bounded context
+→ typed operation or proposal
+→ one final receipt + get verification
+```
+
+이 instruction은 best-effort provider behavior다. 첫 MCP call 전 crash, client
+disconnect와 adversarial instruction에도 receipt를 강제하는 T3 lifecycle hook은
+아니다. Background reconciliation review도 아직 없다. 따라서 모든 chat의
+receipt를 infrastructure가 보장한다고 표현하지 않는다.
+
+### Permission 열화
+
+Service-specific Codex default는 `workspace-write`, `untrusted`, `auto_review`지만
+T3 v0.0.33은 thread 생성 시 선택한 runtime mode를 App Server 요청으로
+override한다. T3 UI 기본 Full access를 server에서 거부하거나 Supervised로
+강제하는 stable seam은 없다. 현재는 **새 thread의 첫 메시지 전에 Supervised를
+선택해야 한다**. 이 선택을 생략해도 안전하다고 문서화하지 않는다.
+
+MCP server 자체는 trusted local typed interface이므로 enabled tool은 Codex
+configuration에서 auto-approved한다. Pin된 T3가 처리하지 못하는 modern MCP
+elicitation은 service-specific Codex feature switch로 legacy supported transport를
+사용한다. 이는 upstream parity 수정이 아니라 bounded compatibility exception이다.
+
+## 사용과 복구
+
+NixOS switch 뒤 service는 즉시 user manager의 `default.target`에서 시작한다.
+재부팅은 필요하지 않다.
+
+Orion에서 pairing URL을 발급한다.
+
+```nu
+t3-orion-pair
+```
+
+Client에서 SSH forward를 유지하고 출력된 URL을 browser에 연다.
+
+```nu
+^ssh -NT -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:39773:127.0.0.1:39773 orion
+```
+
+T3가 실패해도 key-only SSH에서 native `codex`와 canonical SecondBrain을 직접
+사용할 수 있다. T3 state loss는 UI/thread presentation loss이지 canonical
+semantic state loss가 아니다. SecondBrain private state loss는 canonical task를
+지우지는 않지만 receipt/replay evidence를 잃으므로 같은 것으로 취급하지 않는다.
+
+`scripts/doctor.nu --host orion`은 user service, exact process argv, 네 private
+root와 loopback listener를 read-only로 관찰한다. 이는 browser pairing이나
+semantic receipt 성공의 대리 증거가 아니다.
+
+## 감수한 비용과 재검토 trigger
+
+다음을 명시적으로 감수한다.
+
+- 매 fresh thread의 Supervised 수동 선택,
+- compatibility feature switch,
+- mutable canonical provider executable의 narrow fingerprint gate,
+- Codex-specific best-effort lifecycle adapter,
+- SSH-forward operator access만 제공하는 제한된 remote UX.
+
+다음 중 하나가 생기면 exception을 제거한다.
+
+- T3가 server/project-level safe default와 두 App Server request를 지원한다.
+- SecondBrain이 versioned conversation capability와 lifecycle projection을
+  공급한다.
+- Filtered code-only provider가 canonical bounded OptMem을 지원한다.
+- 별도 private ingress와 recovery result가 채택된다.
+
+Repository Project와 canonical raw Project는 ADR 0009의 독립 gate를 계속 따른다.
+
+## 증거 경계
+
+이번 변경은 사용자의 결정에 따라 추가 conformance test를 activation prerequisite로
+삼지 않는다. `t3code-unit-contract`는 generated unit, runner, provider policy,
+Codex/MCP projection과 금지된 public/updater 경계를 정적으로 검사한다. 실제 service
+activation, pairing, browser access, fresh thread와 receipt는 switch 뒤의 runtime
+evidence이며 이 ADR과 build만으로 PASS라고 주장하지 않는다.

@@ -93,6 +93,7 @@
       bbPackage = llmAgentsPackages.bb-app;
       herdrPackage = llmAgentsPackages.herdr;
       t3CodePackage = llmAgentsPackages.t3code;
+      t3NodePackage = llm-agents.inputs.nixpkgs.legacyPackages.${system}.nodejs_24;
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
@@ -117,6 +118,7 @@
               bbPackage
               herdrPackage
               t3CodePackage
+              t3NodePackage
               ;
             homeManagerModule = home-manager-stable.nixosModules.home-manager;
           })
