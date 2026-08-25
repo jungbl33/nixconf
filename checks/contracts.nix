@@ -520,11 +520,11 @@ let
     (falseAssertion "Orion key-only administrator" (nixosAssertions invalidOrionSsh)
       "Key-only SSH requires a normal wheel user with a declared authorized key."
     )
-    (falseAssertion "gaming graphics prerequisite" (nixosAssertions invalidGamingGraphics)
-      "Torvalds gaming requires the workstation graphics stack."
+    (falseAssertion "workstation gaming graphics prerequisite" (nixosAssertions invalidGamingGraphics)
+      "Workstation gaming requires the graphics stack."
     )
-    (falseAssertion "gaming audio prerequisite" (nixosAssertions invalidGamingAudio)
-      "Torvalds gaming requires PipeWire with ALSA support."
+    (falseAssertion "workstation gaming audio prerequisite" (nixosAssertions invalidGamingAudio)
+      "Workstation gaming requires PipeWire with ALSA support."
     )
     (falseAssertion "workstation account pairing" (nixosAssertions invalidWorkstationAccount)
       "Jungblee's workstation role requires Jungblee's user capsule."
