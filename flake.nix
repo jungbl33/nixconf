@@ -160,7 +160,12 @@
 
       checks.${system} =
         (import ./checks/contracts.nix {
-          inherit orion pkgs torvalds;
+          inherit
+            orion
+            pkgs
+            torvalds
+            turing
+            ;
           lib = nixpkgs.lib;
         })
         // {
@@ -381,6 +386,22 @@
                     if (explicit-sync-path ["ob" "sync" "--continuous"]) != "" { exit 1 }
                     if (explicit-sync-path ["ob" "sync" "--path" "/vault" "--continuous"]) != "/vault" { exit 1 }
                     if (explicit-sync-path ["node" "cli.js" "sync" "--path=/vault" "--continuous"]) != "/vault" { exit 1 }
+                    let orion_serve = {
+                      TCP: {"443": {HTTPS: true}}
+                      Web: {"orion.example.ts.net:443": {Handlers: {
+                        "/": {Proxy: "http://127.0.0.1:39773"}
+                        "/launch": {Proxy: "unix:/run/t3code-tailnet-launch/launch.sock"}
+                      }}}
+                    }
+                    if not (orion-serve-config-valid $orion_serve) { exit 1 }
+                    if not (tailscale-funnel-disabled $orion_serve) { exit 1 }
+                    let top_level_funnel = ($orion_serve | upsert AllowFunnel {"orion.example.ts.net:443": true})
+                    if (tailscale-funnel-disabled $top_level_funnel) { exit 1 }
+                    let foreground_funnel = ($orion_serve | upsert Foreground {
+                      "session-1": {AllowFunnel: {"orion.example.ts.net:443": true}}
+                    })
+                    if (orion-serve-config-valid $foreground_funnel) { exit 1 }
+                    if (tailscale-funnel-disabled $foreground_funnel) { exit 1 }
                     let absent = [{ exists: false, ok: false }]
                     let uninitialized = (rendered-projection-observation "theme" false $absent)
                     let missing = (rendered-projection-observation "theme" true $absent)

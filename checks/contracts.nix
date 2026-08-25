@@ -3,6 +3,7 @@
   orion,
   pkgs,
   torvalds,
+  turing,
 }:
 let
   zedSettings = builtins.fromJSON (builtins.readFile ../.zed/settings.json);
@@ -10,6 +11,59 @@ let
 
   orionHome = orion.config.home-manager.users.jungblee;
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
+
+  fleetSystems = [
+    {
+      name = "orion";
+      system = orion;
+    }
+    {
+      name = "torvalds";
+      system = torvalds;
+    }
+    {
+      name = "turing";
+      system = turing;
+    }
+  ];
+  tailscaleFleetFailures = lib.concatMap (
+    entry:
+    let
+      cfg = entry.system.config;
+      tailscale = cfg.services.tailscale;
+      failures =
+        lib.optional (!tailscale.enable) "disabled"
+        ++ lib.optional (!tailscale.openFirewall) "direct-udp-closed"
+        ++ lib.optional (tailscale.useRoutingFeatures != "none") "routing-enabled"
+        ++ lib.optional (tailscale.authKeyFile != null) "declarative-auth-key"
+        ++ lib.optional (tailscale.extraUpFlags != [ ]) "implicit-up-flags"
+        ++ lib.optional (tailscale.extraSetFlags != [ ]) "implicit-set-flags"
+        ++ lib.optional (
+          !(lib.elem tailscale.port cfg.networking.firewall.allowedUDPPorts)
+        ) "transport-port-closed"
+        ++ lib.optional (lib.elem tailscale.interfaceName cfg.networking.firewall.trustedInterfaces) "trusted-interface";
+    in
+    map (failure: "${entry.name}:${failure}") failures
+  ) fleetSystems;
+
+  tcpPortInRange = port: range: port >= range.from && port <= range.to;
+  firewallOpensTcpPort =
+    firewall: port:
+    lib.elem port firewall.allowedTCPPorts
+    || lib.any (tcpPortInRange port) firewall.allowedTCPPortRanges;
+  orionPublicT3Ports =
+    builtins.filter
+      (
+        port:
+        firewallOpensTcpPort orion.config.networking.firewall port
+        || lib.any (interface: firewallOpensTcpPort interface port) (
+          lib.attrValues orion.config.networking.firewall.interfaces
+        )
+      )
+      [
+        443
+        39773
+      ];
 
   obsidianSyncVaultPath = "/home/jungblee/Projects/SecondBrain";
   obsidianSyncExecutable = "/home/jungblee/.local/bin/ob";
@@ -23,6 +77,21 @@ let
   t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
   t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
   t3CodexAuthProjection = orionHome.home.file.".local/state/codex/t3-orion/auth.json".source;
+  t3TailnetLaunchUnit = "${
+    orion.config.systemd.units."t3code-tailnet-launch.service".unit
+  }/t3code-tailnet-launch.service";
+  t3TailscaleServeUnit = "${
+    orion.config.systemd.units."t3code-tailscale-serve.service".unit
+  }/t3code-tailscale-serve.service";
+  t3TailnetOnboardPackage = lib.findFirst (
+    package: lib.getName package == "orion-t3-tailnet-onboard"
+  ) null orion.config.environment.systemPackages;
+  t3TailnetBrokerTestSource = pkgs.writeText "t3-tailnet-launch.py" (
+    builtins.readFile ../hosts/orion/t3-tailnet-launch.py
+  );
+  t3TailnetLaunchTestSource = pkgs.writeText "t3-tailnet-launch-test.py" (
+    builtins.readFile ./t3-tailnet-launch-test.py
+  );
 
   zedNixd = zedSettings.lsp.nixd.settings;
   helixNixd = helixLanguages.language-server.nixd.config.nixd;
@@ -594,6 +663,24 @@ in
     touch "$out"
   '';
 
+  tailscale-fleet-contract = pkgs.runCommand "tailscale-fleet-contract" { } ''
+    ${
+      if tailscaleFleetFailures == [ ] then
+        ""
+      else
+        throw "Tailscale fleet contracts failed: ${lib.concatStringsSep ", " tailscaleFleetFailures}"
+    }
+    ${
+      if orionPublicT3Ports == [ ] then
+        ""
+      else
+        throw "Orion exposes T3 ingress ports through the host firewall: ${
+          lib.concatMapStringsSep ", " toString orionPublicT3Ports
+        }"
+    }
+    touch "$out"
+  '';
+
   orion-access-contract = pkgs.runCommand "orion-access-contract" { } ''
     resolved="$(${pkgs.openssh}/bin/ssh -G -F ${torvaldsSshConfigFile} orion)"
     for expected in \
@@ -885,6 +972,166 @@ in
       done
     done
 
+    touch "$out"
+  '';
+
+  t3-tailnet-ingress-contract = pkgs.runCommand "t3-tailnet-ingress-contract" { } ''
+    launch_unit=${lib.escapeShellArg (toString t3TailnetLaunchUnit)}
+    serve_unit=${lib.escapeShellArg (toString t3TailscaleServeUnit)}
+    onboard=${
+      lib.escapeShellArg (
+        if t3TailnetOnboardPackage == null then
+          throw "Orion does not install the T3 tailnet onboarding helper."
+        else
+          lib.getExe t3TailnetOnboardPackage
+      )
+    }
+
+    for expected in \
+      ${lib.escapeShellArg "WantedBy=multi-user.target"} \
+      ${lib.escapeShellArg "After=systemd-tmpfiles-setup.service tailscaled.service"} \
+      ${lib.escapeShellArg "Wants=tailscaled.service"} \
+      ${lib.escapeShellArg "Type=simple"} \
+      ${lib.escapeShellArg "User=jungblee"} \
+      ${lib.escapeShellArg "Group=users"} \
+      ${lib.escapeShellArg "WorkingDirectory=/home/jungblee/.local/state/t3code/orion"} \
+      ${lib.escapeShellArg "IPAddressDeny=any"} \
+      ${lib.escapeShellArg "IPAddressAllow=127.0.0.0/8"} \
+      ${lib.escapeShellArg "NoNewPrivileges=true"} \
+      ${lib.escapeShellArg "ProtectHome=read-only"} \
+      ${lib.escapeShellArg "ProtectSystem=strict"} \
+      ${lib.escapeShellArg "ReadWritePaths=/home/jungblee/.local/state/t3code/orion"} \
+      ${lib.escapeShellArg "RuntimeDirectory=t3code-tailnet-launch"} \
+      ${lib.escapeShellArg "RuntimeDirectoryMode=0700"} \
+      ${lib.escapeShellArg "Restart=always"} \
+      ${lib.escapeShellArg "UMask=0077"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$launch_unit"; then
+        echo "generated T3 tailnet launch unit is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    launch_command="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' "$launch_unit")"
+    for expected in \
+      ${lib.escapeShellArg " -I -B "} \
+      ${lib.escapeShellArg "t3-tailnet-launch.py"} \
+      ${lib.escapeShellArg "--listen-socket /run/t3code-tailnet-launch/launch.sock"} \
+      ${lib.escapeShellArg "--t3-port 39773"} \
+      ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
+      ${lib.escapeShellArg "--expected-node-name orion"}; do
+      if ! printf '%s\n' "$launch_command" | ${pkgs.gnugrep}/bin/grep -Fq -- "$expected"; then
+        echo "generated T3 tailnet broker command is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    broker="$(printf '%s\n' "$launch_command" \
+      | ${pkgs.gnused}/bin/sed -n 's|^[^ ]* -I -B \([^ ]*\) .*|\1|p')"
+    if ! test -f "$broker"; then
+      echo "generated T3 tailnet broker source is unavailable" >&2
+      exit 1
+    fi
+    for expected in \
+      ${lib.escapeShellArg "LOOPBACK = \"127.0.0.1\""} \
+      ${lib.escapeShellArg "Tailscale-User-Login"} \
+      ${lib.escapeShellArg "Tailscale-Headers-Info"} \
+      ${lib.escapeShellArg "Tailscale-Funnel-Request"} \
+      ${lib.escapeShellArg "browser-session-cookie"} \
+      ${lib.escapeShellArg "auth"} \
+      ${lib.escapeShellArg "pairing"} \
+      ${lib.escapeShellArg "PAIR_TTL = \"60s\""} \
+      ${lib.escapeShellArg "Cache-Control"} \
+      ${lib.escapeShellArg "no-store"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$broker"; then
+        echo "T3 tailnet broker is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    for expected in \
+      ${lib.escapeShellArg "WantedBy=multi-user.target"} \
+      ${lib.escapeShellArg "After=tailscaled.service t3code-tailnet-launch.service"} \
+      ${lib.escapeShellArg "Requires=tailscaled.service"} \
+      ${lib.escapeShellArg "Wants=t3code-tailnet-launch.service"} \
+      ${lib.escapeShellArg "ConditionPathExists=/var/lib/t3code-tailnet-ingress/onboarded-v1"} \
+      ${lib.escapeShellArg "Type=oneshot"} \
+      ${lib.escapeShellArg "RemainAfterExit=true"} \
+      ${lib.escapeShellArg "Restart=on-failure"} \
+      ${lib.escapeShellArg "NoNewPrivileges=true"} \
+      ${lib.escapeShellArg "ProtectHome=true"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$serve_unit"; then
+        echo "generated T3 Tailscale Serve unit is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    serve_start="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' "$serve_unit")"
+    serve_stop="$(${pkgs.gnused}/bin/sed -n 's/^ExecStop=//p' "$serve_unit")"
+    for executable in "$serve_start" "$serve_stop" "$onboard"; do
+      if ! test -x "$executable"; then
+        echo "T3 Tailscale ingress references a missing executable" >&2
+        exit 1
+      fi
+    done
+
+    if test "$(${pkgs.gnugrep}/bin/grep -Fc -- 'serve --bg --yes' "$serve_start")" -ne 2; then
+      echo "T3 Tailscale Serve start must own exactly two background handlers" >&2
+      exit 1
+    fi
+    for expected in \
+      ${lib.escapeShellArg "'--set-path=/' http://127.0.0.1:39773"} \
+      ${lib.escapeShellArg "'--set-path=/launch' unix:/run/t3code-tailnet-launch/launch.sock"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$serve_start"; then
+        echo "T3 Tailscale Serve start is missing: $expected" >&2
+        exit 1
+      fi
+    done
+    for expected in \
+      ${lib.escapeShellArg "'--set-path=/launch' off"} \
+      ${lib.escapeShellArg "'--set-path=/' off"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$serve_stop"; then
+        echo "T3 Tailscale Serve stop is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    for expected in \
+      ${lib.escapeShellArg "must run as root"} \
+      ${lib.escapeShellArg "marker=/var/lib/t3code-tailnet-ingress/onboarded-v1"} \
+      ${lib.escapeShellArg "systemctl stop \"$serve_unit\""} \
+      ${lib.escapeShellArg "wait --timeout=2m"} \
+      ${lib.escapeShellArg "CertDomains"} \
+      ${lib.escapeShellArg "install -m 0600 /dev/null \"$marker\""} \
+      ${lib.escapeShellArg "serve status"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$onboard"; then
+        echo "T3 tailnet onboarding helper is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    for candidate in "$serve_start" "$serve_stop" "$onboard"; do
+      for forbidden in \
+        ${lib.escapeShellArg "funnel"} \
+        ${lib.escapeShellArg "serve reset"} \
+        ${lib.escapeShellArg "0.0.0.0"} \
+        ${lib.escapeShellArg "--auth-key"} \
+        ${lib.escapeShellArg "--ssh"} \
+        ${lib.escapeShellArg "advertise-routes"} \
+        ${lib.escapeShellArg "exit-node"}; do
+        if ${pkgs.gnugrep}/bin/grep -Fqi -- "$forbidden" "$candidate"; then
+          echo "T3 Tailscale ingress contains forbidden text: $forbidden" >&2
+          exit 1
+        fi
+      done
+    done
+
+    touch "$out"
+  '';
+
+  t3-tailnet-launch-tests = pkgs.runCommand "t3-tailnet-launch-tests" { } ''
+    export PYTHONDONTWRITEBYTECODE=1
+    export T3_TAILNET_BROKER=${lib.escapeShellArg (toString t3TailnetBrokerTestSource)}
+    ${lib.getExe pkgs.python3} -B ${lib.escapeShellArg (toString t3TailnetLaunchTestSource)}
     touch "$out"
   '';
 

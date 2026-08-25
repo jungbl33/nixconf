@@ -42,6 +42,260 @@ def command-detail [result: record] {
   | str join ", "
 }
 
+def parse-json-record [text: string] {
+  if ($text | str trim | is-empty) {
+    { ok: false, value: {} }
+  } else {
+    try {
+      let value = ($text | from json)
+      {
+        ok: (($value | describe) | str starts-with "record")
+        value: $value
+      }
+    } catch {
+      { ok: false, value: {} }
+    }
+  }
+}
+
+def parse-tailscale-serve-config [text: string] {
+  if ($text | str trim) == "null" {
+    # Tailscale serializes the absence of any background Serve config as JSON
+    # null. Treat that documented empty state as an observable empty record.
+    { ok: true, value: {} }
+  } else {
+    parse-json-record $text
+  }
+}
+
+def system-service-state [unit: string] {
+  if not (command-exists "systemctl") {
+    {
+      observable: false
+      detail: "systemctl is absent from PATH"
+      load: ""
+      active: ""
+      sub: ""
+      service_result: ""
+    }
+  } else {
+    let result = (
+      ^systemctl show $unit \
+        --property=LoadState \
+        --property=ActiveState \
+        --property=SubState \
+        --property=Result \
+      | complete
+    )
+    let properties = if $result.exit_code == 0 {
+      $result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
+    } else {
+      []
+    }
+    {
+      observable: ($result.exit_code == 0)
+      detail: (command-detail $result)
+      load: (try { $properties | where key == "LoadState" | first | get value } catch { "" })
+      active: (try { $properties | where key == "ActiveState" | first | get value } catch { "" })
+      sub: (try { $properties | where key == "SubState" | first | get value } catch { "" })
+      service_result: (try { $properties | where key == "Result" | first | get value } catch { "" })
+    }
+  }
+}
+
+def service-state-observation [name: string, state: record, accepted_substates: list<string>] {
+  if not $state.observable {
+    observation $name "UNPROVEN" $state.detail
+  } else if $state.load != "loaded" {
+    observation $name "FAIL" $"($state.load)/($state.active)/($state.sub); the declared unit is not loaded"
+  } else if ($state.active == "failed") or ($state.service_result == "failed") {
+    observation $name "FAIL" $"($state.active)/($state.sub), Result=($state.service_result)"
+  } else if ($state.active == "active") and ($state.sub in $accepted_substates) {
+    observation $name "PASS" $"($state.active)/($state.sub)"
+  } else {
+    observation $name "FAIL" $"($state.active)/($state.sub), Result=($state.service_result)"
+  }
+}
+
+def tailscale-observations [target_host: string] {
+  let daemon_state = (system-service-state "tailscaled.service")
+  let daemon_check = (
+    service-state-observation "Tailscale daemon" $daemon_state ["running"]
+  )
+  let status_result = if (external-command-exists "tailscale") {
+    ^tailscale status --json | complete
+  } else {
+    { exit_code: 127, stdout: "", stderr: "tailscale is absent from PATH" }
+  }
+  let parsed_status = (parse-json-record $status_result.stdout)
+  let backend_state = if $parsed_status.ok {
+    try { $parsed_status.value.BackendState | into string } catch { "" }
+  } else {
+    ""
+  }
+  let status_detail = (command-detail $status_result)
+  let backend_check = if not (external-command-exists "tailscale") {
+    observation "Tailscale backend" "FAIL" "tailscale is absent from PATH"
+  } else if not $parsed_status.ok {
+    if $status_result.exit_code == 0 {
+      observation "Tailscale backend" "FAIL" "tailscale status returned malformed JSON"
+    } else {
+      observation "Tailscale backend" "UNPROVEN" $status_detail
+    }
+  } else if $backend_state == "Running" {
+    observation "Tailscale backend" "PASS" "BackendState=Running"
+  } else if $backend_state == "NeedsLogin" {
+    observation "Tailscale backend" "UNPROVEN" "BackendState=NeedsLogin; external identity-provider enrollment is required"
+  } else if $backend_state == "NeedsMachineAuth" {
+    observation "Tailscale backend" "UNPROVEN" "BackendState=NeedsMachineAuth; external tailnet administrator approval is required"
+  } else if $backend_state in ["NoState" "Starting"] {
+    observation "Tailscale backend" "UNPROVEN" $"BackendState=($backend_state); enrollment or control-plane convergence is not established"
+  } else {
+    observation "Tailscale backend" "FAIL" $"BackendState=($backend_state)"
+  }
+
+  let self_hostname = if $parsed_status.ok {
+    try { $parsed_status.value.Self.HostName | into string | str downcase | str trim } catch { "" }
+  } else {
+    ""
+  }
+  let self_dns_name = if $parsed_status.ok {
+    try { $parsed_status.value.Self.DNSName | into string | str downcase | str trim --char '.' } catch { "" }
+  } else {
+    ""
+  }
+  let self_capabilities = if $parsed_status.ok {
+    try { $parsed_status.value.Self.Capabilities | each { |capability| $capability | into string } } catch { [] }
+  } else {
+    []
+  }
+  let self_cap_map_keys = if $parsed_status.ok {
+    try { $parsed_status.value.Self.CapMap | columns } catch { [] }
+  } else {
+    []
+  }
+  let https_enabled = (
+    ($self_capabilities | any { |capability| $capability == "https" })
+    or ("https" in $self_cap_map_keys)
+  )
+  let self_check = if not $parsed_status.ok {
+    observation "Tailscale self hostname" "UNPROVEN" "tailscale status JSON is unavailable"
+  } else if $backend_state != "Running" {
+    observation "Tailscale self hostname" "UNPROVEN" $"BackendState=($backend_state); enrolled self identity is not established"
+  } else if $self_hostname == $target_host {
+    let dns_detail = if ($self_dns_name | is-empty) { "DNSName unavailable" } else { $"DNSName=($self_dns_name)" }
+    observation "Tailscale self hostname" "PASS" $"HostName=($self_hostname), ($dns_detail)"
+  } else if ($self_hostname | is-empty) {
+    observation "Tailscale self hostname" "FAIL" "BackendState=Running but Self.HostName is absent"
+  } else {
+    observation "Tailscale self hostname" "FAIL" $"expected ($target_host), observed ($self_hostname)"
+  }
+
+  {
+    checks: [$daemon_check $backend_check $self_check]
+    backend_state: $backend_state
+    enrolled: ($parsed_status.ok and ($backend_state == "Running"))
+    https_enabled: $https_enabled
+  }
+}
+
+def orion-serve-config-empty [config: any] {
+  let tcp_entries = try { $config.TCP | transpose port handler } catch { [] }
+  let web_entries = try { $config.Web | transpose host server } catch { [] }
+  (($tcp_entries | is-empty) and ($web_entries | is-empty))
+}
+
+def orion-serve-config-valid [config: any] {
+  let tcp_entries = try { $config.TCP | transpose port handler } catch { [] }
+  let web_entries = try { $config.Web | transpose host server } catch { [] }
+  let foreground_entries = try { $config.Foreground | transpose session config } catch { [] }
+  let tcp_443 = ($tcp_entries | where port == "443")
+  let orion_web = ($web_entries | where { |entry| $entry.host =~ '^orion\..+:443$' })
+  if (($tcp_443 | length) != 1) or (($orion_web | length) != 1) or not ($foreground_entries | is-empty) {
+    false
+  } else {
+    let https_enabled = try { ($tcp_443 | first).handler.HTTPS == true } catch { false }
+    let handlers = try {
+      ($orion_web | first).server.Handlers | transpose path handler
+    } catch {
+      []
+    }
+    let root_handlers = ($handlers | where path == "/")
+    let launch_handlers = ($handlers | where path == "/launch")
+    let root_proxy = try { ($root_handlers | first).handler.Proxy | str trim --right --char '/' } catch { "" }
+    let launch_proxy = try { ($launch_handlers | first).handler.Proxy | str trim --right --char '/' } catch { "" }
+    (
+      $https_enabled
+      and (($root_handlers | length) == 1)
+      and (($launch_handlers | length) == 1)
+      and ($root_proxy == "http://127.0.0.1:39773")
+      and ($launch_proxy == "unix:/run/t3code-tailnet-launch/launch.sock")
+    )
+  }
+}
+
+def tailscale-funnel-disabled [config: any] {
+  let funnel_entries = try { $config.AllowFunnel | transpose host_port enabled } catch { [] }
+  let foreground_entries = try { $config.Foreground | transpose session config } catch { [] }
+  (
+    ($funnel_entries | all { |entry| $entry.enabled != true })
+    and ($foreground_entries | all { |entry| tailscale-funnel-disabled $entry.config })
+  )
+}
+
+def orion-tailnet-observations [tailscale: record] {
+  let launch_state = (system-service-state "t3code-tailnet-launch.service")
+  let launch_check = (
+    service-state-observation "T3 tailnet launch broker" $launch_state ["running"]
+  )
+  let serve_state = (system-service-state "t3code-tailscale-serve.service")
+  let serve_status = if (external-command-exists "tailscale") and $tailscale.enrolled {
+    ^tailscale serve status --json | complete
+  } else {
+    { exit_code: 127, stdout: "", stderr: "an enrolled Tailscale backend is unavailable" }
+  }
+  let parsed_serve = (parse-tailscale-serve-config $serve_status.stdout)
+  let config_empty = $parsed_serve.ok and (orion-serve-config-empty $parsed_serve.value)
+  let serve_unit_check = if not $serve_state.observable {
+    observation "T3 Tailscale Serve unit" "UNPROVEN" $serve_state.detail
+  } else if $serve_state.load != "loaded" {
+    observation "T3 Tailscale Serve unit" "FAIL" "the declared system unit is not loaded"
+  } else if not $tailscale.enrolled {
+    observation "T3 Tailscale Serve unit" "UNPROVEN" "waiting for external Tailscale enrollment"
+  } else if not $tailscale.https_enabled {
+    observation "T3 Tailscale Serve unit" "UNPROVEN" "external MagicDNS/HTTPS consent is not established"
+  } else {
+    service-state-observation "T3 Tailscale Serve unit" $serve_state ["exited" "running"]
+  }
+  let mapping_check = if not $tailscale.enrolled {
+    observation "T3 Tailscale Serve mappings" "UNPROVEN" "external Tailscale enrollment is not established"
+  } else if not $tailscale.https_enabled {
+    observation "T3 Tailscale Serve mappings" "UNPROVEN" "external MagicDNS/HTTPS consent is not established"
+  } else if not $parsed_serve.ok {
+    if $serve_status.exit_code == 0 {
+      observation "T3 Tailscale Serve mappings" "FAIL" "tailscale serve status returned malformed JSON"
+    } else {
+      observation "T3 Tailscale Serve mappings" "UNPROVEN" (command-detail $serve_status)
+    }
+  } else if $config_empty {
+    observation "T3 Tailscale Serve mappings" "FAIL" "HTTPS is enabled but the declared Serve handlers are absent"
+  } else if (orion-serve-config-valid $parsed_serve.value) {
+    observation "T3 Tailscale Serve mappings" "PASS" "HTTPS :443 maps / to 127.0.0.1:39773 and /launch to the private broker Unix socket"
+  } else {
+    observation "T3 Tailscale Serve mappings" "FAIL" "a required Orion handler is missing or changed, or foreground Serve state is active"
+  }
+  let funnel_check = if not $tailscale.enrolled {
+    observation "Tailscale Funnel absence" "UNPROVEN" "external Tailscale enrollment is not established"
+  } else if not $parsed_serve.ok {
+    observation "Tailscale Funnel absence" "UNPROVEN" "the Serve configuration is unavailable"
+  } else if (tailscale-funnel-disabled $parsed_serve.value) {
+    observation "Tailscale Funnel absence" "PASS" "no enabled AllowFunnel entry is present"
+  } else {
+    observation "Tailscale Funnel absence" "FAIL" "one or more AllowFunnel entries are enabled"
+  }
+  [$launch_check $serve_unit_check $mapping_check $funnel_check]
+}
+
 def command-exists [name: string] {
   not (which $name | is-empty)
 }
@@ -1053,6 +1307,8 @@ def main [
     }
   }
 
+  let tailscale = (tailscale-observations $target_host)
+
   let common_checks = [
     $python_check
     $helix_check
@@ -1062,7 +1318,7 @@ def main [
     $jj_behavior_check
     $jj_push_check
     $user_units_check
-  ]
+  ] ++ $tailscale.checks
 
   let host_checks = if $target_host in ["torvalds" "turing"] {
     let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
@@ -2248,7 +2504,7 @@ def main [
       $t3_process_check
       $t3_state_roots_check
       $t3_listener_check
-    ]
+    ] ++ (orion-tailnet-observations $tailscale)
   }
 
   let skipped_host = if $target_host == "orion" { "graphical workstation" } else { "Orion" }
