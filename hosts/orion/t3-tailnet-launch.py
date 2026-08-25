@@ -30,6 +30,10 @@ LOOPBACK = "127.0.0.1"
 HEADER_INFO = "https://tailscale.com/s/serve-headers"
 PAIR_LABEL = "tailscale-launch"
 PAIR_TTL = "60s"
+PAIRING_CLI_ATTEMPTS = 3
+PAIRING_CLI_TIMEOUT_SECONDS = 5
+PAIRING_CLI_RETRY_DELAY_SECONDS = 0.2
+SESSION_HTTP_TIMEOUT_SECONDS = 5
 MAX_COOKIE_BYTES = 8 * 1024
 MAX_JSON_BYTES = 16 * 1024
 MAX_STATUS_BYTES = 1024 * 1024
@@ -123,6 +127,11 @@ def _valid_port(value: str) -> int:
     return port
 
 
+def _event_reason(error: RuntimeUnavailable) -> str:
+    """Return a stable, non-secret journal label for a fixed internal error."""
+    return re.sub(r"[^a-z0-9]+", "-", str(error).lower()).strip("-") or "unknown"
+
+
 class MintLimiter:
     """Small in-memory limiter; restarting the service does not grant a secret."""
 
@@ -155,8 +164,9 @@ class TailnetRuntime:
         self._identity_lock = threading.Lock()
 
     @staticmethod
-    def event(name: str, status: int | str) -> None:
-        print(f"event={name} status={status}", file=sys.stderr, flush=True)
+    def event(name: str, status: int | str, *, reason: str | None = None) -> None:
+        suffix = f" reason={reason}" if reason is not None else ""
+        print(f"event={name} status={status}{suffix}", file=sys.stderr, flush=True)
 
     def identity(self) -> TailnetIdentity:
         now = time.monotonic()
@@ -223,7 +233,9 @@ class TailnetRuntime:
 
     def session_is_valid(self, cookie: str) -> bool:
         connection = http.client.HTTPConnection(
-            LOOPBACK, self.configuration.t3_port, timeout=2
+            LOOPBACK,
+            self.configuration.t3_port,
+            timeout=SESSION_HTTP_TIMEOUT_SECONDS,
         )
         headers = {
             "Accept": "application/json",
@@ -300,19 +312,36 @@ class TailnetRuntime:
             "LANG": "C.UTF-8",
             "PATH": "/run/current-system/sw/bin",
         }
-        try:
-            result = subprocess.run(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=5,
-                env=environment,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise RuntimeUnavailable("pairing CLI failed") from error
-        if result.returncode != 0 or len(result.stdout) > MAX_JSON_BYTES:
+        result: subprocess.CompletedProcess[bytes] | None = None
+        for attempt in range(PAIRING_CLI_ATTEMPTS):
+            try:
+                result = subprocess.run(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=PAIRING_CLI_TIMEOUT_SECONDS,
+                    env=environment,
+                )
+            except OSError as error:
+                raise RuntimeUnavailable("pairing CLI failed") from error
+            except subprocess.TimeoutExpired as error:
+                if attempt + 1 == PAIRING_CLI_ATTEMPTS:
+                    raise RuntimeUnavailable("pairing CLI failed") from error
+            else:
+                if result.returncode == 0:
+                    break
+                if attempt + 1 == PAIRING_CLI_ATTEMPTS:
+                    raise RuntimeUnavailable("pairing CLI failed")
+            time.sleep(PAIRING_CLI_RETRY_DELAY_SECONDS)
+
+        if result is None or result.returncode != 0:
+            raise RuntimeUnavailable("pairing CLI failed")
+        # A successful command may already have created a credential. Do not
+        # retry contract or decoding failures and accidentally leave another
+        # valid one-time grant behind.
+        if len(result.stdout) > MAX_JSON_BYTES:
             raise RuntimeUnavailable("pairing CLI failed")
         try:
             document = json.loads(result.stdout)
@@ -469,6 +498,12 @@ class LaunchHandler(http.server.BaseHTTPRequestHandler):
         allow: str | None = None,
     ) -> None:
         self.send_response(status)
+        # iOS uses the response metadata to decide whether a navigation is a
+        # page or a download before following the redirect.  An empty response
+        # with nosniff but no media type can therefore turn /launch into a
+        # downloaded file even though desktop browsers follow Location.
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Disposition", "inline")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Pragma", "no-cache")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -505,8 +540,10 @@ class LaunchHandler(http.server.BaseHTTPRequestHandler):
         except BlockingIOError:
             self.runtime.event("mint_limited", 429)
             self._send(429, retry_after=10)
-        except RuntimeUnavailable:
-            self.runtime.event("dependency_unavailable", 503)
+        except RuntimeUnavailable as error:
+            self.runtime.event(
+                "dependency_unavailable", 503, reason=_event_reason(error)
+            )
             self._send(503, retry_after=5)
         except Exception:
             self.runtime.event("internal_error", 503)

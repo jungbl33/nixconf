@@ -55,6 +55,7 @@ class FakeRuntime:
         self.session_cookies: list[str] = []
         self.mint_identities: list[object] = []
         self.events: list[tuple[str, int | str]] = []
+        self.event_reasons: list[tuple[str, int | str, str | None]] = []
         self.mint_error: BaseException | None = None
 
     def identity(self):
@@ -71,8 +72,9 @@ class FakeRuntime:
             raise self.mint_error
         return PAIR_URL
 
-    def event(self, name: str, status: int | str) -> None:
+    def event(self, name: str, status: int | str, *, reason: str | None = None) -> None:
         self.events.append((name, status))
+        self.event_reasons.append((name, status, reason))
 
 
 @contextlib.contextmanager
@@ -90,11 +92,16 @@ def running_server(runtime: FakeRuntime):
             raise RuntimeError("launcher test server did not stop")
 
 
-def request(runtime: FakeRuntime, headers: dict[str, str], path: str = "/"):
+def request(
+    runtime: FakeRuntime,
+    headers: dict[str, str],
+    path: str = "/",
+    method: str = "GET",
+):
     with running_server(runtime) as address:
         connection = http.client.HTTPConnection(*address, timeout=2)
         try:
-            connection.request("GET", path, headers=headers)
+            connection.request(method, path, headers=headers)
             response = connection.getresponse()
             body = response.read()
             return response.status, dict(response.getheaders()), body
@@ -117,6 +124,19 @@ def trusted_headers() -> dict[str, str]:
 
 
 class LaunchHandlerTests(unittest.TestCase):
+    def test_head_probe_is_inline_without_session_or_mint(self) -> None:
+        runtime = FakeRuntime(session_valid=False)
+
+        status, headers, body = request(runtime, trusted_headers(), method="HEAD")
+
+        self.assertEqual(status, 405)
+        self.assertEqual(headers["Allow"], "GET")
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Content-Disposition"], "inline")
+        self.assertEqual(body, b"")
+        self.assertEqual(runtime.session_cookies, [])
+        self.assertEqual(runtime.mint_identities, [])
+
     def test_identity_headers_are_required_before_session_or_mint(self) -> None:
         cases = {
             "missing-login": ("Tailscale-User-Login", None),
@@ -136,6 +156,10 @@ class LaunchHandlerTests(unittest.TestCase):
                 status, response_headers, body = request(runtime, headers)
 
                 self.assertEqual(status, 403)
+                self.assertEqual(
+                    response_headers["Content-Type"], "text/html; charset=utf-8"
+                )
+                self.assertEqual(response_headers["Content-Disposition"], "inline")
                 self.assertEqual(response_headers["Cache-Control"], "no-store")
                 self.assertEqual(body, b"")
                 self.assertEqual(runtime.session_cookies, [])
@@ -148,6 +172,8 @@ class LaunchHandlerTests(unittest.TestCase):
 
         self.assertEqual(status, 303)
         self.assertEqual(headers["Location"], f"https://{DNS_NAME}/")
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Content-Disposition"], "inline")
         self.assertEqual(body, b"")
         self.assertEqual(runtime.session_cookies, ["t3_session=test-session"])
         self.assertEqual(runtime.mint_identities, [])
@@ -160,6 +186,8 @@ class LaunchHandlerTests(unittest.TestCase):
 
         self.assertEqual(status, 303)
         self.assertEqual(headers["Location"], PAIR_URL)
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Content-Disposition"], "inline")
         self.assertEqual(body, b"")
         self.assertEqual(runtime.session_cookies, ["t3_session=test-session"])
         self.assertEqual(runtime.mint_identities, [runtime.identity_value])
@@ -187,6 +215,22 @@ class LaunchHandlerTests(unittest.TestCase):
         self.assertEqual(headers["Retry-After"], "10")
         self.assertEqual(body, b"")
         self.assertEqual(len(runtime.mint_identities), 1)
+
+    def test_dependency_failure_is_inline_and_safely_classified(self) -> None:
+        runtime = FakeRuntime(session_valid=False)
+        runtime.mint_error = BROKER.RuntimeUnavailable("pairing CLI failed")
+
+        status, headers, body = request(runtime, trusted_headers())
+
+        self.assertEqual(status, 503)
+        self.assertEqual(headers["Retry-After"], "5")
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(headers["Content-Disposition"], "inline")
+        self.assertEqual(body, b"")
+        self.assertIn(
+            ("dependency_unavailable", 503, "pairing-cli-failed"),
+            runtime.event_reasons,
+        )
 
 
 class UnixLaunchServerTests(unittest.TestCase):
@@ -390,20 +434,59 @@ class PairingValidationTests(unittest.TestCase):
         )
         runtime = BROKER.TailnetRuntime(configuration)
 
-        with mock.patch.object(
-            BROKER.subprocess,
-            "run",
-            side_effect=subprocess.TimeoutExpired(cmd=["/bin/node"], timeout=5),
+        with (
+            mock.patch.object(
+                BROKER.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd=["/bin/node"], timeout=5),
+            ) as run,
+            mock.patch.object(BROKER.time, "sleep") as sleep,
         ):
             with self.assertRaises(BROKER.RuntimeUnavailable):
                 runtime._run_pairing_cli(DNS_NAME)
+        self.assertEqual(run.call_count, BROKER.PAIRING_CLI_ATTEMPTS)
+        self.assertEqual(sleep.call_count, BROKER.PAIRING_CLI_ATTEMPTS - 1)
 
         malformed = subprocess.CompletedProcess(
             args=["/bin/node"], returncode=0, stdout=b"{"
         )
-        with mock.patch.object(BROKER.subprocess, "run", return_value=malformed):
+        with mock.patch.object(BROKER.subprocess, "run", return_value=malformed) as run:
             with self.assertRaises(BROKER.RuntimeUnavailable):
                 runtime._run_pairing_cli(DNS_NAME)
+        run.assert_called_once()
+
+    def test_pairing_cli_retries_a_transient_process_failure(self) -> None:
+        runtime = BROKER.TailnetRuntime(
+            BROKER.LaunchConfiguration(
+                listen_socket="/run/t3code-tailnet-launch/launch.sock",
+                t3_port=39773,
+                tailscale="/bin/tailscale",
+                node="/bin/node",
+                t3_server="/opt/t3/server.js",
+                base_dir="/var/lib/t3",
+                home="/var/lib/t3",
+                expected_node_name="orion",
+            )
+        )
+        failed = subprocess.CompletedProcess(
+            args=["/bin/node"], returncode=1, stdout=b""
+        )
+        succeeded = subprocess.CompletedProcess(
+            args=["/bin/node"],
+            returncode=0,
+            stdout=json.dumps(self.valid_document()).encode(),
+        )
+
+        with (
+            mock.patch.object(
+                BROKER.subprocess, "run", side_effect=[failed, succeeded]
+            ) as run,
+            mock.patch.object(BROKER.time, "sleep") as sleep,
+        ):
+            self.assertEqual(runtime._run_pairing_cli(DNS_NAME), PAIR_URL)
+
+        self.assertEqual(run.call_count, 2)
+        sleep.assert_called_once_with(BROKER.PAIRING_CLI_RETRY_DELAY_SECONDS)
 
 
 class MintLimiterTests(unittest.TestCase):
