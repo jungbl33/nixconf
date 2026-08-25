@@ -135,23 +135,62 @@ cleanup, calendar, and task changes remain review proposals for the next
 relevant foreground request. The unattended path never exposes the mutation
 tool, invokes `rolling_planner.py --apply`, or invents a future slot.
 
-After switching Orion, obtain a 15-minute pairing URL on Orion:
+All three hosts explicitly enable the Tailscale client. After the first switch
+on each host, enroll it once into the same tailnet account already used by the
+phone:
 
 ```nu
-t3-orion-pair
+sudo tailscale up --qr
 ```
 
-Keep a local SSH forward open on the client and open that URL in the browser:
+Scan the QR code with the phone and complete the same identity-provider login.
+The node identity is then retained under `/var/lib/tailscale`; no auth key is
+stored in this repository and normal boots do not require another login.
+
+Orion privately exposes T3 through Tailscale Serve. T3 itself remains bound to
+`127.0.0.1:39773`; the launch broker is reachable only through its user-owned
+`/run/t3code-tailnet-launch/launch.sock` Unix socket. No T3 TCP port is opened
+in the public firewall, and Tailscale Funnel is not used. After enrolling
+Orion, complete the one-time MagicDNS/HTTPS consent and install both Serve
+handlers with:
+
+```nu
+sudo orion-t3-tailnet-onboard
+```
+
+The command prints the active `https://orion.<tailnet>.ts.net` URL. Open its
+`/launch` path on the phone and add that page to the home screen. `/launch`
+checks the current Tailscale owner identity and the existing T3 browser cookie.
+If the 30-day browser session has expired, it transparently creates a 60-second,
+one-use pairing grant and returns to T3. The short grant is therefore never a
+monthly manual step or a long-lived bookmark.
+
+HTTPS certificate issuance publishes the Orion machine name and randomized
+tailnet DNS suffix in Certificate Transparency. After enrollment, disable key
+expiry for the always-on Orion node in the Tailscale Machines page; keep normal
+expiry for the phone and laptops. Tailnet access policy should grant only the
+owner identity access to Orion TCP 443. Existing broad grants must also be
+removed or narrowed because grants are additive.
+
+Check the result on Orion with `tailscale status`, `tailscale serve status`,
+`systemctl status t3code-tailnet-launch`, and
+`systemctl status t3code-tailscale-serve`. The first end-to-end test must come
+from the phone or another tailnet device; a local Orion request has no remote
+Tailscale user identity header.
+
+Key-only SSH forwarding remains the recovery path. On a client that has the
+`orion` SSH alias, keep this tunnel open and use `t3-orion-pair` on Orion if the
+tailnet or Serve control-plane state is unavailable:
 
 ```nu
 ^ssh -NT -o ExitOnForwardFailure=yes \
   -L 127.0.0.1:39773:127.0.0.1:39773 orion
 ```
 
-No public firewall port or Tailscale mutation is involved. Reboot is not needed
-after the switch. Inspect the service with `systemctl --user status t3code` and
-`journalctl --user -u t3code` on Orion. Do not run T3's `service install`, updater,
-or `npx ...@latest`; Nix owns the process lifecycle and package version.
+Inspect the T3 process with `systemctl --user status t3code` and
+`journalctl --user -u t3code` on Orion. Do not run T3's `service install`,
+updater, built-in Tailscale switch, or `npx ...@latest`; Nix owns the process,
+network ingress, and package version as separate results.
 
 Inspect background maintenance with
 `systemctl --user status secondbrain-maintenance.timer` and
@@ -608,20 +647,27 @@ unproven results remain, and 0 otherwise. Neither `SKIP` nor `UNPROVEN` is
 reported as success.
 
 Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
-ownership, Jujutsu policy, and failed user units. Torvalds adds its 1Password,
-SSH, suspend, fingerprint, Noctalia override and theme contracts. Turing adds
-the same workstation checks but skips fingerprint enrollment because GX701GX
-has no declared fingerprint capability. Orion adds the forwarded agent, mutable
-Obsidian provider and setup, exact SecondBrain mapping, user-manager linger,
-the user service and its sole explicit continuous-sync process. It separately
-reports remote replication freshness as `UNPROVEN` because the provider has no
-stable last-success contract. These are boundary observations, not proof of
-complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
-`NH_FLAKE` on all hosts.
+ownership, Jujutsu policy, failed user units, and the Tailscale daemon,
+`BackendState`, and self hostname. An unenrolled node or one awaiting external
+machine approval is `UNPROVEN`, not a successful connection. Torvalds adds its
+1Password, SSH, suspend, fingerprint, Noctalia override and theme contracts.
+Turing adds the same workstation checks but skips fingerprint enrollment
+because GX701GX has no declared fingerprint capability. Orion adds the
+forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
+user-manager linger, the user service and its sole explicit continuous-sync
+process. It also observes the launch broker, Serve unit, exact `/` and `/launch`
+proxy mappings, and absence of enabled Funnel entries. Missing external
+Tailscale enrollment or one-time MagicDNS/HTTPS consent remains `UNPROVEN`;
+runtime drift after those prerequisites is a failure. Remote replication
+freshness remains `UNPROVEN` because the provider has no stable last-success
+contract. These are boundary observations, not proof of complete end-to-end
+health. The canonical checkout path is `~/nixconf`, matching `NH_FLAKE` on all
+hosts.
 
-The doctor never applies templates, enrolls a fingerprint, logs into Obsidian,
-starts a user service, or restarts a process. After inspecting a failure or
-unproven prerequisite, use the narrow recovery command documented in the
-relevant section above, then rerun the doctor in a fresh real host session.
-Runtime validation must still be performed after activation; this document does
-not claim that those checks have already passed.
+The doctor never applies templates, enrolls a fingerprint or Tailscale node,
+changes Serve/Funnel state, performs HTTPS consent, logs into Obsidian, starts a
+service, or restarts a process. After inspecting a failure or unproven
+prerequisite, use the narrow recovery command documented in the relevant
+section above, then rerun the doctor in a fresh real host session. Runtime
+validation must still be performed after activation; this document does not
+claim that those checks have already passed.
