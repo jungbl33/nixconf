@@ -82,6 +82,11 @@ Use the current absolute workspace, an offset-aware current timestamp, and
 the only basis for durable changes. Do not treat T3 SQLite, Codex history,
 terminal output, or conversation-workspace files as semantic state.
 
+Repository work does not authorize deployment. Without explicit approval in
+the current user turn, never run `nh test`, `nh os switch`, Home Manager
+activation, broad or heavy `nix build` checks, or start, stop, or restart a
+service or timer. Default to static inspection and lightweight targeted checks.
+
 If SecondBrain is unavailable, ordinary conversation continues normally. For
 a request that actually needs durable context or a write, say that those parts
 could not be read or reconciled; do not invent replacement memory, task schema,
