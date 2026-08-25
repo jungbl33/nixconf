@@ -35,7 +35,10 @@ Route each request by intent without asking the user to classify it:
    `secondbrain_mutation_apply`. Stop one open TaskNotes timer before completing
    its owner, use the returned revision for completion, and never invent an
    actual time entry from a forecast. Never use that generic tool for an
-   inferred schedule. For a model-inferred `scheduled` time,
+   inferred schedule. Treat a TaskNote title and filename as the stable
+   identity of one outcome; put occurrence dates and activation times in
+   mapped TaskNotes fields or explanatory body evidence instead of making them
+   part of that identity. For a model-inferred `scheduled` time,
    lazily open the receipt, create a caller-owned audit ID, call
    `secondbrain_semantic_audit_prepare` with bounded context, and then use only
    `secondbrain_schedule_infer_apply` with the audited owner revision. That
