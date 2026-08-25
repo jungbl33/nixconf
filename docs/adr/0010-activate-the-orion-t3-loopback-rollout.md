@@ -136,12 +136,21 @@ Canonical proposal/receipt 기록은 sandbox shell이 아니라 typed MCP server
 Provider는 stable KST-day identity로 `review.list`와 bounded semantic preparation을
 읽고 TaskNotes의 mapped state·schedule·dependency·project·`timeEstimate`와
 `timeEntries`를 평가한다. Maintenance 전용 Codex invocation은
-`secondbrain_mutation_apply`를 enabled tools에서 제외한다. 따라서 cleanup,
-새/변경 일정, task 생성과 lifecycle 판단은 모두 proposal로 남고, 실제 반영은
+`secondbrain_mutation_apply`를 enabled tools에서 제외하고, `scheduled`만
+변경할 수 있는 `secondbrain_schedule_infer_apply`만 추가로 노출한다.
+Provider는 bounded capacity·dependency·fixed-event 검토와 fresh revision 뒤
+owner의 다음 느슨한 activation/check-in을 추론해 반영할 수 있다.
+이 날짜·시간은 절대적 약속이나 실제 수행 evidence가 아니다. 빈 값을
+채우거나 같은 날짜에 느슨한 시각을 더할 수 있지만 기존·만료 값은 덮지
+않는다. Future TaskNotes `scheduled` 자체가 do-not-remind-before/다음 확인
+경계다. 이것이 지났지만 수행 evidence가 없으면 `scheduled:null` 정리
+proposal과 다음 관련 대화의 상태·defer-until 질문을 남긴다. Cleanup, task 생성,
+lifecycle·due·dependency·fixed-event 변경은 계속 proposal로 남고, 실제 반영은
 다음 관련 foreground 요청에서 사용자 권위와 fresh revision으로 수행한다.
 `rolling_planner.py --apply`와 raw vault filesystem write도 금지한다. Core가 저장한
-completed evaluation과 마지막 `conversation.get`이 `no-op` 또는 `needs-review`를
-증명해야 unit이 성공한다(재시도는 이미 final인 `reconciled`도 읽을 수 있다).
+completed evaluation과 마지막 `conversation.get`이 `no-op`, `reconciled`,
+또는 `needs-review`를 증명해야 unit이 성공한다. 일정 시간을 정확한
+notification trigger로 사용하지 않으므로 주기는 매일 04:15 KST를 유지한다.
 Structural audit은 계약 진단이 있을 때만 실행해 매일의 불필요한 전체 검사를
 피한다.
 

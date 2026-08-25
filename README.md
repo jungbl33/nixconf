@@ -120,8 +120,11 @@ Named task/schedule/learning-state lookups use focused TaskNotes context without
 a receipt; task/dependency/learning/today views also surface only their relevant
 outstanding review items, while whole-day views opt into global alerts. Exact
 user-provided task creation, status, schedule, due date, estimate, and priority
-can cross the typed revision boundary; inferred dates and relationship changes
-remain proposals.
+can cross the typed revision boundary. A model-inferred `scheduled` start may
+also be applied as a soft activation or check-in after bounded capacity,
+dependency, and fixed-event review; its date or time is approximate and never
+evidence that work occurred. Inferred due dates, fixed-event changes, and
+relationship changes remain proposals.
 Only a durable mutation, proposal, review, or audit opens and reconciles a
 transaction receipt. T3 SQLite and Codex history are runtime presentation;
 TaskNotes-backed SecondBrain Markdown remains semantic authority.
@@ -130,10 +133,18 @@ An independent user timer runs bounded maintenance once per day at 04:15 KST
 with up to 15 minutes of randomized delay. It uses an ephemeral pinned Codex
 turn and the same typed MCP/state root, but no T3 thread or database. It checks
 stale schedules, unfinished/dependency state, learning checkpoints, and mapped
-TaskNotes time-entry totals/open sessions. It cannot apply canonical changes:
-cleanup, calendar, and task changes remain review proposals for the next
-relevant foreground request. The unattended path never exposes the mutation
-tool, invokes `rolling_planner.py --apply`, or invents a future slot.
+TaskNotes time-entry totals/open sessions. It may apply only a model-inferred
+soft `scheduled` start through the schedule-specific typed tool and a fresh
+owner revision; the generic mutation tool remains unavailable. It fills an
+absent value or adds a loose time to the same date and does not replace an
+existing or expired value. A future TaskNotes `scheduled` value itself is the
+do-not-remind-before/next-check-in boundary. Once it elapses without work
+evidence, maintenance proposes clearing only that stale field and the next
+relevant conversation asks whether the task finished or until when to defer it.
+Cleanup, lifecycle, due, dependency, and other task changes remain proposals.
+The unattended path never invokes `rolling_planner.py --apply` or materializes
+a separate session task. The timer cadence remains daily rather than attempting
+to act as an exact-time notification service.
 
 All three hosts explicitly enable the Tailscale client. After the first switch
 on each host, enroll it once into the same tailnet account already used by the

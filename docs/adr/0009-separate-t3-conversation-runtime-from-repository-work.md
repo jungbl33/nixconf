@@ -106,7 +106,12 @@ atomic exchange/conflict preservation과 idempotent replay를 요구한다. Fore
 직접 반영은 현재 사용자가 명시한 mapped fact와 fresh revision으로 제한하고,
 관찰된 competing write는 canonical 선택을 중단해 `needs-review`로 올린다.
 Obsidian/Sync 같은 non-cooperating writer와 완전한 serializability는 증명하지
-못했으므로 unattended runtime은 mutation tool 자체를 받지 않는다.
+못했으므로 unattended runtime은 generic mutation tool을 받지 않는다.
+다만 fresh revision과 bounded capacity·dependency·fixed-event 검토를 요구하며
+owner의 느슨한 `scheduled`만 변경하는 전용 schedule-inference tool은
+별도로 노출할 수 있다. 이 경로는 빈 값을 채우거나 같은 날짜에 시각만
+보완하고 기존·만료 값을 덮지 않는다. 그 외 canonical 변경은 proposal로
+남긴다.
 
 구조·의미 audit tool은 같은 typed MCP에 노출할 수 있지만 일반 대화 adapter가
 호출하지 않고 독립 maintenance가 소비한다. Bulk/raw file write와 정책 변경은
@@ -273,8 +278,12 @@ user service/timer가 소유한다.
 - **Structural audit**은 plugin/config/schema 진단이나 release 경계에서만
   read-only로 실행한다. Daily full structural scan은 하지 않는다.
 - **Semantic model evaluation**은 하루 한 번 bounded preparation을 소비하고,
-  clean 또는 proposal 근거를 prepared finding에 저장한다. Unattended runtime은
-  mutation tool을 받지 않으며 모든 cleanup·일정·task 변경을 proposal로 남긴다.
+  clean, applied soft schedule, 또는 proposal 근거를 prepared finding에 저장한다.
+  Unattended runtime은 generic mutation tool을 받지 않지만, fresh revision으로
+  owner의 빈 `scheduled` 또는 같은 날짜의 느슨한 시각만 변경하는
+  `secondbrain_schedule_infer_apply`를 사용할 수 있다. 기존·만료 값은
+  보호한다. Cleanup·task 생성·lifecycle·due·dependency·fixed-event
+  변경은 계속 proposal로 남긴다.
 
 실행은 같은 `jungblee` UID와 SecondBrain state root를 사용하되 T3 DB, pairing,
 thread lifecycle과 독립이다. Semantic runner만 기존 Codex auth와 service-specific
@@ -374,7 +383,9 @@ service 전체를 막지 않는다.
    노출하되 adapter가 intent로 foreground와 maintenance 호출을 분리한다.
 6. Foreground explicit write는 revision/atomicity/replay와 readback을 검증한다.
    Non-cooperating Obsidian/Sync writer까지 직렬화하지 못하므로 unattended
-   mutation은 tool exposure에서 차단하고 proposal/`needs-review`만 허용한다.
+   runtime에는 generic mutation을 노출하지 않는다. Fresh revision을 사용하는
+   schedule-inference tool의 soft `scheduled` 변경만 예외이며, 그 외 변경은
+   proposal/`needs-review`로 유지한다.
 7. Unrelated cwd에서 canonical temporal briefing과 bounded OptMem을 owner
    revision/provenance와 함께 얻고 trusted code failure를 안전하게 열화한다.
 8. Durable transaction의 lazy open/context/final receipt와 direct service

@@ -26,8 +26,16 @@ Route each request by intent without asking the user to classify it:
    SecondBrain MCP operations; never edit the canonical vault through shell or
    raw filesystem tools. Explicit user facts supported by TaskNotes—such as a
    new task or an exact mapped status, schedule, due date, estimate, or
-   priority—may use `secondbrain_mutation_apply`. Inferred capacity, suggested
-   dates, dependency edits, and other semantic ambiguity remain proposals.
+   priority—may use `secondbrain_mutation_apply`. Never use that generic tool
+   for an inferred schedule. For a model-inferred `scheduled` date or time,
+   lazily open the receipt, create a caller-owned audit ID, call
+   `secondbrain_semantic_audit_prepare` with bounded context, and then use only
+   `secondbrain_schedule_infer_apply` with the audited owner revision. That
+   dedicated path may fill an absent value or refine date-only to a soft time
+   on the same date; it protects timed, different-day, and expired values.
+   Treat every inferred time as an approximation, never as work evidence or an
+   absolute promise. Inferred due dates, fixed-event changes, dependency edits,
+   and other semantic ambiguity remain proposals.
 4. Reconcile and read back exactly once for an opened durable transaction:
    `reconciled` after verified canonical changes, `no-op` after a completed
    review/audit with no change, `needs-review` for proposals or unresolved
@@ -36,6 +44,16 @@ Route each request by intent without asking the user to classify it:
    obtain fresh bounded context/revision, apply the explicit choice, and
    withdraw the proposal as superseded by that operation before reconciling.
    Never create a receipt merely because an answer ended.
+
+When a scheduled boundary has passed without completion, time-entry, or
+checkpoint evidence, ask one status or rescheduling question in the next
+relevant task/day conversation. A future TaskNotes `scheduled` value itself is
+the do-not-remind-before/next-check-in boundary; do not create a parallel
+reminder state. If the user asks not to be reminded but gives no ending
+boundary, ask once when that suppression should end. Do not infer completion
+or roll the value forward. Maintenance leaves one `task.review-fields`
+proposal with exactly `change={"scheduled":null}`; its grounds ask whether the
+task finished or until when it should be deferred.
 
 Use the current absolute workspace, an offset-aware current timestamp, and
 `Asia/Seoul` for typed calls. Treat returned owner revisions and provenance as

@@ -786,12 +786,12 @@ in
           ${lib.escapeShellArg "orion-secondbrain-maintenance:$period"} \
           ${lib.escapeShellArg "$period 00:00:00 2 days ago"} \
           ${lib.escapeShellArg "mcp_servers.secondbrain.required=true"} \
-          ${lib.escapeShellArg "mcp_servers.secondbrain.enabled_tools=[\"secondbrain_context\",\"secondbrain_conversation_open\",\"secondbrain_conversation_get\",\"secondbrain_conversation_list\",\"secondbrain_conversation_reconcile\",\"secondbrain_mutation_propose\",\"secondbrain_review_list\",\"secondbrain_review_resolve\",\"secondbrain_structural_audit\",\"secondbrain_semantic_audit_prepare\"]"} \
+          ${lib.escapeShellArg "mcp_servers.secondbrain.enabled_tools=[\"secondbrain_context\",\"secondbrain_conversation_open\",\"secondbrain_conversation_get\",\"secondbrain_conversation_list\",\"secondbrain_conversation_reconcile\",\"secondbrain_schedule_infer_apply\",\"secondbrain_mutation_propose\",\"secondbrain_review_list\",\"secondbrain_review_resolve\",\"secondbrain_structural_audit\",\"secondbrain_semantic_audit_prepare\"]"} \
           ${lib.escapeShellArg "approval_policy=\"never\""} \
           ${lib.escapeShellArg "--ephemeral"} \
           ${lib.escapeShellArg "-s read-only"} \
           ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain/Extras/SecondBrain/maintenance-prompt.md"} \
-          ${lib.escapeShellArg "check_blob Extras/SecondBrain/maintenance-prompt.md 1d7ef302781770db1692dffa4090568cdad6e3db"} \
+          ${lib.escapeShellArg "check_blob Extras/SecondBrain/maintenance-prompt.md 8fd5d65c234ed9e6e2278fd269093f9216a0e64e"} \
           ${lib.escapeShellArg "operation: \"conversation.get\""} \
           ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"} \
           ${lib.escapeShellArg "no-op:ok|reconciled:ok|needs-review:needs-review"}; do
@@ -914,6 +914,7 @@ in
       ${lib.escapeShellArg "secondbrain_conversation_list"} \
       ${lib.escapeShellArg "secondbrain_conversation_reconcile"} \
       ${lib.escapeShellArg "secondbrain_mutation_apply"} \
+      ${lib.escapeShellArg "secondbrain_schedule_infer_apply"} \
       ${lib.escapeShellArg "secondbrain_mutation_propose"} \
       ${lib.escapeShellArg "secondbrain_review_list"} \
       ${lib.escapeShellArg "secondbrain_review_resolve"} \
@@ -932,6 +933,13 @@ in
         exit 1
       fi
     done
+
+    actual_tools="$(${pkgs.gnused}/bin/sed -n '/^enabled_tools = \[/,/^\]/p' "$codex_config" | ${pkgs.coreutils}/bin/tr -d '[:space:]')"
+    expected_tools=${lib.escapeShellArg "enabled_tools=[\"secondbrain_context\",\"secondbrain_conversation_open\",\"secondbrain_conversation_get\",\"secondbrain_conversation_list\",\"secondbrain_conversation_reconcile\",\"secondbrain_mutation_apply\",\"secondbrain_schedule_infer_apply\",\"secondbrain_mutation_propose\",\"secondbrain_review_list\",\"secondbrain_review_resolve\",\"secondbrain_structural_audit\",\"secondbrain_semantic_audit_prepare\",]"}
+    if test "$actual_tools" != "$expected_tools"; then
+      echo "generated foreground SecondBrain tool allowlist drifted" >&2
+      exit 1
+    fi
 
     for forbidden in \
       ${lib.escapeShellArg "For every fresh user conversation"} \

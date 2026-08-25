@@ -29,6 +29,7 @@ let
     "secondbrain_conversation_list"
     "secondbrain_conversation_reconcile"
     "secondbrain_mutation_apply"
+    "secondbrain_schedule_infer_apply"
     "secondbrain_mutation_propose"
     "secondbrain_review_list"
     "secondbrain_review_resolve"
@@ -215,10 +216,10 @@ let
       check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
       check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
       check_blob Extras/SecondBrain/cli.py f774c9040c2c189ac1c856b637f29f028b3c900b
-      check_blob Extras/SecondBrain/core.py 3918bca5b4afdb5b571c86cc2dec1799fcf8b05c
-      check_blob Extras/SecondBrain/mcp.py 6663420734b6049aac28cee09909aceb4ab307bf
+      check_blob Extras/SecondBrain/core.py 275cc7e84544f0db2337509857b9ff43c7c47427
+      check_blob Extras/SecondBrain/mcp.py 835bda531a052c25d6e9dcbef91a2e58f2c94bfd
       check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
-      check_blob Extras/TaskNotes/evidence.py 78ad6bb32def9a12572552e5010e738dd95cf8a3
+      check_blob Extras/TaskNotes/evidence.py d5935677f289361354d931268a8d143a014a400c
       check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f
       check_blob .optmem/memo 8e862c571afdb6fb98e481f30af19e0a21ea5435
     '';
