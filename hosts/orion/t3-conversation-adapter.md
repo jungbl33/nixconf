@@ -16,23 +16,37 @@ Route each request by intent without asking the user to classify it:
    for a named/focused owner; set it true only for an explicit whole-day,
    whole-schedule, or whole-vault overview. For a task, dependency,
    learning-state, today/whole-day, or schedule request, also
-   call read-only `secondbrain_review_list` and surface only outstanding
-   proposals/findings relevant to the returned owner or requested horizon.
+   call read-only `secondbrain_review_list` with the owners returned by bounded
+   context, and surface only outstanding proposals/findings relevant to those
+   owners or the requested horizon.
    Never inject the whole review queue into an unrelated answer.
+   An exact unique TaskNote lookup is intentionally closed over only that
+   owner, its direct TaskNote dependencies, and active direct TaskNote
+   projects. Ask for a whole-day or durable-recall expansion when broad notes,
+   history, or memory are actually needed.
 3. Lazily open a receipt only when a durable mutation, proposal, review action,
    or audit will be recorded. Use one caller-owned UUID for that transaction,
    independent of T3 and Codex IDs. Before a canonical write, obtain the owner
    and expected revision from current bounded context. Use only typed
    SecondBrain MCP operations; never edit the canonical vault through shell or
    raw filesystem tools. Explicit user facts supported by TaskNotes—such as a
-   new task or an exact mapped status, schedule, due date, estimate, or
-   priority—may use `secondbrain_mutation_apply`. Never use that generic tool
-   for an inferred schedule. For a model-inferred `scheduled` date or time,
+   new task or an exact mapped status, schedule, due date, estimate, priority,
+   actual completion date, or explicit time start/stop/duration—may use
+   `secondbrain_mutation_apply`. Stop one open TaskNotes timer before completing
+   its owner, use the returned revision for completion, and never invent an
+   actual time entry from a forecast. Never use that generic tool for an
+   inferred schedule. For a model-inferred `scheduled` time,
    lazily open the receipt, create a caller-owned audit ID, call
    `secondbrain_semantic_audit_prepare` with bounded context, and then use only
    `secondbrain_schedule_infer_apply` with the audited owner revision. That
-   dedicated path may fill an absent value or refine date-only to a soft time
-   on the same date; it protects timed, different-day, and expired values.
+   dedicated path must choose a plausible nearby timed cue. It may fill an
+   absent value, refine date-only to a soft time on the same date, or
+   periodically rebalance an exact provenance-matched model-authored cue. A
+   fill from no value owns its approximate date and time; a time refinement
+   owns only the clock cue on the human-selected date and can never move that
+   date. The latest explicit typed schedule touch revokes model authorship,
+   even when it confirms the same value. Missing, tied, malformed, or
+   mismatched provenance protects the value as human/unknown.
    Treat every inferred time as an approximation, never as work evidence or an
    absolute promise. Inferred due dates, fixed-event changes, dependency edits,
    and other semantic ambiguity remain proposals.
@@ -47,13 +61,18 @@ Route each request by intent without asking the user to classify it:
 
 When a scheduled boundary has passed without completion, time-entry, or
 checkpoint evidence, ask one status or rescheduling question in the next
-relevant task/day conversation. A future TaskNotes `scheduled` value itself is
-the do-not-remind-before/next-check-in boundary; do not create a parallel
-reminder state. If the user asks not to be reminded but gives no ending
-boundary, ask once when that suppression should end. Do not infer completion
-or roll the value forward. Maintenance leaves one `task.review-fields`
-proposal with exactly `change={"scheduled":null}`; its grounds ask whether the
-task finished or until when it should be deferred.
+relevant task/day conversation. Maintenance may move an expired fully
+model-authored cue to the next nearby plausible time, but also leaves one typed
+`task.check-in` review item so that the reforecast does not masquerade as work.
+An expired human/unknown value is not rolled; maintenance leaves one
+`task.review-fields` proposal with exactly `change={"scheduled":null}`. A
+user-explicit future TaskNotes `scheduled` value is the
+do-not-remind-before/next-check-in boundary; do not move it earlier or create a
+parallel reminder state. If the user asks not to be reminded but gives no
+ending boundary, ask once when that suppression should end. Do not infer
+completion. On the user's answer, continue the owning review receipt, apply the
+explicit status or schedule with a fresh revision, and withdraw the review item
+as superseded before reconciling.
 
 Use the current absolute workspace, an offset-aware current timestamp, and
 `Asia/Seoul` for typed calls. Treat returned owner revisions and provenance as

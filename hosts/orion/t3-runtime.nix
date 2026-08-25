@@ -216,8 +216,8 @@ let
       check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
       check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
       check_blob Extras/SecondBrain/cli.py f774c9040c2c189ac1c856b637f29f028b3c900b
-      check_blob Extras/SecondBrain/core.py 275cc7e84544f0db2337509857b9ff43c7c47427
-      check_blob Extras/SecondBrain/mcp.py 835bda531a052c25d6e9dcbef91a2e58f2c94bfd
+      check_blob Extras/SecondBrain/core.py 04dfb249944df5e28c9e872b75f0129b2c200a2c
+      check_blob Extras/SecondBrain/mcp.py 510fdf068ef4a0285ec4a159da69b99e5b685746
       check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
       check_blob Extras/TaskNotes/evidence.py d5935677f289361354d931268a8d143a014a400c
       check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f

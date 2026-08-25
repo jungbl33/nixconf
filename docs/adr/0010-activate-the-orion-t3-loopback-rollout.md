@@ -140,17 +140,29 @@ Provider는 stable KST-day identity로 `review.list`와 bounded semantic prepara
 변경할 수 있는 `secondbrain_schedule_infer_apply`만 추가로 노출한다.
 Provider는 bounded capacity·dependency·fixed-event 검토와 fresh revision 뒤
 owner의 다음 느슨한 activation/check-in을 추론해 반영할 수 있다.
-이 날짜·시간은 절대적 약속이나 실제 수행 evidence가 아니다. 빈 값을
-채우거나 같은 날짜에 느슨한 시각을 더할 수 있지만 기존·만료 값은 덮지
-않는다. Future TaskNotes `scheduled` 자체가 do-not-remind-before/다음 확인
-경계다. 이것이 지났지만 수행 evidence가 없으면 `scheduled:null` 정리
-proposal과 다음 관련 대화의 상태·defer-until 질문을 남긴다. Cleanup, task 생성,
+이 날짜·시간은 절대적 약속이나 실제 수행 evidence가 아니다. 시각이
+다소 부정확하더라도 실행 가능한 근거리 cue가 `null`이나 불필요하게 먼
+값보다 낫다. Provider는 빈 값을 timed cue로 채우고, human-selected
+날짜를 유지한 채 시각만 더하거나, private operation provenance가 현재
+값이 model-authored임을 증명할 때만 주기적으로 재조정한다. 빈 값에서
+추론한 cue는 날짜와 시각을 함께 소유하지만, human-selected date에 더한
+시각은 그 날짜 안의 time-only cue만 소유한다. Latest explicit typed
+schedule touch는 같은 값을 재확인한 경우에도 model authorship을 취소한다.
+Provenance가 없거나 tied·malformed·mismatched이면 human/unknown으로 보호한다.
+Raw UI가 값을 다른 값으로 바꿨다가 exact same text로 되돌린 ABA는 별도
+vault marker 없이 판별할 수 없는 잔여 한계다. User-explicit future
+TaskNotes `scheduled`는 do-not-remind-before/다음 확인 경계다. Model cue가
+만료되면 다음 근거리 cue로 이동할 수 있지만 수행을 추론하지 않고
+owner-scoped check-in을 남긴다. Human/unknown 만료 값은 이월하지 않고
+`scheduled:null` 정리 proposal과 상태·defer-until 질문을 남긴다. Cleanup, task 생성,
 lifecycle·due·dependency·fixed-event 변경은 계속 proposal로 남고, 실제 반영은
 다음 관련 foreground 요청에서 사용자 권위와 fresh revision으로 수행한다.
 `rolling_planner.py --apply`와 raw vault filesystem write도 금지한다. Core가 저장한
 completed evaluation과 마지막 `conversation.get`이 `no-op`, `reconciled`,
 또는 `needs-review`를 증명해야 unit이 성공한다. 일정 시간을 정확한
 notification trigger로 사용하지 않으므로 주기는 매일 04:15 KST를 유지한다.
+같은 maintenance contract generation의 완료·reviewable receipt가 이미 있으면
+systemd retry는 새 model turn을 소비하지 않고 typed receipt를 바로 재검증한다.
 Structural audit은 계약 진단이 있을 때만 실행해 매일의 불필요한 전체 검사를
 피한다.
 

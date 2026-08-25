@@ -8,6 +8,11 @@ let
   secondbrainExecutable = "${vaultPath}/secondbrain";
   secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
   maintenancePrompt = "${vaultPath}/Extras/SecondBrain/maintenance-prompt.md";
+  # Bump this only when the durable maintenance workflow changes.  The
+  # revision is part of the daily receipt identity so an accepted rollout can
+  # be exercised once on the deployment day without replaying an older
+  # generation's final receipt.
+  maintenanceContract = "owner-soft-schedule-v3";
   conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
   codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
   codexConfig = "${codexHome}/config.toml";
@@ -81,24 +86,68 @@ let
         check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
         check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
         check_blob Extras/SecondBrain/cli.py f774c9040c2c189ac1c856b637f29f028b3c900b
-        check_blob Extras/SecondBrain/core.py 275cc7e84544f0db2337509857b9ff43c7c47427
-        check_blob Extras/SecondBrain/mcp.py 835bda531a052c25d6e9dcbef91a2e58f2c94bfd
+        check_blob Extras/SecondBrain/core.py 04dfb249944df5e28c9e872b75f0129b2c200a2c
+        check_blob Extras/SecondBrain/mcp.py 510fdf068ef4a0285ec4a159da69b99e5b685746
         check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
         check_blob Extras/TaskNotes/evidence.py d5935677f289361354d931268a8d143a014a400c
         check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f
-        check_blob Extras/SecondBrain/maintenance-prompt.md 8fd5d65c234ed9e6e2278fd269093f9216a0e64e
+        check_blob Extras/SecondBrain/maintenance-prompt.md db64ef4599e5b89f804a7fb29ba834f827eba1b5
       }
       check_provider
 
-      period="$(date +%F)"
+      calendar_day="$(date +%F)"
+      period="$calendar_day-${maintenanceContract}"
       conversation_id="$(uuidgen --sha1 --namespace @dns --name "orion-secondbrain-maintenance:$period")"
       audit_id="orion-daily-$period"
       now="$(date --iso-8601=seconds)"
-      since="$(date --date="$period 00:00:00 2 days ago" --iso-8601=seconds)"
+      since="$(date --date="$calendar_day 00:00:00 2 days ago" --iso-8601=seconds)"
       runtime_dir="''${XDG_RUNTIME_DIR:?}/secondbrain-maintenance"
       install -d -m 0700 "$runtime_dir"
       output="$(mktemp "$runtime_dir/result.XXXXXX.json")"
       trap 'rm -f "$output"' EXIT
+
+      # A same-generation systemd retry must not spend another model turn just
+      # to rediscover an already verified final/reviewable daily receipt.  A
+      # missing, open, or pending receipt still enters the normal recovery
+      # workflow below.
+      existing_receipt=""
+      if existing_receipt="$(
+        jq -cn \
+          --arg request_id "maintenance-preflight-$period" \
+          --arg conversation_id "$conversation_id" \
+          '{
+            schema: "secondbrain.request.v1",
+            request_id: $request_id,
+            operation: "conversation.get",
+            arguments: { conversation_id: $conversation_id }
+          }' \
+        | ${lib.escapeShellArg secondbrainExecutable} call \
+            --vault-root ${lib.escapeShellArg vaultPath} \
+            --state-root ${lib.escapeShellArg secondbrainState}
+      )"; then
+        existing_state="$(printf '%s\n' "$existing_receipt" | jq -er '.result.state')"
+        case "$existing_state" in
+          no-op|reconciled)
+            jq -cn \
+              --arg receipt_state "$existing_state" \
+              '{
+                status: "ok",
+                receipt_state: $receipt_state,
+                summary: "Verified an existing same-generation daily maintenance receipt; no duplicate model turn was started."
+              }'
+            exit 0
+            ;;
+          needs-review)
+            jq -cn \
+              '{
+                status: "needs-review",
+                receipt_state: "needs-review",
+                summary: "Verified an existing same-generation daily maintenance receipt with outstanding review; no duplicate model turn was started."
+              }'
+            exit 0
+            ;;
+        esac
+      fi
 
       prompt="$(sed \
         -e "s|@@CONVERSATION_ID@@|$conversation_id|g" \

@@ -117,14 +117,19 @@ authentication out of store, disables other T3 providers and provider updates,
 and projects the canonical SecondBrain stdio MCP through its current mutable
 checkout. Ordinary questions and learning discussion do not touch SecondBrain.
 Named task/schedule/learning-state lookups use focused TaskNotes context without
-a receipt; task/dependency/learning/today views also surface only their relevant
+a receipt. An exact unique owner lookup includes only that TaskNote, direct
+TaskNote dependencies, and active direct TaskNote projects; broad notes,
+history, and memory are reserved for explicit expanded recall. Task/dependency/learning/today views also surface only their relevant
 outstanding review items, while whole-day views opt into global alerts. Exact
 user-provided task creation, status, schedule, due date, estimate, and priority
-can cross the typed revision boundary. A model-inferred `scheduled` start may
-also be applied as a soft activation or check-in after bounded capacity,
-dependency, and fixed-event review; its date or time is approximate and never
-evidence that work occurred. Inferred due dates, fixed-event changes, and
-relationship changes remain proposals.
+can cross the typed revision boundary. Explicit TaskNotes timer start/stop,
+reported duration, and the actual completion date use the same revision-aware
+boundary; a forecast is never converted into a time entry. A model-inferred
+`scheduled` start may also be applied as a soft activation or check-in after
+bounded capacity, dependency, and fixed-event review. The model prefers the
+nearest plausible approximate time over an empty or needlessly distant cue.
+Inferred due dates, fixed-event changes, and relationship changes remain
+proposals.
 Only a durable mutation, proposal, review, or audit opens and reconciles a
 transaction receipt. T3 SQLite and Codex history are runtime presentation;
 TaskNotes-backed SecondBrain Markdown remains semantic authority.
@@ -136,12 +141,22 @@ stale schedules, unfinished/dependency state, learning checkpoints, and mapped
 TaskNotes time-entry totals/open sessions. It may apply only a model-inferred
 soft `scheduled` start through the schedule-specific typed tool and a fresh
 owner revision; the generic mutation tool remains unavailable. It fills an
-absent value or adds a loose time to the same date and does not replace an
-existing or expired value. A future TaskNotes `scheduled` value itself is the
-do-not-remind-before/next-check-in boundary. Once it elapses without work
-evidence, maintenance proposes clearing only that stale field and the next
-relevant conversation asks whether the task finished or until when to defer it.
-Cleanup, lifecycle, due, dependency, and other task changes remain proposals.
+absent value, adds a loose time without changing a human-selected date, and may
+periodically rebalance only an exact provenance-matched model-authored cue.
+An absent-value fill owns a loose date and time; adding a time to a human date
+owns only that clock cue and never authorizes moving the date. The latest
+explicit typed schedule touch revokes model authorship, including a same-value
+confirmation. Missing, tied, malformed, or mismatched provenance protects the
+value as human/unknown. A user-explicit future
+`scheduled` value is the do-not-remind-before/next-check-in boundary. Once a
+model cue elapses without work evidence, maintenance may place its next nearby
+cue but also leaves one owner-scoped check-in for the next relevant
+conversation. An expired human/unknown value is not rolled and instead gets a
+clear-or-defer review. Cleanup, lifecycle, due, dependency, and other task
+changes remain proposals.
+An identical-value away-and-back edit performed only by a noncooperating UI
+cannot be distinguished without adding a parallel vault marker; this is the
+remaining conservative provenance limit.
 The unattended path never invokes `rolling_planner.py --apply` or materializes
 a separate session task. The timer cadence remains daily rather than attempting
 to act as an exact-time notification service.
