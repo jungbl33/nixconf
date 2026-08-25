@@ -12,6 +12,7 @@
     ./hardware-configuration.nix
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
+    ../../profiles/tailscale-client.nix
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";

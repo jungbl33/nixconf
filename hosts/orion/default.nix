@@ -18,6 +18,10 @@
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
+    ../../profiles/tailscale-client.nix
+    (import ./t3-tailscale-ingress.nix {
+      inherit t3CodePackage t3NodePackage;
+    })
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";
