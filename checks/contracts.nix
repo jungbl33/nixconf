@@ -11,6 +11,58 @@ let
 
   orionHome = orion.config.home-manager.users.jungblee;
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
+  turingHome = turing.config.home-manager.users.jungblee;
+
+  ritchieRdpClient =
+    name: home:
+    let
+      package = lib.findFirst (candidate: lib.getName candidate == "ritchie-rdp") null home.home.packages;
+      desktopPackage = lib.findFirst (
+        candidate: lib.getName candidate == "ritchie-rdp.desktop"
+      ) null home.home.packages;
+      desktop = home.xdg.desktopEntries.ritchie-rdp or null;
+    in
+    {
+      inherit
+        name
+        package
+        desktop
+        desktopPackage
+        ;
+      launcher =
+        if package == null then
+          throw "${name} is missing the declarative Ritchie RDP client."
+        else
+          lib.getExe package;
+      desktopFile =
+        if desktopPackage == null then
+          throw "${name} is missing the declarative Ritchie desktop entry."
+        else
+          "${desktopPackage}/share/applications/ritchie-rdp.desktop";
+    };
+  ritchieRdpClients = [
+    (ritchieRdpClient "torvalds" torvaldsHome)
+    (ritchieRdpClient "turing" turingHome)
+  ];
+  ritchieRdpLauncher = (builtins.head ritchieRdpClients).launcher;
+  ritchieRdpProjectionOk = lib.all (
+    client:
+    client.desktop != null
+    && client.desktop.exec == client.launcher
+    && !client.desktop.terminal
+    && client.desktop.startupNotify
+    &&
+      client.desktop.categories == [
+        "Network"
+        "RemoteAccess"
+      ]
+    &&
+      client.desktop.settings == {
+        Keywords = "RDP;Remote Desktop;Windows;Tailscale;Ritchie;";
+        StartupWMClass = "ritchie-rdp";
+      }
+    && client.launcher == ritchieRdpLauncher
+  ) ritchieRdpClients;
 
   fleetSystems = [
     {
@@ -692,6 +744,99 @@ in
         exit 1
       fi
     done
+    touch "$out"
+  '';
+
+  ritchie-rdp-contract = pkgs.runCommand "ritchie-rdp-contract" { } ''
+    ${
+      if ritchieRdpProjectionOk then
+        ""
+      else
+        throw "The Torvalds and Turing Ritchie RDP projections disagree."
+    }
+
+    build_config="$TMPDIR/sdl-freerdp-build-config"
+    ${lib.getExe' pkgs.freerdp "sdl-freerdp"} \
+      /v:ritchie \
+      /u:User \
+      /d:RITCHIE \
+      /sec:nla \
+      /cert:tofu \
+      /network:auto \
+      +dynamic-resolution \
+      +auto-reconnect \
+      /auto-reconnect-max-retries:10 \
+      /clipboard:direction-to:all,files-to:off \
+      /sound:sys:pulse \
+      /t:Ritchie \
+      /wm-class:ritchie-rdp \
+      +buildconfig >"$build_config" 2>/dev/null
+    for expected in \
+      WITH_CLIENT_SDL3=ON \
+      WITH_CLIENT_SDL2=OFF \
+      WITH_WAYLAND=ON; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$build_config"; then
+        echo "pinned FreeRDP is missing the modern client capability: $expected" >&2
+        exit 1
+      fi
+    done
+
+    for launcher in ${lib.escapeShellArgs (map (client: client.launcher) ritchieRdpClients)}; do
+      test -x "$launcher"
+      for expected in \
+        ${lib.escapeShellArg (lib.getExe' pkgs.freerdp "sdl-freerdp")} \
+        ${lib.escapeShellArg "SDL_VIDEO_DRIVER=wayland"} \
+        ${lib.escapeShellArg "/v:ritchie"} \
+        ${lib.escapeShellArg "/u:User"} \
+        ${lib.escapeShellArg "/d:RITCHIE"} \
+        ${lib.escapeShellArg "/sec:nla"} \
+        ${lib.escapeShellArg "/cert:tofu"} \
+        ${lib.escapeShellArg "/network:auto"} \
+        ${lib.escapeShellArg "+dynamic-resolution"} \
+        ${lib.escapeShellArg "+auto-reconnect"} \
+        ${lib.escapeShellArg "/auto-reconnect-max-retries:10"} \
+        ${lib.escapeShellArg "/clipboard:direction-to:all,files-to:off"} \
+        ${lib.escapeShellArg "/sound:sys:pulse"} \
+        ${lib.escapeShellArg "/wm-class:ritchie-rdp"}; do
+        if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$launcher"; then
+          echo "Ritchie RDP launcher is missing: $expected" >&2
+          exit 1
+        fi
+      done
+
+      for forbidden in \
+        xfreerdp \
+        wlfreerdp \
+        ${lib.escapeShellArg "/p:"} \
+        ${lib.escapeShellArg "/cert:ignore"} \
+        ${lib.escapeShellArg "/drive:"} \
+        ${lib.escapeShellArg "+drives"} \
+        ${lib.escapeShellArg "/microphone:"} \
+        ${lib.escapeShellArg "/printer"} \
+        ${lib.escapeShellArg ''"$@"''} \
+        100.97.241.92; do
+        if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$launcher"; then
+          echo "Ritchie RDP launcher contains forbidden text: $forbidden" >&2
+          exit 1
+        fi
+      done
+    done
+
+    for desktop in ${lib.escapeShellArgs (map (client: client.desktopFile) ritchieRdpClients)}; do
+      test -f "$desktop"
+      for expected in \
+        ${lib.escapeShellArg "Exec=${ritchieRdpLauncher}"} \
+        ${lib.escapeShellArg "Name=Ritchie Remote Desktop"} \
+        ${lib.escapeShellArg "StartupNotify=true"} \
+        ${lib.escapeShellArg "StartupWMClass=ritchie-rdp"} \
+        ${lib.escapeShellArg "Terminal=false"}; do
+        if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$desktop"; then
+          echo "Ritchie desktop entry is missing: $expected" >&2
+          exit 1
+        fi
+      done
+    done
+
     touch "$out"
   '';
 
