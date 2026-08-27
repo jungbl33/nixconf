@@ -1,6 +1,7 @@
 # nixconf
 
-Personal NixOS configurations for three machines.
+Personal NixOS configurations for three machines. The Windows host `ritchie`
+is an external tailnet peer rather than a NixOS configuration.
 
 | Host | Nixpkgs / Home Manager | Deployment |
 | --- | --- | --- |
@@ -161,9 +162,9 @@ The unattended path never invokes `rolling_planner.py --apply` or materializes
 a separate session task. The timer cadence remains daily rather than attempting
 to act as an exact-time notification service.
 
-All three hosts explicitly enable the Tailscale client. After the first switch
-on each host, enroll it once into the same tailnet account already used by the
-phone:
+All three NixOS hosts explicitly enable the Tailscale client. After the first
+switch on each host, enroll it once into the same tailnet account already used
+by the phone:
 
 ```nu
 sudo tailscale up --qr
@@ -236,6 +237,37 @@ recorded in [ADR 0010](docs/adr/0010-activate-the-orion-t3-loopback-rollout.md).
 Repository Projects and the canonical raw SecondBrain Project remain behind the separate
 [ADR 0009](docs/adr/0009-separate-t3-conversation-runtime-from-repository-work.md)
 checkpoint, Jujutsu, hook, and writer gates.
+
+### Ritchie Remote Desktop
+
+Torvalds and Turing install the declarative `ritchie-rdp` launcher. Search for
+**Ritchie Remote Desktop** in Noctalia or run this command in a graphical Niri
+session:
+
+```nu
+ritchie-rdp
+```
+
+The launcher uses the pinned FreeRDP 3 SDL3 client directly on Wayland and
+connects to the Tailscale MagicDNS name `ritchie` as the local Windows account
+`RITCHIE\User`. Enter that account's actual Windows password in the masked
+credential dialog; a Windows Hello PIN will not work for RDP. No password,
+PIN, certificate bypass, or fixed Tailscale IP is stored in this repository or
+placed on the command line.
+
+NLA and certificate trust-on-first-use remain enabled. Dynamic resizing,
+automatic reconnect, remote audio, and bidirectional text clipboard are on;
+file clipboard, drive, microphone, and printer redirection are not. While the
+remote window owns the keyboard, `Right Shift+G` toggles keyboard grab and
+`Right Shift+Enter` toggles fullscreen.
+
+Ritchie remains Windows-owned mutable state: Remote Desktop and NLA must stay
+enabled, Tailscale must run unattended, and the PC must remain powered and
+awake. Its Windows Firewall should permit RDP only from the intended tailnet
+peers. Tailnet policy should separately grant only the owner identity access to
+Ritchie TCP and UDP 3389. Do not expose 3389 through a router port-forward or
+Tailscale Funnel. If TOFU rejects a changed Ritchie certificate, investigate
+the host change instead of adding `/cert:ignore`.
 
 Torvalds and Turing use Home Manager's Obsidian module with its desktop CLI
 enabled and Zed as their graphical development editor. Their commands are `obsidian`,
