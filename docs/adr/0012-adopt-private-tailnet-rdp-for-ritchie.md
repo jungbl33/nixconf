@@ -1,6 +1,6 @@
 # ADR 0012: Ritchie에 SDL3 기반 private tailnet RDP를 채택한다
 
-- 상태: Accepted
+- 상태: Superseded by [ADR 0013](0013-adopt-remmina-over-freerdp-for-ritchie.md)
 - 날짜: 2026-08-27
 - 선행 결정: [ADR 0001](0001-use-explicit-jungblee-workstation-role.md), [ADR 0011](0011-adopt-tailnet-ingress-for-orion-t3.md)
 

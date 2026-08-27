@@ -14,8 +14,9 @@
 9. [T3 conversation runtime과 repository 작업의 단계적 분리](0009-separate-t3-conversation-runtime-from-repository-work.md)
 10. [Orion T3 loopback 제한 운영의 즉시 활성화](0010-activate-the-orion-t3-loopback-rollout.md)
 11. [Orion T3의 owner 전용 tailnet ingress](0011-adopt-tailnet-ingress-for-orion-t3.md)
-12. [Ritchie에 SDL3 기반 private tailnet RDP를 채택](0012-adopt-private-tailnet-rdp-for-ritchie.md)
+13. [Ritchie RDP에 Remmina와 FreeRDP 3을 채택](0013-adopt-remmina-over-freerdp-for-ritchie.md)
 
 ## Superseded
 
 4. [Orion의 tmux 기반 Obsidian Sync 수명 주기](0004-run-obsidian-sync-manually-in-tmux.md) — ADR 0008이 대체
+12. [Ritchie에 SDL3 기반 private tailnet RDP를 채택](0012-adopt-private-tailnet-rdp-for-ritchie.md) — ADR 0013이 대체

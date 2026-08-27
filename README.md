@@ -248,26 +248,42 @@ session:
 ritchie-rdp
 ```
 
-The launcher uses the pinned FreeRDP 3 SDL3 client directly on Wayland and
-connects to the Tailscale MagicDNS name `ritchie` as the local Windows account
-`RITCHIE\User`. Enter that account's actual Windows password in the masked
-credential dialog; a Windows Hello PIN will not work for RDP. No password,
-PIN, certificate bypass, or fixed Tailscale IP is stored in this repository or
-placed on the command line.
+The launcher opens a dedicated profile in the pinned Remmina 1.4.43 graphical
+frontend. Remmina uses libfreerdp 3.30.0 directly as its RDP backend, with
+H.264, NLA, dynamic resolution, automatic reconnect, remote audio, clipboard,
+and RDP-UDP transport available. It connects through the Tailscale MagicDNS
+name `ritchie` as the local Windows account `RITCHIE\User`; no fixed tailnet IP
+is part of the profile.
 
-NLA and certificate trust-on-first-use remain enabled. Dynamic resizing,
-automatic reconnect, remote audio, and bidirectional text clipboard are on;
-file clipboard, drive, microphone, and printer redirection are not. While the
-remote window owns the keyboard, `Right Shift+G` toggles keyboard grab and
-`Right Shift+Enter` toggles fullscreen.
+Home Manager seeds one private mutable profile under
+`~/.local/share/remmina/` only when no profile carries the managed Ritchie
+marker. Remmina may rename its profile file after graphical edits, so the
+launcher resolves that marker instead of depending on a filename. Open the
+full Remmina app, select **Ritchie**, and choose edit to change display,
+toolbar, fullscreen, quality, monitor, clipboard, audio, or device options.
+Later activations preserve the edited profile; an ambiguous duplicate marker
+fails closed instead of opening an arbitrary connection.
+
+The safe initial profile uses a single dynamically resizing window because
+native Wayland multi-monitor behavior is less reliable; enable multi-monitor
+in Remmina only after testing it with the current Niri layout. Clipboard and
+local audio are enabled, while drive, microphone, USB, printer, serial,
+parallel, smart-card, gateway, and SSH-tunnel redirection start disabled.
+
+Enter the account's actual Windows password in Remmina; a Windows Hello PIN
+will not work for RDP. Selecting password storage uses the workstation's
+GNOME Keyring/libsecret integration. No password, PIN, certificate bypass, or
+credential is stored in this repository or placed on the command line. The
+initial profile keeps NLA and certificate verification enabled; confirm the
+first fingerprint and investigate an unexpected later certificate change
+instead of selecting an ignore-certificate option.
 
 Ritchie remains Windows-owned mutable state: Remote Desktop and NLA must stay
 enabled, Tailscale must run unattended, and the PC must remain powered and
 awake. Its Windows Firewall should permit RDP only from the intended tailnet
 peers. Tailnet policy should separately grant only the owner identity access to
 Ritchie TCP and UDP 3389. Do not expose 3389 through a router port-forward or
-Tailscale Funnel. If TOFU rejects a changed Ritchie certificate, investigate
-the host change instead of adding `/cert:ignore`.
+Tailscale Funnel.
 
 Torvalds and Turing use Home Manager's Obsidian module with its desktop CLI
 enabled and Zed as their graphical development editor. Their commands are `obsidian`,
