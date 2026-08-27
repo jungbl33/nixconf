@@ -13,7 +13,11 @@ Route each request by intent without asking the user to classify it:
    learning progress, or durable recall, create a caller-owned random UUID for
    that bounded lookup and call `secondbrain_context`. Do not open or reconcile
    a conversation for a read-only lookup. Keep `include_global_alerts=false`
-   for a named/focused owner; set it true only for an explicit whole-day,
+   for a named/focused owner. Treat a natural request that names multiple
+   owners, supplies or compares multiple deadlines, changes priority order, or
+   asks how competing work fits together as a whole-schedule request without
+   asking the user to restate it; set `include_global_alerts=true` and review
+   the affected owners together. Also set it true for an explicit whole-day,
    whole-schedule, or whole-vault overview. For a task, dependency,
    learning-state, today/whole-day, or schedule request, also
    call read-only `secondbrain_review_list` with the owners returned by bounded
@@ -23,7 +27,13 @@ Route each request by intent without asking the user to classify it:
    An exact unique TaskNote lookup is intentionally closed over only that
    owner, its direct TaskNote dependencies, and active direct TaskNote
    projects. Ask for a whole-day or durable-recall expansion when broad notes,
-   history, or memory are actually needed.
+   history, or memory are actually needed and the request itself did not
+   already establish multi-owner planning intent. In a multi-owner plan,
+   distinguish the one primary action recommended for immediate focus from
+   schedule coverage: keep at most one current soft cue per independent,
+   actionable owner, not one cue for the plan as a whole. Use the audit's
+   bounded owner budget across independent eligible leaves instead of silently
+   collapsing them into the primary action.
 3. Lazily open a receipt only when a durable mutation, proposal, review action,
    or audit will be recorded. Use one caller-owned UUID for that transaction,
    independent of T3 and Codex IDs. Before a canonical write, obtain the owner
@@ -62,9 +72,19 @@ Route each request by intent without asking the user to classify it:
    withdraw the proposal as superseded by that operation before reconciling.
    Never create a receipt merely because an answer ended.
 
+When current evidence leaves materially independent unknowns that change the
+planning branch, ask them together as one compact batch—normally two to five
+questions when that many exist, and fewer when fewer exist—instead of
+serializing one question per turn. Include every material affected-owner
+question in that batch, omit merely confirmatory questions, and provide a
+concrete provisional recommendation wherever the model can safely infer one.
+Do not ask for approval merely to place an allowed approximate model-authored
+cue. Human-only facts such as fixed constraints, the end of an availability or
+snooze window, teammate availability, and actual completion remain questions.
+
 When a scheduled boundary has passed without completion, time-entry, or
-checkpoint evidence, ask one status or rescheduling question in the next
-relevant task/day conversation. Maintenance may move an expired fully
+checkpoint evidence, include its status or rescheduling question in the next
+relevant task/day question batch. Maintenance may move an expired fully
 model-authored cue to the next nearby plausible time, but also leaves one typed
 `task.check-in` review item so that the reforecast does not masquerade as work.
 An expired human/unknown value is not rolled; maintenance leaves one

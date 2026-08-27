@@ -13,6 +13,7 @@ let
   userName = "jungblee";
   homeDirectory = "/home/${userName}";
   vaultPath = "${homeDirectory}/Projects/SecondBrain";
+  tasknotesSkill = "${vaultPath}/.agents/skills/tasknotes";
   secondbrainExecutable = "${vaultPath}/secondbrain";
   secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
   t3State = "${homeDirectory}/.local/state/t3code/orion";
@@ -221,6 +222,8 @@ let
       check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
       check_blob Extras/TaskNotes/evidence.py d5935677f289361354d931268a8d143a014a400c
       check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f
+      check_blob .agents/skills/tasknotes/SKILL.md e3fe760a07cba5e173db5e44ca0114372b54c290
+      check_blob .agents/skills/tasknotes/agents/openai.yaml c68d785baf93280ffcb0f9200342e775e4bb5e20
       check_blob .optmem/memo 8e862c571afdb6fb98e481f30af19e0a21ea5435
     '';
   };
@@ -264,6 +267,8 @@ in
       home.file = {
         ".local/state/codex/t3-orion/auth.json".source = config.lib.file.mkOutOfStoreSymlink codexAuth;
         ".local/state/codex/t3-orion/config.toml".source = codexConfig;
+        ".local/state/codex/t3-orion/skills/tasknotes".source =
+          config.lib.file.mkOutOfStoreSymlink tasknotesSkill;
       };
 
       home.packages = [
