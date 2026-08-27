@@ -17,23 +17,50 @@ let
     name: home:
     let
       package = lib.findFirst (candidate: lib.getName candidate == "ritchie-rdp") null home.home.packages;
+      remmina = lib.findFirst (
+        candidate: (candidate.outPath or null) == pkgs.remmina.outPath
+      ) null home.home.packages;
       desktopPackage = lib.findFirst (
         candidate: lib.getName candidate == "ritchie-rdp.desktop"
       ) null home.home.packages;
       desktop = home.xdg.desktopEntries.ritchie-rdp or null;
+      activation = home.home.activation.seedRitchieRemminaProfile or null;
     in
     {
       inherit
         name
         package
+        remmina
         desktop
         desktopPackage
+        activation
         ;
+      expectedProfileDir = "${home.xdg.dataHome}/remmina";
       launcher =
         if package == null then
           throw "${name} is missing the declarative Ritchie RDP client."
         else
           lib.getExe package;
+      profile =
+        if package == null || !(package ? profile) then
+          throw "${name} is missing the declarative Ritchie Remmina profile."
+        else
+          package.profile;
+      profileDir =
+        if package == null || !(package ? profileDir) then
+          throw "${name} is missing the mutable Ritchie Remmina profile directory."
+        else
+          package.profileDir;
+      profileMarker =
+        if package == null || !(package ? profileMarker) then
+          throw "${name} is missing the Ritchie Remmina profile marker."
+        else
+          package.profileMarker;
+      seedPath =
+        if package == null || !(package ? seedPath) then
+          throw "${name} is missing the Ritchie Remmina seed path."
+        else
+          package.seedPath;
       desktopFile =
         if desktopPackage == null then
           throw "${name} is missing the declarative Ritchie desktop entry."
@@ -45,10 +72,18 @@ let
     (ritchieRdpClient "turing" turingHome)
   ];
   ritchieRdpLauncher = (builtins.head ritchieRdpClients).launcher;
+  ritchieRdpProfile = (builtins.head ritchieRdpClients).profile;
+  ritchieRdpProfileDir = (builtins.head ritchieRdpClients).profileDir;
+  ritchieRdpProfileMarker = (builtins.head ritchieRdpClients).profileMarker;
+  ritchieRdpSeedPath = (builtins.head ritchieRdpClients).seedPath;
   ritchieRdpProjectionOk = lib.all (
     client:
     client.desktop != null
+    && client.remmina != null
+    && client.remmina.outPath == pkgs.remmina.outPath
+    && client.activation != null
     && client.desktop.exec == client.launcher
+    && client.desktop.icon == "org.remmina.Remmina"
     && !client.desktop.terminal
     && client.desktop.startupNotify
     &&
@@ -59,9 +94,15 @@ let
     &&
       client.desktop.settings == {
         Keywords = "RDP;Remote Desktop;Windows;Tailscale;Ritchie;";
-        StartupWMClass = "ritchie-rdp";
+        StartupWMClass = "org.remmina.Remmina";
       }
     && client.launcher == ritchieRdpLauncher
+    && client.profile.outPath == ritchieRdpProfile.outPath
+    && client.profileDir == ritchieRdpProfileDir
+    && client.profileDir == client.expectedProfileDir
+    && client.profileMarker == ritchieRdpProfileMarker
+    && client.seedPath == ritchieRdpSeedPath
+    && client.seedPath == "${client.profileDir}/nixconf-ritchie-seed.remmina"
   ) ritchieRdpClients;
 
   fleetSystems = [
@@ -755,28 +796,118 @@ in
         throw "The Torvalds and Turing Ritchie RDP projections disagree."
     }
 
-    build_config="$TMPDIR/sdl-freerdp-build-config"
-    ${lib.getExe' pkgs.freerdp "sdl-freerdp"} \
-      /v:ritchie \
-      /u:User \
-      /d:RITCHIE \
-      /sec:nla \
-      /cert:tofu \
-      /network:auto \
-      +dynamic-resolution \
-      +auto-reconnect \
-      /auto-reconnect-max-retries:10 \
-      /clipboard:direction-to:all,files-to:off \
-      /sound:sys:pulse \
-      /t:Ritchie \
-      /wm-class:ritchie-rdp \
-      +buildconfig >"$build_config" 2>/dev/null
+    ${
+      if pkgs.remmina.version == "1.4.43" && pkgs.freerdp.version == "3.30.0" then
+        ""
+      else
+        throw "The reviewed Remmina/FreeRDP version pair changed; re-audit the RDP frontend and backend."
+    }
+    ${
+      if
+        lib.all
+          (
+            system:
+            system.config.services.gnome.gnome-keyring.enable
+            && system.config.security.pam.services.greetd.enableGnomeKeyring
+            && system.config.services.pipewire.pulse.enable
+            && system.config.xdg.portal.config.niri."org.freedesktop.impl.portal.Secret" == "gnome-keyring"
+          )
+          [
+            torvalds
+            turing
+          ]
+      then
+        ""
+      else
+        throw "The Ritchie RDP client requires the workstation GNOME Keyring and Secret portal contract."
+    }
+
+    profile=${lib.escapeShellArg ritchieRdpProfile}
+    test -f "$profile"
     for expected in \
-      WITH_CLIENT_SDL3=ON \
-      WITH_CLIENT_SDL2=OFF \
-      WITH_WAYLAND=ON; do
-      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$build_config"; then
-        echo "pinned FreeRDP is missing the modern client capability: $expected" >&2
+      '[remmina]' \
+      nixconf_id=ritchie-rdp-v1 \
+      name=Ritchie \
+      group=Tailscale \
+      protocol=RDP \
+      server=ritchie \
+      username=User \
+      domain=RITCHIE \
+      password= \
+      resolution_mode=2 \
+      scale=2 \
+      viewmode=1 \
+      colordepth=99 \
+      network=autodetect \
+      quality=9 \
+      security=nla \
+      sound=local \
+      audio-output=sys:pulse \
+      disableclipboard=0 \
+      disablepasswordstoring=0 \
+      cert_ignore=0 \
+      disableautoreconnect=0 \
+      rdp_reconnect_attempts=10 \
+      multitransport=1 \
+      multimon=0 \
+      force_multimon=0 \
+      span=0 \
+      drive= \
+      microphone= \
+      usb= \
+      shareprinter=0 \
+      shareserial=0 \
+      shareparallel=0 \
+      sharesmartcard=0 \
+      gateway_usage=0 \
+      ssh_tunnel_enabled=0; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$profile"; then
+        echo "Ritchie Remmina template is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    if ${pkgs.gnugrep}/bin/grep -Eq \
+      '^(password=.+|cert_ignore=1|drive=.+|microphone=.+|usb=.+|share(printer|serial|parallel|smartcard)=1|server=100\.)' \
+      "$profile"; then
+      echo "Ritchie Remmina template contains a secret, certificate bypass, fixed IP, or device redirection." >&2
+      exit 1
+    fi
+
+    rdp_plugin=${pkgs.remmina}/lib/remmina/plugins/remmina-plugin-rdp.so
+    secret_plugin=${pkgs.remmina}/lib/remmina/plugins/remmina-plugin-secret.so
+    test -f "$rdp_plugin"
+    test -f "$secret_plugin"
+
+    rdp_needed="$TMPDIR/rdp-needed"
+    secret_needed="$TMPDIR/secret-needed"
+    ${lib.getExe pkgs.patchelf} --print-needed "$rdp_plugin" >"$rdp_needed"
+    ${lib.getExe pkgs.patchelf} --print-needed "$secret_plugin" >"$secret_needed"
+    for expected in libfreerdp-client3.so.3 libfreerdp3.so.3 libwinpr3.so.3; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$rdp_needed"; then
+        echo "Remmina RDP plugin is not linked to the reviewed FreeRDP 3 backend: $expected" >&2
+        exit 1
+      fi
+    done
+    if ! ${pkgs.gnugrep}/bin/grep -Fqx -- libsecret-1.so.0 "$secret_needed"; then
+      echo "Remmina is missing the GNOME Keyring/libsecret credential backend." >&2
+      exit 1
+    fi
+
+    mkdir -m 0700 "$TMPDIR/home" "$TMPDIR/runtime"
+    full_version="$TMPDIR/remmina-full-version"
+    HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime" \
+      ${lib.getExe pkgs.remmina} --full-version >"$full_version" 2>&1
+    for expected in \
+      ${lib.escapeShellArg "RDP plugin: 1.4.43"} \
+      ${lib.escapeShellArg "Compiled with libfreerdp 3.30.0"} \
+      ${lib.escapeShellArg "Running with libfreerdp 3.30.0"} \
+      ${lib.escapeShellArg "H.264 Yes"} \
+      ${lib.escapeShellArg "glibsecret"} \
+      ${lib.escapeShellArg "WITH_FREERDP3=ON"} \
+      ${lib.escapeShellArg "WITH_LIBSECRET=ON"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$full_version"; then
+        echo "Remmina runtime capability is missing: $expected" >&2
         exit 1
       fi
     done
@@ -784,20 +915,14 @@ in
     for launcher in ${lib.escapeShellArgs (map (client: client.launcher) ritchieRdpClients)}; do
       test -x "$launcher"
       for expected in \
-        ${lib.escapeShellArg (lib.getExe' pkgs.freerdp "sdl-freerdp")} \
-        ${lib.escapeShellArg "SDL_VIDEO_DRIVER=wayland"} \
-        ${lib.escapeShellArg "/v:ritchie"} \
-        ${lib.escapeShellArg "/u:User"} \
-        ${lib.escapeShellArg "/d:RITCHIE"} \
-        ${lib.escapeShellArg "/sec:nla"} \
-        ${lib.escapeShellArg "/cert:tofu"} \
-        ${lib.escapeShellArg "/network:auto"} \
-        ${lib.escapeShellArg "+dynamic-resolution"} \
-        ${lib.escapeShellArg "+auto-reconnect"} \
-        ${lib.escapeShellArg "/auto-reconnect-max-retries:10"} \
-        ${lib.escapeShellArg "/clipboard:direction-to:all,files-to:off"} \
-        ${lib.escapeShellArg "/sound:sys:pulse"} \
-        ${lib.escapeShellArg "/wm-class:ritchie-rdp"}; do
+        ${lib.escapeShellArg (lib.getExe pkgs.remmina)} \
+        ${lib.escapeShellArg "RITCHIE_REMMINA_DIR=${ritchieRdpProfileDir}"} \
+        ${lib.escapeShellArg "RITCHIE_REMMINA_MARKER='${ritchieRdpProfileMarker}'"} \
+        ${lib.escapeShellArg "profiles=()"} \
+        ${lib.escapeShellArg ''grep -Fqx -- "$RITCHIE_REMMINA_MARKER" "$candidate"''} \
+        ${lib.escapeShellArg ''[ "''${#profiles[@]}" -eq 0 ]''} \
+        ${lib.escapeShellArg ''[ "''${#profiles[@]}" -ne 1 ]''} \
+        ${lib.escapeShellArg ''--connect "''${profiles[0]}"''}; do
         if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$launcher"; then
           echo "Ritchie RDP launcher is missing: $expected" >&2
           exit 1
@@ -805,15 +930,13 @@ in
       done
 
       for forbidden in \
+        sdl-freerdp \
         xfreerdp \
         wlfreerdp \
         ${lib.escapeShellArg "/p:"} \
         ${lib.escapeShellArg "/cert:ignore"} \
-        ${lib.escapeShellArg "/drive:"} \
-        ${lib.escapeShellArg "+drives"} \
-        ${lib.escapeShellArg "/microphone:"} \
-        ${lib.escapeShellArg "/printer"} \
         ${lib.escapeShellArg ''"$@"''} \
+        ${lib.escapeShellArg "nixconf-ritchie-seed.remmina --connect"} \
         100.97.241.92; do
         if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$launcher"; then
           echo "Ritchie RDP launcher contains forbidden text: $forbidden" >&2
@@ -827,11 +950,36 @@ in
       for expected in \
         ${lib.escapeShellArg "Exec=${ritchieRdpLauncher}"} \
         ${lib.escapeShellArg "Name=Ritchie Remote Desktop"} \
+        ${lib.escapeShellArg "Icon=org.remmina.Remmina"} \
         ${lib.escapeShellArg "StartupNotify=true"} \
-        ${lib.escapeShellArg "StartupWMClass=ritchie-rdp"} \
+        ${lib.escapeShellArg "StartupWMClass=org.remmina.Remmina"} \
         ${lib.escapeShellArg "Terminal=false"}; do
         if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$desktop"; then
           echo "Ritchie desktop entry is missing: $expected" >&2
+          exit 1
+        fi
+      done
+    done
+
+    for activation in ${
+      lib.escapeShellArgs (
+        map (
+          client: pkgs.writeText "${client.name}-ritchie-remmina-activation" client.activation.data
+        ) ritchieRdpClients
+      )
+    }; do
+      for expected in \
+        ${lib.escapeShellArg "profile_dir=${ritchieRdpProfileDir}"} \
+        ${lib.escapeShellArg "profile_marker='${ritchieRdpProfileMarker}'"} \
+        ${lib.escapeShellArg "seed_path=${ritchieRdpSeedPath}"} \
+        ${lib.escapeShellArg ''[ -f "$candidate" ]''} \
+        ${lib.escapeShellArg ''${lib.getExe pkgs.gnugrep} -Fqx -- "$profile_marker" "$candidate"''} \
+        ${lib.escapeShellArg ''[ "$managed_profile_found" -eq 0 ]''} \
+        ${lib.escapeShellArg ''[ -e "$seed_path" ] || [ -L "$seed_path" ]''} \
+        ${lib.escapeShellArg "-d -m 0700"} \
+        ${lib.escapeShellArg "-m 0600 ${ritchieRdpProfile}"}; do
+        if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$activation"; then
+          echo "Ritchie Remmina seed activation is missing: $expected" >&2
           exit 1
         fi
       done
