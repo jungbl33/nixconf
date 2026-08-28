@@ -6,14 +6,14 @@
 
 ## 맥락
 
-Torvalds 또는 Turing의 palette가 바뀔 때 설치된 앱도 사람의 재설정 없이 따라와야 한다. Noctalia 5 community template는 이 결과를 제공하지만, 항목마다 출력 경로·필수 도구·root config 변경·shell hook이 다르고 catalog와 내용은 Nix 평가 이후에도 갱신된다. 특히 Discord Midnight는 생성된 CSS 안에서 외부 stylesheet를 다시 import한다.
+Neuru, Torvalds 또는 Turing의 palette가 바뀔 때 설치된 앱도 사람의 재설정 없이 따라와야 한다. Noctalia 5 community template는 이 결과를 제공하지만, 항목마다 출력 경로·필수 도구·root config 변경·shell hook이 다르고 catalog와 내용은 Nix 평가 이후에도 갱신된다. 특히 Discord Midnight는 생성된 CSS 안에서 외부 stylesheet를 다시 import한다.
 
 ## 결정
 
 - Nix가 selected-ID inventory와 소비자 selector의 조합 권위다. 선택된 ID 내부의 runtime 갱신 manifest·출력·hook topology는 신뢰한 community upstream의 권위이고, Noctalia는 palette·mode, cache, 생성 leaf와 hook 실행의 수명 주기 소유자다. 따라서 같은 ID의 topology 변경은 local pinning 전에는 사전 Nix 검토 없이 들어올 수 있다. Templates UI는 두 번째 selected-ID 권위로 사용하지 않는다.
 - community inventory는 정확히 `bat`, `discord`, `fastfetch`, `lazygit`, `obsidian`, `yazi`, `zed`, `zen-browser`다. 각각 Bat, Vesktop, Fastfetch, Lazygit, Obsidian, Yazi, Zed, Zen Browser라는 실제 소비자와 연결된다.
 - Noctalia에는 wildcard가 없고, catalog 전체 자동 발견도 만들지 않는다. 새 ID의 자동 채택은 새 출력 경로와 user 권한 hook까지 묵시적으로 승인한다. 설치되지 않은 앱에 상태를 만들 수 있고, Steam처럼 별도 Material Theme가 필요하거나 현재 icon 권위와 충돌하는 항목도 있으므로 ID 추가는 root 소유권·선행조건·효력 시점·복구를 검토한 변경이어야 한다. 선택된 8개 ID의 upstream 내용 갱신만 자동으로 받는다.
-- pinned package의 Btop, Ghostty, GTK, Helix, Niri, Qt, Starship user template는 기존의 제한된 projection과 reload 계약을 유지한다. 같은 Vesktop output을 쓰던 local CSS와 Stylix Vesktop target은 제거하고, Discord community template의 `noctalia.theme.css` 하나만 Vencord에서 선택한다. 이 workstation role은 Torvalds와 Turing이 공유한다.
+- pinned package의 Btop, Ghostty, GTK, Helix, Niri, Qt, Starship user template는 기존의 제한된 projection과 reload 계약을 유지한다. 같은 Vesktop output을 쓰던 local CSS와 Stylix Vesktop target은 제거하고, Discord community template의 `noctalia.theme.css` 하나만 Vencord에서 선택한다. 이 workstation role은 Neuru, Torvalds, Turing이 공유한다.
 
 ## Runtime 쓰기 경계와 효력
 
@@ -48,7 +48,7 @@ Timeout, network 실패, hook 실패는 desktop session을 막지 않는다. 유
 
 ## 증거와 한계
 
-Flake check는 정확한 inventory, 설치 소비자, selector, runtime 선행도구와 Home Manager writer 비활성을 검증한다. Doctor는 effective policy, 활성 Home Manager generation이 투영한 store-backed inspector를 통한 ID별 catalog/cache byte currentness, terminal receipt와 completed bootstrap status, 대표 구조 marker와 관찰 가능한 selector를 읽기 전용으로 확인한다. Receipt 색과 Vesktop/Zed leaf의 대표 색 일치도 검사하지만, 이 증거는 현재 Noctalia palette, network fetch의 신뢰성, remote CSS의 현재 내용, 개별 hook 성공이나 모든 부작용, 전체 생성물 완전성, 실행 중 앱의 hot reload, 시각적 정확성 또는 장기 안정성을 증명하지 않는다. Catalog와 MD5는 같은 upstream이 제공하므로 byte 일치는 signature나 독립적인 content pin도 아니다. Clean Torvalds 또는 Turing Niri session에서 최초 fetch를 거친 뒤 palette를 바꾸고 각 실행 중 소비자와 재시작 소비자를 확인해야 종단 결과가 증명된다.
+Flake check는 정확한 inventory, 설치 소비자, selector, runtime 선행도구와 Home Manager writer 비활성을 검증한다. Doctor는 effective policy, 활성 Home Manager generation이 투영한 store-backed inspector를 통한 ID별 catalog/cache byte currentness, terminal receipt와 completed bootstrap status, 대표 구조 marker와 관찰 가능한 selector를 읽기 전용으로 확인한다. Receipt 색과 Vesktop/Zed leaf의 대표 색 일치도 검사하지만, 이 증거는 현재 Noctalia palette, network fetch의 신뢰성, remote CSS의 현재 내용, 개별 hook 성공이나 모든 부작용, 전체 생성물 완전성, 실행 중 앱의 hot reload, 시각적 정확성 또는 장기 안정성을 증명하지 않는다. Catalog와 MD5는 같은 upstream이 제공하므로 byte 일치는 signature나 독립적인 content pin도 아니다. Clean Neuru, Torvalds 또는 Turing Niri session에서 최초 fetch를 거친 뒤 palette를 바꾸고 각 실행 중 소비자와 재시작 소비자를 확인해야 종단 결과가 증명된다.
 
 ## 재검토 trigger
 

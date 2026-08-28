@@ -17,14 +17,14 @@ expiry라 자동 갱신되지 않는다. 따라서 단순히 고정 tailnet URL�
 편하지만 30일 뒤에는 다시 Orion shell이 필요하다. 반대로 pairing URL이나 bearer를
 장기 보관하면 분실·유출 시 피해 기간만 늘어난다.
 
-사용자는 Orion, Torvalds, Turing과 휴대폰을 같은 private network에 넣고, 휴대폰의
+사용자는 Neuru, Orion, Torvalds, Turing과 휴대폰을 같은 private network에 넣고, 휴대폰의
 고정 주소 하나로 반복해서 T3를 여는 편의성을 우선하기로 했다.
 
 ## 결정
 
 ### Fleet client
 
-세 host manifest는 `profiles/tailscale-client.nix`를 각각 명시적으로 선택한다.
+네 host manifest는 `profiles/tailscale-client.nix`를 각각 명시적으로 선택한다.
 공통 profile은 다음만 소유한다.
 
 - `tailscaled`의 boot lifecycle
@@ -37,7 +37,7 @@ expiry라 자동 갱신되지 않는다. 따라서 단순히 고정 tailnet URL�
 
 각 장비의 최초 enrollment는 그 장비에서 `tailscale up --qr`로 수행한다. 개인
 고정 장비의 daemon state는 `/var/lib/tailscale`에 유지하므로 boot마다 auth key를
-주입하지 않는다. 세 장비와 휴대폰은 같은 개인 Tailscale identity를 사용한다.
+주입하지 않는다. 네 장비와 휴대폰은 같은 개인 Tailscale identity를 사용한다.
 
 ### Orion ingress ownership
 
@@ -107,12 +107,12 @@ runtime/state와 canonical SecondBrain의 권위 분리는 ADR 0009와 0010을 �
 
 ## 검증
 
-Static contract는 세 host의 client enablement, UDP-only firewall, Orion의 두 Serve
+Static contract는 네 host의 client enablement, UDP-only firewall, Orion의 두 Serve
 handler, broker hardening, loopback backend와 Funnel/public-port 금지를 검사한다.
 Broker unit test는 identity/header denial, existing session redirect, one-time pairing
 redirect, malformed CLI output와 rate limiting을 검증한다.
 
-Switch 뒤 runtime evidence는 별도다. 세 장비에서 `tailscale status`, Orion에서
+Switch 뒤 runtime evidence는 별도다. 네 장비에서 `tailscale status`, Orion에서
 `tailscale serve status`, T3 loopback listener와 private launch Unix socket, 빈 Funnel
 status를 확인하고, 실제 휴대폰 cellular network에서 `/launch`의 최초
 pairing과 재접속을 시험해야 한다.

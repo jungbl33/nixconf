@@ -35,7 +35,7 @@ backend 유지 상태를 함께 보면 Remmina frontend와 FreeRDP 3 backend의 
 
 ## 결정
 
-Jungblee workstation role은 Torvalds와 Turing에 다음을 함께 제공한다.
+Jungblee workstation role은 Neuru, Torvalds, Turing에 다음을 함께 제공한다.
 
 - full Remmina application
 - Noctalia에서 검색 가능한 **Ritchie Remote Desktop** entrypoint
@@ -102,7 +102,7 @@ Tailscale Funnel은 만들지 않는다.
 
 ## 검증
 
-Static contract는 Torvalds와 Turing이 동일한 Remmina package, launcher, desktop entry,
+Static contract는 Neuru, Torvalds, Turing이 동일한 Remmina package, launcher, desktop entry,
 profile template과 seed policy를 받는지 검사한다. Remmina RDP plugin이 libfreerdp 3에,
 secret plugin이 libsecret에 link되는지와 H.264/FreeRDP 3 runtime capability도 확인한다.
 또한 template에서 credential, fixed tailnet IP, certificate bypass와 초기 device

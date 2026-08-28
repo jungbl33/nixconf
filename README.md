@@ -1,11 +1,12 @@
 # nixconf
 
-Personal NixOS configurations for three machines. The Windows host `ritchie`
+Personal NixOS configurations for four machines. The Windows host `ritchie`
 is an external tailnet peer rather than a NixOS configuration.
 
 | Host | Nixpkgs / Home Manager | Deployment |
 | --- | --- | --- |
 | `orion` | 26.05 / 26.05 | Headless remote server |
+| `neuru` | unstable / master | Intel/NVIDIA Niri + Noctalia desktop |
 | `torvalds` | unstable / master | Niri + Noctalia workstation |
 | `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
 
@@ -30,11 +31,11 @@ concrete host capabilities:
 - `hosts/torvalds/fingerprint.nix` owns the host's biometric authority. It uses
   the role's Noctalia lockscreen but remains a separate Torvalds selection.
 - `profiles/workstation/{gaming,package-search}.nix` are the shared
-  unstable-workstation policies selected by Torvalds and Turing. Their
-  `memory.nix` and `power.nix` modules remain host-local because hardware,
-  firmware, storage, and power behavior are independent change axes. The two
-  files currently carry the same declared values intentionally; that is not a
-  claim of shared ownership. Turing does not import Torvalds' host files.
+  unstable-workstation policies selected by Neuru, Torvalds, and Turing.
+  Torvalds' and Turing's `memory.nix` and `power.nix` modules remain host-local
+  because hardware, firmware, storage, and power behavior are independent
+  change axes. Neuru keeps its discovered physical swap and does not inherit a
+  laptop tuning policy without hardware-specific evidence.
 - `profiles/baseline.nix` is the common operator baseline. All hosts explicitly
   select `profiles/nix-ld.nix`; the SSH daemon policy is selected by Orion alone.
 
@@ -47,9 +48,37 @@ The [design handbook](docs/README.md) defines the decision method, while
 and the evidence that should reopen them. Evaluated configuration and runtime
 observation remain the authority for current mechanical facts.
 
+### Neuru migration boundary
+
+`hosts/neuru/` translates the former `JaybinL33/noctalia-test` configuration at
+commit `102f3b91` into this repository's explicit host architecture. It retains
+the `neuru` identity, root/boot/swap UUIDs, Btrfs root subvolume, Intel CPU and
+NVIDIA driver facts, systemd-boot, the 25.05 state-version history, latest-kernel
+track, and the static `enp5s0` NetworkManager profile. The old `noctalia` account
+and one-off desktop/application assembly are replaced by the current Jungblee
+user capsule and workstation role. This changes declarative identity; it does
+not migrate or delete the old home directory, set a login password, or transfer
+mutable file ownership. Those account and data steps must be inspected on the
+machine before ending the existing administrator session.
+
+The migration deliberately does not reproduce the old raw TCP/UDP game-server
+allowlist or enable Steam Remote Play, LAN transfer, and dedicated-server
+firewall exceptions. The source proves that those ports were open, but not
+which service still needs them or which network may reach them. It also does
+not recreate the old `/games` symlink, Flatpak Sober installation, or broad
+gaming package list without evidence that their mutable data and applications
+are still in use. Add only the smallest current service boundary after naming
+its consumer and trust scope.
+
+This is a declarative migration, not deployment evidence. Before calling the
+host migrated in operation, activate it on Neuru under explicit operator
+approval and verify boot, the three filesystem UUIDs, `enp5s0` connectivity,
+NVIDIA/Niri startup, login, and required mutable application data. Until then,
+the repository result is complete while Neuru's deployment remains unproven.
+
 ## 1Password SSH agent
 
-The Torvalds and Turing Niri sessions point local clients at `~/.1password/agent.sock`;
+The Neuru, Torvalds, and Turing Niri sessions point local clients at `~/.1password/agent.sock`;
 remote SSH sessions continue to use their forwarded agent. Niri starts
 1Password directly so Ghostty and its Nushell children inherit the same scoped
 socket. After the first login, enable **Use the SSH Agent** under 1Password's
@@ -62,7 +91,8 @@ local commits drop signatures during rewriting, and `jj git push` signs the
 outgoing mutable commits as the publication boundary. Use `jj git push` rather
 than a direct `git push`, which cannot enforce Jujutsu's sign-on-push policy.
 
-Torvalds declares `ssh orion` as `jungblee@91.200.242.43` with agent forwarding.
+Every graphical workstation declares `ssh orion` as `jungblee@91.200.242.43`
+with agent forwarding.
 There is deliberately no wildcard `IdentityAgent`: a fixed local 1Password path
 would replace the forwarded socket after entering Orion. Never run `sudo jj` or
 `sudo git`; doing so creates root-owned repository metadata and also discards
@@ -162,7 +192,7 @@ The unattended path never invokes `rolling_planner.py --apply` or materializes
 a separate session task. The timer cadence remains daily rather than attempting
 to act as an exact-time notification service.
 
-All three NixOS hosts explicitly enable the Tailscale client. After the first
+All four NixOS hosts explicitly enable the Tailscale client. After the first
 switch on each host, enroll it once into the same tailnet account already used
 by the phone:
 
@@ -240,7 +270,7 @@ checkpoint, Jujutsu, hook, and writer gates.
 
 ### Ritchie Remote Desktop
 
-Torvalds and Turing install the declarative `ritchie-rdp` launcher. Search for
+Neuru, Torvalds, and Turing install the declarative `ritchie-rdp` launcher. Search for
 **Ritchie Remote Desktop** in Noctalia or run this command in a graphical Niri
 session:
 
@@ -285,8 +315,8 @@ peers. Tailnet policy should separately grant only the owner identity access to
 Ritchie TCP and UDP 3389. Do not expose 3389 through a router port-forward or
 Tailscale Funnel.
 
-Torvalds and Turing use Home Manager's Obsidian module with its desktop CLI
-enabled and Zed as their graphical development editor. Their commands are `obsidian`,
+Neuru, Torvalds, and Turing use Home Manager's Obsidian module with its desktop
+CLI enabled and Zed as their graphical development editor. Their commands are `obsidian`,
 `obsidian-cli`, and `zeditor`. All hosts enable `nix-ld` as the compatibility
 fallback for ordinary Linux binaries downloaded by trusted editor extensions.
 Each host selects that ABI policy explicitly; nix-ld neither trusts nor
@@ -301,7 +331,7 @@ exact public key at the same ownership boundary; the configuration does not
 grant blanket trust to nix-community or automatically trust arbitrary flake
 `nixConfig` values.
 
-Torvalds and Turing use the locked nix-index-database Home Manager module for
+Neuru, Torvalds, and Turing use the locked nix-index-database Home Manager module for
 `nix-locate`, Nushell command-not-found suggestions, and comma. The database is
 generated from nixos-unstable, so Orion's 26.05 package universe intentionally
 does not consume it. The database advances only when its flake input is
@@ -433,7 +463,7 @@ enroll biometric data during activation.
 ## Dynamic theme ownership
 
 Nix owns one shared Starship prompt policy. Orion asks Home Manager to render it
-as a static configuration. Torvalds and Turing give the same policy to
+as a static configuration. Neuru, Torvalds, and Turing give the same policy to
 Noctalia, which renders the complete live configuration in Noctalia's XDG state directory
 whenever the palette changes. It first renders a staging file and then publishes
 with a same-directory atomic rename, so Starship never observes a partially
@@ -555,7 +585,7 @@ in [ADR 0005](docs/adr/0005-use-reviewed-noctalia-community-theme-inventory.md).
 
 The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, Ruff,
 `ty`, Flake8, and mypy on every host. These are host-local runtime tools: local editors use the
-Torvalds or Turing copies, while a Zed Remote project uses the Orion copies. The same
+Neuru, Torvalds, or Turing copies, while a Zed Remote project uses the Orion copies. The same
 capsule writes only Zed's cross-host language baseline and defaults its package
 to `null`; the workstation role's development module adds the graphical client, fonts,
 local UI behavior, and a direct PATH wrapper for those same tools. The wrapper
@@ -576,7 +606,7 @@ remain the editor diagnostic authorities. Running all four on the same project
 can duplicate diagnostics, so Flake8 and mypy are not attached to the editor
 language-server list.
 
-Torvalds declaratively installs the Python Snippets and Python Auto-Doc Zed
+The graphical workstation role declaratively installs the Python Snippets and Python Auto-Doc Zed
 extensions. Snippets are local editor data; Zed propagates Auto-Doc to Orion
 when a remote project needs its PEP 257 completion server. Auto-Doc is an editor
 convenience rather than a project contract: the extension follows the Zed
@@ -598,10 +628,10 @@ NixOS and integrated Home Manager graphs as the default editing lens. Zed
 applies project settings only after the worktree is trusted. Try local editor
 changes in the current Jujutsu change; promote a value into Home Manager only
 after it proves to be a stable cross-project default. `nix flake check` remains
-the whole-repository contract for all three hosts.
+the whole-repository contract for all four hosts.
 
-Helix keeps its stable editing behavior in the shared capsule. Torvalds selects
-the Wayland clipboard provider; Orion uses an OSC 52 provider so Space-y and
+Helix keeps its stable editing behavior in the shared capsule. The graphical
+workstations select the Wayland clipboard provider; Orion uses an OSC 52 provider so Space-y and
 Space-p cross the SSH terminal boundary. Ghostty prompts before allowing a
 remote clipboard read.
 
@@ -702,16 +732,17 @@ canonical file, then abandon or refine the JJ change.
 ```nu
 nix flake check --keep-going
 nu scripts/doctor.nu                 # infer the current host
+nu scripts/doctor.nu --host neuru  # select the migrated desktop
 nu scripts/doctor.nu --host orion   # select Orion; reject a known-host mismatch
 nu scripts/doctor.nu --host turing  # select the GX701GX workstation
 ```
 
-`nix flake check` builds all three hosts, checks formatting and doctor syntax,
+`nix flake check` builds all four hosts, checks formatting and doctor syntax,
 compares the Zed and Helix nixd project expressions, verifies the derived Orion
 access contract, and exercises invalid compositions against their owning
 assertions.
 
-The doctor accepts `auto`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
+The doctor accepts `auto`, `neuru`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
 the observed short hostname and fails when it is unknown. An explicit selector
 is allowed in a recovery or container context with an unknown hostname, but a
 known host mismatches and an invalid selector fail immediately. Results are `PASS`,
@@ -726,7 +757,9 @@ ownership, Jujutsu policy, failed user units, and the Tailscale daemon,
 machine approval is `UNPROVEN`, not a successful connection. Torvalds adds its
 1Password, SSH, suspend, fingerprint, Noctalia override and theme contracts.
 Turing adds the same workstation checks but skips fingerprint enrollment
-because GX701GX has no declared fingerprint capability. Orion adds the
+because GX701GX has no declared fingerprint capability. Neuru applies the
+same graphical checks, skips fingerprint and laptop power checks, and leaves
+its first real activation as deployment evidence. Orion adds the
 forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
 user-manager linger, the user service and its sole explicit continuous-sync
 process. It also observes the launch broker, Serve unit, exact `/` and `/launch`

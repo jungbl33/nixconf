@@ -1,0 +1,72 @@
+{
+  codexPackage,
+  claudeCodePackage,
+  hardwareModules,
+  homeManagerModule,
+  jungbleeWorkstationRole,
+  nixIndexDatabaseHomeModule,
+}:
+{ pkgs, ... }:
+{
+  imports = hardwareModules ++ [
+    ./hardware-configuration.nix
+    ./network.nix
+    ../../profiles/baseline.nix
+    ../../profiles/nix-ld.nix
+    ../../profiles/tailscale-client.nix
+    (import ../../users/jungblee {
+      inherit codexPackage claudeCodePackage homeManagerModule;
+      homeStateVersion = "25.05";
+    })
+    jungbleeWorkstationRole
+    (import ../../profiles/workstation/gaming.nix {
+      # The source deployment opened Steam and several game-server ports.
+      # Prior exposure does not establish a current network requirement, so
+      # Neuru starts closed and can opt into the smallest proven exception.
+      remotePlay = false;
+      lanTransfers = false;
+      dedicatedServer = false;
+    })
+    (import ../../profiles/workstation/package-search.nix {
+      inherit nixIndexDatabaseHomeModule;
+    })
+  ];
+
+  boot = {
+    # Preserve Neuru's existing kernel track while the migrated generation is
+    # validated on its NVIDIA hardware. Reconsider it with runtime evidence.
+    kernelPackages = pkgs.linuxPackages_latest;
+    loader = {
+      systemd-boot.enable = true;
+      efi.canTouchEfiVariables = true;
+    };
+  };
+
+  services.xserver.videoDrivers = [ "nvidia" ];
+  hardware = {
+    graphics.enable32Bit = true;
+    nvidia = {
+      modesetting.enable = true;
+      open = true;
+      nvidiaSettings = true;
+      powerManagement.enable = true;
+    };
+  };
+
+  networking.hostName = "neuru";
+  users.users.jungblee.extraGroups = [ "networkmanager" ];
+
+  time.timeZone = "Asia/Seoul";
+
+  # Steam, NVIDIA, 1Password, and the workstation applications make unfree
+  # software a visible host-level policy.
+  nixpkgs.config.allowUnfree = true;
+
+  home-manager = {
+    useUserPackages = true;
+    users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+  };
+
+  # Keep the migration history of the source Neuru deployment.
+  system.stateVersion = "25.05";
+}
