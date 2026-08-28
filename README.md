@@ -258,10 +258,11 @@ Inspect background maintenance with
 typed `no-op` or `needs-review` receipt readback (an already-final
 `reconciled` receipt is accepted only on retry).
 
-The pinned T3 v0.0.33 still defaults new threads to Full access and has no
-server-level safe-default switch. Select **Supervised before the first message
-of every fresh thread**. The service-specific Codex defaults and typed MCP do
-not override a T3 thread's explicit Full-access request. T3 also requires a
+The isolated safe-default evidence was recorded against T3 v0.0.33 and is not
+automatically inherited by the currently pinned v0.0.36. Until the fresh-thread
+permission path is reverified, select **Supervised before the first message of
+every fresh thread**. The service-specific Codex defaults and typed MCP do not
+override a T3 thread's explicit Full-access request. T3 also requires a
 documented Codex compatibility feature switch for MCP elicitation transport,
 and the current conversation lifecycle instruction is best-effort rather than a
 pre-provider transaction. These bounded costs and their removal triggers are

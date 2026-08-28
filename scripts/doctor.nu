@@ -2419,7 +2419,7 @@ def main [
         (($t3_cmdline.argv | length) == 15)
         and (($t3_cmdline.argv | get 0) == $t3_cmdline.executable)
         and (($t3_cmdline.argv | get 0) =~ '^/nix/store/[^/]+-nodejs(?:-slim)?-24[^/]*/bin/node$')
-        and (($t3_cmdline.argv | get 1) =~ '^/nix/store/[^/]+-t3code-0\.0\.33/libexec/t3code/apps/server/dist/bin\.mjs$')
+        and (($t3_cmdline.argv | get 1) =~ '^/nix/store/[^/]+-t3code-[^/]+/libexec/t3code/apps/server/dist/bin\.mjs$')
         and (($t3_cmdline.argv | skip 2) == $t3_expected_tail)
       )
     } catch {
@@ -2430,9 +2430,9 @@ def main [
     } else if not $t3_cmdline.observable {
       observation "T3 Code process contract" "UNPROVEN" "MainPID argv or executable is unreadable"
     } else if $t3_argv_ok {
-      observation "T3 Code process contract" "PASS" "MainPID is direct pinned Node/T3 with the exact loopback start argv"
+      observation "T3 Code process contract" "PASS" "the public pinned T3 wrapper resolved to a pinned Node/server process with the exact loopback start argv"
     } else {
-      observation "T3 Code process contract" "FAIL" "MainPID executable or argv differs from the declared direct Node loopback contract"
+      observation "T3 Code process contract" "FAIL" "MainPID executable or argv differs from the declared pinned T3 loopback contract"
     }
 
     let t3_roots = [

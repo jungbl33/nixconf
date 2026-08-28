@@ -1,6 +1,5 @@
 {
   t3CodePackage,
-  t3NodePackage,
 }:
 {
   config,
@@ -14,7 +13,7 @@ let
   userGroup = "users";
   homeDirectory = "/home/${userName}";
   t3State = "${homeDirectory}/.local/state/t3code/orion";
-  t3Server = "${t3CodePackage}/libexec/t3code/apps/server/dist/bin.mjs";
+  t3Executable = lib.getExe t3CodePackage;
   t3Host = "127.0.0.1";
   t3Port = 39773;
   launchRuntimeDirectory = "t3code-tailnet-launch";
@@ -146,10 +145,8 @@ let
     (toString t3Port)
     "--tailscale"
     tailscale
-    "--node"
-    (lib.getExe t3NodePackage)
-    "--t3-server"
-    t3Server
+    "--t3-executable"
+    t3Executable
     "--base-dir"
     t3State
     "--home"

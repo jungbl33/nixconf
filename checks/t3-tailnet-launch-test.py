@@ -302,8 +302,7 @@ class RuntimeContractTests(unittest.TestCase):
             listen_socket="/run/t3code-tailnet-launch/launch.sock",
             t3_port=t3_port,
             tailscale="/bin/tailscale",
-            node="/bin/node",
-            t3_server="/opt/t3/server.js",
+            t3_executable="/bin/t3",
             base_dir="/var/lib/t3",
             home="/var/lib/t3",
             expected_node_name="orion",
@@ -426,8 +425,7 @@ class PairingValidationTests(unittest.TestCase):
             listen_socket="/run/t3code-tailnet-launch/launch.sock",
             t3_port=39773,
             tailscale="/bin/tailscale",
-            node="/bin/node",
-            t3_server="/opt/t3/server.js",
+            t3_executable="/bin/t3",
             base_dir="/var/lib/t3",
             home="/var/lib/t3",
             expected_node_name="orion",
@@ -438,7 +436,7 @@ class PairingValidationTests(unittest.TestCase):
             mock.patch.object(
                 BROKER.subprocess,
                 "run",
-                side_effect=subprocess.TimeoutExpired(cmd=["/bin/node"], timeout=5),
+                side_effect=subprocess.TimeoutExpired(cmd=["/bin/t3"], timeout=5),
             ) as run,
             mock.patch.object(BROKER.time, "sleep") as sleep,
         ):
@@ -448,7 +446,7 @@ class PairingValidationTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, BROKER.PAIRING_CLI_ATTEMPTS - 1)
 
         malformed = subprocess.CompletedProcess(
-            args=["/bin/node"], returncode=0, stdout=b"{"
+            args=["/bin/t3"], returncode=0, stdout=b"{"
         )
         with mock.patch.object(BROKER.subprocess, "run", return_value=malformed) as run:
             with self.assertRaises(BROKER.RuntimeUnavailable):
@@ -461,18 +459,17 @@ class PairingValidationTests(unittest.TestCase):
                 listen_socket="/run/t3code-tailnet-launch/launch.sock",
                 t3_port=39773,
                 tailscale="/bin/tailscale",
-                node="/bin/node",
-                t3_server="/opt/t3/server.js",
+                t3_executable="/bin/t3",
                 base_dir="/var/lib/t3",
                 home="/var/lib/t3",
                 expected_node_name="orion",
             )
         )
         failed = subprocess.CompletedProcess(
-            args=["/bin/node"], returncode=1, stdout=b""
+            args=["/bin/t3"], returncode=1, stdout=b""
         )
         succeeded = subprocess.CompletedProcess(
-            args=["/bin/node"],
+            args=["/bin/t3"],
             returncode=0,
             stdout=json.dumps(self.valid_document()).encode(),
         )
@@ -486,6 +483,26 @@ class PairingValidationTests(unittest.TestCase):
             self.assertEqual(runtime._run_pairing_cli(DNS_NAME), PAIR_URL)
 
         self.assertEqual(run.call_count, 2)
+        self.assertEqual(
+            run.call_args_list[0].args[0],
+            [
+                "/bin/t3",
+                "--log-level",
+                "error",
+                "auth",
+                "pairing",
+                "create",
+                "--base-dir",
+                "/var/lib/t3",
+                "--ttl",
+                BROKER.PAIR_TTL,
+                "--label",
+                BROKER.PAIR_LABEL,
+                "--base-url",
+                f"https://{DNS_NAME}",
+                "--json",
+            ],
+        )
         sleep.assert_called_once_with(BROKER.PAIRING_CLI_RETRY_DELAY_SECONDS)
 
 

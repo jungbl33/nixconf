@@ -11,7 +11,7 @@ ADR 0010은 T3를 즉시 사용할 수 있게 하면서도 네트워크 변경�
 남겼다. 그 결과 T3는 안전하게 loopback에 머물렀지만, 매번 SSH tunnel과 pairing
 URL을 준비해야 해서 휴대폰에서 언제든 여는 entrypoint로는 불편했다.
 
-T3 v0.0.33의 15분 pairing credential은 로그인 세션 자체가 아니라 한 번 교환하는
+결정 당시 T3 v0.0.33의 15분 pairing credential은 로그인 세션 자체가 아니라 한 번 교환하는
 bootstrap secret이다. 성공 뒤 browser cookie는 30일 동안 유효하지만 absolute
 expiry라 자동 갱신되지 않는다. 따라서 단순히 고정 tailnet URL만 추가하면 첫 달은
 편하지만 30일 뒤에는 다시 Orion shell이 필요하다. 반대로 pairing URL이나 bearer를
@@ -99,8 +99,8 @@ Nix contract는 외부 control-plane policy가 적용됐다고 주장하지 않�
 - Orion의 같은 UID로 실행되는 로컬 process는 loopback 신뢰 경계 안에 있다.
 - Tailscale control-plane, DNS 또는 certificate consent가 준비되지 않으면 Serve는
   준비될 때까지 실패하고 재시도한다.
-- T3 v0.0.33의 fresh-thread Full access 기본값은 바뀌지 않는다. 새 thread의 첫
-  메시지 전에 계속 Supervised를 선택해야 한다.
+- 현재 pin의 fresh-thread permission default를 다시 검증하기 전까지 새 thread의
+  첫 메시지 전에 계속 Supervised를 선택해야 한다.
 
 Tailscale 장애나 enrollment 복구에는 기존 key-only SSH tunnel을 유지한다. T3
 runtime/state와 canonical SecondBrain의 권위 분리는 ADR 0009와 0010을 그대로 따른다.

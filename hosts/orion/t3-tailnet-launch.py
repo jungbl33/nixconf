@@ -67,8 +67,7 @@ class LaunchConfiguration:
     listen_socket: str
     t3_port: int
     tailscale: str
-    node: str
-    t3_server: str
+    t3_executable: str
     base_dir: str
     home: str
     expected_node_name: str
@@ -289,8 +288,7 @@ class TailnetRuntime:
 
     def _run_pairing_cli(self, dns_name: str) -> str:
         argv = [
-            self.configuration.node,
-            self.configuration.t3_server,
+            self.configuration.t3_executable,
             "--log-level",
             "error",
             "auth",
@@ -621,8 +619,7 @@ def parse_arguments(argv: list[str] | None = None) -> LaunchConfiguration:
     parser.add_argument("--listen-socket", required=True)
     parser.add_argument("--t3-port", type=_valid_port, default=39773)
     parser.add_argument("--tailscale", required=True)
-    parser.add_argument("--node", required=True)
-    parser.add_argument("--t3-server", required=True)
+    parser.add_argument("--t3-executable", required=True)
     parser.add_argument("--base-dir", required=True)
     parser.add_argument("--home", required=True)
     parser.add_argument("--expected-node-name", required=True)
@@ -630,8 +627,7 @@ def parse_arguments(argv: list[str] | None = None) -> LaunchConfiguration:
     for field in (
         "listen_socket",
         "tailscale",
-        "node",
-        "t3_server",
+        "t3_executable",
         "base_dir",
         "home",
     ):

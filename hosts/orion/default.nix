@@ -4,7 +4,6 @@
   bbPackage,
   herdrPackage,
   t3CodePackage,
-  t3NodePackage,
   homeManagerModule,
 }:
 {
@@ -13,14 +12,14 @@
     ./memory.nix
     (import ./secondbrain-runtime.nix { inherit codexPackage; })
     (import ./t3-runtime.nix {
-      inherit codexPackage t3CodePackage t3NodePackage;
+      inherit codexPackage t3CodePackage;
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
     (import ./t3-tailscale-ingress.nix {
-      inherit t3CodePackage t3NodePackage;
+      inherit t3CodePackage;
     })
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;

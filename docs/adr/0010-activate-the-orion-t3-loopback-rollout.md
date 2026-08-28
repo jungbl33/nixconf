@@ -12,7 +12,7 @@ package-only 상태를 유지했다. 그 결과는 위험을 정확히 드러냈
 이번 활성화의 선행 조건으로 삼지 않고, 현재 가능한 operator-only 경로를 바로
 사용하겠다고 결정했다.
 
-현재 pin에는 여전히 다음 제약이 있다.
+결정 당시 pin에는 다음 제약이 있었다.
 
 - T3 v0.0.33의 새 thread UI 기본값은 Full access이며 server-level default를
   Supervised로 바꾸는 공개 설정이 없다.
@@ -41,7 +41,9 @@ T3는 다음에서만 listen한다.
 ```
 
 Public firewall port, Tailscale daemon/Serve와 upstream `service install`은 추가하지
-않는다. 현재 원격 경로는 기존 key-only SSH local forwarding이다.
+않는다. 이 결정 당시 원격 경로는 기존 key-only SSH local forwarding이었다.
+이후 private ingress ownership은 [ADR 0011](0011-adopt-tailnet-ingress-for-orion-t3.md)이
+대체했으며 backend의 loopback bind와 SSH recovery path는 그대로 유지한다.
 
 ### Runtime과 credential
 
@@ -65,9 +67,9 @@ Provider configuration에는 secret이 없으며 Nix가 생성한다.
 
 ### Provider와 Project
 
-T3 server는 multi-provider wrapper가 아니라 pin된 Node entrypoint를 직접 실행한다.
-서비스 시작 때 mutable T3 `settings.json`의 provider policy만 원자적으로
-reconcile한다.
+T3 server는 pin된 package의 공개 `bin/t3` entrypoint를 실행한다. Package wrapper의
+provider closure는 Codex 하나로 제한한다. 서비스 시작 때 mutable T3
+`settings.json`의 provider policy만 원자적으로 reconcile한다.
 
 - Codex는 exact Nix store executable과 direct service-specific `CODEX_HOME`을
   사용한다.
@@ -80,9 +82,9 @@ reconcile한다.
   T3가 각 turn에 보낸 selection이 이를 덮을 수 있으므로 fresh-thread effective
   effort는 UI에서 확인하기 전까지 `UNPROVEN`이다.
 
-T3는 login shell에서 PATH를 다시 합칠 수 있으므로 closed `PATH`만을 provider
-allowlist 근거로 쓰지 않는다. Settings의 explicit disabled state와 absolute Codex
-binary가 최종 launch policy다.
+T3는 login shell에서 PATH를 다시 합칠 수 있으므로 wrapper closure만을 provider
+allowlist 근거로 쓰지 않는다. Codex-only wrapper, Settings의 explicit disabled
+state와 absolute Codex binary가 함께 최종 launch policy를 이룬다.
 
 Default Project는 mode `0700`의 non-Git `Conversation` workspace다. Start의
 auto-bootstrap은 Full-access draft thread까지 만들기 때문에 사용하지 않는다.
@@ -168,11 +170,11 @@ Structural audit은 계약 진단이 있을 때만 실행해 매일의 불필요
 
 ### Permission 열화
 
-Service-specific Codex default는 `workspace-write`, `untrusted`, `auto_review`지만
-T3 v0.0.33은 thread 생성 시 선택한 runtime mode를 App Server 요청으로
-override한다. T3 UI 기본 Full access를 server에서 거부하거나 Supervised로
-강제하는 stable seam은 없다. 현재는 **새 thread의 첫 메시지 전에 Supervised를
-선택해야 한다**. 이 선택을 생략해도 안전하다고 문서화하지 않는다.
+Service-specific Codex base default는 `workspace-write`, `on-request`,
+`auto_review`다. T3는 thread 생성 시 선택한 runtime mode를 App Server 요청으로
+override할 수 있다. 현재 v0.0.36에서 T3 UI의 permission default와 server-side
+Supervised 강제 seam은 다시 검증되지 않았으므로 **새 thread의 첫 메시지 전에
+Supervised를 선택해야 한다**. 이 선택을 생략해도 안전하다고 문서화하지 않는다.
 
 MCP server 자체는 trusted local typed interface이므로 enabled tool은 Codex
 configuration에서 auto-approved한다. Pin된 T3가 처리하지 못하는 modern MCP
@@ -219,7 +221,8 @@ Maintenance는 `systemctl --user status secondbrain-maintenance.timer`와
 - mutable canonical provider executable의 narrow fingerprint gate,
 - Codex-specific best-effort lifecycle adapter,
 - 하루 한 번의 독립 semantic model turn과 review queue,
-- SSH-forward operator access만 제공하는 제한된 remote UX.
+- 결정 당시 SSH-forward operator access만 제공한 제한된 remote UX. 이 항목은
+  이후 ADR 0011의 owner-only tailnet ingress로 대체됐다.
 
 다음 중 하나가 생기면 exception을 제거한다.
 
@@ -227,9 +230,40 @@ Maintenance는 `systemctl --user status secondbrain-maintenance.timer`와
 - SecondBrain이 versioned conversation capability와 lifecycle projection을
   공급한다.
 - Filtered code-only provider가 canonical bounded OptMem을 지원한다.
-- 별도 private ingress와 recovery result가 채택된다.
+- 별도 private ingress와 recovery result가 채택된다. 이 trigger는 ADR 0011로
+  충족됐다.
 
 Repository Project와 canonical raw Project는 ADR 0009의 독립 gate를 계속 따른다.
+
+## 2026-08-30 pin 호환성 교정
+
+일반 input update가 `llm-agents.nix`
+`65ca78376903260aec548a63faadb59bb6599ef8`, T3 v0.0.36과 Codex v0.151.0으로
+runtime pin을 이동했다. 선언된 user unit은 boot에서 enabled 상태로 실제 시작을
+시도했지만, `ExecStartPre`의 strict App Server 검사가 더 이상 지원되지 않는
+`approval_policy = "untrusted"`를 거부했다. 반복 실패 뒤 systemd start limit에
+도달했으므로 package 설치나 unit enablement가 실제 runtime 효력을 보장하지 않았다.
+
+같은 update에서 T3의 wrapped output은 더 이상 과거의 내부
+`libexec/t3code/apps/server/dist/bin.mjs`를 직접 노출하지 않는다. Nix package가
+지원하는 공개 `bin/t3` wrapper를 service start, offline Project 등록, operator
+pairing과 tailnet launch broker의 공통 실행 경계로 바꿨다. Wrapper는
+`providerPackages = [ codexPackage ]`로 구성해 disabled provider executable을
+closure와 launch PATH에서 제거한다. Mutable settings의 provider disable 정책은
+UI/provider schema에 대한 별도 방어로 유지한다.
+
+Codex base policy는 exact v0.151.0 binary의
+`--strict-config app-server --listen stdio://` smoke가 받아들이는 `on-request`로
+옮겼다. `workspace-write`와 `auto_review`는 유지한다. 이 smoke는 config parse와
+App Server startup만 증명하며 T3 thread의 effective Supervised mode를 증명하지
+않는다. v0.0.33에서 얻은 auth, permission, hook과 reconnect evidence도 새 pin에
+자동 승계하지 않는다.
+
+`t3code-unit-contract`는 이제 공개 wrapper, Codex-only provider closure와 내부
+entrypoint 부재를 검사한다. Tailnet broker test는 공개 CLI의 exact pairing argv를
+검사하고, doctor는 version 고정 문자열 대신 현재 Nix store의 pinned T3
+implementation과 exact loopback argv를 관찰한다. 이 교정은 bounded rollout의
+bootability를 복구한 것이며 ADR 0009의 repository/Jujutsu gate를 닫지 않는다.
 
 ## 증거 경계
 

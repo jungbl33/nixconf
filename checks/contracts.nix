@@ -175,6 +175,22 @@ let
   secondbrainMaintenanceTimer =
     orionHome.xdg.configFile."systemd/user/secondbrain-maintenance.timer".source;
   t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
+  orionT3CodePackage = lib.findFirst (
+    package: lib.getName package == "t3code"
+  ) null orionHome.home.packages;
+  t3CodeExecutable =
+    if orionT3CodePackage == null then
+      throw "Orion does not install the pinned T3 Code package."
+    else
+      lib.getExe orionT3CodePackage;
+  t3PairPackage = lib.findFirst (
+    package: lib.getName package == "t3-orion-pair"
+  ) null orionHome.home.packages;
+  t3PairExecutable =
+    if t3PairPackage == null then
+      throw "Orion does not install the T3 pairing helper."
+    else
+      lib.getExe t3PairPackage;
   t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
   t3CodexAuthProjection = orionHome.home.file.".local/state/codex/t3-orion/auth.json".source;
   t3TailnetLaunchUnit = "${
@@ -1129,6 +1145,12 @@ in
       else
         throw "The Orion T3 lifecycle requires Jungblee's lingering user manager."
     }
+    ${
+      if map lib.getName orionT3CodePackage.providerPackages == [ "codex" ] then
+        ""
+      else
+        throw "The Orion T3 package wrapper must expose only the pinned Codex provider."
+    }
 
     unit=${lib.escapeShellArg (toString t3CodeUnit)}
     for expected in \
@@ -1157,7 +1179,7 @@ in
       ${lib.escapeShellArg "export CODEX_HOME=/home/jungblee/.local/state/codex/t3-orion"} \
       ${lib.escapeShellArg "export T3CODE_HOME=/home/jungblee/.local/state/t3code/orion"} \
       ${lib.escapeShellArg "export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false"} \
-      ${lib.escapeShellArg "/libexec/t3code/apps/server/dist/bin.mjs"} \
+      ${lib.escapeShellArg t3CodeExecutable} \
       ${lib.escapeShellArg "start"} \
       ${lib.escapeShellArg "--mode web"} \
       ${lib.escapeShellArg "--host 127.0.0.1"} \
@@ -1167,6 +1189,22 @@ in
       ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$runner"; then
         echo "generated T3 runner is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    pair=${lib.escapeShellArg t3PairExecutable}
+    if ! test -x "$pair"; then
+      echo "the Orion T3 pairing helper is not executable" >&2
+      exit 1
+    fi
+    for expected in \
+      ${lib.escapeShellArg t3CodeExecutable} \
+      ${lib.escapeShellArg "pair"} \
+      ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
+      ${lib.escapeShellArg "--ttl 15m"}; do
+      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$pair"; then
+        echo "the Orion T3 pairing helper is missing: $expected" >&2
         exit 1
       fi
     done
@@ -1185,6 +1223,7 @@ in
       ${lib.escapeShellArg "cursor: ((.providers.cursor // {}) * { enabled: false })"} \
       ${lib.escapeShellArg "grok: ((.providers.grok // {}) * { enabled: false })"} \
       ${lib.escapeShellArg "opencode: ((.providers.opencode // {}) * { enabled: false })"} \
+      ${lib.escapeShellArg t3CodeExecutable} \
       ${lib.escapeShellArg "project add"} \
       ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
       ${lib.escapeShellArg "--title Conversation"} \
@@ -1198,7 +1237,7 @@ in
 
     codex_config=${lib.escapeShellArg (toString t3CodexConfig)}
     for expected in \
-      ${lib.escapeShellArg "approval_policy = \"untrusted\""} \
+      ${lib.escapeShellArg "approval_policy = \"on-request\""} \
       ${lib.escapeShellArg "approvals_reviewer = \"auto_review\""} \
       ${lib.escapeShellArg "check_for_update_on_startup = false"} \
       ${lib.escapeShellArg "model = \"gpt-5.6-sol\""} \
@@ -1273,11 +1312,12 @@ in
       exit 1
     fi
 
-    for candidate in "$unit" "$runner" "$prepare" "$codex_config"; do
+    for candidate in "$unit" "$runner" "$prepare" "$pair" "$codex_config"; do
       for forbidden in \
         ${lib.escapeShellArg "/root"} \
         ${lib.escapeShellArg "npx"} \
         ${lib.escapeShellArg "@latest"} \
+        ${lib.escapeShellArg "/libexec/t3code/"} \
         ${lib.escapeShellArg "service install"} \
         ${lib.escapeShellArg "self-update"} \
         ${lib.escapeShellArg "--host 0.0.0.0"} \
@@ -1336,6 +1376,7 @@ in
       ${lib.escapeShellArg "t3-tailnet-launch.py"} \
       ${lib.escapeShellArg "--listen-socket /run/t3code-tailnet-launch/launch.sock"} \
       ${lib.escapeShellArg "--t3-port 39773"} \
+      ${lib.escapeShellArg "--t3-executable ${t3CodeExecutable}"} \
       ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
       ${lib.escapeShellArg "--expected-node-name orion"}; do
       if ! printf '%s\n' "$launch_command" | ${pkgs.gnugrep}/bin/grep -Fq -- "$expected"; then
@@ -1358,11 +1399,24 @@ in
       ${lib.escapeShellArg "browser-session-cookie"} \
       ${lib.escapeShellArg "auth"} \
       ${lib.escapeShellArg "pairing"} \
+      ${lib.escapeShellArg "self.configuration.t3_executable"} \
       ${lib.escapeShellArg "PAIR_TTL = \"60s\""} \
       ${lib.escapeShellArg "Cache-Control"} \
       ${lib.escapeShellArg "no-store"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$broker"; then
         echo "T3 tailnet broker is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    for forbidden in \
+      ${lib.escapeShellArg "--node"} \
+      ${lib.escapeShellArg "--t3-server"} \
+      ${lib.escapeShellArg "--t3 "} \
+      ${lib.escapeShellArg "/libexec/t3code/"}; do
+      if printf '%s\n' "$launch_command" | ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" \
+        || ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$broker"; then
+        echo "T3 tailnet broker uses a private package entrypoint: $forbidden" >&2
         exit 1
       fi
     done

@@ -1,7 +1,6 @@
 {
   codexPackage,
   t3CodePackage,
-  t3NodePackage,
 }:
 {
   lib,
@@ -20,7 +19,7 @@ let
   codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
   conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
   codexAuth = "${homeDirectory}/.codex/auth.json";
-  t3Server = "${t3CodePackage}/libexec/t3code/apps/server/dist/bin.mjs";
+  t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
 
   conversationTools = [
@@ -39,7 +38,7 @@ let
   ];
 
   codexConfig = (pkgs.formats.toml { }).generate "t3-orion-codex-config.toml" {
-    approval_policy = "untrusted";
+    approval_policy = "on-request";
     approvals_reviewer = "auto_review";
     check_for_update_on_startup = false;
     developer_instructions = builtins.readFile ./t3-conversation-adapter.md;
@@ -68,7 +67,7 @@ let
     };
   };
 
-  # T3 v0.0.33 keeps provider settings in mutable state and has no settings
+  # T3 v0.0.36 keeps provider settings in mutable state and has no settings
   # CLI. Reconcile only the policy keys owned here, clear explicit instances
   # that would override them, and preserve unrelated presentation preferences.
   t3SettingsPolicy = pkgs.writeShellApplication {
@@ -128,7 +127,7 @@ let
       # result is the only idempotent success alternative to a new Project.
       project_output="$(mktemp "$settings_dir/.project-add.XXXXXX")"
       trap 'rm -f "$project_output"' EXIT
-      if ! ${lib.getExe t3NodePackage} ${lib.escapeShellArg t3Server} \
+      if ! ${lib.escapeShellArg t3Executable} \
         --log-level warn \
         project add \
         --base-dir ${lib.escapeShellArg t3State} \
@@ -197,7 +196,7 @@ let
       test -s ${lib.escapeShellArg codexAuth}
       test "$(stat -c '%U:%a' ${lib.escapeShellArg codexAuth})" = ${lib.escapeShellArg "${userName}:600"}
       jq -e 'type == "object"' ${lib.escapeShellArg codexAuth} >/dev/null
-      # Codex 0.147 validates strict config on App Server startup and exits
+      # Codex 0.151 validates strict config on App Server startup and exits
       # cleanly on stdin EOF without creating a conversation or making an API call.
       HOME=${lib.escapeShellArg homeDirectory} \
         CODEX_HOME=${lib.escapeShellArg codexHome} \
@@ -237,7 +236,7 @@ let
     export PYTHONUTF8=1
     export SHELL=${lib.escapeShellArg (lib.getExe pkgs.bashInteractive)}
 
-    exec ${lib.getExe t3NodePackage} ${lib.escapeShellArg t3Server} \
+    exec ${lib.escapeShellArg t3Executable} \
       --log-level warn \
       start \
       --mode web \
@@ -252,7 +251,7 @@ let
     name = "t3-orion-pair";
     text = ''
       umask 0077
-      exec ${lib.getExe t3NodePackage} ${lib.escapeShellArg t3Server} \
+      exec ${lib.escapeShellArg t3Executable} \
         --log-level warn \
         pair \
         --base-dir ${lib.escapeShellArg t3State} \
