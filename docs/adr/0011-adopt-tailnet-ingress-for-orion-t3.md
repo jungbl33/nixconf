@@ -17,7 +17,7 @@ expiry라 자동 갱신되지 않는다. 따라서 단순히 고정 tailnet URL�
 편하지만 30일 뒤에는 다시 Orion shell이 필요하다. 반대로 pairing URL이나 bearer를
 장기 보관하면 분실·유출 시 피해 기간만 늘어난다.
 
-사용자는 Neuru, Orion, Torvalds, Turing과 휴대폰을 같은 private network에 넣고, 휴대폰의
+사용자는 Neumann, Orion, Torvalds, Turing과 휴대폰을 같은 private network에 넣고, 휴대폰의
 고정 주소 하나로 반복해서 T3를 여는 편의성을 우선하기로 했다.
 
 ## 결정

@@ -1,5 +1,5 @@
 {
-  description = "Explicit NixOS configurations for Orion, Torvalds, Turing, and Neuru";
+  description = "Explicit NixOS configurations for Orion, Torvalds, Turing, and Neumann";
 
   # Bootstrap projection for the caches consumed by this flake.  The same
   # URLs and keys are retained in the evaluated NixOS modules so the running
@@ -155,10 +155,10 @@
         ];
       };
 
-      neuru = nixpkgs.lib.nixosSystem {
+      neumann = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
-          (import ./hosts/neuru {
+          (import ./hosts/neumann {
             inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
             hardwareModules = [
               nixos-hardware.nixosModules.common-cpu-intel
@@ -174,7 +174,7 @@
     {
       nixosConfigurations = {
         inherit
-          neuru
+          neumann
           orion
           torvalds
           turing
@@ -184,7 +184,7 @@
       checks.${system} =
         (import ./checks/contracts.nix {
           inherit
-            neuru
+            neumann
             orion
             pkgs
             torvalds
@@ -608,7 +608,7 @@
             touch "$out"
           '';
           orion = orion.config.system.build.toplevel;
-          neuru = neuru.config.system.build.toplevel;
+          neumann = neumann.config.system.build.toplevel;
           torvalds = torvalds.config.system.build.toplevel;
           turing = turing.config.system.build.toplevel;
         };

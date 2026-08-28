@@ -1,6 +1,6 @@
 {
   lib,
-  neuru,
+  neumann,
   orion,
   pkgs,
   torvalds,
@@ -11,7 +11,7 @@ let
   helixLanguages = builtins.fromTOML (builtins.readFile ../.helix/languages.toml);
 
   orionHome = orion.config.home-manager.users.jungblee;
-  neuruHome = neuru.config.home-manager.users.jungblee;
+  neumannHome = neumann.config.home-manager.users.jungblee;
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
   turingHome = turing.config.home-manager.users.jungblee;
 
@@ -70,7 +70,7 @@ let
           "${desktopPackage}/share/applications/ritchie-rdp.desktop";
     };
   ritchieRdpClients = [
-    (ritchieRdpClient "neuru" neuruHome)
+    (ritchieRdpClient "neumann" neumannHome)
     (ritchieRdpClient "torvalds" torvaldsHome)
     (ritchieRdpClient "turing" turingHome)
   ];
@@ -110,8 +110,8 @@ let
 
   fleetSystems = [
     {
-      name = "neuru";
-      system = neuru;
+      name = "neumann";
+      system = neumann;
     }
     {
       name = "orion";
@@ -800,7 +800,7 @@ in
       if ritchieRdpProjectionOk then
         ""
       else
-        throw "The Neuru, Torvalds, and Turing Ritchie RDP projections disagree."
+        throw "The Neumann, Torvalds, and Turing Ritchie RDP projections disagree."
     }
 
     ${
@@ -820,7 +820,7 @@ in
             && system.config.xdg.portal.config.niri."org.freedesktop.impl.portal.Secret" == "gnome-keyring"
           )
           [
-            neuru
+            neumann
             torvalds
             turing
           ]

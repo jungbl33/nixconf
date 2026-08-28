@@ -6,7 +6,7 @@ is an external tailnet peer rather than a NixOS configuration.
 | Host | Nixpkgs / Home Manager | Deployment |
 | --- | --- | --- |
 | `orion` | 26.05 / 26.05 | Headless remote server |
-| `neuru` | unstable / master | Intel/NVIDIA Niri + Noctalia desktop |
+| `neumann` | unstable / master | Intel/NVIDIA Niri + Noctalia desktop |
 | `torvalds` | unstable / master | Niri + Noctalia workstation |
 | `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
 
@@ -31,10 +31,10 @@ concrete host capabilities:
 - `hosts/torvalds/fingerprint.nix` owns the host's biometric authority. It uses
   the role's Noctalia lockscreen but remains a separate Torvalds selection.
 - `profiles/workstation/{gaming,package-search}.nix` are the shared
-  unstable-workstation policies selected by Neuru, Torvalds, and Turing.
+  unstable-workstation policies selected by Neumann, Torvalds, and Turing.
   Torvalds' and Turing's `memory.nix` and `power.nix` modules remain host-local
   because hardware, firmware, storage, and power behavior are independent
-  change axes. Neuru keeps its discovered physical swap and does not inherit a
+  change axes. Neumann keeps its discovered physical swap and does not inherit a
   laptop tuning policy without hardware-specific evidence.
 - `profiles/baseline.nix` is the common operator baseline. All hosts explicitly
   select `profiles/nix-ld.nix`; the SSH daemon policy is selected by Orion alone.
@@ -48,13 +48,15 @@ The [design handbook](docs/README.md) defines the decision method, while
 and the evidence that should reopen them. Evaluated configuration and runtime
 observation remain the authority for current mechanical facts.
 
-### Neuru migration boundary
+### Neumann migration boundary
 
-`hosts/neuru/` translates the former `JaybinL33/noctalia-test` configuration at
-commit `102f3b91` into this repository's explicit host architecture. It retains
-the `neuru` identity, root/boot/swap UUIDs, Btrfs root subvolume, Intel CPU and
-NVIDIA driver facts, systemd-boot, the 25.05 state-version history, latest-kernel
-track, and the static `enp5s0` NetworkManager profile. The old `noctalia` account
+`hosts/neumann/` translates the former `JaybinL33/noctalia-test` configuration at
+commit `102f3b91` into this repository's explicit host architecture. The same
+physical machine was named Neuru in that source, but its new canonical hostname
+and flake identity are `neumann`. The migration retains its root/boot/swap UUIDs,
+Btrfs root subvolume, Intel CPU and NVIDIA driver facts, systemd-boot, the 25.05
+state-version history, latest-kernel track, and static `enp5s0` NetworkManager
+profile. The old `noctalia` account
 and one-off desktop/application assembly are replaced by the current Jungblee
 user capsule and workstation role. This changes declarative identity; it does
 not migrate or delete the old home directory, set a login password, or transfer
@@ -71,14 +73,14 @@ are still in use. Add only the smallest current service boundary after naming
 its consumer and trust scope.
 
 This is a declarative migration, not deployment evidence. Before calling the
-host migrated in operation, activate it on Neuru under explicit operator
+host migrated in operation, activate it on Neumann under explicit operator
 approval and verify boot, the three filesystem UUIDs, `enp5s0` connectivity,
 NVIDIA/Niri startup, login, and required mutable application data. Until then,
-the repository result is complete while Neuru's deployment remains unproven.
+the repository result is complete while Neumann's deployment remains unproven.
 
 ## 1Password SSH agent
 
-The Neuru, Torvalds, and Turing Niri sessions point local clients at `~/.1password/agent.sock`;
+The Neumann, Torvalds, and Turing Niri sessions point local clients at `~/.1password/agent.sock`;
 remote SSH sessions continue to use their forwarded agent. Niri starts
 1Password directly so Ghostty and its Nushell children inherit the same scoped
 socket. After the first login, enable **Use the SSH Agent** under 1Password's
@@ -270,7 +272,7 @@ checkpoint, Jujutsu, hook, and writer gates.
 
 ### Ritchie Remote Desktop
 
-Neuru, Torvalds, and Turing install the declarative `ritchie-rdp` launcher. Search for
+Neumann, Torvalds, and Turing install the declarative `ritchie-rdp` launcher. Search for
 **Ritchie Remote Desktop** in Noctalia or run this command in a graphical Niri
 session:
 
@@ -315,7 +317,7 @@ peers. Tailnet policy should separately grant only the owner identity access to
 Ritchie TCP and UDP 3389. Do not expose 3389 through a router port-forward or
 Tailscale Funnel.
 
-Neuru, Torvalds, and Turing use Home Manager's Obsidian module with its desktop
+Neumann, Torvalds, and Turing use Home Manager's Obsidian module with its desktop
 CLI enabled and Zed as their graphical development editor. Their commands are `obsidian`,
 `obsidian-cli`, and `zeditor`. All hosts enable `nix-ld` as the compatibility
 fallback for ordinary Linux binaries downloaded by trusted editor extensions.
@@ -331,7 +333,7 @@ exact public key at the same ownership boundary; the configuration does not
 grant blanket trust to nix-community or automatically trust arbitrary flake
 `nixConfig` values.
 
-Neuru, Torvalds, and Turing use the locked nix-index-database Home Manager module for
+Neumann, Torvalds, and Turing use the locked nix-index-database Home Manager module for
 `nix-locate`, Nushell command-not-found suggestions, and comma. The database is
 generated from nixos-unstable, so Orion's 26.05 package universe intentionally
 does not consume it. The database advances only when its flake input is
@@ -463,7 +465,7 @@ enroll biometric data during activation.
 ## Dynamic theme ownership
 
 Nix owns one shared Starship prompt policy. Orion asks Home Manager to render it
-as a static configuration. Neuru, Torvalds, and Turing give the same policy to
+as a static configuration. Neumann, Torvalds, and Turing give the same policy to
 Noctalia, which renders the complete live configuration in Noctalia's XDG state directory
 whenever the palette changes. It first renders a staging file and then publishes
 with a same-directory atomic rename, so Starship never observes a partially
@@ -585,7 +587,7 @@ in [ADR 0005](docs/adr/0005-use-reviewed-noctalia-community-theme-inventory.md).
 
 The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, Ruff,
 `ty`, Flake8, and mypy on every host. These are host-local runtime tools: local editors use the
-Neuru, Torvalds, or Turing copies, while a Zed Remote project uses the Orion copies. The same
+Neumann, Torvalds, or Turing copies, while a Zed Remote project uses the Orion copies. The same
 capsule writes only Zed's cross-host language baseline and defaults its package
 to `null`; the workstation role's development module adds the graphical client, fonts,
 local UI behavior, and a direct PATH wrapper for those same tools. The wrapper
@@ -732,7 +734,7 @@ canonical file, then abandon or refine the JJ change.
 ```nu
 nix flake check --keep-going
 nu scripts/doctor.nu                 # infer the current host
-nu scripts/doctor.nu --host neuru  # select the migrated desktop
+nu scripts/doctor.nu --host neumann # select the migrated desktop
 nu scripts/doctor.nu --host orion   # select Orion; reject a known-host mismatch
 nu scripts/doctor.nu --host turing  # select the GX701GX workstation
 ```
@@ -742,7 +744,7 @@ compares the Zed and Helix nixd project expressions, verifies the derived Orion
 access contract, and exercises invalid compositions against their owning
 assertions.
 
-The doctor accepts `auto`, `neuru`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
+The doctor accepts `auto`, `neumann`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
 the observed short hostname and fails when it is unknown. An explicit selector
 is allowed in a recovery or container context with an unknown hostname, but a
 known host mismatches and an invalid selector fail immediately. Results are `PASS`,
@@ -757,7 +759,7 @@ ownership, Jujutsu policy, failed user units, and the Tailscale daemon,
 machine approval is `UNPROVEN`, not a successful connection. Torvalds adds its
 1Password, SSH, suspend, fingerprint, Noctalia override and theme contracts.
 Turing adds the same workstation checks but skips fingerprint enrollment
-because GX701GX has no declared fingerprint capability. Neuru applies the
+because GX701GX has no declared fingerprint capability. Neumann applies the
 same graphical checks, skips fingerprint and laptop power checks, and leaves
 its first real activation as deployment evidence. Orion adds the
 forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,

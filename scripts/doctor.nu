@@ -3,7 +3,7 @@
 # Read-only post-activation observations for Orion and the graphical hosts. These checks
 # cover selected runtime boundaries; they are not proof of end-to-end health.
 
-const known_hosts = ["neuru" "orion" "torvalds" "turing"]
+const known_hosts = ["neumann" "orion" "torvalds" "turing"]
 const noctalia_community_template_ids = [
   "bat"
   "discord"
@@ -1131,10 +1131,10 @@ def explicit-sync-path [argv: list<string>] {
 }
 
 def main [
-  --host: string = "auto" # auto, neuru, orion, torvalds, or turing
+  --host: string = "auto" # auto, neumann, orion, torvalds, or turing
 ] {
   if not ($host in (["auto"] ++ $known_hosts)) {
-    error make { msg: $"invalid host '($host)'; expected auto, neuru, orion, torvalds, or turing" }
+    error make { msg: $"invalid host '($host)'; expected auto, neumann, orion, torvalds, or turing" }
   }
 
   let observed_host = (short-hostname)
@@ -1151,7 +1151,7 @@ def main [
       $observed_host
     } else {
       error make {
-        msg: $"cannot infer a supported host from observed hostname '($observed_host)'; use --host neuru, --host orion, --host torvalds, or --host turing"
+        msg: $"cannot infer a supported host from observed hostname '($observed_host)'; use --host neumann, --host orion, --host torvalds, or --host turing"
       }
     }
   } else {
@@ -1320,7 +1320,7 @@ def main [
     $user_units_check
   ] ++ $tailscale.checks
 
-  let host_checks = if $target_host in ["neuru" "torvalds" "turing"] {
+  let host_checks = if $target_host in ["neumann" "torvalds" "turing"] {
     let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
     let expected_agent_socket = ($env.HOME | path join ".1password" "agent.sock")
     let expected_agent_live = (($agent_socket == $expected_agent_socket) and (is-socket $expected_agent_socket))
@@ -2030,7 +2030,7 @@ def main [
       ]
     } else {
       [
-        (observation "Laptop power checks" "SKIP" "Neuru has no declared laptop suspend or power-button policy")
+        (observation "Laptop power checks" "SKIP" "Neumann has no declared laptop suspend or power-button policy")
       ]
     }
 

@@ -20,9 +20,10 @@
     })
     jungbleeWorkstationRole
     (import ../../profiles/workstation/gaming.nix {
-      # The source deployment opened Steam and several game-server ports.
-      # Prior exposure does not establish a current network requirement, so
-      # Neuru starts closed and can opt into the smallest proven exception.
+      # The source Neuru deployment opened Steam and several game-server
+      # ports. Prior exposure does not establish a current network
+      # requirement, so Neumann starts closed and can opt into the smallest
+      # proven exception.
       remotePlay = false;
       lanTransfers = false;
       dedicatedServer = false;
@@ -33,8 +34,8 @@
   ];
 
   boot = {
-    # Preserve Neuru's existing kernel track while the migrated generation is
-    # validated on its NVIDIA hardware. Reconsider it with runtime evidence.
+    # Preserve the source Neuru deployment's kernel track while the migrated
+    # Neumann generation is validated on its NVIDIA hardware.
     kernelPackages = pkgs.linuxPackages_latest;
     loader = {
       systemd-boot.enable = true;
@@ -53,7 +54,7 @@
     };
   };
 
-  networking.hostName = "neuru";
+  networking.hostName = "neumann";
   users.users.jungblee.extraGroups = [ "networkmanager" ];
 
   time.timeZone = "Asia/Seoul";
