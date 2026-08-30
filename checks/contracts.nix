@@ -1179,6 +1179,7 @@ in
       ${lib.escapeShellArg "export CODEX_HOME=/home/jungblee/.local/state/codex/t3-orion"} \
       ${lib.escapeShellArg "export T3CODE_HOME=/home/jungblee/.local/state/t3code/orion"} \
       ${lib.escapeShellArg "export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false"} \
+      ${lib.escapeShellArg "export SSH_AUTH_SOCK=/home/jungblee/.ssh/auth_sock"} \
       ${lib.escapeShellArg t3CodeExecutable} \
       ${lib.escapeShellArg "start"} \
       ${lib.escapeShellArg "--mode web"} \
@@ -1189,6 +1190,21 @@ in
       ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$runner"; then
         echo "generated T3 runner is missing: $expected" >&2
+        exit 1
+      fi
+    done
+
+    # These settings implicitly create a user namespace for per-user units.
+    # OpenSSH must continue to observe root-owned NixOS configuration as UID 0.
+    for forbidden in \
+      ${lib.escapeShellArg "PrivateTmp="} \
+      ${lib.escapeShellArg "PrivateUsers="} \
+      ${lib.escapeShellArg "ProtectControlGroups="} \
+      ${lib.escapeShellArg "ProtectKernelLogs="} \
+      ${lib.escapeShellArg "ProtectKernelModules="} \
+      ${lib.escapeShellArg "ProtectKernelTunables="}; do
+      if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$unit"; then
+        echo "generated T3 unit creates an incompatible user namespace: $forbidden" >&2
         exit 1
       fi
     done

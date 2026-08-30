@@ -20,6 +20,7 @@ let
   codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
   conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
   codexAuth = "${homeDirectory}/.codex/auth.json";
+  stableSshAgentSocket = "${homeDirectory}/.ssh/auth_sock";
   t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
 
@@ -239,6 +240,7 @@ let
     export T3CODE_HOME=${lib.escapeShellArg t3State}
     export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false
     export T3CODE_ORCHESTRATION_MESSAGE_EXPORT_DIR=${lib.escapeShellArg activityInbox}
+    export SSH_AUTH_SOCK=${lib.escapeShellArg stableSshAgentSocket}
     export PATH=${lib.escapeShellArg providerPath}
     export PYTHONUTF8=1
     export SHELL=${lib.escapeShellArg (lib.getExe pkgs.bashInteractive)}
@@ -312,13 +314,13 @@ in
           KillMode = "control-group";
           UMask = "0077";
 
+          # File-system namespace hardening in a per-user unit implicitly
+          # enables PrivateUsers. That hides UID 0 behind the overflow UID,
+          # so OpenSSH rejects root-owned NixOS ssh_config includes as having
+          # a bad owner. Codex owns command sandboxing; keep this parent
+          # service in the host user namespace.
           LockPersonality = true;
           NoNewPrivileges = true;
-          PrivateTmp = true;
-          ProtectControlGroups = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectKernelTunables = true;
           RestrictSUIDSGID = true;
         };
 
