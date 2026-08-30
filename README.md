@@ -161,8 +161,11 @@ boundary; a forecast is never converted into a time entry. A model-inferred
 `scheduled` start may also be applied as a soft activation or check-in after
 bounded capacity, dependency, and fixed-event review. The model prefers the
 nearest plausible approximate time over an empty or needlessly distant cue.
-Inferred due dates, fixed-event changes, and relationship changes remain
-proposals.
+Inferred due dates, fixed-event changes, and relationship judgments first
+remain proposals. Mapped `blockedBy` is the sole live dependency state; body
+activation prose is context only. After explicit approval, the foreground uses
+fresh owner context and `task.dependencies` to replace the exact mapped list,
+then withdraws the proposal. Review resolution itself remains non-writing.
 Only a durable mutation, proposal, review, or audit opens and reconciles a
 transaction receipt. T3 SQLite and Codex history are runtime presentation;
 TaskNotes-backed SecondBrain Markdown remains semantic authority.

@@ -1112,7 +1112,7 @@ in
           ${lib.escapeShellArg "--ephemeral"} \
           ${lib.escapeShellArg "-s read-only"} \
           ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain/Extras/SecondBrain/maintenance-prompt.md"} \
-          ${lib.escapeShellArg "check_blob Extras/SecondBrain/maintenance-prompt.md db64ef4599e5b89f804a7fb29ba834f827eba1b5"} \
+          ${lib.escapeShellArg "check_blob Extras/SecondBrain/maintenance-prompt.md 75c621c0d748703302733f1f8a318ec3e37276da"} \
           ${lib.escapeShellArg "operation: \"conversation.get\""} \
           ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"} \
           ${lib.escapeShellArg "no-op:ok|reconciled:ok|needs-review:needs-review"}; do

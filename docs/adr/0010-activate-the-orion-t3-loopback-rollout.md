@@ -157,8 +157,11 @@ TaskNotes `scheduled`는 do-not-remind-before/다음 확인 경계다. Model cue
 만료되면 다음 근거리 cue로 이동할 수 있지만 수행을 추론하지 않고
 owner-scoped check-in을 남긴다. Human/unknown 만료 값은 이월하지 않고
 `scheduled:null` 정리 proposal과 상태·defer-until 질문을 남긴다. Cleanup, task 생성,
-lifecycle·due·dependency·fixed-event 변경은 계속 proposal로 남고, 실제 반영은
-다음 관련 foreground 요청에서 사용자 권위와 fresh revision으로 수행한다.
+lifecycle·due·dependency·fixed-event 판단은 먼저 proposal로 남긴다. Mapped
+`blockedBy`만 live dependency state이며 본문 activation 링크는 설명 evidence다.
+Dependency proposal을 사용자가 승인하면 다음 관련 foreground 요청에서 fresh
+revision의 `task.dependencies`로 exact 관계를 반영하고 proposal을 superseded로
+withdraw한다. `review.resolve` 자체는 canonical state를 쓰지 않는다.
 `rolling_planner.py --apply`와 raw vault filesystem write도 금지한다. Core가 저장한
 completed evaluation과 마지막 `conversation.get`이 `no-op`, `reconciled`,
 또는 `needs-review`를 증명해야 unit이 성공한다. 일정 시간을 정확한

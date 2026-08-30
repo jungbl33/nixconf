@@ -216,12 +216,12 @@ let
       check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
       check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
       check_blob Extras/SecondBrain/cli.py f774c9040c2c189ac1c856b637f29f028b3c900b
-      check_blob Extras/SecondBrain/core.py 2cadc33a4fe9d1bf3bdffa58b22c2567254b391f
-      check_blob Extras/SecondBrain/mcp.py 5558545750e86842f37ab6553f72e57fa75c61c9
+      check_blob Extras/SecondBrain/core.py a8420a5dbec7d7031b3da45fe95b36a8ca5cf75a
+      check_blob Extras/SecondBrain/mcp.py bc20efebb293a45105cd63cb6c9b4f404c5b6fae
       check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
-      check_blob Extras/TaskNotes/evidence.py d5935677f289361354d931268a8d143a014a400c
+      check_blob Extras/TaskNotes/evidence.py 961a580f3bea7382d200e81ff173ac5a3ba0fe39
       check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f
-      check_blob .agents/skills/tasknotes/SKILL.md e3fe760a07cba5e173db5e44ca0114372b54c290
+      check_blob .agents/skills/tasknotes/SKILL.md 9d65cdb3cc19428ddafe39a3e8e3a98bebebbef5
       check_blob .agents/skills/tasknotes/agents/openai.yaml c68d785baf93280ffcb0f9200342e775e4bb5e20
       check_blob .optmem/memo 8e862c571afdb6fb98e481f30af19e0a21ea5435
     '';

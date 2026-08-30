@@ -62,7 +62,13 @@ Route each request by intent without asking the user to classify it:
    mismatched provenance protects the value as human/unknown.
    Treat every inferred time as an approximation, never as work evidence or an
    absolute promise. Inferred due dates, fixed-event changes, dependency edits,
-   and other semantic ambiguity remain proposals.
+   and other semantic ambiguity first remain proposals. Mapped TaskNotes
+   `blockedBy` is the sole live dependency state; body `Activation Trigger`
+   links are explanatory context, not a second dependency graph. When the user
+   approves a dependency proposal, use fresh bounded context and
+   `secondbrain_mutation_apply` with `kind=task.dependencies` and exact
+   `change={"blocked_by":[...]}`, then withdraw the proposal as superseded.
+   `secondbrain_review_resolve` never performs that canonical write.
 4. Reconcile and read back exactly once for an opened durable transaction:
    `reconciled` after verified canonical changes, `no-op` after a completed
    review/audit with no change, `needs-review` for proposals or unresolved
