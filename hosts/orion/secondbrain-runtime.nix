@@ -85,11 +85,12 @@ let
       check_provider() {
         check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
         check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
-        check_blob Extras/SecondBrain/cli.py f774c9040c2c189ac1c856b637f29f028b3c900b
-        check_blob Extras/SecondBrain/core.py a8420a5dbec7d7031b3da45fe95b36a8ca5cf75a
-        check_blob Extras/SecondBrain/mcp.py bc20efebb293a45105cd63cb6c9b4f404c5b6fae
+        check_blob Extras/SecondBrain/activity.py 1ac81ed843de961121083ad30479fd2f1070775c
+        check_blob Extras/SecondBrain/cli.py 64b6afd1c23065297017a4cb43c24f5c8cc2ec68
+        check_blob Extras/SecondBrain/core.py 5136a54c103e447b02ab05a4d9c23fe141c14681
+        check_blob Extras/SecondBrain/mcp.py 0ae8bd572b3e572a69fef90099d8e604655becd6
         check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
-        check_blob Extras/TaskNotes/evidence.py 961a580f3bea7382d200e81ff173ac5a3ba0fe39
+        check_blob Extras/TaskNotes/evidence.py 994207ddf7308a2f8222dad5bad36af71fc32136
         check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f
         check_blob Extras/SecondBrain/maintenance-prompt.md 75c621c0d748703302733f1f8a318ec3e37276da
       }

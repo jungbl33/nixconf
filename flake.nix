@@ -94,8 +94,17 @@
       herdrPackage = llmAgentsPackages.herdr;
       # T3 is an Orion Codex surface. Keep the supported public CLI wrapper,
       # but do not pull disabled provider executables into its runtime PATH.
+      # The narrow exporter patch observes T3's persisted orchestration events
+      # and writes a private replayable spool; it does not know SecondBrain
+      # policy and does not write the vault.
+      t3CodeUnwrapped = llmAgentsPackages.t3code.unwrapped.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [
+          ./hosts/orion/t3code-orchestration-message-export.patch
+        ];
+      });
       t3CodePackage = llmAgentsPackages.t3code.override {
         providerPackages = [ codexPackage ];
+        t3code-unwrapped = t3CodeUnwrapped;
       };
 
       # Bind external implementations once. Host manifests receive complete,

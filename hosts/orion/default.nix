@@ -11,6 +11,7 @@
     ./hardware.nix
     ./memory.nix
     (import ./secondbrain-runtime.nix { inherit codexPackage; })
+    (import ./activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3-runtime.nix {
       inherit codexPackage t3CodePackage;
     })

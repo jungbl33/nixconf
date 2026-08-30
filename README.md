@@ -261,6 +261,16 @@ Inspect background maintenance with
 typed `no-op` or `needs-review` receipt readback (an already-final
 `reconciled` receipt is accepted only on retry).
 
+After the activity-ledger rollout is explicitly deployed, inspect transport
+capture with `systemctl --user status secondbrain-activity-capture.path
+secondbrain-activity-capture.timer` and `journalctl --user -u
+secondbrain-activity-capture`. Inspect the readable weekly projection with
+`systemctl --user status secondbrain-weekly-secretary.timer` and
+`journalctl --user -u secondbrain-weekly-secretary`. The 21:30 KST calendar
+entry plus up to 45 minutes of jitter is a soft maintenance wake-up, not a
+TaskNotes promise or work-time record. Architecture and failure boundaries are
+recorded in [ADR 0014](docs/adr/0014-capture-t3-activity-before-weekly-secretary-synthesis.md).
+
 The isolated safe-default evidence was recorded against T3 v0.0.33 and is not
 automatically inherited by the currently pinned v0.0.36. Until the fresh-thread
 permission path is reverified, select **Supervised before the first message of

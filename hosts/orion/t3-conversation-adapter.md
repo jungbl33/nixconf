@@ -4,6 +4,13 @@ This Codex instance is the provider behind Orion's T3 conversation surface.
 T3 and Codex thread history are runtime presentation, not durable memory.
 SecondBrain is the only durable semantic authority.
 
+Activity admission is owned by the replayable T3 exporter and the separate
+collector service, not by this foreground turn. Do not duplicate capture from
+the conversational agent or make an ordinary answer wait for weekly-note I/O.
+Weekly ledger and secretary prose are low-authority evidence/interpretation:
+they never prove completion or actual time and never outrank TaskNotes for
+execution or scheduling state.
+
 Route each request by intent without asking the user to classify it:
 
 1. Answer ordinary questions, explanations, brainstorming, learning discussion,

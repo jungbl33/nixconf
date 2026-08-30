@@ -16,6 +16,7 @@ let
   secondbrainExecutable = "${vaultPath}/secondbrain";
   secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
   t3State = "${homeDirectory}/.local/state/t3code/orion";
+  activityInbox = "${t3State}/activity-capture/inbox";
   codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
   conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
   codexAuth = "${homeDirectory}/.codex/auth.json";
@@ -24,6 +25,8 @@ let
 
   conversationTools = [
     "secondbrain_context"
+    "secondbrain_activity_get"
+    "secondbrain_activity_synthesis_apply"
     "secondbrain_conversation_open"
     "secondbrain_conversation_get"
     "secondbrain_conversation_list"
@@ -58,6 +61,8 @@ let
         vaultPath
         "--state-root"
         secondbrainState
+        "--profile"
+        "foreground"
       ];
       default_tools_approval_mode = "approve";
       enabled_tools = conversationTools;
@@ -215,11 +220,12 @@ let
 
       check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
       check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
-      check_blob Extras/SecondBrain/cli.py f774c9040c2c189ac1c856b637f29f028b3c900b
-      check_blob Extras/SecondBrain/core.py a8420a5dbec7d7031b3da45fe95b36a8ca5cf75a
-      check_blob Extras/SecondBrain/mcp.py bc20efebb293a45105cd63cb6c9b4f404c5b6fae
+      check_blob Extras/SecondBrain/activity.py 1ac81ed843de961121083ad30479fd2f1070775c
+      check_blob Extras/SecondBrain/cli.py 64b6afd1c23065297017a4cb43c24f5c8cc2ec68
+      check_blob Extras/SecondBrain/core.py 5136a54c103e447b02ab05a4d9c23fe141c14681
+      check_blob Extras/SecondBrain/mcp.py 0ae8bd572b3e572a69fef90099d8e604655becd6
       check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
-      check_blob Extras/TaskNotes/evidence.py 961a580f3bea7382d200e81ff173ac5a3ba0fe39
+      check_blob Extras/TaskNotes/evidence.py 994207ddf7308a2f8222dad5bad36af71fc32136
       check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f
       check_blob .agents/skills/tasknotes/SKILL.md 9d65cdb3cc19428ddafe39a3e8e3a98bebebbef5
       check_blob .agents/skills/tasknotes/agents/openai.yaml c68d785baf93280ffcb0f9200342e775e4bb5e20
@@ -232,6 +238,7 @@ let
     export CODEX_HOME=${lib.escapeShellArg codexHome}
     export T3CODE_HOME=${lib.escapeShellArg t3State}
     export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false
+    export T3CODE_ORCHESTRATION_MESSAGE_EXPORT_DIR=${lib.escapeShellArg activityInbox}
     export PATH=${lib.escapeShellArg providerPath}
     export PYTHONUTF8=1
     export SHELL=${lib.escapeShellArg (lib.getExe pkgs.bashInteractive)}
