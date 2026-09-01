@@ -1591,11 +1591,11 @@ def main [
       and (($effective_lockscreen.fingerprint? | default false) == $fingerprint_required)
     )
     let lockscreen_check = if $noctalia_config.exit_code != 0 {
-      observation "Noctalia lock contract" "UNPROVEN" (command-detail $noctalia_config)
+      observation "Noctalia lock posture" "UNPROVEN" (command-detail $noctalia_config)
     } else if not $parsed_noctalia_config.ok {
-      observation "Noctalia lock contract" "FAIL" "the effective configuration is invalid TOML"
+      observation "Noctalia lock posture" "FAIL" "the effective configuration is invalid TOML"
     } else if $lockscreen_ok {
-      observation "Noctalia lock contract" "PASS" (
+      observation "Noctalia lock posture" "PASS" (
         if $fingerprint_required {
           "lock, lock-before-suspend, and fingerprint are enabled"
         } else {
@@ -1603,7 +1603,7 @@ def main [
         }
       )
     } else {
-      observation "Noctalia lock contract" "FAIL" "effective lock contract differs from policy"
+      observation "Noctalia lock posture" "UNPROVEN" "an allowed UI override differs from the configured lock defaults"
     }
 
     let effective_templates = if $parsed_noctalia_config.ok {
@@ -1623,13 +1623,13 @@ def main [
       and ($selected_community_ids == $expected_community_ids)
     )
     let community_policy_check = if $noctalia_config.exit_code != 0 {
-      observation "Noctalia community template policy" "UNPROVEN" (command-detail $noctalia_config)
+      observation "Noctalia community template selection" "UNPROVEN" (command-detail $noctalia_config)
     } else if not $parsed_noctalia_config.ok {
-      observation "Noctalia community template policy" "FAIL" "the effective configuration is invalid TOML"
+      observation "Noctalia community template selection" "FAIL" "the effective configuration is invalid TOML"
     } else if $community_policy_ok {
-      observation "Noctalia community template policy" "PASS" $"all ($expected_community_ids | length) selected template IDs are effective"
+      observation "Noctalia community template selection" "PASS" $"all ($expected_community_ids | length) configured template IDs are effective"
     } else {
-      observation "Noctalia community template policy" "FAIL" "the effective community template selection differs from policy"
+      observation "Noctalia community template selection" "SKIP" "an allowed UI override differs from the configured defaults"
     }
 
     let inhibitors = if (command-exists "systemd-inhibit") {
@@ -1681,25 +1681,15 @@ def main [
     let noctalia_state = ($state_home | path join "noctalia" "settings.toml")
     let noctalia_state_guard = (guarded-runtime-file-state $noctalia_state)
     let mutable_check = if $noctalia_state_guard.state == "absent" {
-      observation "Noctalia mutable overrides" "UNPROVEN" "settings.toml is absent"
+      observation "Noctalia mutable settings" "UNPROVEN" "settings.toml is absent"
     } else if $noctalia_state_guard.state == "unsafe" {
-      observation "Noctalia mutable overrides" "FAIL" "settings.toml is not a mutable regular non-symlink file"
+      observation "Noctalia mutable settings" "FAIL" "settings.toml is not a mutable regular non-symlink file"
     } else {
       let parsed = try { { ok: true, value: (open $noctalia_state) } } catch { { ok: false, value: {} } }
       if not $parsed.ok {
-        observation "Noctalia mutable overrides" "FAIL" "settings.toml is invalid"
+        observation "Noctalia mutable settings" "FAIL" "settings.toml is invalid"
       } else {
-        let theme = ($parsed.value.theme? | default {})
-        let lockscreen = ($parsed.value.lockscreen? | default {})
-        let overrides = (
-          (if "templates" in (config-columns $theme) { ["theme.templates"] } else { [] })
-          ++ (["enabled" "lock_before_suspend" "fingerprint"] | where { |name| $name in (config-columns $lockscreen) } | each { |name| $"lockscreen.($name)" })
-        )
-        if ($overrides | is-empty) {
-          observation "Noctalia mutable overrides" "PASS" "no forbidden mutable keys found"
-        } else {
-          observation "Noctalia mutable overrides" "FAIL" ($overrides | str join ", ")
-        }
+        observation "Noctalia mutable settings" "PASS" "valid app-managed override state"
       }
     }
 

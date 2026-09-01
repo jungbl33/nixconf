@@ -66,8 +66,11 @@ let
 
   noctaliaStateDirectory = "${config.xdg.stateHome}/noctalia";
   communityCacheDirectory = "${noctaliaStateDirectory}/community-templates";
-  communityCacheInspector = ./community-cache-ready.py;
-  communityCacheInspectorSha256 = builtins.hashFile "sha256" communityCacheInspector;
+  communityCacheInspectorSource = ./community-cache-ready.py;
+  communityCacheInspector = pkgs.writeText "community-cache-ready.py" (
+    builtins.readFile communityCacheInspectorSource
+  );
+  communityCacheInspectorSha256 = builtins.hashFile "sha256" communityCacheInspectorSource;
   starshipStatePath = "${noctaliaStateDirectory}/starship.toml";
   stagedStarshipPath = "${starshipStatePath}.next";
   publishStarship = lib.concatStringsSep " " [
@@ -92,7 +95,7 @@ let
     }
     trap cleanup EXIT
 
-    frontier="$(${lib.getExe pkgs.python3} ${lib.escapeShellArg (toString communityCacheInspector)} \
+    frontier="$(${lib.getExe pkgs.python3} ${lib.escapeShellArg communityCacheInspector} \
       --frontier \
       ${lib.escapeShellArg communityCacheDirectory} \
       ${lib.escapeShellArgs communityThemeIds})"
@@ -198,9 +201,9 @@ let
     "${config.xdg.configHome}/yazi/theme.toml"
   ];
 
-  # Template topology is declarative. Noctalia remains the runtime owner of
-  # palette, mode, wallpaper, and the generated leaves, but its Templates page
-  # is not a second configuration surface for this host.
+  # Home Manager supplies reviewed template defaults. Noctalia remains the
+  # runtime owner of its app-managed settings and may override these defaults
+  # through the Templates UI.
   templatePolicy = {
     enable_builtin_templates = false;
     builtin_ids = [ ];

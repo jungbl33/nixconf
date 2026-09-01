@@ -239,25 +239,10 @@ let
     };
   };
 
-  sanitizeNoctaliaOverrides = ../roles/jungblee-workstation/home/theme/sanitize-noctalia-overrides.nu;
-  communityCacheInspector = ../roles/jungblee-workstation/home/theme/community-cache-ready.py;
-  noctaliaOverrideFixture = pkgs.writeText "noctalia-override-fixture.toml" ''
-    [theme]
-    mode = "light"
-
-    [theme.templates]
-    enable_community_templates = false
-    community_ids = [ "unreviewed" ]
-
-    [lockscreen]
-    enabled = false
-    lock_before_suspend = false
-    fingerprint = false
-    timeout = 37
-
-    [wallpaper]
-    path = "/preserved/wallpaper"
-  '';
+  communityCacheInspectorSource = ../roles/jungblee-workstation/home/theme/community-cache-ready.py;
+  communityCacheInspector = pkgs.writeText "community-cache-ready.py" (
+    builtins.readFile communityCacheInspectorSource
+  );
   communityManifestText = ''
     [catalog.fixture]
     name = "Fixture"
@@ -429,19 +414,56 @@ let
   fastfetchRoot = "${torvaldsHome.home.homeDirectory}/.config/fastfetch/config.jsonc";
   lazygitRoot = "${torvaldsHome.home.homeDirectory}/.config/lazygit/config.yml";
   yaziRoot = "${torvaldsHome.home.homeDirectory}/.config/yazi/theme.toml";
-  niriStartupCommands = map (entry: builtins.head entry) (
-    torvaldsHome.wayland.windowManager.niri.settings.spawn-at-startup or [ ]
-  );
-  reconciledNoctaliaLaunchers = builtins.filter (
-    command: builtins.match ".*start-noctalia-with-declarative-contracts.*" command != null
-  ) niriStartupCommands;
-  noctaliaExecutable = lib.getExe torvaldsHome.programs.noctalia.package;
-  rawNoctaliaLaunchers = builtins.filter (command: command == noctaliaExecutable) niriStartupCommands;
-  reconciledNoctaliaLauncher =
-    if builtins.length reconciledNoctaliaLaunchers == 1 then
-      builtins.head reconciledNoctaliaLaunchers
+  niriStartupEntriesFor = home: home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
+  workstationNoctaliaStartupFailures = lib.concatMap (
+    target:
+    let
+      inherit (target) name home;
+      entries = niriStartupEntriesFor home;
+      noctalia = lib.getExe home.programs.noctalia.package;
+      noctaliaEntries = builtins.filter (entry: entry != [ ] && builtins.head entry == noctalia) entries;
+      directForegroundEntries = builtins.filter (entry: entry == [ noctalia ]) entries;
+      legacyLaunchers = builtins.filter (
+        entry:
+        entry != [ ]
+        && builtins.match ".*start-noctalia-with-declarative-contracts.*" (builtins.head entry) != null
+      ) entries;
+      sanitizerEntries = builtins.filter (
+        entry:
+        lib.any (
+          argument: builtins.match ".*sanitize-noctalia-overrides.*" (toString argument) != null
+        ) entry
+      ) entries;
+      noctaliaUserServices = home.systemd.user.services or { };
+    in
+    lib.optional (!(home.programs.noctalia.enable or false)) "${name}:noctalia-disabled"
+    ++ lib.optional (
+      (home.programs.noctalia.systemd.enable or false) || builtins.hasAttr "noctalia" noctaliaUserServices
+    ) "${name}:noctalia-systemd-owner"
+    ++ lib.optional (home.programs.noctalia.settings.shell.launch_apps_as_systemd_services or false
+    ) "${name}:noctalia-systemd-app-launch"
+    ++ lib.optional (
+      builtins.length directForegroundEntries != 1 || builtins.length noctaliaEntries != 1
+    ) "${name}:noctalia-foreground-startup"
+    ++ lib.optional (legacyLaunchers != [ ]) "${name}:legacy-noctalia-launcher"
+    ++ lib.optional (sanitizerEntries != [ ]) "${name}:noctalia-sanitizer-wiring"
+  ) workstationThemeTargets;
+  torvaldsNiriStartupEntries = niriStartupEntriesFor torvaldsHome;
+  communityThemeHelpers = builtins.filter (
+    entry:
+    entry != [ ] && builtins.match ".*apply-noctalia-community-themes.*" (builtins.head entry) != null
+  ) torvaldsNiriStartupEntries;
+  communityThemeHelper =
+    if builtins.length communityThemeHelpers == 1 then
+      builtins.head (builtins.head communityThemeHelpers)
     else
-      pkgs.writeText "missing-reconciled-noctalia-launcher" "";
+      pkgs.writeShellScript "missing-apply-noctalia-community-themes" "exit 1";
+  noctaliaRuntimeHelperClosure = pkgs.closureInfo {
+    rootPaths = [
+      communityThemeHelper
+      applyReceiptTemplate.post_hook
+    ];
+  };
   activeCacheInspectorProjection =
     torvaldsHome.xdg.configFile."nixconf/community-cache-ready.py" or { };
   themeContractResults = [
@@ -461,8 +483,8 @@ let
         builtins.elem "jq" installedPackageNames && builtins.elem "python3" installedPackageNames;
     }
     {
-      label = "Noctalia startup reconciliation";
-      assertion = builtins.length reconciledNoctaliaLaunchers == 1 && rawNoctaliaLaunchers == [ ];
+      label = "Noctalia community helper startup";
+      assertion = builtins.length communityThemeHelpers == 1;
     }
     {
       label = "active Noctalia cache inspector";
@@ -523,9 +545,9 @@ let
       assertion = torvaldsHome.programs.yazi.theme == { } && !homeFileOverlaps yaziRoot;
     }
   ];
-  failedThemeContracts = map (entry: entry.label) (
-    builtins.filter (entry: !entry.assertion) themeContractResults
-  );
+  failedThemeContracts =
+    map (entry: entry.label) (builtins.filter (entry: !entry.assertion) themeContractResults)
+    ++ workstationNoctaliaStartupFailures;
   expectedGtkRoot = ''
     @import url("noctalia.css");
   '';
@@ -1692,6 +1714,42 @@ in
         throw "Theme projection contracts failed: ${lib.concatStringsSep ", " failedThemeContracts}"
     }
 
+    runtime_helper_closure=${lib.escapeShellArg "${noctaliaRuntimeHelperClosure}/store-paths"}
+    verify_runtime_helper() {
+      candidate="$1"
+      label="$2"
+      runtime_paths="$TMPDIR/$label-runtime-paths"
+
+      if ! test -x "$candidate"; then
+        echo "$label is not an executable runtime helper: $candidate" >&2
+        return 1
+      fi
+
+      ${pkgs.gnugrep}/bin/grep -Eo \
+        '/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@:=,]+' \
+        "$candidate" \
+        | ${lib.getExe' pkgs.coreutils "sort"} -u > "$runtime_paths"
+
+      while IFS= read -r runtime_path; do
+        runtime_root="$(${lib.getExe' pkgs.coreutils "printf"} '%s\n' "$runtime_path" \
+          | ${lib.getExe' pkgs.coreutils "cut"} -d/ -f1-4)"
+        case "$runtime_root" in
+          /nix/store/*-source)
+            echo "$label leaks a source-tree runtime path: $runtime_path" >&2
+            return 1
+            ;;
+        esac
+        if ! test -e "$runtime_path"; then
+          echo "$label references a missing runtime path: $runtime_path" >&2
+          return 1
+        fi
+        if ! ${pkgs.gnugrep}/bin/grep -Fxq -- "$runtime_root" "$runtime_helper_closure"; then
+          echo "$label references a path outside its runtime closure: $runtime_path" >&2
+          return 1
+        fi
+      done < "$runtime_paths"
+    }
+
     verify_gtk_runtime_hook() {
       receipt_hook="$1"
       set -- $(${pkgs.gnugrep}/bin/grep -Eo '/nix/store/[0-9a-z]+-sync-noctalia-gtk-appearance' "$receipt_hook" | ${lib.getExe' pkgs.coreutils "sort"} -u)
@@ -1706,6 +1764,7 @@ in
         echo "GTK runtime sync cannot suppress adw-gtk3 selection" >&2
         return 1
       fi
+      verify_runtime_helper "$gtk_sync" "gtk-runtime-sync"
     }
 
     ${lib.concatMapStringsSep "\n" (
@@ -1720,22 +1779,8 @@ in
       fi
     done
 
-    verify_launcher() {
-      candidate="$1"
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg (toString sanitizeNoctaliaOverrides)} "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- '--no-config-file' "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg ''${noctaliaExecutable} config validate "$staged"''} "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg ''${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$staged" "$settings"''} "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg ''exec ${noctaliaExecutable} "$@"''} "$candidate" || return 1
-    }
-    verify_launcher ${lib.escapeShellArg (toString reconciledNoctaliaLauncher)}
-
-    cp ${lib.escapeShellArg (toString reconciledNoctaliaLauncher)} broken-launcher
-    ${pkgs.gnused}/bin/sed -i '\|sanitize-noctalia-overrides.nu|d' broken-launcher
-    if verify_launcher broken-launcher; then
-      echo "launcher wiring fixture accepted a missing sanitizer" >&2
-      exit 1
-    fi
+    verify_runtime_helper ${lib.escapeShellArg communityThemeHelper} "community-theme-helper"
+    verify_runtime_helper ${lib.escapeShellArg applyReceiptTemplate.post_hook} "theme-receipt-hook"
 
     verify_receipt_hook() {
       candidate="$1"
@@ -1754,37 +1799,6 @@ in
       echo "receipt hook fixture accepted a missing cache frontier" >&2
       exit 1
     fi
-
-    touch "$out"
-  '';
-
-  noctalia-override-contract = pkgs.runCommand "noctalia-override-contract" { } ''
-    cp ${noctaliaOverrideFixture} settings.toml
-    ${pkgs.nushell}/bin/nu --no-config-file ${sanitizeNoctaliaOverrides} settings.toml staged.toml
-
-    export NOCTALIA_SANITIZED="$PWD/staged.toml"
-    ${pkgs.nushell}/bin/nu --no-config-file -c '
-      let data = (open $env.NOCTALIA_SANITIZED)
-      if "templates" in ($data.theme | columns) { exit 1 }
-      for key in [enabled lock_before_suspend fingerprint] {
-        if $key in ($data.lockscreen | columns) { exit 1 }
-      }
-      if $data.theme.mode != "light" { exit 1 }
-      if $data.lockscreen.timeout != 37 { exit 1 }
-      if $data.wallpaper.path != "/preserved/wallpaper" { exit 1 }
-    '
-
-    ${pkgs.nushell}/bin/nu --no-config-file ${sanitizeNoctaliaOverrides} staged.toml second.toml
-    cmp --silent staged.toml second.toml
-
-    printf '[theme\nmode = "broken"\n' > invalid.toml
-    cp invalid.toml invalid-before.toml
-    if ${pkgs.nushell}/bin/nu --no-config-file ${sanitizeNoctaliaOverrides} invalid.toml invalid-output.toml; then
-      echo "invalid Noctalia state was accepted" >&2
-      exit 1
-    fi
-    cmp --silent invalid.toml invalid-before.toml
-    test ! -e invalid-output.toml
 
     touch "$out"
   '';
