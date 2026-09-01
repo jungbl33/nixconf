@@ -11,12 +11,16 @@ let
   codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
   codexConfig = "${codexHome}/config.toml";
   codexAuth = "${codexHome}/auth.json";
+  t3State = "${homeDirectory}/.local/state/t3code/orion";
+  t3Database = "${t3State}/userdata/state.sqlite";
 
   # This tree is a private, retryable transport boundary. It is not semantic
   # memory and is never read as a substitute for the typed weekly ledger.
   activityRuntime = "${homeDirectory}/.local/state/t3code/orion/activity-capture";
   activityInbox = "${activityRuntime}/inbox";
+  activityExportState = "${activityRuntime}/export-state.json";
   activityBridgeState = "${activityRuntime}/bridge-state.json";
+  activityTransportLock = "${activityBridgeState}.lock";
 
   secretaryPrompt = ./weekly-secretary-synthesis.md;
   secretaryMcpArgs = builtins.toJSON [
@@ -113,6 +117,23 @@ let
         --secondbrain-state-root ${lib.escapeShellArg secondbrainState} \
         --provider codex \
         "$@"
+    '';
+  };
+
+  activityExporter = pkgs.writeShellApplication {
+    name = "t3-orion-sqlite-event-export";
+    runtimeInputs = [ pkgs.python3 ];
+    text = ''
+      export HOME=${lib.escapeShellArg homeDirectory}
+      export PYTHONUTF8=1
+      export TZ=Asia/Seoul
+
+      exec ${lib.getExe pkgs.python3} ${./t3-sqlite-event-export.py} \
+        --database ${lib.escapeShellArg t3Database} \
+        --inbox ${lib.escapeShellArg activityInbox} \
+        --state ${lib.escapeShellArg activityExportState} \
+        --lock ${lib.escapeShellArg activityTransportLock} \
+        --limit 512
     '';
   };
 
@@ -569,18 +590,47 @@ in
     ];
 
     services = {
+      t3-activity-export = {
+        Unit = {
+          Description = "Project T3 SQLite events into the private activity inbox";
+          StartLimitIntervalSec = 300;
+          StartLimitBurst = 10;
+        };
+
+        Service = {
+          Type = "oneshot";
+          ExecStart = lib.getExe activityExporter;
+          TimeoutStartSec = "1min";
+          KillMode = "control-group";
+          UMask = "0077";
+          Nice = 10;
+          IOSchedulingClass = "idle";
+
+          LockPersonality = true;
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectControlGroups = true;
+          ProtectKernelLogs = true;
+          ProtectKernelModules = true;
+          ProtectKernelTunables = true;
+          RestrictSUIDSGID = true;
+        };
+      };
+
       secondbrain-activity-capture = {
         Unit = {
           Description = "Drain private T3 exchanges into the typed weekly activity ledger";
+          Wants = [ "t3-activity-export.service" ];
+          After = [ "t3-activity-export.service" ];
           ConditionFileIsExecutable = secondbrainExecutable;
           ConditionPathIsDirectory = [
             activityInbox
             vaultPath
           ];
           StartLimitIntervalSec = 300;
-          # Streaming exporter writes can race a short prepare run. Those
-          # starts are lightweight and coalesce the current inbox, so allow a
-          # modest burst without weakening the five-minute safety window.
+          # A level-active inbox path may wake this bounded runner repeatedly
+          # while a durable backlog drains. Allow that modest burst without
+          # weakening the five-minute safety window.
           StartLimitBurst = 30;
         };
 
@@ -607,26 +657,16 @@ in
       secondbrain-weekly-secretary = {
         Unit = {
           Description = "Synthesize human-readable weekly activity briefing and diary";
-          ConditionFileIsExecutable = secondbrainExecutable;
-          ConditionPathIsDirectory = [
-            vaultPath
-            conversationWorkspace
-          ];
-          ConditionPathExists = [
-            codexAuth
-            codexConfig
-          ];
-          StartLimitIntervalSec = 1800;
-          StartLimitBurst = 3;
         };
 
         Service = {
           Type = "oneshot";
-          # Finish the audited capture transaction first so the qualitative
-          # projection sees every ready exchange in the private spool.
+          # Start the real bounded units through systemd so path/timer races
+          # coalesce. A failed prerequisite fails this service and its normal
+          # restart catches up instead of waiting for the next daily cue.
           ExecStartPre = [
             (lib.getExe secondbrainPreflight)
-            (lib.getExe activityCaptureRunner)
+            "${pkgs.systemd}/bin/systemctl --user start --wait t3-activity-export.service secondbrain-activity-capture.service"
           ];
           ExecStart = lib.getExe secretaryRunner;
           WorkingDirectory = conversationWorkspace;
@@ -649,7 +689,7 @@ in
     };
 
     paths.secondbrain-activity-capture = {
-      Unit.Description = "Notice newly exported T3 orchestration messages";
+      Unit.Description = "Notice projected T3 orchestration messages";
       Path = {
         PathExistsGlob = "${activityInbox}/*.json";
         Unit = "secondbrain-activity-capture.service";
@@ -659,12 +699,11 @@ in
 
     timers = {
       secondbrain-activity-capture = {
-        Unit.Description = "Retry durable T3 activity capture state";
+        Unit.Description = "Poll T3 activity and retry durable capture state";
         Timer = {
-          # The path unit handles new events immediately. This timer covers a
-          # capture payload moved into private retry state after a typed-call
-          # failure and wakes pending exchanges so the bridge can apply its
-          # inactivity deadline when no inbox JSON remains path-active.
+          # The source reader is pulled in before each capture. Polling avoids
+          # a restart storm on the live SQLite WAL while also waking retry state
+          # and pending exchanges whose inactivity deadline has elapsed.
           OnCalendar = "*-*-* *:0/2:00";
           Persistent = true;
           RandomizedDelaySec = "10s";

@@ -628,14 +628,26 @@ class ActivityBridge:
                 _ = active_turns.pop(thread_id, None)
         ready.append(self._capture_payload(pending))
 
-    @staticmethod
+    def _wait_frontier(self, value: object, field: str) -> str:
+        source = _require_timestamp(value, field)
+        observed_at = _timestamp_value(source)
+        admitted_at = self.clock()
+        if admitted_at.tzinfo is None or admitted_at.utcoffset() is None:
+            raise BridgeDataError(
+                "bridge clock must return an offset-aware timestamp"
+            )
+        if admitted_at > observed_at:
+            return admitted_at.isoformat(timespec="seconds")
+        return source
+
     def _observe(
+        self,
         pending: PendingExchange,
         event: Mapping[str, object],
         payload: Mapping[str, object],
     ) -> None:
         observed_value = payload.get("updatedAt", event.get("occurredAt"))
-        observed = _require_timestamp(observed_value, "observed_at")
+        observed = self._wait_frontier(observed_value, "observed_at")
         if _timestamp_value(observed) > _timestamp_value(pending["last_observed_at"]):
             pending["last_observed_at"] = observed
 
@@ -847,7 +859,11 @@ class ActivityBridge:
                 "attachment_summaries": attachment_summaries,
                 "turn_requested": False,
                 "turn_id": None,
-                "last_observed_at": normalized_occurred_at,
+                # Keep occurred_at as source evidence, but start inactivity at
+                # admission so an old backfill page can meet its following page.
+                "last_observed_at": self._wait_frontier(
+                    normalized_occurred_at, "occurred_at"
+                ),
             }
             pending_by_event[event_id] = new_pending
             manifest[activity_event_id] = {

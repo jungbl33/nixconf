@@ -1,7 +1,12 @@
 # ADR 0014: T3 활동을 먼저 수집하고 주간 비서 서술은 별도로 합성한다
 
-- 상태: Accepted
+- 상태: Accepted; source transport는 ADR 0015가 개정
 - 날짜: 2026-08-30
+
+> 2026-09-01 개정: 이 ADR의 broad-capture/typed-ledger/secretary 경계는
+> 유지한다. T3 source patch 방식만
+> [ADR 0015](0015-preserve-t3-cache-with-a-read-only-event-sidecar.md)의
+> stock T3 + read-only sidecar로 대체했다.
 
 ## 맥락
 
@@ -17,16 +22,17 @@ SecondBrain은 `activity.capture`, `activity.get`,
 
 ## 결정
 
-Pin된 T3 v0.0.36의 unwrapped derivation에
-`hosts/orion/t3code-orchestration-message-export.patch`를 적용한다. 패치는 T3의
-persisted orchestration event를 순서대로 읽어
-`T3CODE_ORCHESTRATION_MESSAGE_EXPORT_DIR`의 private spool에 원자적으로 내보낼
-뿐, SecondBrain이나 주간 노트 형식을 알지 못한다.
+Pin된 T3 v0.0.36은 source를 수정하지 않은 cached package로 유지한다. 별도
+`t3-activity-export.service`가 T3의 persisted orchestration event를 query-only
+SQLite snapshot으로 읽어 private spool에 원자적으로 내보낸다. 이 transport는
+SecondBrain이나 주간 노트 형식을 알지 못한다. Source schema, cursor ancestry,
+backlog 및 실패 격리는 ADR 0015가 정한다.
 
 Orion의 경로는 다음과 같다.
 
 ```text
-T3 persisted events
+cached stock T3 persisted events
+  -> query-only SQLite sidecar
   -> ~/.local/state/t3code/orion/activity-capture/inbox (0700)
   -> t3-activity-bridge.py private reconstruction/retry state
   -> typed activity.capture ACK
@@ -43,8 +49,8 @@ audit를 남긴 뒤 이미 준비된 batch만 capture하고, ACK 후의 새 mani
 갱신한다. 완료되었거나 비활성 마감을 넘겨 capture할 ready exchange가
 있을 때만 pre/post audit transaction을 실행한다.
 Manifest는 audit 계약과 같은 512개를 한 batch의 상한으로 둔다. 더 많은
-backfill은 exporter cursor를 건너뛰지 않고 다음 raw event를 남겨 순차적으로
-처리한다. 한 service 실행은 최대 4 batch·5분으로 제한하고, 남은
+backfill은 한 page의 durable spool을 bridge가 수용한 뒤 다음 exporter cursor
+구간을 순차적으로 처리한다. 한 service 실행은 최대 4 batch·5분으로 제한하고, 남은
 작업은 임시 실패로 드러내 다음 path/timer wake-up에서 계속한다.
 감사가 끝난 `prepare` 다음에는 이미 수용된 state만 처리하는 `capture`
 mode를 쓴다. 그 사이 도착한 raw inbox file은 다음 loop에서 먼저
@@ -89,9 +95,10 @@ unique audit를 실행해 적용된 주의 finding 해결 상태를 typed readba
 
 ## 경계와 트레이드오프
 
-- Persisted event exporter라서 foreground 모델이 tool call을 잊거나 thread가 UI에서
-  사라져도 수집을 재생할 수 있다. 대신 upstream T3에 public global event feed가
-  생길 때까지 작은 patch rebase 비용이 있다.
+- Persisted event sidecar라서 foreground 모델이 tool call을 잊거나 thread가 UI에서
+  사라져도 수집을 재생할 수 있고 T3 package cache도 유지한다. 대신 pin된 T3의
+  positive SQLite event schema와 source cursor를 별도로 운영해야 하며, 수집은
+  최대 2분의 polling 지연을 가질 수 있다.
 - Broad collection을 위해 bridge는 애매한 대화도 포함한다. 영구 raw transcript 대신
   private spool과 bounded excerpt만 사용하므로 개인정보·노이즈 비용을 제한하지만,
   세밀한 분류는 뒤의 정성 합성에 맡긴다.

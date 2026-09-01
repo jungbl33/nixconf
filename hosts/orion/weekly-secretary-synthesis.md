@@ -9,11 +9,11 @@ The deterministic preflight separately found diagnostics for these owners:
 non-empty, the final status must be `needs-review` even when other eligible
 owners are successfully applied; list those successful owners normally.
 
-The capture service precondition durably admitted current inbox events,
-audited the bridge's bounded unacknowledged source manifest, captured exactly
-that prepared batch, and audited its then-current manifest again. This synthesis
-preflight then made another unique current-manifest audit. Its full
-`checked_owners` inventory is informational only: candidates are the
+The local precondition completed the bounded exporter and capture units before
+this model started. Any source backlog, unsafe transport state, or unfinished
+actionable capture fails the secretary service so its normal retry can catch up
+later. This synthesis runner then made another unique current-manifest audit.
+Its full `checked_owners` inventory is informational only: candidates are the
 current/prior probes plus at most the newest 32 owners that actually need
 attention. Capture-gap owners are listed for review and excluded from writes;
 only `synthesis_stale_owners` are eligible backlog candidates. Attention

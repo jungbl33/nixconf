@@ -262,14 +262,21 @@ typed `no-op` or `needs-review` receipt readback (an already-final
 `reconciled` receipt is accepted only on retry).
 
 After the activity-ledger rollout is explicitly deployed, inspect transport
-capture with `systemctl --user status secondbrain-activity-capture.path
-secondbrain-activity-capture.timer` and `journalctl --user -u
-secondbrain-activity-capture`. Inspect the readable weekly projection with
+capture with `systemctl --user status t3-activity-export
+secondbrain-activity-capture.path secondbrain-activity-capture.timer` and
+`journalctl --user -u t3-activity-export -u secondbrain-activity-capture`.
+The exporter reads the live WAL database query-only and keeps the stock cached
+T3 package; a source backlog or compatibility failure blocks secretary synthesis
+without blocking the drain of an already-private spool. Inspect the readable
+weekly projection with
 `systemctl --user status secondbrain-weekly-secretary.timer` and
 `journalctl --user -u secondbrain-weekly-secretary`. The 21:30 KST calendar
 entry plus up to 45 minutes of jitter is a soft maintenance wake-up, not a
 TaskNotes promise or work-time record. Architecture and failure boundaries are
-recorded in [ADR 0014](docs/adr/0014-capture-t3-activity-before-weekly-secretary-synthesis.md).
+recorded in [ADR 0014](docs/adr/0014-capture-t3-activity-before-weekly-secretary-synthesis.md)
+and [ADR 0015](docs/adr/0015-preserve-t3-cache-with-a-read-only-event-sidecar.md).
+Deploy this change from an external SSH/tmux session: activation may restart
+T3, and persistent timers may immediately begin the bounded history backfill.
 
 The isolated safe-default evidence was recorded against T3 v0.0.33 and is not
 automatically inherited by the currently pinned v0.0.36. Until the fresh-thread

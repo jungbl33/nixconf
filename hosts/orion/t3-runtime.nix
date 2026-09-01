@@ -16,7 +16,6 @@ let
   secondbrainExecutable = "${vaultPath}/secondbrain";
   secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
   t3State = "${homeDirectory}/.local/state/t3code/orion";
-  activityInbox = "${t3State}/activity-capture/inbox";
   codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
   conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
   codexAuth = "${homeDirectory}/.codex/auth.json";
@@ -239,7 +238,6 @@ let
     export CODEX_HOME=${lib.escapeShellArg codexHome}
     export T3CODE_HOME=${lib.escapeShellArg t3State}
     export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false
-    export T3CODE_ORCHESTRATION_MESSAGE_EXPORT_DIR=${lib.escapeShellArg activityInbox}
     export SSH_AUTH_SOCK=${lib.escapeShellArg stableSshAgentSocket}
     export PATH=${lib.escapeShellArg providerPath}
     export PYTHONUTF8=1

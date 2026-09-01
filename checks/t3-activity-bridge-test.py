@@ -27,6 +27,7 @@ class RunReportLike(Protocol):
 class InspectionReportLike(Protocol):
     source_events: list[JsonObject]
     source_event_count: int
+    pending_exchanges: int
     manifest_complete: bool
     more_input: bool
     ready_count: int
@@ -648,22 +649,12 @@ class ActivityBridgeTests(unittest.TestCase):
             with self.assertRaises(BRIDGE.BridgeDataError):
                 _ = bridge.prepare_once()
 
-    def test_backfill_stops_before_event_513_and_resumes_after_ack(self) -> None:
+    def test_historical_page_boundary_waits_for_following_turn(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             inbox = root / "inbox"
             inbox.mkdir(mode=0o700)
             state = root / "state" / "bridge.json"
-            for sequence in range(1, 514):
-                event = message_event(
-                    sequence,
-                    f"backfill-{sequence}",
-                    role="user",
-                    text=f"과거 활동 {sequence}",
-                    streaming=False,
-                    message_id=f"backfill-message-{sequence}",
-                )
-                write_private_json(inbox / f"{sequence:04d}.json", event)
             captured: list[dict[str, object]] = []
             bridge = BRIDGE.ActivityBridge(
                 inbox=inbox,
@@ -671,25 +662,62 @@ class ActivityBridgeTests(unittest.TestCase):
                 capture=captured.append,
                 clock=lambda: dt.datetime(2026, 9, 2, tzinfo=KST),
             )
+            user = message_event(
+                1,
+                "historical-user",
+                role="user",
+                text="과거 질문",
+                streaming=False,
+                message_id="historical-message",
+            )
+            write_private_json(inbox / "0001.json", user)
 
             first = bridge.prepare_once()
-            self.assertEqual(first.source_event_count, 512)
-            self.assertEqual(first.ready_count, 512)
-            self.assertTrue(first.more_input)
-            self.assertFalse(first.manifest_complete)
-            self.assertEqual(first.raw_inbox_events, 1)
-            saved = load_object(state)
-            self.assertEqual(saved["last_sequence"], 512)
+            self.assertEqual(first.pending_exchanges, 1)
+            self.assertEqual(first.ready_count, 0)
 
-            _ = bridge.capture_once()
+            following_page = [
+                lifecycle_event(
+                    2,
+                    "historical-start",
+                    "thread.turn-start-requested",
+                    message_id="historical-message",
+                ),
+                lifecycle_event(
+                    3,
+                    "historical-running",
+                    "thread.session-set",
+                    turn_id="historical-turn",
+                    status="running",
+                ),
+                message_event(
+                    4,
+                    "historical-answer",
+                    role="assistant",
+                    text="과거 응답",
+                    streaming=False,
+                    message_id="historical-answer-message",
+                    turn_id="historical-turn",
+                ),
+                lifecycle_event(
+                    5,
+                    "historical-ready",
+                    "thread.session-set",
+                    status="ready",
+                ),
+            ]
+            for event in following_page:
+                write_private_json(
+                    inbox / f"{event['sequence']:04d}.json", event
+                )
+
             second = bridge.prepare_once()
-            self.assertEqual(len(captured), 512)
             self.assertEqual(second.source_event_count, 1)
             self.assertEqual(second.ready_count, 1)
-            self.assertFalse(second.more_input)
-            self.assertTrue(second.manifest_complete)
-            saved = load_object(state)
-            self.assertEqual(saved["last_sequence"], 513)
+            _ = bridge.capture_once()
+            self.assertEqual(
+                utterances(captured[0])[1]["excerpt"], "과거 응답"
+            )
 
 
 if __name__ == "__main__":
