@@ -511,6 +511,35 @@ cache and apply lifecycle plus the runtime fields and lines named below:
   enabled.
 - Starship uses the complete-document renderer described above.
 
+### Native toolkit structure and dynamic color
+
+GTK and Qt share Noctalia's palette, not one global replacement widget theme.
+GTK 4 and libadwaita retain their native Adwaita structure: neither a global
+`gtk.theme`, a GTK 4 theme workaround, nor `GTK_THEME` is set. Their stable
+`gtk.css` root imports only Noctalia's generated color leaf. After both GTK 3
+and GTK 4 leaves have rendered, the final full GTK hook applies the resolved
+light/dark preference. It also selects the installed `adw-gtk3` or
+`adw-gtk3-dark` variant for GTK 3, while GTK 4 continues to use native
+Adwaita/libadwaita structure.
+
+Qt is an explicit Home Manager endpoint rather than a Stylix Qt target. Qt 5
+and Qt 6 use qtct with the built-in Fusion style, enable their Noctalia custom
+palette, and retain the declared WhiteSur icons and Sarasa fonts. Standard file
+dialogs go through XDG Desktop Portal and Niri routes FileChooser to the GTK
+portal. There is no Kvantum package or theme, and use of GTK/GNOME portal
+backends does not install or delegate appearance to a full GNOME desktop.
+
+The evaluation-time desktop-theme contract checks packages, effective toolkit
+options, Qt session variables, the absence of Kvantum, and portal routing on
+Neumann, Torvalds, and Turing. Doctor separately compares the active
+generation's GTK 3/4 settings and root imports, both qtct configuration files,
+and the live GSettings GTK theme and color scheme against the current Noctalia
+receipt mode. These checks do not prove every application's visual result or
+hot reload; representative GTK 3, libadwaita, Qt 5, and Qt 6 applications still
+need a light/dark runtime check after activation. The ownership and evidence
+boundary is recorded in
+[ADR 0016](docs/adr/0016-separate-toolkit-structure-from-noctalia-palette.md).
+
 Nix owns that selected-ID inventory and the stable consumer selections. Home Manager keeps
 the Bat, Fastfetch, and Lazygit settings roots absent and mutable instead of
 placing store-backed files where their reviewed community hooks must merge

@@ -17,6 +17,7 @@
 13. [Ritchie RDP에 Remmina와 FreeRDP 3을 채택](0013-adopt-remmina-over-freerdp-for-ritchie.md)
 14. [T3 활동 선행 수집과 별도 주간 비서 합성](0014-capture-t3-activity-before-weekly-secretary-synthesis.md)
 15. [cached T3와 read-only event sidecar의 운영 경계 분리](0015-preserve-t3-cache-with-a-read-only-event-sidecar.md)
+16. [toolkit 구조와 Noctalia 동적 palette 권위 분리](0016-separate-toolkit-structure-from-noctalia-palette.md)
 
 ## Superseded
 
