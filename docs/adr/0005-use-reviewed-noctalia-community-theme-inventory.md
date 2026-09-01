@@ -2,7 +2,7 @@
 
 - 상태: Accepted
 - 날짜: 2026-08-13
-- 집행·실패 격리 보완: [ADR 0006](0006-reconcile-noctalia-policy-at-launch.md)
+- 수명 주기·실패 격리 보완: [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md)
 
 ## 맥락
 
@@ -10,7 +10,7 @@ Neumann, Torvalds 또는 Turing의 palette가 바뀔 때 설치된 앱도 사람
 
 ## 결정
 
-- Nix가 selected-ID inventory와 소비자 selector의 조합 권위다. 선택된 ID 내부의 runtime 갱신 manifest·출력·hook topology는 신뢰한 community upstream의 권위이고, Noctalia는 palette·mode, cache, 생성 leaf와 hook 실행의 수명 주기 소유자다. 따라서 같은 ID의 topology 변경은 local pinning 전에는 사전 Nix 검토 없이 들어올 수 있다. Templates UI는 두 번째 selected-ID 권위로 사용하지 않는다.
+- Nix의 selected-ID inventory와 소비자 selector는 검토된 declarative default다. 선택된 ID 내부의 runtime 갱신 manifest·출력·hook topology는 신뢰한 community upstream의 권위이고, Noctalia는 palette·mode, cache, 생성 leaf와 hook 실행의 수명 주기 소유자다. 따라서 같은 ID의 topology 변경은 local pinning 전에는 사전 Nix 검토 없이 들어올 수 있다. Noctalia UI가 `settings.toml`에 기록한 selection은 effective local choice로 이 default보다 우선할 수 있으며, 별도 startup sanitizer로 되돌리지 않는다.
 - community inventory는 정확히 `bat`, `discord`, `fastfetch`, `lazygit`, `obsidian`, `yazi`, `zed`, `zen-browser`다. 각각 Bat, Vesktop, Fastfetch, Lazygit, Obsidian, Yazi, Zed, Zen Browser라는 실제 소비자와 연결된다.
 - Noctalia에는 wildcard가 없고, catalog 전체 자동 발견도 만들지 않는다. 새 ID의 자동 채택은 새 출력 경로와 user 권한 hook까지 묵시적으로 승인한다. 설치되지 않은 앱에 상태를 만들 수 있고, Steam처럼 별도 Material Theme가 필요하거나 현재 icon 권위와 충돌하는 항목도 있으므로 ID 추가는 root 소유권·선행조건·효력 시점·복구를 검토한 변경이어야 한다. 선택된 8개 ID의 upstream 내용 갱신만 자동으로 받는다.
 - pinned package의 Btop, Ghostty, GTK, Helix, Niri, Qt, Starship user template는 기존의 제한된 projection과 reload 계약을 유지한다. 같은 Vesktop output을 쓰던 local CSS와 Stylix Vesktop target은 제거하고, Discord community template의 `noctalia.theme.css` 하나만 Vencord에서 선택한다. 이 workstation role은 Neumann, Torvalds, Turing이 공유한다.
@@ -21,7 +21,7 @@ Noctalia cache는 `$XDG_STATE_HOME/noctalia/community-templates`에, 생성물�
 
 | ID | runtime-owned 영역 | 소비 효력 |
 |---|---|---|
-| `bat` | Bat theme leaf와 mutable `bat/config`의 theme selector; startup launcher도 같은 root의 Ghostty syntax mapping을 합의된 별도 line으로 유지 | 다음 실행과 `bat cache --build` |
+| `bat` | Bat theme leaf와 mutable `bat/config`의 theme selector; 별도 theme worker도 같은 root의 Ghostty syntax mapping을 합의된 별도 line으로 유지 | 다음 실행과 `bat cache --build` |
 | `discord` | Vesktop theme leaf; upstream manifest가 다른 Discord client용 비선택 leaf도 만들 수 있음 | Vencord의 CSS 감시, 실제 live 반영은 runtime 증거 필요 |
 | `fastfetch` | theme leaf와 strict-JSON `fastfetch/config.jsonc`의 `logo`·`display` | 다음 실행 |
 | `lazygit` | theme leaf와 mutable `lazygit/config.yml`의 `gui.theme`; Home Manager의 빈 config entry는 비활성 | 다음 실행 |
@@ -34,9 +34,9 @@ Noctalia cache는 `$XDG_STATE_HOME/noctalia/community-templates`에, 생성물�
 
 ## 최초 fetch 제한 우회와 열화
 
-Pinned Noctalia 5.0은 clean cache에서 최초 palette render가 community download보다 먼저 일어나고, download-ready callback의 같은 palette request가 deduplicate될 수 있다. Niri-managed startup launcher는 Bat·Fastfetch의 필요한 mutable root를 없을 때만 초기화한다. 별도의 제한된 retry인 [ADR 0006](0006-reconcile-noctalia-policy-at-launch.md)은 이미 current인 cache가 즉시 성공해도 90초 전체 관찰창 동안 cache currentness를 ID와 catalog-content generation별로 다시 판정하고 준비된 frontier가 늘 때마다 `templates-apply`를 강제한다. 한 ID의 fetch 준비 실패가 다른 current ID를 위한 apply 요청 scheduling을 막지는 않지만, frontier는 실행 대상 filter가 아니고 pinned Noctalia의 전역 batch는 render·hook 실패를 ID별로 격리하지 않는다.
+Pinned Noctalia 5.0은 clean cache에서 최초 palette render가 community download보다 먼저 일어나고, download-ready callback의 같은 palette request가 deduplicate될 수 있다. Shell과 병렬로 시작하는 별도 `apply-noctalia-community-themes` worker는 Bat·Fastfetch의 필요한 mutable root를 없을 때만 초기화하고, 이미 current인 cache가 즉시 성공해도 90초 전체 관찰창 동안 cache currentness를 ID와 catalog-content generation별로 다시 판정해 준비된 frontier가 늘 때마다 `templates-apply`를 강제한다. 한 ID의 fetch 준비 실패가 다른 current ID의 request scheduling이나 Noctalia liveness를 막지는 않지만, frontier는 실행 대상 filter가 아니고 pinned Noctalia의 전역 batch는 render·hook 실패를 ID별로 격리하지 않는다.
 
-같은 startup launcher는 제거된 local Vesktop template의 고유 description marker가 있는 기존 `noctalia.theme.css`만 삭제한다. community Midnight marker가 있거나 다른 CSS인 파일은 건드리지 않는다. 이는 network 실패 때 낡은 부분 theme가 계속 선택되는 이행 상태를 제거하며, rollback한 이전 generation은 필요하면 local template를 다시 렌더할 수 있다.
+같은 theme worker는 제거된 local Vesktop template의 고유 description marker가 있는 기존 `noctalia.theme.css`만 삭제한다. community Midnight marker가 있거나 다른 CSS인 파일은 건드리지 않는다. 이는 network 실패 때 낡은 부분 theme가 계속 선택되는 이행 상태를 제거하며, rollback한 이전 generation은 필요하면 local template를 다시 렌더할 수 있다.
 
 Timeout, network 실패, hook 실패는 desktop session을 막지 않는다. 유효한 이전 cache와 출력은 계속 쓸 수 있지만 일부 앱은 이전·기본·부분 theme인 열화 상태가 된다. Retry는 queue 접수와 마지막 local receipt 갱신을 구분한다. Receipt는 user-template 끝에서 active inspector hash와 그 시점의 current cache frontier를 기록한다. Retry는 request 시작과 receipt 양쪽에 있던 generation만 local retry set에서 완료 처리하고, 전체 current frontier에 request scheduling과 later terminal observation이 생기면 receipt hash까지 묶은 별도 status를 atomic publish한다. Upstream이 request identifier를 노출하지 않아 pre-existing worker의 receipt일 수 있으므로 Doctor는 exact request correlation을 계속 `UNPROVEN`으로 둔다. 이 status는 current Noctalia palette, 각 community hook과 실행 중 소비자의 성공도 보장하지 않는다.
 
@@ -48,10 +48,10 @@ Timeout, network 실패, hook 실패는 desktop session을 막지 않는다. 유
 
 ## 증거와 한계
 
-Flake check는 정확한 inventory, 설치 소비자, selector, runtime 선행도구와 Home Manager writer 비활성을 검증한다. Doctor는 effective policy, 활성 Home Manager generation이 투영한 store-backed inspector를 통한 ID별 catalog/cache byte currentness, terminal receipt와 completed bootstrap status, 대표 구조 marker와 관찰 가능한 selector를 읽기 전용으로 확인한다. Receipt 색과 Vesktop/Zed leaf의 대표 색 일치도 검사하지만, 이 증거는 현재 Noctalia palette, network fetch의 신뢰성, remote CSS의 현재 내용, 개별 hook 성공이나 모든 부작용, 전체 생성물 완전성, 실행 중 앱의 hot reload, 시각적 정확성 또는 장기 안정성을 증명하지 않는다. Catalog와 MD5는 같은 upstream이 제공하므로 byte 일치는 signature나 독립적인 content pin도 아니다. Clean Neumann, Torvalds 또는 Turing Niri session에서 최초 fetch를 거친 뒤 palette를 바꾸고 각 실행 중 소비자와 재시작 소비자를 확인해야 종단 결과가 증명된다.
+Flake check는 정확한 default inventory, 설치 소비자, selector, runtime 선행도구와 Home Manager writer 비활성을 검증한다. Doctor는 declared default, 활성 Home Manager generation이 투영한 store-backed inspector를 통한 ID별 catalog/cache byte currentness, terminal receipt와 completed bootstrap status, 대표 구조 marker와 관찰 가능한 selector를 읽기 전용으로 확인한다. UI overlay가 effective selection을 바꾼 사실 자체는 failure가 아니다. Receipt 색과 Vesktop/Zed leaf의 대표 색 일치도 검사하지만, 이 증거는 현재 Noctalia palette, network fetch의 신뢰성, remote CSS의 현재 내용, 개별 hook 성공이나 모든 부작용, 전체 생성물 완전성, 실행 중 앱의 hot reload, 시각적 정확성 또는 장기 안정성을 증명하지 않는다. Catalog와 MD5는 같은 upstream이 제공하므로 byte 일치는 signature나 독립적인 content pin도 아니다. Clean Neumann, Torvalds 또는 Turing Niri session에서 최초 fetch를 거친 뒤 palette를 바꾸고 각 실행 중 소비자와 재시작 소비자를 확인해야 종단 결과가 증명된다.
 
 ## 재검토 trigger
 
-- pinned Noctalia가 clean-profile 최초 sync 뒤 별도 IPC 없이 community template를 확실히 render한다는 통합 증거가 생기면 90초 cache polling과 forced apply를 제거한다. Bat mapping과 Fastfetch root initializer는 각 upstream hook이 그 전제를 직접 안전하게 소유하거나 별도 단일-writer 경계로 옮겨진 뒤에만 함께 제거한다.
+- pinned Noctalia가 clean-profile 최초 sync 뒤 별도 IPC 없이 community template를 확실히 render한다는 통합 증거가 생기면 90초 cache polling과 forced apply를 제거한다. Bat mapping과 Fastfetch root initializer는 각 upstream hook이 그 전제를 직접 안전하게 소유한 뒤에만 함께 제거한다.
 - hook이 선언 범위 밖을 반복해서 변경하거나, 공급망·복구 비용이 자동 갱신 가치보다 커지거나, signature·content pin·transactional rollback이 제공되면 inventory별 pinning 또는 local template로 전환한다.
 - 앱 추가·제거, community manifest의 output/hook/prerequisite 변경, live reload 실패가 관찰되면 해당 ID의 채택과 효력 계약을 다시 검토한다.

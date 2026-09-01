@@ -4,7 +4,7 @@
 - 날짜: 2026-09-01
 - 관련 결정:
   [ADR 0005](0005-use-reviewed-noctalia-community-theme-inventory.md),
-  [ADR 0006](0006-reconcile-noctalia-policy-at-launch.md)
+  [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md)
 
 ## 맥락
 

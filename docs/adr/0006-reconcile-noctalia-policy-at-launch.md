@@ -1,7 +1,13 @@
 # ADR 0006: Noctalia 정책을 매 시작 시 수렴시키고 community 실패를 격리한다
 
-- 상태: Accepted
+- 상태: Superseded by [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md)
 - 날짜: 2026-08-13
+
+활성 launcher가 더 이상 존재하지 않는 store source의 sanitizer를 참조해
+Noctalia 자체가 시작되지 않는 장애가 관찰되었다. Mutable UI state를 시작 전에
+강제로 수렴시키는 것보다 shell liveness와 best-effort theme 보조 작업을 분리하기로
+했다. 현재 결정은 [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md)이
+대체하며, 아래 내용은 당시의 집행·retry 판단을 보존한 역사 기록이다.
 
 ## 맥락
 

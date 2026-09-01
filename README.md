@@ -493,12 +493,13 @@ with a same-directory atomic rename, so Starship never observes a partially
 written document.
 
 The workstation's dynamic-theme capsule assigns each declared consumer an
-explicit writer boundary. Nix owns the reviewed selected-ID inventory and
-declarative consumer selectors. For an already selected ID, the trusted
-community upstream owns the runtime-updated manifest, generated leaves, and
-hook commands and fields; selecting an ID therefore accepts later same-ID
-topology changes unless that ID is removed or pinned locally. Noctalia owns the
-cache and apply lifecycle plus the runtime fields and lines named below:
+explicit writer boundary. Nix owns the reviewed default selected-ID inventory
+and declarative consumer selectors. Noctalia's GUI may overlay that inventory
+with an effective local selection. For an already selected ID, the trusted
+community upstream owns the runtime-updated manifest, generated leaves, and hook
+commands and fields; selecting an ID therefore accepts later same-ID topology
+changes unless that ID is removed or pinned locally. Noctalia owns the cache and
+apply lifecycle plus the runtime fields and lines named below:
 
 - Btop, Ghostty, GTK 3/4, Helix, Niri, and Qt use explicit templates from the
   pinned Noctalia package and retain their local, bounded projections.
@@ -540,15 +541,17 @@ need a light/dark runtime check after activation. The ownership and evidence
 boundary is recorded in
 [ADR 0016](docs/adr/0016-separate-toolkit-structure-from-noctalia-palette.md).
 
-Nix owns that selected-ID inventory and the stable consumer selections. Home Manager keeps
-the Bat, Fastfetch, and Lazygit settings roots absent and mutable instead of
-placing store-backed files where their reviewed community hooks must merge
-colors. The Niri-managed startup launcher creates a strict `{}` Fastfetch root only when it
-is missing, never replaces an existing file, and supplies the hook's declared
-`jq` prerequisite. Community hooks are likewise delegated the bounded root
-mutations needed to enable the generated theme in Obsidian vaults, Yazi, and
-discovered Zen profiles. These roots are runtime-owned rather than competing
-Home Manager files.
+Nix owns that default selected-ID inventory and the stable consumer selections;
+Noctalia's UI overlay may choose a different effective inventory. Home Manager
+keeps the Bat, Fastfetch, and Lazygit settings roots absent and mutable instead
+of placing store-backed files where their reviewed community hooks must merge
+colors. The independent theme worker creates the mutable Bat root and its
+Ghostty syntax mapping, and creates a strict `{}` Fastfetch root only when it is
+missing. It preserves an existing path; the workstation closure also supplies
+the hook's declared `jq` prerequisite. Community hooks are likewise
+delegated the bounded root mutations needed to enable the generated theme in
+Obsidian vaults, Yazi, and discovered Zen profiles. These roots are
+runtime-owned rather than competing Home Manager files.
 Vesktop and Zed watch their generated leaves and are the consumers for which the
 topology claims live color refresh. The Doctor's representative structure checks
 only show that a plausible generated leaf is present; the live claim additionally
@@ -578,8 +581,8 @@ palette, every community hook, or running-consumer refresh. Later normal palette
 receipts update the status receipt hash only while that exact cache frontier
 remains unchanged; a content update deliberately returns the evidence to
 `UNPROVEN` until the bounded retry observes it.
-The startup launcher also removes the exact legacy partial Vesktop leaf; other CSS
-and every community-rendered Midnight leaf are left untouched.
+The same theme worker removes the exact legacy partial Vesktop
+leaf; other CSS and every community-rendered Midnight leaf are left untouched.
 Because Noctalia exposes only a global apply operation, the current frontier is
 scheduling evidence rather than execution scoping: each expansion attempts every
 selected cached manifest, including a stale-but-runnable one. Normal palette changes use
@@ -597,25 +600,26 @@ owner, prerequisites, activation semantics, and evidence first.
 That review is reactive, not an enforcement gate, for a later manifest change
 inside an already selected ID.
 
-The Niri-managed Noctalia launcher reconciles its mutable state before each
-normal graphical-session process start.
-It removes only `theme.templates` and the Nix-owned lockscreen values `enabled`,
-`lock_before_suspend`, and `fingerprint`, validates a same-directory staged
-document, and atomically publishes it only when the semantic state changed.
-Wallpaper, palette, mode, layout, and every other UI value remain mutable.
+Niri starts the foreground `noctalia` executable directly. There is no startup
+wrapper, daemon mode, systemd user service, separate supervisor, or automatic
+restart policy. `programs.noctalia.settings` supplies reviewed declarative
+defaults, while Noctalia's GUI-written `settings.toml` is the supported final
+overlay. UI choices including `theme.templates` and lockscreen values may
+therefore override Nix defaults and are not Doctor failures. Reset the relevant
+UI override when adopting the Nix default again.
 
-The Templates UI can still write an override during the current process. That
-is an explicitly degraded, observable state rather than a second policy path:
-Doctor reports it as `FAIL`, and the next Niri-managed start removes it before
-the configuration is loaded. Launching the raw `noctalia` executable directly
-is an unsupported bypass of this enforcement boundary. Change durable selected
-IDs and lock policy in the Jungblee workstation role.
+Niri starts `apply-noctalia-community-themes` independently and in parallel.
+This best-effort worker owns its small root initialization and cleanup plus the
+bounded cache observation, forced `templates-apply` requests, and resulting
+bootstrap status evidence. It never starts, supervises, or restarts Noctalia,
+and its failure cannot block the shell's startup or continued operation.
 
 The repository does not globally back up conflicting Home files: an ownership
 collision stops activation and must be migrated explicitly. After rebuilding,
-log out and enter Niri once so startup reconciliation and the bounded community
-retry run. The apply command below is an idempotent recovery action rather than
-a required normal-start step; use it when verifying from Nushell:
+log out and enter Niri once so the direct shell process and
+independent bounded community retry start. The apply command below is an
+idempotent recovery action rather than a required normal-start step; use it when
+verifying from Nushell:
 
 ```nu
 noctalia msg templates-apply
@@ -628,10 +632,12 @@ The expected path is inside Noctalia's state directory and Jujutsu should report
 `drop`. An old `~/.config/starship.toml.bak` is only migration history; inspect
 and remove it manually when it is no longer useful.
 
-The launcher is the permanent enforcement boundary while upstream lacks managed
-or read-only settings keys. The separate 90-second first-fetch retry remains a
-temporary compatibility mechanism and can be removed under the trigger recorded
-in [ADR 0005](docs/adr/0005-use-reviewed-noctalia-community-theme-inventory.md).
+There is no launch-time enforcement boundary for GUI settings. The separate
+90-second first-fetch worker remains a temporary compatibility mechanism and can
+be reduced or removed under the trigger recorded in
+[ADR 0005](docs/adr/0005-use-reviewed-noctalia-community-theme-inventory.md).
+The liveness and override decision is recorded in
+[ADR 0017](docs/adr/0017-separate-noctalia-liveness-from-theme-maintenance.md).
 
 ## Editor and development tooling
 
@@ -807,7 +813,7 @@ Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
 ownership, Jujutsu policy, failed user units, and the Tailscale daemon,
 `BackendState`, and self hostname. An unenrolled node or one awaiting external
 machine approval is `UNPROVEN`, not a successful connection. Torvalds adds its
-1Password, SSH, suspend, fingerprint, Noctalia override and theme contracts.
+1Password, SSH, suspend, fingerprint, and Noctalia effective-state and theme observations.
 Turing adds the same workstation checks but skips fingerprint enrollment
 because GX701GX has no declared fingerprint capability. Neumann applies the
 same graphical checks, skips fingerprint and laptop power checks, and leaves

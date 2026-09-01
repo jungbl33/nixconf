@@ -8,7 +8,6 @@
 2. [호스트 전체 nix-ld 호환 경계](0002-enable-host-wide-nix-ld-compatibility.md)
 3. [키 범위와 시간으로 Zed 설정 권위 분리](0003-split-zed-settings-authority-by-key-and-time.md)
 5. [검토된 Noctalia community inventory와 runtime projection](0005-use-reviewed-noctalia-community-theme-inventory.md)
-6. [Noctalia 시작 시 정책 수렴과 community 실패 격리](0006-reconcile-noctalia-policy-at-launch.md)
 7. [T3를 목표 오케스트레이터로 채택하되 canonical 활성화를 잠근다](0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
 8. [Orion의 SecondBrain Sync user service](0008-run-secondbrain-sync-as-an-orion-user-service.md)
 9. [T3 conversation runtime과 repository 작업의 단계적 분리](0009-separate-t3-conversation-runtime-from-repository-work.md)
@@ -18,8 +17,10 @@
 14. [T3 활동 선행 수집과 별도 주간 비서 합성](0014-capture-t3-activity-before-weekly-secretary-synthesis.md)
 15. [cached T3와 read-only event sidecar의 운영 경계 분리](0015-preserve-t3-cache-with-a-read-only-event-sidecar.md)
 16. [toolkit 구조와 Noctalia 동적 palette 권위 분리](0016-separate-toolkit-structure-from-noctalia-palette.md)
+17. [Noctalia liveness와 theme 보조 작업 분리](0017-separate-noctalia-liveness-from-theme-maintenance.md)
 
 ## Superseded
 
 4. [Orion의 tmux 기반 Obsidian Sync 수명 주기](0004-run-obsidian-sync-manually-in-tmux.md) — ADR 0008이 대체
+6. [Noctalia 시작 시 정책 수렴과 community 실패 격리](0006-reconcile-noctalia-policy-at-launch.md) — ADR 0017이 대체
 12. [Ritchie에 SDL3 기반 private tailnet RDP를 채택](0012-adopt-private-tailnet-rdp-for-ritchie.md) — ADR 0013이 대체
