@@ -15,6 +15,26 @@ let
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
   turingHome = turing.config.home-manager.users.jungblee;
 
+  workstationThemeTargets = [
+    {
+      name = "neumann";
+      home = neumannHome;
+      system = neumann;
+    }
+    {
+      name = "torvalds";
+      home = torvaldsHome;
+      system = torvalds;
+    }
+    {
+      name = "turing";
+      home = turingHome;
+      system = turing;
+    }
+  ];
+  hasExactPackage =
+    expected: packages: lib.any (candidate: (candidate.outPath or null) == expected.outPath) packages;
+
   ritchieRdpClient =
     name: home:
     let
@@ -506,6 +526,125 @@ let
   failedThemeContracts = map (entry: entry.label) (
     builtins.filter (entry: !entry.assertion) themeContractResults
   );
+  expectedGtkRoot = ''
+    @import url("noctalia.css");
+  '';
+  desktopThemeFailures = lib.concatMap (
+    target:
+    let
+      inherit (target) name home system;
+      interface = home.dconf.settings."org/gnome/desktop/interface" or { };
+      qt5Settings = home.qt.qt5ctSettings or { };
+      qt6Settings = home.qt.qt6ctSettings or { };
+      qt5 = qt5Settings.Appearance or { };
+      qt6 = qt6Settings.Appearance or { };
+      portal = system.config.xdg.portal.config.niri;
+      homeEnvironment = home.home.sessionVariables;
+      userEnvironment = home.systemd.user.sessionVariables;
+      systemEnvironment = system.config.environment.variables;
+      systemSessionEnvironment = system.config.environment.sessionVariables;
+      systemdGlobalEnvironment = system.config.systemd.globalEnvironment;
+      niriEnvironment = home.wayland.windowManager.niri.settings.environment or { };
+      gtkThemeEnvironments = [
+        systemEnvironment
+        systemSessionEnvironment
+        systemdGlobalEnvironment
+        homeEnvironment
+        userEnvironment
+        niriEnvironment
+      ];
+      kvantumStylePackages = [
+        pkgs.libsForQt5.qtstyleplugin-kvantum
+        pkgs.qt6Packages.qtstyleplugin-kvantum
+      ];
+      gtk3Root = home.xdg.configFile."gtk-3.0/gtk.css" or { };
+      gtk4Root = home.xdg.configFile."gtk-4.0/gtk.css" or { };
+      qtAppearanceValid =
+        version: appearance:
+        (appearance.style or null) == "Fusion"
+        && (appearance.custom_palette or false)
+        && (appearance.icon_theme or null) == "WhiteSur"
+        && (appearance.standard_dialogs or null) == "xdgdesktopportal"
+        &&
+          (appearance.color_scheme_path or null)
+          == "${home.xdg.configHome}/qt${version}ct/colors/noctalia.conf";
+      qtFontsValid =
+        version: settings:
+        let
+          fonts = settings.Fonts or { };
+          suffix = if version == 5 then "50,0,0,0,0,0" else "400,0,0,0,0,0,0,0,0,0,100,1";
+        in
+        (fonts.fixed or null) == ''"Sarasa Term J,12,-1,5,${suffix}"''
+        && (fonts.general or null) == ''"Sarasa Gothic J,12,-1,5,${suffix}"'';
+      failures =
+        lib.optional (
+          !(home.gtk.enable && !home.gtk.gtk2.enable && home.gtk.gtk3.enable && home.gtk.gtk4.enable)
+        ) "gtk-version-policy"
+        ++ lib.optional (!system.config.programs.dconf.enable) "gtk-dconf-runtime"
+        ++ lib.optional (
+          !(
+            home.gtk.theme == null
+            && home.gtk.gtk3.theme == null
+            && home.gtk.gtk4.theme == null
+            && home.gtk.colorScheme == null
+            && home.gtk.gtk3.colorScheme == null
+            && home.gtk.gtk4.colorScheme == null
+            && !(builtins.hasAttr "gtk-theme" interface)
+            && !(builtins.hasAttr "color-scheme" interface)
+          )
+        ) "gtk-runtime-owner"
+        ++ lib.optional (
+          !(
+            (interface."font-name" or null) == "Sarasa Gothic J 12"
+            && (interface."icon-theme" or null) == "WhiteSur"
+            && (interface."cursor-theme" or null) == "Maple"
+            && (interface."cursor-size" or null) == 64
+          )
+        ) "gtk-stable-gsettings"
+        ++ lib.optional (lib.any (
+          environment: builtins.hasAttr "GTK_THEME" environment
+        ) gtkThemeEnvironments) "gtk-global-override"
+        ++ lib.optional (!hasExactPackage pkgs.adw-gtk3 home.home.packages) "adw-gtk3-package"
+        ++ lib.optional (!hasExactPackage pkgs.glib home.home.packages) "gsettings-package"
+        ++ lib.optional (
+          !((gtk3Root.text or null) == expectedGtkRoot && (gtk4Root.text or null) == expectedGtkRoot)
+        ) "gtk-root-css"
+        ++ lib.optional (
+          !(
+            home.qt.enable
+            && home.qt.platformTheme.name == "qtct"
+            && home.qt.style.name == "Fusion"
+            && home.qt.style.package == null
+            && !home.qt.kvantum.enable
+            && !home.stylix.targets.qt.enable
+            && !(lib.any (package: hasExactPackage package home.home.packages) kvantumStylePackages)
+            && !(lib.any (
+              package: hasExactPackage package system.config.environment.systemPackages
+            ) kvantumStylePackages)
+          )
+        ) "qt-fusion"
+        ++ lib.optional (
+          !(
+            qtAppearanceValid "5" qt5
+            && qtAppearanceValid "6" qt6
+            && qtFontsValid 5 qt5Settings
+            && qtFontsValid 6 qt6Settings
+          )
+        ) "qtct-appearance"
+        ++ lib.optional (
+          !(
+            (homeEnvironment.QT_QPA_PLATFORMTHEME or null) == "qt5ct"
+            && (homeEnvironment.QT_STYLE_OVERRIDE or null) == "Fusion"
+            && (userEnvironment.QT_QPA_PLATFORMTHEME or null) == "qt5ct"
+            && (userEnvironment.QT_STYLE_OVERRIDE or null) == "Fusion"
+          )
+        ) "qt-runtime-environment"
+        ++ lib.optional (
+          (portal."org.freedesktop.impl.portal.FileChooser" or null) != "gtk"
+        ) "qt-filechooser-portal";
+    in
+    map (failure: "${name}:${failure}") failures
+  ) workstationThemeTargets;
 
   orionAddresses = orion.config.networking.interfaces.ens3.ipv4.addresses;
   orionAddress =
@@ -1534,6 +1673,17 @@ in
     touch "$out"
   '';
 
+  desktop-theme-contract = pkgs.runCommand "desktop-theme-contract" { } ''
+    ${
+      if desktopThemeFailures == [ ] then
+        ""
+      else
+        throw "Desktop theme contracts failed: ${lib.concatStringsSep ", " desktopThemeFailures}"
+    }
+
+    touch "$out"
+  '';
+
   theme-projection-contract = pkgs.runCommand "theme-projection-contract" { } ''
     ${
       if failedThemeContracts == [ ] then
@@ -1541,6 +1691,34 @@ in
       else
         throw "Theme projection contracts failed: ${lib.concatStringsSep ", " failedThemeContracts}"
     }
+
+    verify_gtk_runtime_hook() {
+      receipt_hook="$1"
+      set -- $(${pkgs.gnugrep}/bin/grep -Eo '/nix/store/[0-9a-z]+-sync-noctalia-gtk-appearance' "$receipt_hook" | ${lib.getExe' pkgs.coreutils "sort"} -u)
+      if test "$#" -ne 1 || ! test -x "$1"; then
+        echo "Noctalia receipt hook does not reference exactly one executable GTK runtime sync" >&2
+        return 1
+      fi
+      gtk_sync="$1"
+      ${pkgs.gnugrep}/bin/grep -Fq -- '/gtk/apply.sh' "$gtk_sync"
+      ${pkgs.gnugrep}/bin/grep -Fq -- '"$mode"' "$gtk_sync"
+      if ${pkgs.gnugrep}/bin/grep -Fq -- '--appearance-only' "$gtk_sync"; then
+        echo "GTK runtime sync cannot suppress adw-gtk3 selection" >&2
+        return 1
+      fi
+    }
+
+    ${lib.concatMapStringsSep "\n" (
+      target:
+      "verify_gtk_runtime_hook ${lib.escapeShellArg target.home.programs.noctalia.settings.theme.templates.user.nix_apply_receipt.post_hook}"
+    ) workstationThemeTargets}
+
+    for gtk_theme in adw-gtk3 adw-gtk3-dark; do
+      if ! test -d ${lib.escapeShellArg "${pkgs.adw-gtk3}/share/themes"}/"$gtk_theme"; then
+        echo "adw-gtk3 package is missing the contracted theme: $gtk_theme" >&2
+        exit 1
+      fi
+    done
 
     verify_launcher() {
       candidate="$1"

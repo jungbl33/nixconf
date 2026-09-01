@@ -30,6 +30,8 @@ let
   # Noctalia also writes GSettings asynchronously while resolving a theme.
   # Query the mode only when this terminal hook runs, after every local leaf
   # has rendered, so an earlier wallpaper transition cannot reapply stale mode.
+  # The full GTK hook keeps GTK4/libadwaita on its native Adwaita structure,
+  # while selecting the matching adw-gtk3 variant for legacy GTK3 clients.
   syncGtkAppearance = pkgs.writeShellScript "sync-noctalia-gtk-appearance" ''
     set -eu
 
@@ -44,7 +46,7 @@ let
 
     export PATH=${lib.makeBinPath [ pkgs.glib ]}:$PATH
     exec ${lib.getExe pkgs.bash} ${lib.escapeShellArg "${noctaliaTemplateDirectory}/gtk/apply.sh"} \
-      --appearance-only "$mode"
+      "$mode"
   '';
 
   starshipTemplate = pkgs.runCommand "noctalia-starship-template.toml" { } ''
@@ -145,6 +147,27 @@ let
 
   qt5ThemePath = "${config.xdg.configHome}/qt5ct/colors/noctalia.conf";
   qt6ThemePath = "${config.xdg.configHome}/qt6ct/colors/noctalia.conf";
+  applicationFontSize = toString config.stylix.fonts.sizes.applications;
+  qt5Font = family: ''"${family},${applicationFontSize},-1,5,50,0,0,0,0,0"'';
+  qt6Font = family: ''"${family},${applicationFontSize},-1,5,400,0,0,0,0,0,0,0,0,0,100,1"'';
+  # Qt 6 uses OpenType weights and recognizes them only in its extended QFont
+  # serialization; the shorter Qt 5 form is interpreted on the legacy scale.
+  # Keep each qtct endpoint explicit so normal text cannot become weight 900.
+  qt5Fonts = {
+    fixed = qt5Font appearance.fonts.monospace;
+    general = qt5Font appearance.fonts.sansSerif;
+  };
+  qt6Fonts = {
+    fixed = qt6Font appearance.fonts.monospace;
+    general = qt6Font appearance.fonts.sansSerif;
+  };
+  qtAppearance = colorSchemePath: {
+    color_scheme_path = colorSchemePath;
+    custom_palette = true;
+    icon_theme = appearance.icons.light;
+    standard_dialogs = "xdgdesktopportal";
+    style = "Fusion";
+  };
   normalizeHomeFileTarget =
     target:
     let
@@ -282,9 +305,13 @@ in
     vesktop.vencord.settings.enabledThemes = [ "noctalia.theme.css" ];
   };
 
-  # The Fastfetch community hook parses and rewrites its mutable JSON root.
-  # Its only non-core runtime dependency is declared with the projection.
-  home.packages = [ pkgs.jq ];
+  # Keep mutable-hook prerequisites and the GTK3 theme selected by the final
+  # GTK appearance hook in the graphical user profile.
+  home.packages = [
+    pkgs.adw-gtk3
+    pkgs.glib
+    pkgs.jq
+  ];
 
   # Runtime evidence must use the same immutable inspector that the activated
   # session bootstrap embeds, never the mutable repository checkout.
@@ -293,13 +320,19 @@ in
   # Stable, Home Manager-owned roots select or include Noctalia-owned leaves.
   gtk.gtk2.enable = false;
   qt = {
-    qt5ctSettings.Appearance = {
-      color_scheme_path = qt5ThemePath;
-      custom_palette = lib.mkForce false;
+    # Noctalia produces a qtct palette, not a Kvantum theme. Fusion consumes
+    # that palette directly. Keep the complete native Qt endpoint here instead
+    # of asking Stylix to select an unconfigured Kvantum style first.
+    enable = true;
+    platformTheme.name = "qtct";
+    style.name = "Fusion";
+    qt5ctSettings = {
+      Appearance = qtAppearance qt5ThemePath;
+      Fonts = qt5Fonts;
     };
-    qt6ctSettings.Appearance = {
-      color_scheme_path = qt6ThemePath;
-      custom_palette = lib.mkForce false;
+    qt6ctSettings = {
+      Appearance = qtAppearance qt6ThemePath;
+      Fonts = qt6Fonts;
     };
   };
 
@@ -350,10 +383,9 @@ in
         enable = true;
         colors.enable = false;
       };
-      qt = {
-        enable = true;
-        colors.enable = false;
-      };
+      # The explicit qtct block above owns the complete endpoint. Stylix's
+      # qtct target otherwise selects Kvantum even when its colors are disabled.
+      qt.enable = false;
       # The community Discord theme owns both color and typography. Enabling
       # Stylix here would add a second Vencord stylesheet to the cascade.
       vesktop.enable = false;

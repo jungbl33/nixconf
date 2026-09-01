@@ -355,6 +355,55 @@ def strip-css-comments [text: string] {
   | str replace --regex '(?s)/\*.*$' ''
 }
 
+def parse-ini-document [text: string] {
+  let parsed = (
+    $text
+    | lines
+    | reduce --fold { section: "", entries: [], ok: true } { |line, state|
+        let active = ($line | str trim)
+        if (
+          ($active | is-empty)
+          or ($active | str starts-with "#")
+          or ($active | str starts-with ";")
+        ) {
+          $state
+        } else {
+          let header = ($active | parse --regex '^\[(?<section>[^]]+)\]$')
+          if not ($header | is-empty) {
+            {
+              section: (($header | first).section | str trim)
+              entries: $state.entries
+              ok: $state.ok
+            }
+          } else {
+            let assignment = ($active | parse --regex '^(?<key>[^=]+?)\s*=\s*(?<value>.*)$')
+            if ($assignment | is-empty) or ($state.section | is-empty) {
+              $state | upsert ok false
+            } else {
+              let pair = ($assignment | first)
+              {
+                section: $state.section
+                entries: ($state.entries | append {
+                  section: $state.section
+                  key: ($pair.key | str trim)
+                  value: ($pair.value | str trim)
+                })
+                ok: $state.ok
+              }
+            }
+          }
+        }
+      }
+  )
+  { ok: $parsed.ok, entries: $parsed.entries }
+}
+
+def ini-values [document: record, section: string, key: string] {
+  $document.entries
+  | where { |entry| $entry.section == $section and $entry.key == $key }
+  | get value
+}
+
 def active-store-projection [path: string] {
   if not ($path | path exists) or (($path | path type) != "symlink") {
     false
@@ -593,6 +642,32 @@ def inspect-rendered-file [path: string, validator: closure] {
       exists: true
       ok: ($text.ok and (try { do $validator $text.value } catch { false }))
     }
+  }
+}
+
+def inspect-store-projection [path: string, validator: closure] {
+  let exists = ($path | path exists)
+  let store_backed = (active-store-projection $path)
+  let text = if $store_backed {
+    try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
+  } else {
+    { ok: false, value: "" }
+  }
+  {
+    path: $path
+    exists: $exists
+    store_backed: $store_backed
+    ok: ($store_backed and $text.ok and (try { do $validator $text.value } catch { false }))
+  }
+}
+
+def store-backed-selector-observation [name: string, inspections: list<record>] {
+  let invalid = ($inspections | where ok == false)
+  if ($inspections | is-not-empty) and ($invalid | is-empty) {
+    observation $name "PASS" $"all ($inspections | length) selector roots are active store-backed projections"
+  } else {
+    let paths = ($invalid | get path | str join ", ")
+    observation $name "FAIL" $"missing, overridden, unreadable, or invalid selector roots: ($paths)"
   }
 }
 
@@ -992,6 +1067,37 @@ def gtk-theme-valid [text: string] {
     })
 }
 
+def gtk-settings-valid [text: string, gtk_version: int] {
+  let document = (parse-ini-document $text)
+  let stable_settings = [
+    ((ini-values $document "Settings" "gtk-font-name") == ["Sarasa Gothic J 12"])
+    ((ini-values $document "Settings" "gtk-icon-theme-name") == ["WhiteSur"])
+    ((ini-values $document "Settings" "gtk-cursor-theme-name") == ["Maple"])
+    ((ini-values $document "Settings" "gtk-cursor-theme-size") == ["64"])
+  ]
+  let runtime_owned_settings = [
+    (ini-values $document "Settings" "gtk-theme-name")
+    (ini-values $document "Settings" "gtk-application-prefer-dark-theme")
+    (ini-values $document "Settings" "gtk-interface-color-scheme")
+  ]
+  (
+    $document.ok
+    and ($gtk_version in [3 4])
+    and ($stable_settings | all { |valid| $valid })
+    and ($runtime_owned_settings | all { |values| $values | is-empty })
+  )
+}
+
+def gtk-root-css-valid [text: string] {
+  let active_lines = (
+    strip-css-comments $text
+    | lines
+    | each { |line| $line | str trim }
+    | where { |line| $line | is-not-empty }
+  )
+  $active_lines == ['@import url("noctalia.css");']
+}
+
 def helix-theme-valid [text: string] {
   if not (resolved-template-text $text) {
     false
@@ -1030,6 +1136,72 @@ def qt-theme-valid [text: string] {
       ($text | parse --regex ('(?m)^' + $name + '=.*#[0-9A-Fa-f]{6}.*$') | length) == 1
     })
   )
+}
+
+def qtct-settings-valid [text: string, expected_color_path: string, qt_version: int] {
+  let document = (parse-ini-document $text)
+  let font_suffix = if $qt_version == 5 {
+    "50,0,0,0,0,0"
+  } else if $qt_version == 6 {
+    "400,0,0,0,0,0,0,0,0,0,100,1"
+  } else {
+    ""
+  }
+  let expected_fixed = ('"Sarasa Term J,12,-1,5,' + $font_suffix + '"')
+  let expected_general = ('"Sarasa Gothic J,12,-1,5,' + $font_suffix + '"')
+  (
+    $document.ok
+    and ($qt_version in [5 6])
+    and ((ini-values $document "Appearance" "style") == ["Fusion"])
+    and ((ini-values $document "Appearance" "custom_palette") == ["true"])
+    and ((ini-values $document "Appearance" "color_scheme_path") == [$expected_color_path])
+    and ((ini-values $document "Appearance" "icon_theme") == ["WhiteSur"])
+    and ((ini-values $document "Appearance" "standard_dialogs") == ["xdgdesktopportal"])
+    and ((ini-values $document "Fonts" "fixed") == [$expected_fixed])
+    and ((ini-values $document "Fonts" "general") == [$expected_general])
+  )
+}
+
+def gsettings-string-value [result: record] {
+  $result.stdout | str trim | str trim --char "'"
+}
+
+def gtk-appearance-observation [
+  graphical_session: string
+  receipt_current: bool
+  receipt_mode: string
+  gtk_theme_result: record
+  color_scheme_result: record
+] {
+  if $graphical_session != "active" {
+    observation "GTK appearance selection" "UNPROVEN" (
+      if $graphical_session == "inactive" {
+        "graphical-session.target is not active"
+      } else {
+        "graphical-session.target is unobservable"
+      }
+    )
+  } else if not $receipt_current or not ($receipt_mode in ["dark" "light"]) {
+    observation "GTK appearance selection" "UNPROVEN" "no current terminal theme receipt supplies the expected mode"
+  } else if ($gtk_theme_result.exit_code != 0) or ($color_scheme_result.exit_code != 0) {
+    let detail = ([
+      (command-detail $gtk_theme_result)
+      (command-detail $color_scheme_result)
+    ] | where { |part| $part | is-not-empty } | str join ", ")
+    observation "GTK appearance selection" "UNPROVEN" (
+      if ($detail | is-empty) { "GSettings values are unobservable" } else { $detail }
+    )
+  } else {
+    let expected_theme = if $receipt_mode == "dark" { "adw-gtk3-dark" } else { "adw-gtk3" }
+    let expected_scheme = $"prefer-($receipt_mode)"
+    let observed_theme = (gsettings-string-value $gtk_theme_result)
+    let observed_scheme = (gsettings-string-value $color_scheme_result)
+    if ($observed_theme == $expected_theme) and ($observed_scheme == $expected_scheme) {
+      observation "GTK appearance selection" "PASS" $"($observed_theme) with ($observed_scheme) matches the current receipt"
+    } else {
+      observation "GTK appearance selection" "FAIL" $"expected ($expected_theme) with ($expected_scheme), observed ($observed_theme) with ($observed_scheme)"
+    }
+  }
 }
 
 def starship-theme-valid [value: any] {
@@ -1591,6 +1763,38 @@ def main [
         observation "Noctalia theme apply receipt" "PASS" "a terminal batch receipt sampled the active inspector and current cache frontier; request-start correlation, hook success, and live refresh remain unproven"
     }
 
+    let graphical_session_result = if (command-exists "systemctl") {
+      ^systemctl --user is-active graphical-session.target | complete
+    } else {
+      { exit_code: 127, stdout: "", stderr: "systemctl is absent from PATH" }
+    }
+    let graphical_session = if (
+      ($graphical_session_result.exit_code == 0)
+      and (($graphical_session_result.stdout | str trim) == "active")
+    ) {
+      "active"
+    } else if ($graphical_session_result.stdout | str trim) == "inactive" {
+      "inactive"
+    } else {
+      "unobservable"
+    }
+    let gtk_theme_result = if ($graphical_session == "active") and (external-command-exists "gsettings") {
+      ^gsettings get org.gnome.desktop.interface gtk-theme | complete
+    } else {
+      { exit_code: 127, stdout: "", stderr: "an active graphical session and gsettings are required" }
+    }
+    let color_scheme_result = if ($graphical_session == "active") and (external-command-exists "gsettings") {
+      ^gsettings get org.gnome.desktop.interface color-scheme | complete
+    } else {
+      { exit_code: 127, stdout: "", stderr: "an active graphical session and gsettings are required" }
+    }
+    let gtk_appearance_check = (gtk-appearance-observation
+      $graphical_session
+      $receipt_matches_cache
+      (try { $receipt_document.value.mode | into string } catch { "" })
+      $gtk_theme_result
+      $color_scheme_result)
+
     let bootstrap_status_path = ($state_home | path join "noctalia" "theme-bootstrap-status.json")
     let bootstrap_status_guard = (guarded-runtime-file-state $bootstrap_status_path)
     let bootstrap_status_document = if $bootstrap_status_guard.state != "file" {
@@ -1993,6 +2197,29 @@ def main [
     }
 
     let starship_config = ($env.STARSHIP_CONFIG? | default ($state_home | path join "noctalia" "starship.toml"))
+    let selector_inspections = [
+      (inspect-store-projection
+        ($config_home | path join "gtk-3.0" "settings.ini")
+        { |text| gtk-settings-valid $text 3 })
+      (inspect-store-projection
+        ($config_home | path join "gtk-4.0" "settings.ini")
+        { |text| gtk-settings-valid $text 4 })
+      (inspect-store-projection
+        ($config_home | path join "gtk-3.0" "gtk.css")
+        { |text| gtk-root-css-valid $text })
+      (inspect-store-projection
+        ($config_home | path join "gtk-4.0" "gtk.css")
+        { |text| gtk-root-css-valid $text })
+      (inspect-store-projection
+        ($config_home | path join "qt5ct" "qt5ct.conf")
+        { |text| qtct-settings-valid $text ($config_home | path join "qt5ct" "colors" "noctalia.conf") 5 })
+      (inspect-store-projection
+        ($config_home | path join "qt6ct" "qt6ct.conf")
+        { |text| qtct-settings-valid $text ($config_home | path join "qt6ct" "colors" "noctalia.conf") 6 })
+    ]
+    let selector_check = (store-backed-selector-observation
+      "GTK and Qt theme selectors"
+      $selector_inspections)
     let output_inspections = [
       (inspect-rendered-file ($config_home | path join "btop" "themes" "noctalia.theme") { |text| btop-theme-valid $text })
       (inspect-rendered-file ($config_home | path join "ghostty" "themes" "noctalia") { |text| ghostty-theme-valid $text })
@@ -2046,6 +2273,8 @@ def main [
       $community_cache_check
       $receipt_check
       $bootstrap_status_check
+      $selector_check
+      $gtk_appearance_check
       $output_check
       $starship_check
       $bat_selector_check

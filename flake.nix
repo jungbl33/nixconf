@@ -377,6 +377,13 @@
               unresolvedTemplateFixture = pkgs.writeText "doctor-unresolved-template.txt" ''
                 color = "{{ colors.primary.default.hex }}"
               '';
+              gtkSettingsFixture = pkgs.writeText "doctor-gtk-settings.ini" ''
+                [Settings]
+                gtk-cursor-theme-name=Maple
+                gtk-cursor-theme-size=64
+                gtk-font-name=Sarasa Gothic J 12
+                gtk-icon-theme-name=WhiteSur
+              '';
             in
             pkgs.runCommand "nixconf-doctor-syntax"
               {
@@ -387,7 +394,9 @@
               }
               ''
                   ln -s missing-runtime-target broken-runtime-link
+                  ln -s ${gtkSettingsFixture} gtk-settings-link
                   export NIXCONF_BROKEN_RUNTIME_LINK="$PWD/broken-runtime-link"
+                  export NIXCONF_GTK_SETTINGS_LINK="$PWD/gtk-settings-link"
                   export NIXCONF_MISSING_RUNTIME_PATH="$PWD/missing-runtime-path"
                   ${pkgs.nushell}/bin/nu --no-config-file -c 'if not (nu-check "${./scripts/doctor.nu}") { exit 1 }'
                   ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/doctor.nu} --help >/dev/null
@@ -404,6 +413,19 @@
                     if (guarded-runtime-file-state $env.NIXCONF_BROKEN_RUNTIME_LINK).state != "unsafe" { exit 1 }
                     if (guarded-runtime-file-state $env.NIXCONF_MISSING_RUNTIME_PATH).state != "absent" { exit 1 }
                     if (guarded-runtime-file-state "${vesktopFixture}").state != "file" { exit 1 }
+                    let gtk_store_inspection = (inspect-store-projection
+                      $env.NIXCONF_GTK_SETTINGS_LINK
+                      { |text| gtk-settings-valid $text 3 })
+                    if not $gtk_store_inspection.ok { exit 1 }
+                    if (store-backed-selector-observation "fixture" [$gtk_store_inspection]).status != "PASS" { exit 1 }
+                    let unlinked_store_inspection = (inspect-store-projection
+                      "${gtkSettingsFixture}"
+                      { |text| gtk-settings-valid $text 3 })
+                    if $unlinked_store_inspection.ok { exit 1 }
+                    let missing_store_inspection = (inspect-store-projection
+                      $env.NIXCONF_MISSING_RUNTIME_PATH
+                      { |text| gtk-settings-valid $text 3 })
+                    if (store-backed-selector-observation "fixture" [$missing_store_inspection]).status != "FAIL" { exit 1 }
                     if (result-exit-code [$pass $skip]) != 0 { exit 1 }
                     if (result-exit-code [$pass $unproven]) != 2 { exit 1 }
                     if (result-exit-code [$pass $fail $unproven]) != 1 { exit 1 }
@@ -542,6 +564,12 @@
                     let helix = "[palette]\nprimary = \"#112233\"\nbackground = \"#223344\"\nerror = \"#334455\"\nonSurface = \"#445566\"\n"
                     let niri = "layout {\n focus-ring {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n border {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n}\n"
                     let qt = "[ColorScheme]\nactive_colors=#112233, #223344\ndisabled_colors=#112233, #223344\ninactive_colors=#112233, #223344\n"
+                    let gtk_settings = (open --raw "${gtkSettingsFixture}")
+                    let gtk_root_css = "/* Home Manager owns this selector. */\n@import url(\"noctalia.css\");\n"
+                    let qt5_color_path = "/home/jungblee/.config/qt5ct/colors/noctalia.conf"
+                    let qt6_color_path = "/home/jungblee/.config/qt6ct/colors/noctalia.conf"
+                    let qt5_settings = $"[Appearance]\ncolor_scheme_path=($qt5_color_path)\ncustom_palette=true\nicon_theme=WhiteSur\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\nfixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"\ngeneral=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n"
+                    let qt6_settings = $"[Appearance]\ncolor_scheme_path=($qt6_color_path)\ncustom_palette=true\nicon_theme=WhiteSur\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\nfixed=\"Sarasa Term J,12,-1,5,400,0,0,0,0,0,0,0,0,0,100,1\"\ngeneral=\"Sarasa Gothic J,12,-1,5,400,0,0,0,0,0,0,0,0,0,100,1\"\n"
                     let starship = {
                       palette: "noctalia"
                       palettes: { noctalia: {
@@ -553,9 +581,33 @@
                     if not (btop-theme-valid $btop) { exit 1 }
                     if not (ghostty-theme-valid $ghostty) { exit 1 }
                     if not (gtk-theme-valid $gtk) { exit 1 }
+                    if not (gtk-settings-valid $gtk_settings 3) { exit 1 }
+                    if not (gtk-settings-valid $gtk_settings 4) { exit 1 }
+                    if (gtk-settings-valid ($gtk_settings + "gtk-theme-name=adw-gtk3\n") 3) { exit 1 }
+                    if (gtk-settings-valid ($gtk_settings + "gtk-application-prefer-dark-theme=true\n") 3) { exit 1 }
+                    if (gtk-settings-valid ($gtk_settings + "gtk-interface-color-scheme=2\n") 3) { exit 1 }
+                    if (gtk-settings-valid ($gtk_settings + "gtk-interface-color-scheme=2\n") 4) { exit 1 }
+                    if (gtk-settings-valid ($gtk_settings + "gtk-icon-theme-name=WhiteSur\n") 3) { exit 1 }
+                    if (gtk-settings-valid ($gtk_settings + "not-an-assignment\n") 3) { exit 1 }
+                    if (gtk-settings-valid $gtk_settings 5) { exit 1 }
+                    if not (gtk-root-css-valid $gtk_root_css) { exit 1 }
+                    if (gtk-root-css-valid "") { exit 1 }
+                    if (gtk-root-css-valid ($gtk_root_css + "@import url(\"noctalia.css\");\n")) { exit 1 }
+                    if (gtk-root-css-valid ($gtk_root_css + "window { color: red; }\n")) { exit 1 }
                     if not (helix-theme-valid $helix) { exit 1 }
                     if not (niri-theme-valid $niri) { exit 1 }
                     if not (qt-theme-valid $qt) { exit 1 }
+                    if not (qtct-settings-valid $qt5_settings $qt5_color_path 5) { exit 1 }
+                    if not (qtct-settings-valid $qt6_settings $qt6_color_path 6) { exit 1 }
+                    if (qtct-settings-valid $qt5_settings $qt5_color_path 7) { exit 1 }
+                    if (qtct-settings-valid ($qt5_settings | str replace "style=Fusion" "style=kvantum") $qt5_color_path 5) { exit 1 }
+                    if (qtct-settings-valid ($qt5_settings | str replace "custom_palette=true" "custom_palette=false") $qt5_color_path 5) { exit 1 }
+                    if (qtct-settings-valid ($qt5_settings | str replace "icon_theme=WhiteSur" "icon_theme=Adwaita") $qt5_color_path 5) { exit 1 }
+                    if (qtct-settings-valid ($qt5_settings | str replace "standard_dialogs=xdgdesktopportal" "standard_dialogs=default") $qt5_color_path 5) { exit 1 }
+                    if (qtct-settings-valid ($qt5_settings | str replace "fixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"" "fixed=\"monospace,12,-1,5,50,0,0,0,0,0\"") $qt5_color_path 5) { exit 1 }
+                    if (qtct-settings-valid ($qt5_settings | str replace "general=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n" "") $qt5_color_path 5) { exit 1 }
+                    if (qtct-settings-valid $qt5_settings $qt6_color_path 5) { exit 1 }
+                    if (qtct-settings-valid ($qt5_settings | str replace "style=Fusion\n\n[Fonts]" "style=Fusion\nstyle=Fusion\n\n[Fonts]") $qt5_color_path 5) { exit 1 }
                     if not (starship-theme-valid $starship) { exit 1 }
                     for invalid in ["" "{{ colors.primary.default.hex }}"] {
                       if (btop-theme-valid $invalid) { exit 1 }
@@ -565,6 +617,36 @@
                       if (niri-theme-valid $invalid) { exit 1 }
                       if (qt-theme-valid $invalid) { exit 1 }
                     }
+
+                    let quote = (char single_quote)
+                    let dark_theme_result = {
+                      exit_code: 0,
+                      stdout: $"($quote)adw-gtk3-dark($quote)\n",
+                      stderr: ""
+                    }
+                    let dark_scheme_result = {
+                      exit_code: 0,
+                      stdout: $"($quote)prefer-dark($quote)\n",
+                      stderr: ""
+                    }
+                    let light_theme_result = {
+                      exit_code: 0,
+                      stdout: $"($quote)adw-gtk3($quote)\n",
+                      stderr: ""
+                    }
+                    let light_scheme_result = {
+                      exit_code: 0,
+                      stdout: $"($quote)prefer-light($quote)\n",
+                      stderr: ""
+                    }
+                    let failed_gsettings = { exit_code: 1, stdout: "", stderr: "D-Bus unavailable" }
+                    if (gtk-appearance-observation "active" true "dark" $dark_theme_result $dark_scheme_result).status != "PASS" { exit 1 }
+                    if (gtk-appearance-observation "active" true "light" $light_theme_result $light_scheme_result).status != "PASS" { exit 1 }
+                    if (gtk-appearance-observation "active" true "dark" $light_theme_result $dark_scheme_result).status != "FAIL" { exit 1 }
+                    if (gtk-appearance-observation "inactive" true "dark" $dark_theme_result $dark_scheme_result).status != "UNPROVEN" { exit 1 }
+                    if (gtk-appearance-observation "unobservable" true "dark" $dark_theme_result $dark_scheme_result).status != "UNPROVEN" { exit 1 }
+                    if (gtk-appearance-observation "active" false "dark" $dark_theme_result $dark_scheme_result).status != "UNPROVEN" { exit 1 }
+                    if (gtk-appearance-observation "active" true "dark" $failed_gsettings $dark_scheme_result).status != "UNPROVEN" { exit 1 }
 
                   let valid_receipt = {
                     schema: 1,
