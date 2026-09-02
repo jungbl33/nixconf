@@ -65,6 +65,12 @@ in
     niriHomeModule
     stylixHomeModule
     noctaliaHomeModule
-    (import ./home { inherit appearance noctaliaPackage; })
+    (import ./home {
+      inherit
+        appearance
+        noctaliaPackage
+        zenPackage
+        ;
+    })
   ];
 }

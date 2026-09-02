@@ -1,0 +1,482 @@
+{
+  applyCommunityThemes,
+  zenPackage,
+}:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.nixconf.desktopMatrix;
+
+  browserProgram =
+    let
+      mainProgram = zenPackage.meta.mainProgram or null;
+    in
+    if builtins.isString mainProgram && mainProgram != "" then
+      mainProgram
+    else
+      throw "The trusted Zen package must declare meta.mainProgram.";
+
+  brightnessctl = lib.getExe pkgs.brightnessctl;
+  browser = lib.getExe' zenPackage browserProgram;
+  dms = lib.getExe pkgs.dms-shell;
+  ghostty = lib.getExe config.programs.ghostty.package;
+  noctalia = lib.getExe config.programs.noctalia.package;
+  niriusd = "${pkgs.nirius}/bin/niriusd";
+  onePassword = lib.getExe pkgs._1password-gui;
+  playerctl = lib.getExe pkgs.playerctl;
+  wpctl = lib.getExe' pkgs.wireplumber "wpctl";
+  yazi = lib.getExe config.programs.yazi.package;
+
+  startSelectedDesktopShell = pkgs.writeShellScript "start-selected-desktop-shell" ''
+    set -eu
+
+    shell="''${NIXCONF_DESKTOP_SHELL:?matrix session did not select a desktop shell}"
+    case "$shell" in
+      noctalia)
+        exec ${lib.escapeShellArg noctalia}
+        ;;
+      dms)
+        export DMS_DISABLE_MATUGEN=1
+        export TERMINAL=${lib.escapeShellArg ghostty}
+        exec ${lib.escapeShellArg dms} run
+        ;;
+      *)
+        echo "Unsupported NIXCONF_DESKTOP_SHELL: ''${NIXCONF_DESKTOP_SHELL}" >&2
+        exit 64
+        ;;
+    esac
+  '';
+
+  maintainSelectedDesktopShell = pkgs.writeShellScript "maintain-selected-desktop-shell" ''
+    set -eu
+
+    shell="''${NIXCONF_DESKTOP_SHELL:?matrix session did not select a desktop shell}"
+    case "$shell" in
+      noctalia)
+        exec ${lib.escapeShellArg (toString applyCommunityThemes)}
+        ;;
+      dms)
+        exit 0
+        ;;
+      *)
+        echo "Unsupported NIXCONF_DESKTOP_SHELL: ''${NIXCONF_DESKTOP_SHELL}" >&2
+        exit 64
+        ;;
+    esac
+  '';
+
+  desktopShellAction = pkgs.writeShellScript "desktop-shell-action" ''
+    set -eu
+
+    shell="''${NIXCONF_DESKTOP_SHELL:?matrix session did not select a desktop shell}"
+    action="''${1:-}"
+
+    case "$shell:$action" in
+      noctalia:launcher)
+        exec ${lib.escapeShellArg noctalia} msg panel-toggle launcher
+        ;;
+      noctalia:control-center)
+        exec ${lib.escapeShellArg noctalia} msg panel-toggle control-center
+        ;;
+      noctalia:settings)
+        exec ${lib.escapeShellArg noctalia} msg settings-toggle
+        ;;
+      noctalia:lock)
+        exec ${lib.escapeShellArg noctalia} msg session lock
+        ;;
+      noctalia:lock-and-suspend)
+        exec ${lib.escapeShellArg noctalia} msg session lock-and-suspend
+        ;;
+      noctalia:overview)
+        exec ${lib.escapeShellArg noctalia} msg window-switcher
+        ;;
+      dms:launcher)
+        exec ${lib.escapeShellArg dms} ipc call spotlight toggle
+        ;;
+      dms:control-center)
+        exec ${lib.escapeShellArg dms} ipc call control-center toggle
+        ;;
+      dms:settings)
+        exec ${lib.escapeShellArg dms} ipc call settings focusOrToggle
+        ;;
+      dms:lock)
+        exec ${lib.escapeShellArg dms} ipc call lock lock
+        ;;
+      dms:lock-and-suspend)
+        # DMS 1.5.3 does not guarantee that its asynchronous lock is secure
+        # before a following logind suspend. Its own power menu owns that
+        # interaction without introducing a polling protocol here.
+        exec ${lib.escapeShellArg dms} ipc call powermenu toggle
+        ;;
+      dms:overview)
+        exec ${lib.escapeShellArg dms} ipc call hypr toggleOverview
+        ;;
+      *)
+        echo "Unsupported desktop shell action: $shell:$action" >&2
+        exit 64
+        ;;
+    esac
+  '';
+
+  shellAction =
+    action:
+    lib.escapeShellArgs [
+      (toString desktopShellAction)
+      action
+    ];
+  command = arguments: lib.escapeShellArgs arguments;
+  toLua = lib.generators.toLua { };
+
+  hyprlandExtraConfig = ''
+    local mainMod = "SUPER"
+
+    hl.on("hyprland.start", function()
+      hl.exec_cmd(${toLua (toString startSelectedDesktopShell)})
+      hl.exec_cmd(${toLua (toString maintainSelectedDesktopShell)})
+      hl.exec_cmd(${
+        toLua (command [
+          onePassword
+          "--silent"
+        ])
+      })
+    end)
+
+    hl.bind(mainMod .. " + RETURN", hl.dsp.exec_cmd(${
+      toLua (command [
+        ghostty
+        "+new-window"
+      ])
+    }))
+    hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(${
+      toLua (command [
+        ghostty
+        "-e"
+        yazi
+      ])
+    }))
+    hl.bind(mainMod .. " + B", hl.dsp.exec_cmd(${toLua browser}))
+
+    hl.bind(mainMod .. " + Space", hl.dsp.exec_cmd(${toLua (shellAction "launcher")}))
+    hl.bind(mainMod .. " + S", hl.dsp.exec_cmd(${toLua (shellAction "control-center")}))
+    hl.bind(mainMod .. " + comma", hl.dsp.exec_cmd(${toLua (shellAction "settings")}))
+    hl.bind(mainMod .. " + Escape", hl.dsp.exec_cmd(${toLua (shellAction "lock")}))
+    hl.bind(mainMod .. " + SHIFT + Escape", hl.dsp.exec_cmd(${toLua (shellAction "lock-and-suspend")}))
+    hl.bind(mainMod .. " + TAB", hl.dsp.exec_cmd(${toLua (shellAction "overview")}))
+
+    hl.bind(mainMod .. " + Q", hl.dsp.window.close())
+    hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
+    hl.bind(mainMod .. " + SHIFT + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
+    hl.bind(mainMod .. " + SHIFT + G", hl.dsp.window.float({ action = "toggle" }))
+    hl.bind(mainMod .. " + C", hl.dsp.window.center())
+    hl.bind(mainMod .. " + R", hl.dsp.layout("togglesplit"))
+
+    for _, direction in ipairs({
+      { "H", "l" },
+      { "J", "d" },
+      { "K", "u" },
+      { "L", "r" },
+    }) do
+      hl.bind(mainMod .. " + " .. direction[1], hl.dsp.focus({ direction = direction[2] }))
+      hl.bind(mainMod .. " + SHIFT + " .. direction[1], hl.dsp.window.move({ direction = direction[2] }))
+      hl.bind(mainMod .. " + CTRL + " .. direction[1], hl.dsp.window.swap({ direction = direction[2] }))
+    end
+
+    hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true, description = "Move window" })
+    hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true, description = "Resize window" })
+
+    for workspace = 1, 10 do
+      local key = workspace % 10
+      hl.bind(mainMod .. " + " .. key, hl.dsp.focus({ workspace = workspace }))
+      hl.bind(mainMod .. " + SHIFT + " .. key, hl.dsp.window.move({ workspace = workspace, follow = false }))
+    end
+
+    hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd(${
+      toLua (command [
+        wpctl
+        "set-volume"
+        "@DEFAULT_AUDIO_SINK@"
+        "5%+"
+        "--limit"
+        "1.0"
+      ])
+    }), { locked = true, repeating = true })
+    hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd(${
+      toLua (command [
+        wpctl
+        "set-volume"
+        "@DEFAULT_AUDIO_SINK@"
+        "5%-"
+      ])
+    }), { locked = true, repeating = true })
+    hl.bind("XF86AudioMute", hl.dsp.exec_cmd(${
+      toLua (command [
+        wpctl
+        "set-mute"
+        "@DEFAULT_AUDIO_SINK@"
+        "toggle"
+      ])
+    }), { locked = true })
+    hl.bind("XF86AudioMicMute", hl.dsp.exec_cmd(${
+      toLua (command [
+        wpctl
+        "set-mute"
+        "@DEFAULT_AUDIO_SOURCE@"
+        "toggle"
+      ])
+    }), { locked = true })
+    hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(${
+      toLua (command [
+        brightnessctl
+        "set"
+        "5%+"
+      ])
+    }), { locked = true, repeating = true })
+    hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd(${
+      toLua (command [
+        brightnessctl
+        "set"
+        "5%-"
+      ])
+    }), { locked = true, repeating = true })
+    hl.bind("XF86AudioPlay", hl.dsp.exec_cmd(${
+      toLua (command [
+        playerctl
+        "play-pause"
+      ])
+    }), { locked = true })
+    hl.bind("XF86AudioNext", hl.dsp.exec_cmd(${
+      toLua (command [
+        playerctl
+        "next"
+      ])
+    }), { locked = true })
+    hl.bind("XF86AudioPrev", hl.dsp.exec_cmd(${
+      toLua (command [
+        playerctl
+        "previous"
+      ])
+    }), { locked = true })
+
+    hl.bind("Print", hl.dsp.exec_cmd(${
+      toLua (command [
+        dms
+        "screenshot"
+      ])
+    }))
+    hl.bind("CTRL + Print", hl.dsp.exec_cmd(${
+      toLua (command [
+        dms
+        "screenshot"
+        "full"
+      ])
+    }))
+    hl.bind("ALT + Print", hl.dsp.exec_cmd(${
+      toLua (command [
+        dms
+        "screenshot"
+        "window"
+      ])
+    }))
+
+    hl.window_rule({
+      match = { class = "dev.noctalia.Noctalia" },
+      float = true,
+      size = { 1080, 920 },
+    })
+
+    hl.layer_rule({
+      name = "noctalia",
+      match = { namespace = "^noctalia-(bar-.+|notification|dock|panel|attached-panel|osd|window-switcher)$" },
+      no_anim = true,
+      ignore_alpha = 0.5,
+      blur = true,
+      blur_popups = true,
+    })
+
+    hl.layer_rule({
+      name = "dms-base",
+      match = { namespace = "^(quickshell)$" },
+      no_anim = true,
+    })
+
+    hl.layer_rule({
+      name = "dms",
+      match = { namespace = "^dms:.*" },
+      no_anim = true,
+    })
+  '';
+in
+{
+  options.nixconf.desktopMatrix.enable = lib.mkEnableOption ''
+    the Torvalds-only experimental Niri/Hyprland and Noctalia/DMS session matrix
+  '';
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !(config.programs.noctalia.systemd.enable or false);
+        message = "The desktop matrix requires compositor-owned Noctalia startup.";
+      }
+    ];
+
+    wayland.windowManager = {
+      niri.settings = {
+        spawn-at-startup = lib.mkForce [
+          [
+            onePassword
+            "--silent"
+          ]
+          [ (toString startSelectedDesktopShell) ]
+          [ (toString maintainSelectedDesktopShell) ]
+          [ niriusd ]
+        ];
+
+        binds = {
+          "Mod+Space".spawn = lib.mkForce [
+            (toString desktopShellAction)
+            "launcher"
+          ];
+          "Mod+S".spawn = lib.mkForce [
+            (toString desktopShellAction)
+            "control-center"
+          ];
+          "Mod+Comma".spawn = lib.mkForce [
+            (toString desktopShellAction)
+            "settings"
+          ];
+          "Mod+Escape".spawn = lib.mkForce [
+            (toString desktopShellAction)
+            "lock"
+          ];
+          "Mod+Shift+Escape".spawn = lib.mkForce [
+            (toString desktopShellAction)
+            "lock-and-suspend"
+          ];
+        };
+
+        layer-rule = lib.mkAfter [
+          {
+            match._props.namespace = "^quickshell$";
+            place-within-backdrop = true;
+          }
+          {
+            match._props.namespace = "^dms:blurwallpaper$";
+            place-within-backdrop = true;
+          }
+        ];
+      };
+
+      hyprland = {
+        enable = true;
+        package = null;
+        portalPackage = null;
+        configType = "lua";
+
+        systemd = {
+          enable = true;
+          enableXdgAutostart = true;
+        };
+
+        settings = {
+          monitor = {
+            output = "eDP-1";
+            mode = "preferred";
+            position = "auto";
+            scale = 1;
+          };
+
+          env = map (arguments: { _args = arguments; }) [
+            [
+              "NIXOS_OZONE_WL"
+              "1"
+            ]
+            [
+              "QT_QPA_PLATFORM"
+              "wayland"
+            ]
+            [
+              "QT_QPA_PLATFORMTHEME"
+              "qt5ct"
+            ]
+            [
+              "QT_STYLE_OVERRIDE"
+              "Fusion"
+            ]
+            [
+              "QT_IM_MODULE"
+              ""
+            ]
+            [
+              "QT_IM_MODULES"
+              "wayland;fcitx"
+            ]
+            [
+              "XMODIFIERS"
+              "@im=fcitx"
+            ]
+            [
+              "ELECTRON_OZONE_PLATFORM_HINT"
+              "auto"
+            ]
+            [
+              "XCURSOR_THEME"
+              config.home.pointerCursor.name
+            ]
+            [
+              "XCURSOR_SIZE"
+              (toString config.home.pointerCursor.size)
+            ]
+            [
+              "SSH_AUTH_SOCK"
+              "${config.home.homeDirectory}/.1password/agent.sock"
+            ]
+            [
+              "STARSHIP_CONFIG"
+              config.programs.starship.configPath
+            ]
+          ];
+
+          config = {
+            input = {
+              kb_layout = "kr";
+              kb_variant = "kr104";
+              follow_mouse = 1;
+              touchpad = {
+                tap_to_click = true;
+                natural_scroll = true;
+              };
+            };
+
+            general = {
+              gaps_in = 5;
+              gaps_out = 20;
+              border_size = 3;
+              layout = "dwindle";
+            };
+
+            decoration = {
+              rounding = 20;
+              rounding_power = 2;
+              active_opacity = 1.0;
+              inactive_opacity = 0.9;
+              shadow.enabled = true;
+            };
+
+            misc = {
+              disable_hyprland_logo = true;
+              disable_splash_rendering = true;
+            };
+
+            dwindle.preserve_split = true;
+          };
+        };
+
+        extraConfig = hyprlandExtraConfig;
+      };
+    };
+  };
+}

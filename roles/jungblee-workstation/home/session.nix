@@ -1,4 +1,7 @@
-{ communityThemeIds }:
+{
+  communityThemeIds,
+  zenPackage,
+}:
 {
   config,
   lib,
@@ -278,6 +281,12 @@ let
   '';
 in
 {
+  imports = [
+    (import ./desktop-matrix.nix {
+      inherit applyCommunityThemes zenPackage;
+    })
+  ];
+
   wayland.windowManager.niri = {
     enable = true;
 
