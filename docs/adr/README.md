@@ -18,6 +18,7 @@
 15. [cached T3와 read-only event sidecar의 운영 경계 분리](0015-preserve-t3-cache-with-a-read-only-event-sidecar.md)
 16. [toolkit 구조와 Noctalia 동적 palette 권위 분리](0016-separate-toolkit-structure-from-noctalia-palette.md)
 17. [Noctalia liveness와 theme 보조 작업 분리](0017-separate-noctalia-liveness-from-theme-maintenance.md)
+18. [Torvalds desktop matrix의 boot specialisation 격리](0018-isolate-torvalds-desktop-matrix-in-a-boot-specialisation.md)
 
 ## Superseded
 

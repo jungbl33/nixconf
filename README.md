@@ -7,7 +7,7 @@ is an external tailnet peer rather than a NixOS configuration.
 | --- | --- | --- |
 | `orion` | 26.05 / 26.05 | Headless remote server |
 | `neumann` | unstable / master | Intel/NVIDIA Niri + Noctalia desktop |
-| `torvalds` | unstable / master | Niri + Noctalia workstation |
+| `torvalds` | unstable / master | Niri + Noctalia workstation; optional four-session desktop matrix |
 | `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
 
 ## Architecture
@@ -30,6 +30,9 @@ concrete host capabilities:
   1Password signer, and Orion access without exposing their private assembly.
 - `hosts/torvalds/fingerprint.nix` owns the host's biometric authority. It uses
   the role's Noctalia lockscreen but remains a separate Torvalds selection.
+- `hosts/torvalds/desktop-matrix.nix` is an opt-in boot specialisation for
+  comparing Niri/Hyprland with Noctalia/DMS. It cannot change Neumann, Turing,
+  or Torvalds' ordinary Niri + Noctalia recovery generation.
 - `profiles/workstation/{gaming,package-search}.nix` are the shared
   unstable-workstation policies selected by Neumann, Torvalds, and Turing.
   Torvalds' and Turing's `memory.nix` and `power.nix` modules remain host-local
@@ -47,6 +50,51 @@ The [design handbook](docs/README.md) defines the decision method, while
 [accepted ADRs](docs/adr/README.md) record this repository's concrete choices
 and the evidence that should reopen them. Evaluated configuration and runtime
 observation remain the authority for current mechanical facts.
+
+### Torvalds desktop matrix experiment
+
+Torvalds' ordinary boot generation remains the small Niri + Noctalia recovery
+path. The four experimental combinations exist only in its `desktop-matrix`
+NixOS specialisation. After an explicitly approved activation, reboot into that
+specialisation and choose one of these sessions in Noctalia Greeter:
+
+| Greeter session | Compositor | Desktop shell |
+| --- | --- | --- |
+| `Niri + Noctalia` | Niri | Noctalia |
+| `Niri + DMS` | Niri | DankMaterialShell |
+| `Hyprland + Noctalia` | Hyprland | Noctalia |
+| `Hyprland + DMS` | Hyprland | DankMaterialShell |
+
+The matrix does not force a Greeter default. Greeter can retain a previous
+matrix choice, but its filesystem session order is not a contract and an
+ordinary-generation login records the non-matrix `niri` choice. When no valid
+matrix choice is shown, explicitly select `Niri + Noctalia` as the conservative
+baseline. To leave the experiment or recover from a failed matrix login, reboot
+into the ordinary Torvalds generation instead of the `desktop-matrix` entry.
+
+Each launcher selects exactly one shell and then starts its compositor; the
+compositor directly owns that shell. Noctalia and DMS user services, automatic
+restart, UWSM session duplicates, and the Steam Gamescope session are excluded
+from the matrix. `niriusd` runs only under Niri. The Noctalia community-theme
+worker runs separately only for Noctalia and cannot block shell liveness.
+
+Noctalia remains the sole global application-palette writer. DMS dynamic
+application theming and Matugen are disabled, so DMS reuses the last Noctalia
+projection while retaining its own mutable shell UI state. The shared shell
+keys keep `Super+Space` for the launcher, `Super+S` for control center,
+`Super+,` for settings, and `Super+Escape` for lock. `Super+Shift+Escape`
+performs Noctalia's ordered lock-and-suspend, but opens DMS's power menu rather
+than racing its asynchronous lock IPC against suspend. DMS/swaylock remains
+password-only; Torvalds fingerprint authority is still limited to Noctalia and
+Polkit.
+
+The static contract verifies specialisation isolation, the exact four session
+launchers, single-shell startup, portal routing, theme ownership, and the PAM
+boundary. It does not prove activation, boot-menu behavior, Greeter login,
+compositor compatibility, lock/suspend, screen sharing, visual parity, or
+long-running stability. Test those once per combination after activation. If
+Greeter exposes additional sessions, inspect unmanaged locations such as
+`/usr/local/share/wayland-sessions`; Nix cannot remove out-of-band entries.
 
 ### Neumann migration boundary
 

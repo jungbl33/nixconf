@@ -23,8 +23,12 @@ override를 별도 sanitizer로 되돌리면 두 writer가 같은 설정의 권�
 
 ## 결정
 
-- Niri `spawn-at-startup`은 foreground `noctalia` executable을 직접 실행한다. Wrapper,
-  daemon mode, systemd user service, 별도 supervisor와 자동 재시작을 두지 않는다.
+- 기본 generation의 Niri `spawn-at-startup`은 foreground `noctalia` executable을 직접
+  실행한다. Wrapper, daemon mode, systemd user service, 별도 supervisor와 자동 재시작을
+  두지 않는다. Torvalds의 선택적 desktop matrix는 이 수명 주기 결정을 유지하면서
+  compositor별 shell 선택만
+  [ADR 0018](0018-isolate-torvalds-desktop-matrix-in-a-boot-specialisation.md)에 따라
+  dispatch한다.
 - `programs.noctalia.settings`는 검토된 declarative default다. Noctalia UI가 기록한
   `settings.toml` overlay는 정상적인 effective user choice로 허용한다. 이는
   `theme.templates`와 lockscreen 값을 포함하며, 해당 override를 launch-time에
