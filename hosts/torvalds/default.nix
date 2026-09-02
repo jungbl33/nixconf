@@ -59,5 +59,13 @@
     users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
   };
 
+  # Keep the normal generation as the small, known-good Niri/Noctalia
+  # recovery path. The four-way compositor/shell experiment is a separate
+  # boot entry and therefore cannot make the default desktop unbootable.
+  specialisation."desktop-matrix" = {
+    inheritParentConfig = true;
+    configuration.imports = [ ./desktop-matrix.nix ];
+  };
+
   system.stateVersion = "26.05";
 }
