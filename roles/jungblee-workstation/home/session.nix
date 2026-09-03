@@ -559,6 +559,7 @@ in
 
       [Service]
       Environment="SSH_AUTH_SOCK=${config.home.homeDirectory}/.1password/agent.sock"
+      Environment="OP_BIOMETRIC_UNLOCK_ENABLED=true"
       Environment="STARSHIP_CONFIG=${config.programs.starship.configPath}"
     '';
 

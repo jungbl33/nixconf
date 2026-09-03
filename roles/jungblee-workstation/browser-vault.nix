@@ -21,12 +21,6 @@ let
   browserDesktop = "${browserProgram}.desktop";
 in
 {
-  programs._1password.enable = true;
-  programs._1password-gui = {
-    enable = true;
-    polkitPolicyOwners = [ userName ];
-  };
-
   # The executable path and 1Password allowlist entry are derived from the
   # same package contract, so a browser rename cannot silently split them.
   environment.etc."1password/custom_allowed_browsers" = {

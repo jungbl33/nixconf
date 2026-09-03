@@ -525,6 +525,10 @@ in
               "${config.home.homeDirectory}/.1password/agent.sock"
             ]
             [
+              "OP_BIOMETRIC_UNLOCK_ENABLED"
+              "true"
+            ]
+            [
               "STARSHIP_CONFIG"
               config.programs.starship.configPath
             ]

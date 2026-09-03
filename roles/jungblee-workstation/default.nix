@@ -38,7 +38,7 @@ in
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit userName zenPackage; })
     (import ./system.nix { inherit appearance noctaliaGreeterPackage; })
-    (import ./onepassword-ssh-signer.nix { inherit userName; })
+    (import ./onepassword.nix { inherit userName; })
   ];
 
   # The account capsule and Jungblee's workstation role are independent
