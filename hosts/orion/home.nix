@@ -35,6 +35,7 @@ in
   # Nix owns the runtimes; npm owns the optional Obsidian Headless CLI.
   home = {
     packages = [
+      pkgs._1password-cli
       pkgs.nodejs_22
       pkgs.osc
     ];

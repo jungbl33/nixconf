@@ -57,6 +57,10 @@
   time.timeZone = "Asia/Seoul";
   users.motd = "Welcome to orion — declared, locked, and tracked.";
 
+  # Orion is headless: allow the CLI package without pulling in the desktop
+  # app or its local authentication integration.
+  nixpkgs.config.allowUnfreePredicate = package: (package.pname or null) == "1password-cli";
+
   # Orion's user manager owns more than one independent persistent lifecycle
   # (Obsidian Sync and T3), so linger belongs to the host rather than either
   # application capsule.
