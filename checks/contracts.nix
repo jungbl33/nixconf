@@ -202,6 +202,120 @@ let
       countSubstring expected desktopMatrixHyprlandConfig != 1
     ) "matrix:hyprland-action:${binding.hyprlandKey}"
   ) desktopMatrixHyprlandActionBindings;
+  desktopMatrixHyprlandSettings =
+    desktopMatrixHome.wayland.windowManager.hyprland.settings.config or { };
+  expectedDesktopMatrixScrolling = {
+    fullscreen_on_one_column = false;
+    column_width = 0.75;
+    focus_fit_method = 0;
+    follow_focus = true;
+    follow_min_visible = 0.4;
+    explicit_column_widths = "0.5, 0.75";
+    wrap_focus = false;
+    wrap_swapcol = false;
+    direction = "right";
+  };
+  desktopMatrixHyprlandSemanticSnippets = [
+    ''hl.bind(mainMod .. " + Q", hl.dsp.window.close())''
+    ''hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))''
+    ''hl.bind(mainMod .. " + SHIFT + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))''
+    ''hl.bind(mainMod .. " + G", switch_floating_tiling_focus)''
+    ''hl.bind(mainMod .. " + SHIFT + G", hl.dsp.window.float({ action = "toggle" }))''
+    ''hl.bind(mainMod .. " + C", hl.dsp.layout("center"))''
+    ''hl.bind(mainMod .. " + R", hl.dsp.layout("colresize +conf"))''
+    ''hl.bind(mainMod .. " + H", hl.dsp.layout("focus l"))''
+    ''hl.bind(mainMod .. " + L", hl.dsp.layout("focus r"))''
+    ''hl.bind(mainMod .. " + K", focus_window_or_workspace("u", "r-1"))''
+    ''hl.bind(mainMod .. " + J", focus_window_or_workspace("d", "r+1"))''
+    ''hl.bind(mainMod .. " + SHIFT + H", hl.dsp.layout("consume_or_expel prev"))''
+    ''hl.bind(mainMod .. " + SHIFT + L", hl.dsp.layout("consume_or_expel next"))''
+    ''hl.bind(mainMod .. " + SHIFT + K", move_window_or_workspace("u", "r-1"))''
+    ''hl.bind(mainMod .. " + SHIFT + J", move_window_or_workspace("d", "r+1"))''
+    ''hl.bind(mainMod .. " + CTRL + H", hl.dsp.layout("swapcol l"))''
+    ''hl.bind(mainMod .. " + CTRL + L", hl.dsp.layout("swapcol r"))''
+    ''hl.bind(mainMod .. " + CTRL + K", hl.dsp.window.move({ workspace = "r-1", follow = true }))''
+    ''hl.bind(mainMod .. " + CTRL + J", hl.dsp.window.move({ workspace = "r+1", follow = true }))''
+    ''hl.gesture({ fingers = 3, direction = "horizontal", action = "scroll_move" })''
+    ''hl.gesture({ fingers = 3, direction = "vertical", action = "workspace" })''
+  ];
+  desktopMatrixHyprlandHelperSnippets = [
+    ''
+      local function scrolling_context()
+        local window = hl.get_active_window()
+        if not window or window.floating then
+          return nil
+        end
+
+        local layout = window.layout
+        if not layout or layout.name ~= "scrolling" or not layout.column then
+          return nil
+        end
+
+        return {
+          window = window,
+          column = layout.column,
+          row = layout.index_in_column,
+        }
+      end''
+    ''
+      local function at_column_edge(context, direction)
+        if direction == "u" then
+          return context.row == 0
+        end
+
+        return context.row == (#context.column.windows - 1)
+      end''
+    ''
+      local function focus_window_or_workspace(direction, workspace)
+        return function()
+          local context = scrolling_context()
+          if not context then
+            hl.dispatch(hl.dsp.focus({ direction = direction }))
+          elseif at_column_edge(context, direction) then
+            hl.dispatch(hl.dsp.focus({ workspace = workspace }))
+          else
+            hl.dispatch(hl.dsp.layout("focus " .. direction))
+          end
+        end
+      end''
+    ''
+      local function move_window_or_workspace(direction, workspace)
+        return function()
+          local context = scrolling_context()
+          if not context then
+            hl.dispatch(hl.dsp.window.move({ direction = direction }))
+          elseif at_column_edge(context, direction) then
+            hl.dispatch(hl.dsp.window.move({
+              window = context.window,
+              workspace = workspace,
+              follow = true,
+            }))
+          else
+            hl.dispatch(hl.dsp.window.move({
+              window = context.window,
+              direction = direction,
+            }))
+          end
+        end
+      end''
+    ''
+      local function switch_floating_tiling_focus()
+        local window = hl.get_active_window()
+        if window then
+          if window.floating then
+            hl.dispatch(hl.dsp.window.cycle_next({ tiled = true }))
+          else
+            hl.dispatch(hl.dsp.window.cycle_next({ floating = true }))
+          end
+        end
+      end''
+  ];
+  desktopMatrixHyprlandSemanticFailures = lib.concatMap (
+    snippet:
+    lib.optional (
+      countSubstring snippet desktopMatrixHyprlandConfig != 1
+    ) "matrix:hyprland-semantic:${snippet}"
+  ) (desktopMatrixHyprlandSemanticSnippets ++ desktopMatrixHyprlandHelperSnippets);
   desktopMatrixFingerprintPamServices = builtins.filter (
     name:
     let
@@ -269,6 +383,25 @@ let
     ++ lib.optional (
       desktopMatrixHome.wayland.windowManager.hyprland.configType != "lua"
     ) "matrix:home-hyprland-config-type"
+    ++ lib.optional (
+      (desktopMatrixHyprlandSettings.general.layout or null) != "scrolling"
+    ) "matrix:hyprland-layout"
+    ++ lib.optional (
+      !(desktopMatrixHyprlandSettings.general.no_focus_fallback or false)
+    ) "matrix:hyprland-no-focus-fallback"
+    ++ lib.optional (
+      (desktopMatrixHyprlandSettings.scrolling or { }) != expectedDesktopMatrixScrolling
+    ) "matrix:hyprland-scrolling-settings"
+    ++ lib.optional (desktopMatrixHyprlandSettings ? dwindle) "matrix:hyprland-dwindle-settings"
+    ++ lib.optional (
+      (desktopMatrixHyprlandSettings.gestures.scrolling or { }) != {
+        move_snap_to_grid = true;
+        move_snap_cursor = true;
+      }
+    ) "matrix:hyprland-scrolling-gestures"
+    ++ lib.optional (
+      !(desktopMatrixHyprlandSettings.gestures.workspace_swipe_use_r or false)
+    ) "matrix:hyprland-workspace-gesture-selector"
     ++ lib.optional (
       lib.getVersion torvaldsDesktopMatrix.programs.dms-shell.package != "1.5.3"
     ) "matrix:review-dms-version"
@@ -342,6 +475,14 @@ let
     ++ lib.optional (lib.hasInfix "apply-noctalia-community-themes" desktopMatrixHyprlandConfig) "matrix:hyprland-direct-maintenance"
     ++ desktopMatrixNiriActionFailures
     ++ desktopMatrixHyprlandActionFailures
+    ++ desktopMatrixHyprlandSemanticFailures
+    ++ lib.optional (lib.any (legacy: lib.hasInfix legacy desktopMatrixHyprlandConfig) [
+      "dwindle"
+      "preserve_split"
+      "togglesplit"
+      "hl.dsp.window.swap("
+      "floating = not window.floating"
+    ]) "matrix:hyprland-legacy-semantics"
     ++ lib.optional (
       torvaldsDesktopMatrix.xdg.portal.config.niri != torvalds.config.xdg.portal.config.niri
     ) "matrix:niri-portal-drift"
@@ -2166,14 +2307,26 @@ in
         done
 
         for expected in \
-          ${lib.escapeShellArg ''{ "H", "l" }''} \
-          ${lib.escapeShellArg ''{ "J", "d" }''} \
-          ${lib.escapeShellArg ''{ "K", "u" }''} \
-          ${lib.escapeShellArg ''{ "L", "r" }''} \
+          ${
+            lib.concatMapStringsSep " \\\n          " lib.escapeShellArg (
+              desktopMatrixHyprlandSemanticSnippets ++ desktopMatrixHyprlandHelperSnippets
+            )
+          } \
           ${lib.escapeShellArg ''namespace = "^(quickshell)$"''} \
           ${lib.escapeShellArg ''namespace = "^dms:.*"''} \
           ${lib.escapeShellArg "dms screenshot window"}; do
           ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$hyprland"
+        done
+        for legacy in \
+          ${lib.escapeShellArg "dwindle"} \
+          ${lib.escapeShellArg "preserve_split"} \
+          ${lib.escapeShellArg "togglesplit"} \
+          ${lib.escapeShellArg "hl.dsp.window.swap("} \
+          ${lib.escapeShellArg "floating = not window.floating"}; do
+          if ${pkgs.gnugrep}/bin/grep -Fq -- "$legacy" "$hyprland"; then
+            echo "Hyprland retains legacy compositor semantics: $legacy" >&2
+            exit 1
+          fi
         done
         ${pkgs.lua5_4}/bin/luac -p "$hyprland"
         if ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg "/bin/niriusd"} "$hyprland"; then
