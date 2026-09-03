@@ -56,12 +56,18 @@ in
     };
   };
 
-  # Nix owns the runtimes; npm owns the optional Obsidian Headless CLI.
+  # Exo remains a writable checkout. Nix supplies its host-side build tools;
+  # mise installs the language versions declared by Exo itself. npm continues
+  # to own the optional Obsidian Headless CLI.
   home = {
     packages = [
       pkgs._1password-cli
+      pkgs.gcc
+      pkgs.gnumake
+      pkgs.mise
       pkgs.nodejs_22
       pkgs.osc
+      pkgs.pkg-config
     ];
     sessionPath = [ "${config.home.homeDirectory}/.local/bin" ];
   };

@@ -61,9 +61,17 @@
   # app or its local authentication integration.
   nixpkgs.config.allowUnfreePredicate = package: (package.pname or null) == "1password-cli";
 
+  # Exo owns a self-modifying checkout and runs its sandbox through Docker.
+  # Keep that daemon inside Jungblee's user namespace instead of granting the
+  # root-equivalent access carried by the system Docker socket.
+  virtualisation.docker.rootless = {
+    enable = true;
+    setSocketVariable = true;
+  };
+
   # Orion's user manager owns more than one independent persistent lifecycle
-  # (Obsidian Sync and T3), so linger belongs to the host rather than either
-  # application capsule.
+  # (Obsidian Sync, T3, and rootless Docker), so linger belongs to the host
+  # rather than any application capsule.
   users.users.jungblee.linger = true;
 
   # Deployment history and local paths belong to this Home instance, not to
