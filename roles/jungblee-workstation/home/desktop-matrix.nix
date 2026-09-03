@@ -134,6 +134,76 @@ let
   hyprlandExtraConfig = ''
     local mainMod = "SUPER"
 
+    local function scrolling_context()
+      local window = hl.get_active_window()
+      if not window or window.floating then
+        return nil
+      end
+
+      local layout = window.layout
+      if not layout or layout.name ~= "scrolling" or not layout.column then
+        return nil
+      end
+
+      return {
+        window = window,
+        column = layout.column,
+        row = layout.index_in_column,
+      }
+    end
+
+    local function at_column_edge(context, direction)
+      if direction == "u" then
+        return context.row == 0
+      end
+
+      return context.row == (#context.column.windows - 1)
+    end
+
+    local function focus_window_or_workspace(direction, workspace)
+      return function()
+        local context = scrolling_context()
+        if not context then
+          hl.dispatch(hl.dsp.focus({ direction = direction }))
+        elseif at_column_edge(context, direction) then
+          hl.dispatch(hl.dsp.focus({ workspace = workspace }))
+        else
+          hl.dispatch(hl.dsp.layout("focus " .. direction))
+        end
+      end
+    end
+
+    local function move_window_or_workspace(direction, workspace)
+      return function()
+        local context = scrolling_context()
+        if not context then
+          hl.dispatch(hl.dsp.window.move({ direction = direction }))
+        elseif at_column_edge(context, direction) then
+          hl.dispatch(hl.dsp.window.move({
+            window = context.window,
+            workspace = workspace,
+            follow = true,
+          }))
+        else
+          hl.dispatch(hl.dsp.window.move({
+            window = context.window,
+            direction = direction,
+          }))
+        end
+      end
+    end
+
+    local function switch_floating_tiling_focus()
+      local window = hl.get_active_window()
+      if window then
+        if window.floating then
+          hl.dispatch(hl.dsp.window.cycle_next({ tiled = true }))
+        else
+          hl.dispatch(hl.dsp.window.cycle_next({ floating = true }))
+        end
+      end
+    end
+
     hl.on("hyprland.start", function()
       hl.exec_cmd(${toLua (toString startSelectedDesktopShell)})
       hl.exec_cmd(${toLua (toString maintainSelectedDesktopShell)})
@@ -170,23 +240,35 @@ let
     hl.bind(mainMod .. " + Q", hl.dsp.window.close())
     hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
     hl.bind(mainMod .. " + SHIFT + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
+    hl.bind(mainMod .. " + G", switch_floating_tiling_focus)
     hl.bind(mainMod .. " + SHIFT + G", hl.dsp.window.float({ action = "toggle" }))
-    hl.bind(mainMod .. " + C", hl.dsp.window.center())
-    hl.bind(mainMod .. " + R", hl.dsp.layout("togglesplit"))
+    hl.bind(mainMod .. " + C", hl.dsp.layout("center"))
+    hl.bind(mainMod .. " + R", hl.dsp.layout("colresize +conf"))
 
-    for _, direction in ipairs({
-      { "H", "l" },
-      { "J", "d" },
-      { "K", "u" },
-      { "L", "r" },
-    }) do
-      hl.bind(mainMod .. " + " .. direction[1], hl.dsp.focus({ direction = direction[2] }))
-      hl.bind(mainMod .. " + SHIFT + " .. direction[1], hl.dsp.window.move({ direction = direction[2] }))
-      hl.bind(mainMod .. " + CTRL + " .. direction[1], hl.dsp.window.swap({ direction = direction[2] }))
-    end
+    hl.bind(mainMod .. " + H", hl.dsp.layout("focus l"))
+    hl.bind(mainMod .. " + L", hl.dsp.layout("focus r"))
+    hl.bind(mainMod .. " + K", focus_window_or_workspace("u", "r-1"))
+    hl.bind(mainMod .. " + J", focus_window_or_workspace("d", "r+1"))
+
+    hl.bind(mainMod .. " + SHIFT + H", hl.dsp.layout("consume_or_expel prev"))
+    hl.bind(mainMod .. " + SHIFT + L", hl.dsp.layout("consume_or_expel next"))
+    hl.bind(mainMod .. " + SHIFT + K", move_window_or_workspace("u", "r-1"))
+    hl.bind(mainMod .. " + SHIFT + J", move_window_or_workspace("d", "r+1"))
+
+    hl.bind(mainMod .. " + CTRL + H", hl.dsp.layout("swapcol l"))
+    hl.bind(mainMod .. " + CTRL + L", hl.dsp.layout("swapcol r"))
+
+    -- Hyprland 0.56.2 cannot atomically move a scrolling column between
+    -- workspaces. Preserve the familiar keys as explicit active-window
+    -- fallbacks instead of pretending that they move the whole column.
+    hl.bind(mainMod .. " + CTRL + K", hl.dsp.window.move({ workspace = "r-1", follow = true }))
+    hl.bind(mainMod .. " + CTRL + J", hl.dsp.window.move({ workspace = "r+1", follow = true }))
 
     hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true, description = "Move window" })
     hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true, description = "Resize window" })
+
+    hl.gesture({ fingers = 3, direction = "horizontal", action = "scroll_move" })
+    hl.gesture({ fingers = 3, direction = "vertical", action = "workspace" })
 
     for workspace = 1, 10 do
       local key = workspace % 10
@@ -455,7 +537,28 @@ in
               gaps_in = 5;
               gaps_out = 20;
               border_size = 3;
-              layout = "dwindle";
+              layout = "scrolling";
+              no_focus_fallback = true;
+            };
+
+            scrolling = {
+              fullscreen_on_one_column = false;
+              column_width = 0.75;
+              focus_fit_method = 0;
+              follow_focus = true;
+              follow_min_visible = 0.4;
+              explicit_column_widths = "0.5, 0.75";
+              wrap_focus = false;
+              wrap_swapcol = false;
+              direction = "right";
+            };
+
+            gestures = {
+              workspace_swipe_use_r = true;
+              scrolling = {
+                move_snap_to_grid = true;
+                move_snap_cursor = true;
+              };
             };
 
             decoration = {
@@ -470,8 +573,6 @@ in
               disable_hyprland_logo = true;
               disable_splash_rendering = true;
             };
-
-            dwindle.preserve_split = true;
           };
         };
 
