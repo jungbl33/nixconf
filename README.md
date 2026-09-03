@@ -181,15 +181,51 @@ approval and verify boot, the three filesystem UUIDs, `enp5s0` connectivity,
 NVIDIA/Niri startup, login, and required mutable application data. Until then,
 the repository result is complete while Neumann's deployment remains unproven.
 
-## 1Password SSH agent
+## 1Password desktop, CLI, and SSH integration
 
-The Neumann, Torvalds, and Turing Niri sessions point local clients at `~/.1password/agent.sock`;
-remote SSH sessions continue to use their forwarded agent. Niri starts
-1Password directly so Ghostty and its Nushell children inherit the same scoped
-socket. After the first login, enable **Use the SSH Agent** under 1Password's
-Developer settings and leave 1Password's own **Start at login** disabled. That
-preference is the proprietary runtime side of the signer contract; Niri is the
-single owner of graphical startup.
+Neumann, Torvalds, and Turing use NixOS' native 1Password modules. They install
+the desktop app and the `op` CLI, create the setgid wrappers required by
+1Password's Linux authentication protocol, and grant Jungblee the matching
+Polkit policy. The graphical compositor starts the desktop app exactly once.
+Niri and every desktop-matrix session export
+`OP_BIOMETRIC_UNLOCK_ENABLED=true`; Ghostty's user service receives the same
+value explicitly, so a fresh graphical terminal can authorize `op` through the
+unlocked desktop app. Orion installs only the plain CLI; it has no desktop app,
+local app integration variable, or 1Password SSH-agent socket.
+
+The app keeps its account and security preferences in proprietary mutable
+state, so complete these one-time settings after activating a workstation:
+
+1. Open and unlock 1Password.
+2. Under **Settings → Security**, enable **Unlock using system authentication**.
+3. Under **Settings → Developer**, enable **Integrate with 1Password CLI** and
+   **Use the SSH Agent**.
+4. Keep 1Password in the system tray, but leave its own **Start at login**
+   disabled because the compositor owns startup.
+5. Open a new Ghostty window, run `op --version`, then run `op signin` and
+   confirm that approval is requested through the desktop app.
+
+On headless Orion, authenticate the CLI directly instead. The first command is
+needed only once; the session token remains in the current shell and expires
+after 30 minutes of inactivity:
+
+```nu
+op account add
+$env.OP_SESSION_my = (op signin --account my --raw | str trim)
+cd ~/Projects/42api
+op run --account my -- python3 coalition_circles.py
+```
+
+For unattended or repeatedly scheduled 42api runs, use a read-only service
+account limited to a dedicated shared vault. 1Password does not allow service
+accounts to access the built-in `Personal` vault, so the existing `Winter`
+item must first be moved or copied to that dedicated vault. Keep
+`OP_SERVICE_ACCOUNT_TOKEN` out of Nix, the Nix store, shell profiles, and Git;
+provisioning that external token is a separate operator action.
+
+Local graphical clients point at `~/.1password/agent.sock`; remote SSH sessions
+continue to use their forwarded agent. This separation prevents a workstation's
+local socket and CLI preference from replacing the remote session's authority.
 
 Jujutsu keeps working-copy mutations independent of that interactive signer:
 local commits drop signatures during rewriting, and `jj git push` signs the
