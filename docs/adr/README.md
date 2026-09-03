@@ -19,7 +19,7 @@
 16. [toolkit 구조와 Noctalia 동적 palette 권위 분리](0016-separate-toolkit-structure-from-noctalia-palette.md)
 17. [Noctalia liveness와 theme 보조 작업 분리](0017-separate-noctalia-liveness-from-theme-maintenance.md)
 18. [Torvalds desktop matrix의 boot specialisation 격리](0018-isolate-torvalds-desktop-matrix-in-a-boot-specialisation.md)
-19. [Hyprland native scrolling으로 Niri UX 근사](0019-approximate-niri-ux-with-hyprland-native-scrolling.md)
+19. [Hyprland native scrolling으로 독립적인 matrix workflow 구성](0019-approximate-niri-ux-with-hyprland-native-scrolling.md)
 
 ## Superseded
 

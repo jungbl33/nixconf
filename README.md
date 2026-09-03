@@ -80,34 +80,52 @@ worker runs separately only for Noctalia and cannot block shell liveness.
 
 Noctalia remains the sole global application-palette writer. DMS dynamic
 application theming and Matugen are disabled, so DMS reuses the last Noctalia
-projection while retaining its own mutable shell UI state. The shared shell
-keys keep `Super+Space` for the launcher, `Super+S` for control center,
-`Super+,` for settings, and `Super+Escape` for lock. `Super+Shift+Escape`
-performs Noctalia's ordered lock-and-suspend, but opens DMS's power menu rather
-than racing its asynchronous lock IPC against suspend. DMS/swaylock remains
+projection while retaining its own mutable shell UI state. DMS/swaylock remains
 password-only; Torvalds fingerprint authority is still limited to Noctalia and
 Polkit.
 
-Hyprland uses its native `scrolling` layout rather than `dwindle`: new windows
-join a right-growing tape with a 75% default column width, and `Super+R` cycles
-the reviewed 50% and 75% widths. `Super+H/L` focuses adjacent columns,
-`Super+Shift+H/L` consumes or expels the active window, and
-`Super+Ctrl+H/L` swaps whole columns. `Super+C` centers the active column.
-Three-finger horizontal swipes move the tape and three-finger vertical swipes
-change workspaces. These bindings preserve the ordinary Niri spatial model as
-far as Hyprland 0.56.2 exposes it, but they do not make the compositors
-identical.
+The matrix uses these daily entry points in all four sessions:
 
-In particular, `Super+Ctrl+K/J` and `Super+Shift+1..0` move only the active
-window in Hyprland because it has no atomic whole-scrolling-column workspace
-dispatcher. `Super+F` is a layout-aware per-window maximize approximation, not
-Niri's column maximize. `Super+Tab` remains the selected shell's overview or
-window switcher rather than a Hyprland-native equivalent of Niri Overview.
-Vertical focus and move fall through from the top or bottom of a column to the
-adjacent Hyprland workspace, but `r-1` clamps at numeric workspace 1 and cannot
-reproduce Niri's empty workspace above the first. A four-finger swipe cannot
-provide Niri's native one-to-one overview gesture, so no four-finger overview
-gesture is configured; use `Super+Tab` for the selected shell action.
+| Key | Action |
+| --- | --- |
+| `Super+Enter` | Open a new Ghostty window |
+| `Super+E` | Open Yazi in Ghostty |
+| `Super+B` | Open Zen Browser |
+| `Super+Space`, `Super+S`, `Super+,` | Open the selected shell's launcher, control center, and settings |
+| `Super+Escape` | Lock through the selected shell |
+| `Super+Shift+Escape` | Noctalia: ordered lock and suspend; DMS: open its power menu |
+| `Super+Tab` | Niri: native overview; Hyprland: Noctalia window switcher or DMS Hypr overview |
+| `Print`, `Ctrl+Print`, `Alt+Print` | Region, screen, and active-window screenshot |
+
+Hyprland uses its native `scrolling` layout rather than `dwindle`. New windows
+join a right-growing tape at 75% width, `Super+R` cycles 50% and 75%, and mouse
+movement alone does not change keyboard focus. An empty-output monitor rule
+automatically places an otherwise unknown external display; no dock-specific
+connector name is assumed.
+
+The spatial keymap keeps the useful common workflow but does not fake an
+operation that a compositor cannot perform:
+
+| Key | Niri | Hyprland |
+| --- | --- | --- |
+| `Super+H/L` | Focus column | Focus column |
+| `Super+K/J` | Focus window; cross workspace at a column edge | Same, using the scrolling column boundary |
+| `Super+Shift+H/L` | Consume or expel window | Consume or expel window |
+| `Super+Shift+K/J` | Reorder window; move it across workspace at an edge | Same |
+| `Super+Ctrl+H/L` | Move whole column | Swap whole column |
+| `Super+Ctrl+K/J` | Move whole column across workspace | Deliberately unbound: Hyprland 0.56.2 has no atomic equivalent |
+| `Super+1..0` | Focus workspace | Focus numeric workspace |
+| `Super+Shift+1..0` | Move whole column | Send only the active window, without following |
+| `Super+C`, `Super+R` | Center column; cycle width | Center column; cycle width |
+| `Super+F`, `Super+Shift+F` | Maximize column; fullscreen window | Maximize active window; fullscreen window |
+| `Super+G`, `Super+Shift+G` | Switch floating/tiled focus; toggle active window | Same |
+| `Super+M`, `Super+Shift+M` | Focus next monitor; move whole column | Focus next monitor; move active window and follow |
+
+Three-finger horizontal swipes move the Hyprland tape and vertical swipes
+change workspaces. No four-finger approximation is installed: use `Super+Tab`
+for the overview available in that session. At numeric workspace 1,
+`Super+K` and `Super+Shift+K` remain clamped instead of reproducing Niri's
+dynamic empty workspace above the first.
 
 The static contract verifies specialisation isolation, the exact four session
 launchers, single-shell startup, Hyprland scrolling semantics, portal routing,
@@ -117,6 +135,21 @@ sharing, visual parity, or long-running stability. Test those once per
 combination after activation. If Greeter exposes additional sessions, inspect
 unmanaged locations such as `/usr/local/share/wayland-sessions`; Nix cannot
 remove out-of-band entries.
+
+For a first runtime pass, test one complete workflow in each combination:
+
+1. Open Ghostty, Yazi, and Zen; open each shell panel; confirm only the selected
+   shell is running.
+2. Create three windows, consume two into one column, traverse and reorder the
+   stack, then expel one again.
+3. Cycle width, center, maximize/fullscreen, and switch between floating and
+   tiled windows.
+4. Cross a workspace edge with `K/J`, send a window with `Shift+K/J`, and test
+   direct numeric workspace focus/move.
+5. With a dock attached, focus the next monitor and move the expected object
+   with `Super+Shift+M`.
+6. Exercise both three-finger directions, all three screenshot modes,
+   overview, lock, and the session power action.
 
 ### Neumann migration boundary
 
