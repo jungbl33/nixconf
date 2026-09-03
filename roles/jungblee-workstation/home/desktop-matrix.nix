@@ -88,7 +88,7 @@ let
       noctalia:lock)
         exec ${lib.escapeShellArg noctalia} msg session lock
         ;;
-      noctalia:lock-and-suspend)
+      noctalia:session-power)
         exec ${lib.escapeShellArg noctalia} msg session lock-and-suspend
         ;;
       noctalia:overview)
@@ -106,7 +106,7 @@ let
       dms:lock)
         exec ${lib.escapeShellArg dms} ipc call lock lock
         ;;
-      dms:lock-and-suspend)
+      dms:session-power)
         # DMS 1.5.3 does not guarantee that its asynchronous lock is secure
         # before a following logind suspend. Its own power menu owns that
         # interaction without introducing a polling protocol here.
@@ -234,7 +234,7 @@ let
     hl.bind(mainMod .. " + S", hl.dsp.exec_cmd(${toLua (shellAction "control-center")}))
     hl.bind(mainMod .. " + comma", hl.dsp.exec_cmd(${toLua (shellAction "settings")}))
     hl.bind(mainMod .. " + Escape", hl.dsp.exec_cmd(${toLua (shellAction "lock")}))
-    hl.bind(mainMod .. " + SHIFT + Escape", hl.dsp.exec_cmd(${toLua (shellAction "lock-and-suspend")}))
+    hl.bind(mainMod .. " + SHIFT + Escape", hl.dsp.exec_cmd(${toLua (shellAction "session-power")}))
     hl.bind(mainMod .. " + TAB", hl.dsp.exec_cmd(${toLua (shellAction "overview")}))
 
     hl.bind(mainMod .. " + Q", hl.dsp.window.close())
@@ -258,11 +258,8 @@ let
     hl.bind(mainMod .. " + CTRL + H", hl.dsp.layout("swapcol l"))
     hl.bind(mainMod .. " + CTRL + L", hl.dsp.layout("swapcol r"))
 
-    -- Hyprland 0.56.2 cannot atomically move a scrolling column between
-    -- workspaces. Preserve the familiar keys as explicit active-window
-    -- fallbacks instead of pretending that they move the whole column.
-    hl.bind(mainMod .. " + CTRL + K", hl.dsp.window.move({ workspace = "r-1", follow = true }))
-    hl.bind(mainMod .. " + CTRL + J", hl.dsp.window.move({ workspace = "r+1", follow = true }))
+    hl.bind(mainMod .. " + M", hl.dsp.focus({ monitor = "+1" }))
+    hl.bind(mainMod .. " + SHIFT + M", hl.dsp.window.move({ monitor = "+1", follow = true }))
 
     hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true, description = "Move window" })
     hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true, description = "Resize window" })
@@ -418,6 +415,7 @@ in
         ];
 
         binds = {
+          "Mod+B".spawn = lib.mkForce [ browser ];
           "Mod+Space".spawn = lib.mkForce [
             (toString desktopShellAction)
             "launcher"
@@ -436,8 +434,10 @@ in
           ];
           "Mod+Shift+Escape".spawn = lib.mkForce [
             (toString desktopShellAction)
-            "lock-and-suspend"
+            "session-power"
           ];
+          "Mod+M".focus-monitor-next = [ ];
+          "Mod+Shift+M".move-column-to-monitor-next = [ ];
         };
 
         layer-rule = lib.mkAfter [
@@ -464,12 +464,20 @@ in
         };
 
         settings = {
-          monitor = {
-            output = "eDP-1";
-            mode = "preferred";
-            position = "auto";
-            scale = 1;
-          };
+          monitor = [
+            {
+              output = "eDP-1";
+              mode = "preferred";
+              position = "auto";
+              scale = 1;
+            }
+            {
+              output = "";
+              mode = "preferred";
+              position = "auto";
+              scale = "auto";
+            }
+          ];
 
           env = map (arguments: { _args = arguments; }) [
             [
@@ -526,7 +534,7 @@ in
             input = {
               kb_layout = "kr";
               kb_variant = "kr104";
-              follow_mouse = 1;
+              follow_mouse = 0;
               touchpad = {
                 tap_to_click = true;
                 natural_scroll = true;

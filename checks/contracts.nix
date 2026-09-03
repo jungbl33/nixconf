@@ -153,7 +153,7 @@ let
     {
       niriKey = "Mod+Shift+Escape";
       hyprlandKey = "SHIFT + Escape";
-      action = "lock-and-suspend";
+      action = "session-power";
     }
   ];
   desktopShellActionPaths = map (
@@ -233,8 +233,8 @@ let
     ''hl.bind(mainMod .. " + SHIFT + J", move_window_or_workspace("d", "r+1"))''
     ''hl.bind(mainMod .. " + CTRL + H", hl.dsp.layout("swapcol l"))''
     ''hl.bind(mainMod .. " + CTRL + L", hl.dsp.layout("swapcol r"))''
-    ''hl.bind(mainMod .. " + CTRL + K", hl.dsp.window.move({ workspace = "r-1", follow = true }))''
-    ''hl.bind(mainMod .. " + CTRL + J", hl.dsp.window.move({ workspace = "r+1", follow = true }))''
+    ''hl.bind(mainMod .. " + M", hl.dsp.focus({ monitor = "+1" }))''
+    ''hl.bind(mainMod .. " + SHIFT + M", hl.dsp.window.move({ monitor = "+1", follow = true }))''
     ''hl.gesture({ fingers = 3, direction = "horizontal", action = "scroll_move" })''
     ''hl.gesture({ fingers = 3, direction = "vertical", action = "workspace" })''
   ];
@@ -384,6 +384,30 @@ let
       desktopMatrixHome.wayland.windowManager.hyprland.configType != "lua"
     ) "matrix:home-hyprland-config-type"
     ++ lib.optional (
+      (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+B".spawn or [ ]) == [ ]
+    ) "matrix:niri-browser-binding"
+    ++ lib.optional (
+      (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+M"."focus-monitor-next" or null)
+      != [ ]
+    ) "matrix:niri-focus-next-monitor"
+    ++ lib.optional (
+      (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+Shift+M"."move-column-to-monitor-next"
+        or null
+      ) != [ ]
+    ) "matrix:niri-move-column-next-monitor"
+    ++ lib.optional (
+      (desktopMatrixHyprlandSettings.input.follow_mouse or null) != 0
+    ) "matrix:hyprland-keyboard-focus"
+    ++ lib.optional (
+      !lib.any (
+        rule:
+        (rule.output or null) == ""
+        && (rule.mode or null) == "preferred"
+        && (rule.position or null) == "auto"
+        && (rule.scale or null) == "auto"
+      ) (desktopMatrixHome.wayland.windowManager.hyprland.settings.monitor or [ ])
+    ) "matrix:hyprland-monitor-fallback"
+    ++ lib.optional (
       (desktopMatrixHyprlandSettings.general.layout or null) != "scrolling"
     ) "matrix:hyprland-layout"
     ++ lib.optional (
@@ -477,7 +501,8 @@ let
     ++ desktopMatrixHyprlandActionFailures
     ++ desktopMatrixHyprlandSemanticFailures
     ++ lib.optional (lib.any (legacy: lib.hasInfix legacy desktopMatrixHyprlandConfig) [
-      "dwindle"
+      ''hl.bind(mainMod .. " + CTRL + K"''
+      ''hl.bind(mainMod .. " + CTRL + J"''
       "preserve_split"
       "togglesplit"
       "hl.dsp.window.swap("
