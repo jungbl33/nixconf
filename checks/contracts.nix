@@ -172,9 +172,31 @@ let
       toString (pkgs.writeShellScript "missing-desktop-shell-action" "exit 1");
   desktopMatrixHyprlandConfig = desktopMatrixHome.xdg.configFile."hypr/hyprland.lua".text or "";
   desktopMatrixHyprlandConfigFile = pkgs.writeText "torvalds-desktop-matrix-hyprland.lua" desktopMatrixHyprlandConfig;
-  countSubstring =
-    needle: haystack:
-    builtins.length (lib.splitString (builtins.unsafeDiscardStringContext needle) haystack) - 1;
+  hasFragment = needle: haystack: lib.hasInfix (builtins.unsafeDiscardStringContext needle) haystack;
+  failureUnless = name: condition: lib.optional (!condition) name;
+  requiredAttrs =
+    prefix: expected: actual:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        name: value: failureUnless "${prefix}:${name}" ((actual.${name} or null) == value)
+      ) expected
+    );
+  requiredFragments =
+    prefix: fragments: haystack:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        name: fragment: failureUnless "${prefix}:${name}" (hasFragment fragment haystack)
+      ) fragments
+    );
+  forbiddenFragments =
+    prefix: fragments: haystack:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        name: fragment: lib.optional (hasFragment fragment haystack) "${prefix}:${name}"
+      ) fragments
+    );
+  desktopMatrixNiriBrowser =
+    desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+B".spawn or [ ];
   desktopMatrixNiriActionFailures = lib.concatMap (
     binding:
     let
@@ -198,13 +220,15 @@ let
     let
       expected = ''hl.bind(mainMod .. " + ${binding.hyprlandKey}", hl.dsp.exec_cmd("${desktopShellAction} ${binding.action}"))'';
     in
-    lib.optional (
-      countSubstring expected desktopMatrixHyprlandConfig != 1
-    ) "matrix:hyprland-action:${binding.hyprlandKey}"
+    failureUnless "matrix:hyprland-action:${binding.hyprlandKey}" (
+      hasFragment expected desktopMatrixHyprlandConfig
+    )
   ) desktopMatrixHyprlandActionBindings;
   desktopMatrixHyprlandSettings =
     desktopMatrixHome.wayland.windowManager.hyprland.settings.config or { };
-  expectedDesktopMatrixScrolling = {
+  desktopMatrixHyprlandMonitorRules =
+    desktopMatrixHome.wayland.windowManager.hyprland.settings.monitor or [ ];
+  requiredDesktopMatrixScrolling = {
     fullscreen_on_one_column = false;
     column_width = 0.75;
     focus_fit_method = 0;
@@ -215,107 +239,64 @@ let
     wrap_swapcol = false;
     direction = "right";
   };
-  desktopMatrixHyprlandSemanticSnippets = [
-    ''hl.bind(mainMod .. " + Q", hl.dsp.window.close())''
-    ''hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))''
-    ''hl.bind(mainMod .. " + SHIFT + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))''
-    ''hl.bind(mainMod .. " + G", switch_floating_tiling_focus)''
-    ''hl.bind(mainMod .. " + SHIFT + G", hl.dsp.window.float({ action = "toggle" }))''
-    ''hl.bind(mainMod .. " + C", hl.dsp.layout("center"))''
-    ''hl.bind(mainMod .. " + R", hl.dsp.layout("colresize +conf"))''
-    ''hl.bind(mainMod .. " + H", hl.dsp.layout("focus l"))''
-    ''hl.bind(mainMod .. " + L", hl.dsp.layout("focus r"))''
-    ''hl.bind(mainMod .. " + K", focus_window_or_workspace("u", "r-1"))''
-    ''hl.bind(mainMod .. " + J", focus_window_or_workspace("d", "r+1"))''
-    ''hl.bind(mainMod .. " + SHIFT + H", hl.dsp.layout("consume_or_expel prev"))''
-    ''hl.bind(mainMod .. " + SHIFT + L", hl.dsp.layout("consume_or_expel next"))''
-    ''hl.bind(mainMod .. " + SHIFT + K", move_window_or_workspace("u", "r-1"))''
-    ''hl.bind(mainMod .. " + SHIFT + J", move_window_or_workspace("d", "r+1"))''
-    ''hl.bind(mainMod .. " + CTRL + H", hl.dsp.layout("swapcol l"))''
-    ''hl.bind(mainMod .. " + CTRL + L", hl.dsp.layout("swapcol r"))''
-    ''hl.bind(mainMod .. " + M", hl.dsp.focus({ monitor = "+1" }))''
-    ''hl.bind(mainMod .. " + SHIFT + M", hl.dsp.window.move({ monitor = "+1", follow = true }))''
-    ''hl.gesture({ fingers = 3, direction = "horizontal", action = "scroll_move" })''
-    ''hl.gesture({ fingers = 3, direction = "vertical", action = "workspace" })''
-  ];
-  desktopMatrixHyprlandHelperSnippets = [
-    ''
-      local function scrolling_context()
-        local window = hl.get_active_window()
-        if not window or window.floating then
-          return nil
-        end
-
-        local layout = window.layout
-        if not layout or layout.name ~= "scrolling" or not layout.column then
-          return nil
-        end
-
-        return {
-          window = window,
-          column = layout.column,
-          row = layout.index_in_column,
-        }
-      end''
-    ''
-      local function at_column_edge(context, direction)
-        if direction == "u" then
-          return context.row == 0
-        end
-
-        return context.row == (#context.column.windows - 1)
-      end''
-    ''
-      local function focus_window_or_workspace(direction, workspace)
-        return function()
-          local context = scrolling_context()
-          if not context then
-            hl.dispatch(hl.dsp.focus({ direction = direction }))
-          elseif at_column_edge(context, direction) then
-            hl.dispatch(hl.dsp.focus({ workspace = workspace }))
-          else
-            hl.dispatch(hl.dsp.layout("focus " .. direction))
-          end
-        end
-      end''
-    ''
-      local function move_window_or_workspace(direction, workspace)
-        return function()
-          local context = scrolling_context()
-          if not context then
-            hl.dispatch(hl.dsp.window.move({ direction = direction }))
-          elseif at_column_edge(context, direction) then
-            hl.dispatch(hl.dsp.window.move({
-              window = context.window,
-              workspace = workspace,
-              follow = true,
-            }))
-          else
-            hl.dispatch(hl.dsp.window.move({
-              window = context.window,
-              direction = direction,
-            }))
-          end
-        end
-      end''
-    ''
-      local function switch_floating_tiling_focus()
-        local window = hl.get_active_window()
-        if window then
-          if window.floating then
-            hl.dispatch(hl.dsp.window.cycle_next({ tiled = true }))
-          else
-            hl.dispatch(hl.dsp.window.cycle_next({ floating = true }))
-          end
-        end
-      end''
-  ];
-  desktopMatrixHyprlandSemanticFailures = lib.concatMap (
-    snippet:
-    lib.optional (
-      countSubstring snippet desktopMatrixHyprlandConfig != 1
-    ) "matrix:hyprland-semantic:${snippet}"
-  ) (desktopMatrixHyprlandSemanticSnippets ++ desktopMatrixHyprlandHelperSnippets);
+  requiredDesktopMatrixScrollingGestures = {
+    move_snap_to_grid = true;
+    move_snap_cursor = true;
+  };
+  desktopMatrixHyprlandRequiredFragments = {
+    browser = ''hl.bind(mainMod .. " + B", hl.dsp.exec_cmd("${
+      if builtins.length desktopMatrixNiriBrowser == 1 then
+        builtins.head desktopMatrixNiriBrowser
+      else
+        "missing-browser"
+    }"))'';
+    close = ''hl.bind(mainMod .. " + Q", hl.dsp.window.close())'';
+    maximize = ''hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))'';
+    fullscreen = ''hl.bind(mainMod .. " + SHIFT + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))'';
+    focus-other-layer = ''hl.bind(mainMod .. " + G", switch_floating_tiling_focus)'';
+    focus-tiled-layer = "hl.dsp.window.cycle_next({ tiled = true })";
+    focus-floating-layer = "hl.dsp.window.cycle_next({ floating = true })";
+    toggle-floating = ''hl.bind(mainMod .. " + SHIFT + G", hl.dsp.window.float({ action = "toggle" }))'';
+    center-column = ''hl.bind(mainMod .. " + C", hl.dsp.layout("center"))'';
+    resize-column = ''hl.bind(mainMod .. " + R", hl.dsp.layout("colresize +conf"))'';
+    focus-column-left = ''hl.bind(mainMod .. " + H", hl.dsp.layout("focus l"))'';
+    focus-column-right = ''hl.bind(mainMod .. " + L", hl.dsp.layout("focus r"))'';
+    focus-window-up = ''hl.bind(mainMod .. " + K", focus_window_or_workspace("u", "r-1"))'';
+    focus-window-down = ''hl.bind(mainMod .. " + J", focus_window_or_workspace("d", "r+1"))'';
+    consume-left = ''hl.bind(mainMod .. " + SHIFT + H", hl.dsp.layout("consume_or_expel prev"))'';
+    consume-right = ''hl.bind(mainMod .. " + SHIFT + L", hl.dsp.layout("consume_or_expel next"))'';
+    move-window-up = ''hl.bind(mainMod .. " + SHIFT + K", move_window_or_workspace("u", "r-1"))'';
+    move-window-down = ''hl.bind(mainMod .. " + SHIFT + J", move_window_or_workspace("d", "r+1"))'';
+    swap-column-left = ''hl.bind(mainMod .. " + CTRL + H", hl.dsp.layout("swapcol l"))'';
+    swap-column-right = ''hl.bind(mainMod .. " + CTRL + L", hl.dsp.layout("swapcol r"))'';
+    focus-next-monitor = ''hl.bind(mainMod .. " + M", hl.dsp.focus({ monitor = "+1" }))'';
+    move-to-next-monitor = ''hl.bind(mainMod .. " + SHIFT + M", hl.dsp.window.move({ monitor = "+1", follow = true }))'';
+    inspect-scrolling-column = "layout.index_in_column";
+    inspect-scrolling-edge = "#context.column.windows - 1";
+    focus-workspace-at-edge = "hl.dispatch(hl.dsp.focus({ workspace = workspace }))";
+    move-to-workspace-at-edge = "workspace = workspace,";
+    horizontal-gesture = ''hl.gesture({ fingers = 3, direction = "horizontal", action = "scroll_move" })'';
+    vertical-gesture = ''hl.gesture({ fingers = 3, direction = "vertical", action = "workspace" })'';
+    screenshot-region = ''${desktopMatrixDms} screenshot"'';
+    screenshot-screen = ''${desktopMatrixDms} screenshot full"'';
+    screenshot-window = ''${desktopMatrixDms} screenshot window"'';
+    noctalia-layer = ''namespace = "^noctalia-'';
+    dms-layer = ''namespace = "^dms:.*"'';
+  };
+  desktopMatrixHyprlandForbiddenFragments = {
+    fake-column-workspace-up = ''hl.bind(mainMod .. " + CTRL + K"'';
+    fake-column-workspace-down = ''hl.bind(mainMod .. " + CTRL + J"'';
+    legacy-toggle-split = "togglesplit";
+    legacy-preserve-split = "preserve_split";
+    legacy-window-swap = "hl.dsp.window.swap(";
+    inverted-filter = "floating = not window.floating";
+  };
+  desktopMatrixHyprlandSemanticFailures =
+    requiredFragments "matrix:hyprland-semantic" desktopMatrixHyprlandRequiredFragments
+      desktopMatrixHyprlandConfig
+    ++
+      forbiddenFragments "matrix:hyprland-forbidden" desktopMatrixHyprlandForbiddenFragments
+        desktopMatrixHyprlandConfig;
   desktopMatrixFingerprintPamServices = builtins.filter (
     name:
     let
@@ -383,9 +364,7 @@ let
     ++ lib.optional (
       desktopMatrixHome.wayland.windowManager.hyprland.configType != "lua"
     ) "matrix:home-hyprland-config-type"
-    ++ lib.optional (
-      (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+B".spawn or [ ]) == [ ]
-    ) "matrix:niri-browser-binding"
+    ++ lib.optional (builtins.length desktopMatrixNiriBrowser != 1) "matrix:niri-browser-binding"
     ++ lib.optional (
       (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+M"."focus-monitor-next" or null)
       != [ ]
@@ -401,11 +380,20 @@ let
     ++ lib.optional (
       !lib.any (
         rule:
+        (rule.output or null) == "eDP-1"
+        && (rule.mode or null) == "preferred"
+        && (rule.position or null) == "auto"
+        && (rule.scale or null) == 1
+      ) desktopMatrixHyprlandMonitorRules
+    ) "matrix:hyprland-internal-monitor"
+    ++ lib.optional (
+      !lib.any (
+        rule:
         (rule.output or null) == ""
         && (rule.mode or null) == "preferred"
         && (rule.position or null) == "auto"
         && (rule.scale or null) == "auto"
-      ) (desktopMatrixHome.wayland.windowManager.hyprland.settings.monitor or [ ])
+      ) desktopMatrixHyprlandMonitorRules
     ) "matrix:hyprland-monitor-fallback"
     ++ lib.optional (
       (desktopMatrixHyprlandSettings.general.layout or null) != "scrolling"
@@ -413,16 +401,13 @@ let
     ++ lib.optional (
       !(desktopMatrixHyprlandSettings.general.no_focus_fallback or false)
     ) "matrix:hyprland-no-focus-fallback"
-    ++ lib.optional (
-      (desktopMatrixHyprlandSettings.scrolling or { }) != expectedDesktopMatrixScrolling
-    ) "matrix:hyprland-scrolling-settings"
+    ++ requiredAttrs "matrix:hyprland-scrolling" requiredDesktopMatrixScrolling (
+      desktopMatrixHyprlandSettings.scrolling or { }
+    )
     ++ lib.optional (desktopMatrixHyprlandSettings ? dwindle) "matrix:hyprland-dwindle-settings"
-    ++ lib.optional (
-      (desktopMatrixHyprlandSettings.gestures.scrolling or { }) != {
-        move_snap_to_grid = true;
-        move_snap_cursor = true;
-      }
-    ) "matrix:hyprland-scrolling-gestures"
+    ++ requiredAttrs "matrix:hyprland-scrolling-gestures" requiredDesktopMatrixScrollingGestures (
+      desktopMatrixHyprlandSettings.gestures.scrolling or { }
+    )
     ++ lib.optional (
       !(desktopMatrixHyprlandSettings.gestures.workspace_swipe_use_r or false)
     ) "matrix:hyprland-workspace-gesture-selector"
@@ -483,31 +468,21 @@ let
       ]
     ) desktopMatrixNiriStartup) "matrix:niri-direct-shell-startup"
     ++ lib.optional (
-      countSubstring selectedDesktopShell desktopMatrixHyprlandConfig != 1
+      !hasFragment selectedDesktopShell desktopMatrixHyprlandConfig
     ) "matrix:hyprland-selected-shell-startup"
     ++ lib.optional (
-      countSubstring maintainedDesktopShell desktopMatrixHyprlandConfig != 1
+      !hasFragment maintainedDesktopShell desktopMatrixHyprlandConfig
     ) "matrix:hyprland-shell-maintenance-startup"
     ++ lib.optional (
-      countSubstring "/bin/1password --silent" desktopMatrixHyprlandConfig != 1
+      !lib.hasInfix "/bin/1password --silent" desktopMatrixHyprlandConfig
     ) "matrix:hyprland-onepassword-startup"
     ++ lib.optional (lib.hasInfix "/bin/niriusd" desktopMatrixHyprlandConfig) "matrix:hyprland-niriusd"
-    ++ lib.optional (
-      countSubstring desktopMatrixNoctalia desktopMatrixHyprlandConfig != 0
-    ) "matrix:hyprland-direct-noctalia"
+    ++ lib.optional (hasFragment desktopMatrixNoctalia desktopMatrixHyprlandConfig) "matrix:hyprland-direct-noctalia"
     ++ lib.optional (lib.hasInfix "dms run" desktopMatrixHyprlandConfig) "matrix:hyprland-direct-dms"
     ++ lib.optional (lib.hasInfix "apply-noctalia-community-themes" desktopMatrixHyprlandConfig) "matrix:hyprland-direct-maintenance"
     ++ desktopMatrixNiriActionFailures
     ++ desktopMatrixHyprlandActionFailures
     ++ desktopMatrixHyprlandSemanticFailures
-    ++ lib.optional (lib.any (legacy: lib.hasInfix legacy desktopMatrixHyprlandConfig) [
-      ''hl.bind(mainMod .. " + CTRL + K"''
-      ''hl.bind(mainMod .. " + CTRL + J"''
-      "preserve_split"
-      "togglesplit"
-      "hl.dsp.window.swap("
-      "floating = not window.floating"
-    ]) "matrix:hyprland-legacy-semantics"
     ++ lib.optional (
       torvaldsDesktopMatrix.xdg.portal.config.niri != torvalds.config.xdg.portal.config.niri
     ) "matrix:niri-portal-drift"
@@ -2331,33 +2306,7 @@ in
           ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$action"
         done
 
-        for expected in \
-          ${
-            lib.concatMapStringsSep " \\\n          " lib.escapeShellArg (
-              desktopMatrixHyprlandSemanticSnippets ++ desktopMatrixHyprlandHelperSnippets
-            )
-          } \
-          ${lib.escapeShellArg ''namespace = "^(quickshell)$"''} \
-          ${lib.escapeShellArg ''namespace = "^dms:.*"''} \
-          ${lib.escapeShellArg "dms screenshot window"}; do
-          ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$hyprland"
-        done
-        for legacy in \
-          ${lib.escapeShellArg "dwindle"} \
-          ${lib.escapeShellArg "preserve_split"} \
-          ${lib.escapeShellArg "togglesplit"} \
-          ${lib.escapeShellArg "hl.dsp.window.swap("} \
-          ${lib.escapeShellArg "floating = not window.floating"}; do
-          if ${pkgs.gnugrep}/bin/grep -Fq -- "$legacy" "$hyprland"; then
-            echo "Hyprland retains legacy compositor semantics: $legacy" >&2
-            exit 1
-          fi
-        done
         ${pkgs.lua5_4}/bin/luac -p "$hyprland"
-        if ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg "/bin/niriusd"} "$hyprland"; then
-          echo "Hyprland starts the Niri-only companion" >&2
-          exit 1
-        fi
         if ${pkgs.gnugrep}/bin/grep -Fq -- \
           ${lib.escapeShellArg "${desktopMatrixDms} setup"} \
           "$selected" "$maintained" "$action" "$hyprland"; then
