@@ -88,13 +88,35 @@ than racing its asynchronous lock IPC against suspend. DMS/swaylock remains
 password-only; Torvalds fingerprint authority is still limited to Noctalia and
 Polkit.
 
+Hyprland uses its native `scrolling` layout rather than `dwindle`: new windows
+join a right-growing tape with a 75% default column width, and `Super+R` cycles
+the reviewed 50% and 75% widths. `Super+H/L` focuses adjacent columns,
+`Super+Shift+H/L` consumes or expels the active window, and
+`Super+Ctrl+H/L` swaps whole columns. `Super+C` centers the active column.
+Three-finger horizontal swipes move the tape and three-finger vertical swipes
+change workspaces. These bindings preserve the ordinary Niri spatial model as
+far as Hyprland 0.56.2 exposes it, but they do not make the compositors
+identical.
+
+In particular, `Super+Ctrl+K/J` and `Super+Shift+1..0` move only the active
+window in Hyprland because it has no atomic whole-scrolling-column workspace
+dispatcher. `Super+F` is a layout-aware per-window maximize approximation, not
+Niri's column maximize. `Super+Tab` remains the selected shell's overview or
+window switcher rather than a Hyprland-native equivalent of Niri Overview.
+Vertical focus and move fall through from the top or bottom of a column to the
+adjacent Hyprland workspace, but `r-1` clamps at numeric workspace 1 and cannot
+reproduce Niri's empty workspace above the first. A four-finger swipe cannot
+provide Niri's native one-to-one overview gesture, so no four-finger overview
+gesture is configured; use `Super+Tab` for the selected shell action.
+
 The static contract verifies specialisation isolation, the exact four session
-launchers, single-shell startup, portal routing, theme ownership, and the PAM
-boundary. It does not prove activation, boot-menu behavior, Greeter login,
-compositor compatibility, lock/suspend, screen sharing, visual parity, or
-long-running stability. Test those once per combination after activation. If
-Greeter exposes additional sessions, inspect unmanaged locations such as
-`/usr/local/share/wayland-sessions`; Nix cannot remove out-of-band entries.
+launchers, single-shell startup, Hyprland scrolling semantics, portal routing,
+theme ownership, and the PAM boundary. It does not prove activation, boot-menu
+behavior, Greeter login, compositor compatibility, lock/suspend, screen
+sharing, visual parity, or long-running stability. Test those once per
+combination after activation. If Greeter exposes additional sessions, inspect
+unmanaged locations such as `/usr/local/share/wayland-sessions`; Nix cannot
+remove out-of-band entries.
 
 ### Neumann migration boundary
 
