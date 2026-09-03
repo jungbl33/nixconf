@@ -279,6 +279,35 @@ unavoidable bootstrap step; it does not need to build every later external
 package locally. Do not add an unreviewed cache or public key merely because
 an input contains `nixConfig`.
 
+### Exo on Orion
+
+Orion supplies Exo's host prerequisites but does not package its source. Exo
+keeps its self-modifying source, local state, and credentials in a writable
+checkout, while a rootless user Docker daemon owns its sandbox. This avoids
+giving Exo access to the root-owned Docker socket.
+
+After activating the Orion configuration, reconnect SSH so the new session
+receives `DOCKER_HOST`, then install Exo from its official checkout:
+
+```nu
+systemctl --user start docker
+docker info
+git clone https://github.com/exoharness/exo.git ~/Projects/exo
+cd ~/Projects/exo
+bash setup.sh
+```
+
+Do not pass `--install-deps`; Nix already supplies the host dependencies and
+Exo's `mise.toml` supplies its language toolchains. The interactive setup owns
+the API key and writes it only to Exo's user-private mutable state, never to
+this repository or the Nix store.
+
+For normal use, enter the checkout and run `./exo.sh`. `./exo.sh list` shows
+the existing agents and conversations, and `./exo.sh stop-all` stops Exo while
+preserving them. `./exo.sh fresh` deletes that state and is not a routine
+restart command. Exo's own launcher manages its scheduler and adapters, so
+there is no second Exo systemd service or Tailscale/Funnel ingress here.
+
 Orion runs the pinned T3 Code as a persistent `jungblee` user service. It binds
 only `127.0.0.1:39773`, starts after a switch and after boot through the lingering
 user manager, and uses a dedicated non-Git `Conversation` Project. BB and Herdr
