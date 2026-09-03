@@ -205,16 +205,17 @@ state, so complete these one-time settings after activating a workstation:
 5. Open a new Ghostty window, run `op --version`, then run `op signin` and
    confirm that approval is requested through the desktop app.
 
-On headless Orion, authenticate the CLI directly instead. The first command is
-needed only once; the session token remains in the current shell and expires
-after 30 minutes of inactivity:
+On headless Orion, add the account once. `op-login` then signs in and keeps the
+session in the current Nushell. `api42` is a separate project command that
+resolves its two secret references and runs from any directory:
 
 ```nu
 op account add
-$env.OP_SESSION_my = (op signin --account my --raw | str trim)
-cd ~/Projects/42api
-op run --account my -- python3 coalition_circles.py
+op-login
+api42
 ```
+
+Project arguments pass through unchanged, for example `api42 --format csv`.
 
 For unattended or repeatedly scheduled 42api runs, use a read-only service
 account limited to a dedicated shared vault. 1Password does not allow service
