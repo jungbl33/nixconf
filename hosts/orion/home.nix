@@ -5,7 +5,10 @@
   ...
 }:
 let
+  onePassword = lib.getExe pkgs._1password-cli;
   osc = lib.getExe pkgs.osc;
+  python = lib.getExe pkgs.python3;
+  api42Script = "${config.home.homeDirectory}/Projects/42api/coalition_circles.py";
 in
 {
   # Orion has no dynamic theme provider, so Home Manager owns the complete
@@ -17,6 +20,27 @@ in
   # Orion provides Zed's remote settings without installing a graphical
   # client. The Torvalds client installs and manages its remote server.
   programs.zed-editor.package = null;
+
+  # Keep account authentication separate from the project that consumes its
+  # secrets. `--env` makes the session available to following commands in the
+  # current Nushell without exposing its token in shell history.
+  programs.nushell.extraConfig = lib.mkAfter ''
+    def --env op-login [] {
+      $env.OP_SESSION_my = (
+        ${onePassword} signin --account my --raw
+        | str trim
+      )
+    }
+
+    def api42 [...args] {
+      with-env {
+        FT_CLIENT_ID: "op://Personal/Winter/username"
+        FT_CLIENT_SECRET: "op://Personal/Winter/credential"
+      } {
+        ${onePassword} run --account my -- ${python} "${api42Script}" ...$args
+      }
+    }
+  '';
 
   # Helix's built-in termcode provider can write OSC 52 but cannot read it.
   # The explicit provider makes Space-y and Space-p bidirectional through the
