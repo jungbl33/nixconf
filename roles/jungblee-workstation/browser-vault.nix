@@ -25,7 +25,8 @@ in
   # same package contract, so a browser rename cannot silently split them.
   environment.etc."1password/custom_allowed_browsers" = {
     text = "${browserProgram}\n";
-    mode = "0444";
+    # 1Password requires the allowlist to be writable by root, and only root.
+    mode = "0644";
   };
 
   home-manager.users.${userName} = {
