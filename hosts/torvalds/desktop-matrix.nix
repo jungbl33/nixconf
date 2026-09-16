@@ -137,7 +137,9 @@ in
     };
 
     steam.gamescopeSession.enable = lib.mkForce false;
+  };
 
+  services.displayManager = {
     noctalia-greeter = {
       # The CLI selector from the normal generation names the native Niri
       # session and would override the four friendly matrix names. With no
@@ -146,9 +148,9 @@ in
       # filesystem discovery does not guarantee the displayed session order.
       greeter-args = lib.mkForce "";
     };
-  };
 
-  services.displayManager.sessionPackages = lib.mkForce [ desktopMatrixSessions ];
+    sessionPackages = lib.mkForce [ desktopMatrixSessions ];
+  };
 
   # Hyprland's generic Wayland session integration enables this PAM service.
   # Keep the Torvalds biometric boundary unchanged: DMS/swaylock remains

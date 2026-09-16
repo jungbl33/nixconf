@@ -329,7 +329,7 @@ let
       ]
     ) "base:session-inventory"
     ++ lib.optional (
-      torvalds.config.programs.noctalia-greeter.greeter-args != "--session niri"
+      torvalds.config.services.displayManager.noctalia-greeter.greeter-args != "--session niri"
     ) "base:greeter-default"
     ++ lib.optional (!torvaldsDesktopMatrix.programs.niri.enable) "matrix:niri-disabled"
     ++ lib.optional torvaldsDesktopMatrix.programs.niri.withUWSM "matrix:niri-uwsm-session"
@@ -337,7 +337,9 @@ let
     ++ lib.optional torvaldsDesktopMatrix.programs.hyprland.withUWSM "matrix:hyprland-uwsm-session"
     ++ lib.optional (!torvaldsDesktopMatrix.programs.dms-shell.enable) "matrix:dms-disabled"
     ++ lib.optional torvaldsDesktopMatrix.programs.steam.gamescopeSession.enable "matrix:steam-session"
-    ++ lib.optional (!torvaldsDesktopMatrix.programs.noctalia-greeter.enable) "matrix:greeter-disabled"
+    ++ lib.optional (
+      !torvaldsDesktopMatrix.services.displayManager.noctalia-greeter.enable
+    ) "matrix:greeter-disabled"
     ++ lib.optional (!torvaldsDesktopMatrix.services.greetd.enable) "matrix:greetd-disabled"
     ++ lib.optional (!desktopMatrixHome.wayland.windowManager.niri.enable) "matrix:home-niri-disabled"
     ++ lib.optional (
@@ -434,15 +436,15 @@ let
     ) "matrix:session-metadata"
     ++ desktopMatrixMetadataFailures
     ++ lib.optional (
-      torvaldsDesktopMatrix.programs.noctalia-greeter.greeter-args != ""
+      torvaldsDesktopMatrix.services.displayManager.noctalia-greeter.greeter-args != ""
     ) "matrix:greeter-cli-default"
     ++ lib.optional (
-      torvaldsDesktopMatrix.programs.noctalia-greeter.settings ? session
-      && torvaldsDesktopMatrix.programs.noctalia-greeter.settings.session ? default
+      torvaldsDesktopMatrix.services.displayManager.noctalia-greeter.settings ? session
+      && torvaldsDesktopMatrix.services.displayManager.noctalia-greeter.settings.session ? default
     ) "matrix:greeter-forced-default"
     ++ lib.optional (
-      torvaldsDesktopMatrix.programs.noctalia-greeter.package.outPath
-      != torvalds.config.programs.noctalia-greeter.package.outPath
+      torvaldsDesktopMatrix.services.displayManager.noctalia-greeter.package.outPath
+      != torvalds.config.services.displayManager.noctalia-greeter.package.outPath
     ) "matrix:greeter-package"
     ++ lib.optional (
       desktopMatrixNiriStartup != [
