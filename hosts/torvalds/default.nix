@@ -33,6 +33,7 @@
       inherit nixIndexDatabaseHomeModule;
     })
     ./power.nix
+    ./switch.nix
   ];
 
   boot.loader = {
