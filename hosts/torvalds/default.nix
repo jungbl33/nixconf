@@ -33,7 +33,6 @@
       inherit nixIndexDatabaseHomeModule;
     })
     ./power.nix
-    ./switch.nix
   ];
 
   boot.loader = {
@@ -50,6 +49,8 @@
     networkmanager.enable = true;
   };
   services.resolved.enable = true;
+  # Restart NetworkManager in one step instead of stopping it before activation.
+  systemd.services.NetworkManager.stopIfChanged = false;
   users.users.jungblee.extraGroups = [ "networkmanager" ];
 
   time.timeZone = "Asia/Seoul";
