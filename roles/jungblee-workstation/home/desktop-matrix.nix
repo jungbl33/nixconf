@@ -5,6 +5,7 @@
 {
   config,
   lib,
+  osConfig,
   pkgs,
   ...
 }:
@@ -26,7 +27,7 @@ let
   ghostty = lib.getExe config.programs.ghostty.package;
   noctalia = lib.getExe config.programs.noctalia.package;
   niriusd = "${pkgs.nirius}/bin/niriusd";
-  onePassword = lib.getExe pkgs._1password-gui;
+  onePassword = lib.getExe osConfig.programs._1password-gui.package;
   playerctl = lib.getExe pkgs.playerctl;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
   yazi = lib.getExe config.programs.yazi.package;
