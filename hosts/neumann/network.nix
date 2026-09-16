@@ -20,4 +20,6 @@
       ipv6.method = "ignore";
     };
   };
+
+  services.resolved.enable = true;
 }

@@ -44,6 +44,7 @@
     hostName = "torvalds";
     networkmanager.enable = true;
   };
+  services.resolved.enable = true;
   users.users.jungblee.extraGroups = [ "networkmanager" ];
 
   time.timeZone = "Asia/Seoul";
