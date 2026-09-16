@@ -29,6 +29,13 @@ in
 
   programs.niri.enable = true;
 
+  # niri-nix replaces the NixOS module, including its switch-time session
+  # protection. Keep the running compositor and its imported PATH intact.
+  systemd.user.services.niri = {
+    restartIfChanged = false;
+    enableDefaultPath = false;
+  };
+
   services.displayManager.noctalia-greeter = {
     enable = true;
     package = noctaliaGreeterPackage;
