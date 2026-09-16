@@ -53,6 +53,12 @@
   systemd.services.NetworkManager.stopIfChanged = false;
   users.users.jungblee.extraGroups = [ "networkmanager" ];
 
+  virtualisation.virtualbox.host = {
+    enable = true;
+    # Born2beroot uses NAT; no host-only interface is needed.
+    addNetworkInterface = false;
+  };
+
   time.timeZone = "Asia/Seoul";
 
   # Steam and 1Password make unfree software a visible host-level policy.
