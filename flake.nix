@@ -110,7 +110,20 @@
         noctaliaPackage = noctalia.packages.${system}.default;
         noctaliaGreeterPackage = noctalia-greeter.packages.${system}.default;
         stylixHomeModule = stylix.homeModules.stylix;
-        zenPackage = zen-browser.packages.${system}.default;
+        zenPackage =
+          let
+            zen = zen-browser.packages.${system};
+          in
+          zen.default.override {
+            # Match wrapFirefox's RFC 169 names until Zen migrates its passthru.
+            # Changing passthru preserves the browser binary's derivation.
+            zen-browser-unwrapped = zen.zen-browser-unwrapped.overrideAttrs (old: {
+              passthru = old.passthru // {
+                withFFmpeg = true;
+                withGSSAPI = true;
+              };
+            });
+          };
       };
 
       orion = nixpkgs-stable.lib.nixosSystem {
