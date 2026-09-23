@@ -157,9 +157,10 @@ For a first runtime pass, test one complete workflow in each combination:
 commit `102f3b91` into this repository's explicit host architecture. The same
 physical machine was named Neuru in that source, but its new canonical hostname
 and flake identity are `neumann`. The migration retains its root/boot/swap UUIDs,
-Btrfs root subvolume, Intel CPU and NVIDIA driver facts, systemd-boot, the 25.05
-state-version history, latest-kernel track, and static `enp5s0` NetworkManager
-profile. The old `noctalia` account
+Btrfs root subvolume, Intel CPU and non-PRIME NVIDIA configuration, systemd-boot,
+the 25.05 state-version history, and latest-kernel track. The existing `enp5s0`
+NetworkManager profile identity is retained, but now obtains IPv4 settings via
+DHCP instead of pinning the old LAN address. The old `noctalia` account
 and one-off desktop/application assembly are replaced by the current Jungblee
 user capsule and workstation role. This changes declarative identity; it does
 not migrate or delete the old home directory, set a login password, or transfer

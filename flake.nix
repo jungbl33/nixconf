@@ -179,7 +179,7 @@
             inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
             hardwareModules = [
               nixos-hardware.nixosModules.common-cpu-intel
-              nixos-hardware.nixosModules.common-gpu-nvidia
+              nixos-hardware.nixosModules.common-gpu-nvidia-nonprime
               nixos-hardware.nixosModules.common-pc-ssd
             ];
             homeManagerModule = home-manager.nixosModules.home-manager;
