@@ -1,8 +1,5 @@
 {
-  # This profile is a hardware/network fact copied from the source Neuru
-  # deployment. Keeping it host-local makes the interface name and private
-  # address easy to audit without turning one LAN's topology into workstation
-  # policy.
+  # Keep the existing profile identity, but obtain IPv4 settings from the LAN.
   networking.networkmanager = {
     enable = true;
     ensureProfiles.profiles."INS static enp5s0" = {
@@ -12,11 +9,7 @@
         interface-name = "enp5s0";
         autoconnect = "true";
       };
-      ipv4 = {
-        method = "manual";
-        address1 = "172.30.1.101/24,172.30.1.254";
-        dns = "1.1.1.1;8.8.8.8;";
-      };
+      ipv4.method = "auto";
       ipv6.method = "ignore";
     };
   };
