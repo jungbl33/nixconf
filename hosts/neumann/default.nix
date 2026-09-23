@@ -55,7 +55,6 @@
   };
 
   networking.hostName = "neumann";
-  users.users.jungblee.extraGroups = [ "networkmanager" ];
 
   time.timeZone = "Asia/Seoul";
 

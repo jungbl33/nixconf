@@ -44,14 +44,7 @@
     efi.canTouchEfiVariables = true;
   };
 
-  networking = {
-    hostName = "torvalds";
-    networkmanager.enable = true;
-  };
-  services.resolved.enable = true;
-  # Restart NetworkManager in one step instead of stopping it before activation.
-  systemd.services.NetworkManager.stopIfChanged = false;
-  users.users.jungblee.extraGroups = [ "networkmanager" ];
+  networking.hostName = "torvalds";
 
   virtualisation.virtualbox.host = {
     enable = true;

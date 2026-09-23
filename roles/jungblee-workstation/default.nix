@@ -41,6 +41,8 @@ in
     (import ./onepassword.nix { inherit userName; })
   ];
 
+  users.users.${userName}.extraGroups = [ "networkmanager" ];
+
   # The account capsule and Jungblee's workstation role are independent
   # owners. Assert only their relationship; the role owns the graphical pair.
   assertions = [

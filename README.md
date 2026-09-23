@@ -51,6 +51,22 @@ The [design handbook](docs/README.md) defines the decision method, while
 and the evidence that should reopen them. Evaluated configuration and runtime
 observation remain the authority for current mechanical facts.
 
+### Shared workstation device services
+
+Neumann, Torvalds, and Turing use the same NetworkManager/systemd-resolved,
+Bluetooth, PipeWire/WirePlumber, UDisks2/GVfs, CUPS, and fwupd configuration from
+`roles/jungblee-workstation/system.nix`. NetworkManager keeps running until the
+switch's restart phase, and Bluetooth controllers are enabled on boot. Disk
+and file-manager integration no longer depends on GNOME or Torvalds' fingerprint
+module. CUPS listens locally without sharing printers or opening firewall ports;
+fwupd makes firmware updates available but does not install them automatically.
+
+GPU/PRIME selection, extra firmware, kernel tracks, swap, power policy, and
+biometrics remain host-specific. SSH servers remain disabled on workstations;
+Tailscale enrollment and account passwords remain per-machine setup, not shared
+credentials. These declarations do not prove a Bluetooth adapter is detected or
+a device has paired successfully on a running host.
+
 ### Torvalds desktop matrix experiment
 
 Torvalds' ordinary boot generation remains the small Niri + Noctalia recovery

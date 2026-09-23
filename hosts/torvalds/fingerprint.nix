@@ -45,12 +45,7 @@ let
   ) (builtins.attrNames config.security.pam.services);
 in
 {
-  services = {
-    fprintd.enable = true;
-    # Firmware updates remain an explicit operator action; enabling fwupd does
-    # not flash the Synaptics reader automatically.
-    fwupd.enable = true;
-  };
+  services.fprintd.enable = true;
 
   security.pam.services =
     (lib.genAttrs passwordOnlyPamServices (_: {

@@ -44,12 +44,7 @@
   hardware.enableAllFirmware = true;
   hardware.graphics.enable32Bit = true;
 
-  networking = {
-    hostName = "turing";
-    networkmanager.enable = true;
-  };
-  services.resolved.enable = true;
-  users.users.jungblee.extraGroups = [ "networkmanager" ];
+  networking.hostName = "turing";
 
   time.timeZone = "Asia/Seoul";
 

@@ -36,6 +36,10 @@ in
     enableDefaultPath = false;
   };
 
+  networking.networkmanager.enable = true;
+  # Restart NetworkManager in one step instead of stopping it before activation.
+  systemd.services.NetworkManager.stopIfChanged = false;
+
   services.displayManager.noctalia-greeter = {
     enable = true;
     package = noctaliaGreeterPackage;
@@ -130,7 +134,10 @@ in
   };
 
   hardware = {
-    bluetooth.enable = true;
+    bluetooth = {
+      enable = true;
+      powerOnBoot = true;
+    };
     graphics.enable = true;
   };
 
@@ -141,6 +148,13 @@ in
   };
 
   services = {
+    resolved.enable = true;
+    # Keep basic desktop device support independent of GNOME or fingerprint support.
+    udisks2.enable = true;
+    gvfs.enable = true;
+    printing.enable = true;
+    # Firmware installation remains an explicit operator action.
+    fwupd.enable = true;
     gnome.gnome-keyring.enable = true;
     upower.enable = true;
     pipewire = {
