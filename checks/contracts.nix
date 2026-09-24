@@ -651,10 +651,8 @@ let
       failures =
         lib.optional (!tailscale.enable) "disabled"
         ++ lib.optional (!tailscale.openFirewall) "direct-udp-closed"
-        ++ lib.optional (tailscale.useRoutingFeatures != "none") "routing-enabled"
         ++ lib.optional (tailscale.authKeyFile != null) "declarative-auth-key"
         ++ lib.optional (tailscale.extraUpFlags != [ ]) "implicit-up-flags"
-        ++ lib.optional (tailscale.extraSetFlags != [ ]) "implicit-set-flags"
         ++ lib.optional (
           !(lib.elem tailscale.port cfg.networking.firewall.allowedUDPPorts)
         ) "transport-port-closed"

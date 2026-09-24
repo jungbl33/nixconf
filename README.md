@@ -395,6 +395,27 @@ Scan the QR code with the phone and complete the same identity-provider login.
 The node identity is then retained under `/var/lib/tailscale`; no auth key is
 stored in this repository and normal boots do not require another login.
 
+Orion also advertises an exit node for optional internet access through its
+Japanese connection. After applying its configuration, approve **Use as exit
+node** under Orion's **Edit route settings** in the Tailscale admin console.
+If the tailnet uses a restricted access policy, allow only the intended owner
+to reach `autogroup:internet`; permission to reach Orion itself is not enough.
+
+On the phone, select **Exit Node → Orion** when needed and **None** to stop.
+On a NixOS client with this configuration applied:
+
+```nu
+sudo tailscale set --exit-node orion
+sudo tailscale set --exit-node ""
+```
+
+The commands enable and disable the VPN respectively; run only the one needed.
+No client selects an exit node automatically. While enabled, public internet
+traffic uses Orion's connection; turning it off preserves normal tailnet access.
+The workstation routing setting permits exit-node use without advertising an
+exit node or enabling IP forwarding on those machines. See the
+[Tailscale exit-node guide](https://tailscale.com/docs/features/exit-nodes).
+
 Orion privately exposes T3 through Tailscale Serve. T3 itself remains bound to
 `127.0.0.1:39773`; the launch broker is reachable only through its user-owned
 `/run/t3code-tailnet-launch/launch.sock` Unix socket. No T3 TCP port is opened
@@ -416,8 +437,8 @@ monthly manual step or a long-lived bookmark.
 HTTPS certificate issuance publishes the Orion machine name and randomized
 tailnet DNS suffix in Certificate Transparency. After enrollment, disable key
 expiry for the always-on Orion node in the Tailscale Machines page; keep normal
-expiry for the phone and laptops. Tailnet access policy should grant only the
-owner identity access to Orion TCP 443. Existing broad grants must also be
+expiry for the phone and laptops. For T3, tailnet access policy should grant only
+the owner identity access to Orion TCP 443. Existing broad grants must also be
 removed or narrowed because grants are additive.
 
 Check the result on Orion with `tailscale status`, `tailscale serve status`,

@@ -54,6 +54,11 @@
     nameservers = [ "8.8.8.8" ];
   };
 
+  services.tailscale = {
+    useRoutingFeatures = "server";
+    extraSetFlags = [ "--advertise-exit-node" ];
+  };
+
   time.timeZone = "Asia/Seoul";
   users.motd = "Welcome to orion — declared, locked, and tracked.";
 

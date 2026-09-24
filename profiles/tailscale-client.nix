@@ -1,11 +1,12 @@
-{ config, ... }:
+{ config, lib, ... }:
 {
   # Fleet-wide private transport. Device enrollment remains mutable operator
   # state so no reusable Tailscale credential enters the Nix store.
   services.tailscale = {
     enable = true;
     openFirewall = true;
-    useRoutingFeatures = "none";
+    # Allow optional exit-node use without selecting one for the user.
+    useRoutingFeatures = lib.mkDefault "client";
   };
 
   assertions = [
