@@ -203,6 +203,7 @@
 
     yazi = {
       enable = true;
+      shellWrapperName = "y";
       enableNushellIntegration = true;
     };
 
