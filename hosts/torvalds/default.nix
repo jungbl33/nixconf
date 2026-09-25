@@ -6,6 +6,7 @@
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
 }:
+{ pkgs, ... }:
 {
   imports = [
     hardwareModule
@@ -63,6 +64,8 @@
   home-manager = {
     useUserPackages = true;
     users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+    # Game-streaming client for Ritchie; Remmina remains the management client.
+    users.jungblee.home.packages = [ pkgs.moonlight-qt ];
   };
 
   # Keep the normal generation as the small, known-good Niri/Noctalia

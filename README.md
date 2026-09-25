@@ -545,6 +545,60 @@ peers. Tailnet policy should separately grant only the owner identity access to
 Ritchie TCP and UDP 3389. Do not expose 3389 through a router port-forward or
 Tailscale Funnel.
 
+### Ritchie game streaming
+
+Torvalds additionally installs the unmodified `moonlight-qt` client. Open
+**Moonlight** from Noctalia; there is no Gamescope wrapper or second settings
+file. Pairing keys and quality preferences stay in Moonlight's own mutable
+profile. Neumann's server configuration and the existing RDP setup are unchanged.
+Installing this client does **not** install or configure Sunshine on Windows.
+
+One-time Ritchie setup, through the existing RDP connection:
+
+1. Install the Windows AMD64 MSI from the
+   [official Sunshine release](https://github.com/LizardByte/Sunshine/releases/latest).
+   Use its normal Windows service, not a separate copy started inside RDP.
+   Open `https://localhost:47990` **on Ritchie**, create the local management
+   credentials, and keep them out of Nix and shell commands.
+2. Without a monitor or dummy plug, install a signed
+   [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver)
+   and create one SDR display, initially 1920×1080 at 60 Hz. Select that device's
+   ID as Sunshine's output; do not mistake the temporary RDP display for it.
+   Keep a working RDP recovery path when changing display drivers.
+3. Keep UPnP off. In Windows Firewall, restrict Sunshine's installer-created
+   inbound rules to the intended client's Tailscale addresses rather than adding
+   narrower rules beside unrestricted ones. Permit the required streaming ports
+   in tailnet policy too: TCP 47984, 47989, 48010 and UDP 47998, 47999, 48000.
+   Keep the management UI local (`origin_web_ui_allowed = pc`); no router
+   forwarding, Funnel, or public management port is needed.
+4. In Torvalds' Moonlight, add `ritchie.tail40b338.ts.net` manually and approve
+   its pairing PIN in Ritchie's Sunshine UI. Use the **Desktop** entry initially.
+   Streaming uses the Windows console desktop, not an independent RDP session;
+   resolve any RDP-to-console session transition before testing game capture.
+
+For the first test, use fullscreen, 1080p/60 FPS, H.264, SDR, and around 15 Mbps.
+Leave **Optimize mouse for remote desktop instead of games** off for relative
+mouse input. Check hardware decoding and network/frame drops with
+**Ctrl+Alt+Shift+S**. **Ctrl+Alt+Shift+Z** releases input capture and
+**Ctrl+Alt+Shift+Q** disconnects while leaving the host application running.
+Run `tailscale ping ritchie` **on Torvalds** and prefer a direct connection;
+an Orion-to-Ritchie measurement does not establish the gaming client's latency.
+Raise frame rate only after checking both displays, the GPU, and network capacity.
+
+Sunshine shares the console session: it does not provide RDP-style local screen
+locking or an independent Windows login. With a virtual display selected,
+`dd_configuration_option = ensure_only_display` can disable other displays during
+streaming, but this is not a security boundary or a guarantee against hot-plugging.
+Test physical-screen behavior if privacy is required. Current Sunshine's paid
+Virtual HID Driver is optional; start with ordinary keyboard/mouse input and
+check the actual game's compatibility before considering additional drivers.
+
+References: [Sunshine setup](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html),
+[display/network options](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html),
+and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide).
+
+### Other workstation applications
+
 Neumann, Torvalds, and Turing use Home Manager's Obsidian module with its desktop
 CLI enabled and Zed as their graphical development editor. Their commands are `obsidian`,
 `obsidian-cli`, and `zeditor`. All hosts enable `nix-ld` as the compatibility
