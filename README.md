@@ -192,6 +192,14 @@ gaming package list without evidence that their mutable data and applications
 are still in use. Add only the smallest current service boundary after naming
 its consumer and trust scope.
 
+Neumann uses Noctalia's native idle actions: lock after 10 minutes, then turn
+off the display after 1 idle minute while locked and suspend after 5 idle
+minutes while locked (about 15 minutes total without activity). Manual locking
+also starts these shorter locked-session timers. Active idle inhibitors,
+including Noctalia's caffeine mode, can postpone these actions. No separate
+idle service is installed. Noctalia's mutable settings can override these
+declarative defaults; inspect them if the running behavior differs.
+
 This is a declarative migration, not deployment evidence. Before calling the
 host migrated in operation, activate it on Neumann under explicit operator
 approval and verify boot, the three filesystem UUIDs, `enp5s0` connectivity,

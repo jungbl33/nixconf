@@ -6,7 +6,7 @@
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
 }:
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 {
   imports = hardwareModules ++ [
     ./hardware-configuration.nix
@@ -71,7 +71,22 @@
 
   home-manager = {
     useUserPackages = true;
-    users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+    users.jungblee = {
+      home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+      programs.noctalia.settings.idle = {
+        behavior_order = lib.mkAfter [ "lock-and-suspend" ];
+        behavior = {
+          # Noctalia re-arms idle timers when the session locks.
+          screen-off.locked_timeout = 60;
+          lock-and-suspend = {
+            enabled = true;
+            timeout = 900;
+            locked_timeout = 300;
+            action = "lock_and_suspend";
+          };
+        };
+      };
+    };
   };
 
   # Keep the migration history of the source Neuru deployment.
