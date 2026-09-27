@@ -187,10 +187,9 @@ The migration deliberately does not reproduce the old raw TCP/UDP game-server
 allowlist or enable Steam Remote Play, LAN transfer, and dedicated-server
 firewall exceptions. The source proves that those ports were open, but not
 which service still needs them or which network may reach them. It also does
-not recreate the old `/games` symlink, Flatpak Sober installation, or broad
-gaming package list without evidence that their mutable data and applications
-are still in use. Add only the smallest current service boundary after naming
-its consumer and trust scope.
+not recreate the old `/games` symlink or broad gaming package list without
+evidence that their mutable data and applications are still in use. Add only
+the smallest current service boundary after naming its consumer and trust scope.
 
 Neumann uses Noctalia's native idle actions: lock after 10 minutes, then turn
 off the display after 1 idle minute while locked and suspend after 5 idle
@@ -205,6 +204,30 @@ host migrated in operation, activate it on Neumann under explicit operator
 approval and verify boot, the three filesystem UUIDs, `enp5s0` connectivity,
 NVIDIA/Niri startup, login, and required mutable application data. Until then,
 the repository result is complete while Neumann's deployment remains unproven.
+
+### Roblox on Neumann (Sober)
+
+Neumann enables NixOS' standard Flatpak support and reuses the workstation's
+Wayland portals. After activating that configuration, install the official
+[Sober Flathub package](https://vinegarhq.org/Sober/Installation.html) once as
+`jungblee` (without `sudo`):
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user flathub org.vinegarhq.Sober
+```
+
+Launch **Sober** from Noctalia's application launcher or run
+`flatpak run org.vinegarhq.Sober`. On first launch, keep **Automatic** selected
+for Roblox installation, then sign in. If the launcher does not list Sober,
+log out and back in to pick up Flatpak's desktop export paths.
+
+Sober and its runtimes are Flatpak-managed, not pinned by `flake.lock` or
+installed during NixOS/Home Manager activation. Run `flatpak update --user`
+to update them, including matching NVIDIA runtime extensions after a driver
+update. No global sandbox overrides, custom install services, or additional
+flake inputs are needed. Sober is an unofficial, experimental Roblox runtime;
+Roblox updates can affect compatibility.
 
 ## 1Password desktop, CLI, and SSH integration
 

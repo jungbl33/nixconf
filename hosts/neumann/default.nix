@@ -56,6 +56,9 @@
 
   networking.hostName = "neumann";
 
+  # Sober is distributed through Flathub; reuse the workstation's portals.
+  services.flatpak.enable = true;
+
   virtualisation.virtualbox.host = {
     enable = true;
     # Use NAT without adding a host-only network to the host.
