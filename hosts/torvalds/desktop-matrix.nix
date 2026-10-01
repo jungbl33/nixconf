@@ -133,7 +133,7 @@ in
       systemd.enable = false;
       # Noctalia remains the sole writer for GTK, Qt, terminal, editor, and
       # application palettes while DMS is evaluated as a shell frontend.
-      enableDynamicTheming = false;
+      excludePackages = [ pkgs.matugen ];
     };
 
     steam.gamescopeSession.enable = lib.mkForce false;

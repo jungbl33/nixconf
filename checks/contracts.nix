@@ -350,7 +350,9 @@ let
     ++ lib.optional (desktopMatrixHome.programs.noctalia.systemd.enable) "matrix:noctalia-systemd-owner"
     ++ lib.optional (builtins.hasAttr "dms" torvaldsDesktopMatrix.systemd.user.services) "matrix:dms-user-service"
     ++ lib.optional (builtins.hasAttr "noctalia" desktopMatrixHome.systemd.user.services) "matrix:noctalia-user-service"
-    ++ lib.optional torvaldsDesktopMatrix.programs.dms-shell.enableDynamicTheming "matrix:dms-dynamic-theme"
+    ++ lib.optional (lib.any (
+      package: lib.getName package == "matugen"
+    ) torvaldsDesktopMatrix.environment.systemPackages) "matrix:dms-dynamic-theme"
     ++ lib.optional (
       !desktopMatrixHome.wayland.windowManager.hyprland.systemd.enable
     ) "matrix:hyprland-session-target"
