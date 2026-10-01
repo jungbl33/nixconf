@@ -54,12 +54,12 @@ observation remain the authority for current mechanical facts.
 ### Shared workstation device services
 
 Neumann, Torvalds, and Turing use the same NetworkManager/systemd-resolved,
-Bluetooth, PipeWire/WirePlumber, UDisks2/GVfs, CUPS, and fwupd configuration from
+Bluetooth, PipeWire/WirePlumber, UDisks2/GVfs, and fwupd configuration from
 `roles/jungblee-workstation/system.nix`. NetworkManager keeps running until the
 switch's restart phase, and Bluetooth controllers are enabled on boot. Disk
 and file-manager integration no longer depends on GNOME or Torvalds' fingerprint
-module. CUPS listens locally without sharing printers or opening firewall ports;
-fwupd makes firmware updates available but does not install them automatically.
+module. fwupd makes firmware updates available but does not install them
+automatically.
 
 GPU/PRIME selection, extra firmware, kernel tracks, swap, power policy, and
 biometrics remain host-specific. SSH servers remain disabled on workstations;

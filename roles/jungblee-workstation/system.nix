@@ -152,7 +152,6 @@ in
     # Keep basic desktop device support independent of GNOME or fingerprint support.
     udisks2.enable = true;
     gvfs.enable = true;
-    printing.enable = true;
     # Firmware installation remains an explicit operator action.
     fwupd.enable = true;
     gnome.gnome-keyring.enable = true;
