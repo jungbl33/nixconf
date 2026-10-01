@@ -50,8 +50,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     noctalia = {
-      # Upstream Nixpkgs pin is part of the Cachix artifact identity.
-      # Do not add inputs.nixpkgs.follows here.
+      # Keep the upstream configuration module; select runtime packages below.
       url = "github:noctalia-dev/noctalia/cachix";
     };
     noctalia-greeter = {
@@ -107,8 +106,9 @@
         niriHomeModule = niri-nix.homeModules.default;
         noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
         noctaliaHomeModule = noctalia.homeModules.default;
-        noctaliaPackage = noctalia.packages.${system}.default;
-        noctaliaGreeterPackage = noctalia-greeter.packages.${system}.default;
+        # Use cached Nixpkgs releases built against the same libc as Mesa.
+        noctaliaPackage = pkgs.noctalia;
+        noctaliaGreeterPackage = pkgs.noctalia-greeter;
         stylixHomeModule = stylix.homeModules.stylix;
         zenPackage =
           let

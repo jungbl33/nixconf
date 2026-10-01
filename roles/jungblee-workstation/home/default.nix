@@ -7,7 +7,7 @@ let
   communityThemeIds = import ./theme/community-inventory.nix;
 in
 {
-  # Keep the module paired with our pinned Noctalia package; Home Manager moved its module here.
+  # Keep the upstream configuration module; Home Manager moved its competing module here.
   disabledModules = [ "programs/noctalia" ];
 
   imports = [

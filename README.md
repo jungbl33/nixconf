@@ -334,6 +334,12 @@ not cached. For system updates, use cached external package outputs rather than
 adding source-building overrides to bypass a cache miss. Generating local NixOS
 configuration files and wrappers is separate from compiling external packages.
 
+Noctalia and its greeter use the workstation Nixpkgs release packages, keeping
+their libc compatible with the system Mesa drivers and using the official NixOS
+binary cache. The upstream flake inputs still supply the configuration modules;
+they do not supply the runtime binaries. Initrd `*-modules-shrunk` derivations
+select and copy the required kernel modules rather than recompiling the kernel.
+
 ### Exo on Orion
 
 Orion supplies Exo's host prerequisites but does not package its source. Exo
