@@ -327,6 +327,13 @@ unavoidable bootstrap step; it does not need to build every later external
 package locally. Do not add an unreviewed cache or public key merely because
 an input contains `nixConfig`.
 
+The shared baseline adds only Ghostty's terminfo; NixOS's built-in ncurses
+already supplies tmux and standard terminal entries. Installing every terminal's
+terminfo can require compiling unused terminal emulators when their outputs are
+not cached. For system updates, use cached external package outputs rather than
+adding source-building overrides to bypass a cache miss. Generating local NixOS
+configuration files and wrappers is separate from compiling external packages.
+
 ### Exo on Orion
 
 Orion supplies Exo's host prerequisites but does not package its source. Exo

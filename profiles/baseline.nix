@@ -9,8 +9,9 @@
     pkgs.git
     pkgs.vim
     pkgs.nix-inspect
+    # SSH from Ghostty needs this on headless hosts too; ncurses already covers tmux.
+    pkgs.ghostty.terminfo
   ];
-  environment.enableAllTerminfo = true;
   i18n.defaultLocale = "en_US.UTF-8";
 
   nix.settings = {
