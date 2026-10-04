@@ -282,6 +282,8 @@ in
         t3Pair
       ];
 
+      xdg.configFile."systemd/user/t3code.service.d/connect.conf".source = ./t3-connect.conf;
+
       systemd.user.tmpfiles.rules = [
         "d ${t3State} 0700 - - -"
         "d ${codexHome} 0700 - - -"
