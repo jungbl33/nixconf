@@ -59,13 +59,6 @@
   # Sober is distributed through Flathub; reuse the workstation's portals.
   services.flatpak.enable = true;
 
-  virtualisation.virtualbox.host = {
-    enable = true;
-    # Use NAT without adding a host-only network to the host.
-    addNetworkInterface = false;
-  };
-  users.users.jungblee.extraGroups = [ "vboxusers" ];
-
   time.timeZone = "Asia/Seoul";
 
   # Steam, NVIDIA, 1Password, and the workstation applications make unfree
