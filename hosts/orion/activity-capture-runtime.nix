@@ -12,7 +12,7 @@ let
   codexConfig = "${codexHome}/config.toml";
   codexAuth = "${codexHome}/auth.json";
   t3State = "${homeDirectory}/.local/state/t3code/orion";
-  t3Database = "${t3State}/userdata/state.sqlite";
+  t3Database = "${t3State}/userdata/statev2.sqlite";
 
   # This tree is a private, retryable transport boundary. It is not semantic
   # memory and is never read as a substitute for the typed weekly ledger.
@@ -144,72 +144,72 @@ let
       pkgs.jq
     ];
     text = ''
-      export HOME=${lib.escapeShellArg homeDirectory}
-      export PYTHONUTF8=1
-      export TZ=Asia/Seoul
+            export HOME=${lib.escapeShellArg homeDirectory}
+            export PYTHONUTF8=1
+            export TZ=Asia/Seoul
 
-      phase="''${1:?audit phase is required}"
-      inspection="$(cat)"
-      printf '%s\n' "$inspection" \
-        | jq -e \
-            '.schema == "t3.activity-bridge-inspection.v1"
-             and (.manifest_complete | type == "boolean")
-             and (.more_input | type == "boolean")
-             and (.more_input == (.manifest_complete | not))
-             and .manifest_capacity == 512
-             and (.has_work | type == "boolean")
-             and (.capture_actionable | type == "boolean")
-             and (.ready_count | type == "number")
-             and (.ready_count | floor) == .ready_count
-             and .ready_count >= 0
-             and (.capture_actionable == (.ready_count > 0))
-             and (.source_events | type == "array")
-             and .source_event_count == (.source_events | length)
-             and .source_event_count <= .manifest_capacity
-             and ([.source_events[]
-                   | select((keys | sort) != ["event_id", "occurred_at"])]
-                  | length) == 0
-             and ([.source_events[].event_id] | unique | length)
-                 == .source_event_count' \
-          >/dev/null
-      source_events="$(printf '%s\n' "$inspection" | jq -c '.source_events')"
-      audit_now="$(date --iso-8601=seconds)"
-      audit_id="orion-activity:$phase:$BASHPID:$(date +%s%N)"
-      response="$(${lib.escapeShellArg secondbrainExecutable} call \
-        --vault-root ${lib.escapeShellArg vaultPath} \
-        --state-root ${lib.escapeShellArg secondbrainState} <<EOF
-$(jq -cn \
-  --arg request_id "activity-audit-call-$audit_id" \
-  --arg audit_id "$audit_id" \
-  --arg now "$audit_now" \
-  --argjson source_events "$source_events" \
-  '{
-    schema: "secondbrain.request.v1",
-    request_id: $request_id,
-    operation: "activity.audit",
-    arguments: {
-      audit_id: $audit_id,
-      source: "t3",
-      source_events: $source_events,
-      now: $now,
-      timezone: "Asia/Seoul"
-    }
-  }')
-EOF
-)"
-      printf '%s\n' "$response" \
-        | jq -e \
-            '.ok == true
-             and .operation == "activity.audit"
-             and .result.status == "audited"
-             and (.result.checked_owners | type == "array")
-             and (.result.attention_owners | type == "array")
-             and (.result.capture_gap_owners | type == "array")
-             and (.result.synthesis_stale_owners | type == "array")
-             and (.result.attention_owner_count | type == "number")
-             and (.result.attention_owners_truncated | type == "boolean")' \
-          >/dev/null
-      printf '%s\n' "$response"
+            phase="''${1:?audit phase is required}"
+            inspection="$(cat)"
+            printf '%s\n' "$inspection" \
+              | jq -e \
+                  '.schema == "t3.activity-bridge-inspection.v1"
+                   and (.manifest_complete | type == "boolean")
+                   and (.more_input | type == "boolean")
+                   and (.more_input == (.manifest_complete | not))
+                   and .manifest_capacity == 512
+                   and (.has_work | type == "boolean")
+                   and (.capture_actionable | type == "boolean")
+                   and (.ready_count | type == "number")
+                   and (.ready_count | floor) == .ready_count
+                   and .ready_count >= 0
+                   and (.capture_actionable == (.ready_count > 0))
+                   and (.source_events | type == "array")
+                   and .source_event_count == (.source_events | length)
+                   and .source_event_count <= .manifest_capacity
+                   and ([.source_events[]
+                         | select((keys | sort) != ["event_id", "occurred_at"])]
+                        | length) == 0
+                   and ([.source_events[].event_id] | unique | length)
+                       == .source_event_count' \
+                >/dev/null
+            source_events="$(printf '%s\n' "$inspection" | jq -c '.source_events')"
+            audit_now="$(date --iso-8601=seconds)"
+            audit_id="orion-activity:$phase:$BASHPID:$(date +%s%N)"
+            response="$(${lib.escapeShellArg secondbrainExecutable} call \
+              --vault-root ${lib.escapeShellArg vaultPath} \
+              --state-root ${lib.escapeShellArg secondbrainState} <<EOF
+      $(jq -cn \
+        --arg request_id "activity-audit-call-$audit_id" \
+        --arg audit_id "$audit_id" \
+        --arg now "$audit_now" \
+        --argjson source_events "$source_events" \
+        '{
+          schema: "secondbrain.request.v1",
+          request_id: $request_id,
+          operation: "activity.audit",
+          arguments: {
+            audit_id: $audit_id,
+            source: "t3",
+            source_events: $source_events,
+            now: $now,
+            timezone: "Asia/Seoul"
+          }
+        }')
+      EOF
+      )"
+            printf '%s\n' "$response" \
+              | jq -e \
+                  '.ok == true
+                   and .operation == "activity.audit"
+                   and .result.status == "audited"
+                   and (.result.checked_owners | type == "array")
+                   and (.result.attention_owners | type == "array")
+                   and (.result.capture_gap_owners | type == "array")
+                   and (.result.synthesis_stale_owners | type == "array")
+                   and (.result.attention_owner_count | type == "number")
+                   and (.result.attention_owners_truncated | type == "boolean")' \
+                >/dev/null
+            printf '%s\n' "$response"
     '';
   };
 

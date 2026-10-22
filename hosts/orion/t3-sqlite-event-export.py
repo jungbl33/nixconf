@@ -2,7 +2,7 @@
 """Copy a bounded page of persisted T3 events into the activity inbox.
 
 T3's SQLite database is transport, not semantic memory.  This adapter only
-reads it, projects the five events needed by the existing bridge, and advances
+reads it, projects the events needed by the activity bridge, and advances
 an anchored cursor after the private spool page is durable.
 """
 
@@ -31,6 +31,9 @@ SELECTED_EVENT_TYPES = (
     "thread.settled",
     "thread.turn-interrupt-requested",
     "thread.turn-start-requested",
+    "message.updated",
+    "run.created",
+    "run.updated",
 )
 ATTACHMENT_FIELDS = {"type": 50, "name": 120, "mimeType": 100}
 
@@ -271,6 +274,8 @@ def _project_payload(event_type: str, raw: JsonObject) -> JsonObject:
         "thread.settled": ("threadId", "settledAt", "updatedAt"),
         "thread.turn-interrupt-requested": ("threadId", "turnId", "createdAt"),
         "thread.turn-start-requested": ("threadId", "messageId", "createdAt"),
+        "run.created": ("id", "threadId", "userMessageId", "status"),
+        "run.updated": ("id", "threadId", "userMessageId", "status"),
     }
     try:
         return _pick(raw, fields[event_type])
@@ -342,11 +347,40 @@ def _read_snapshot(database: Path, state: ExportState, limit: int) -> Snapshot:
 
         placeholders = ",".join("?" for _ in SELECTED_EVENT_TYPES)
         page_query = f"""
-            SELECT sequence, event_id, event_type, occurred_at, payload_json
-            FROM orchestration_events
-            WHERE sequence > ? AND sequence <= ?
-              AND event_type IN ({placeholders})
-            ORDER BY sequence
+            SELECT current.sequence, current.event_id, current.event_type,
+                   current.occurred_at, current.payload_json
+            FROM orchestration_events AS current
+            WHERE current.sequence > ? AND current.sequence <= ?
+              AND current.event_type IN ({placeholders})
+              AND current.event_id NOT LIKE 'migration:v1:%'
+              AND (
+                current.event_type != 'message.updated'
+                OR (
+                  (
+                    (json_extract(current.payload_json, '$.role') = 'user'
+                     AND json_extract(current.payload_json, '$.createdBy') = 'user'
+                     AND json_extract(current.payload_json, '$.scheduledTaskId') IS NULL
+                     AND json_extract(current.payload_json, '$.senderThreadId') IS NULL
+                     AND json_extract(current.payload_json, '$.notification') IS NULL
+                     AND json_extract(current.payload_json, '$.workflowScript') IS NULL)
+                    OR
+                    (json_extract(current.payload_json, '$.role') = 'assistant'
+                     AND json_extract(current.payload_json, '$.streaming') = 0)
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_events AS earlier
+                    WHERE earlier.aggregate_kind = current.aggregate_kind
+                      AND earlier.stream_id = current.stream_id
+                      AND earlier.sequence < current.sequence
+                      AND earlier.event_type = 'message.updated'
+                      AND json_extract(earlier.payload_json, '$.id')
+                          = json_extract(current.payload_json, '$.id')
+                      AND (json_extract(current.payload_json, '$.role') = 'user'
+                           OR json_extract(earlier.payload_json, '$.streaming') = 0)
+                  )
+                )
+              )
+            ORDER BY current.sequence
             LIMIT ?
         """  # noqa: S608 -- placeholders are fixed constants.
         values = cast(
@@ -393,15 +427,25 @@ def _project_event(row: SqlRow) -> JsonObject:
         raw_payload = cast(object, json.loads(payload_json))
     except json.JSONDecodeError as error:
         raise ExportError("payload_json is invalid") from error
+    payload = _object(raw_payload, "payload_json")
+    if event_type == "message.updated":
+        # V2 stores complete snapshots, not V1's text deltas. The query emits
+        # only the first user snapshot / first completed assistant snapshot,
+        # even across pages and restarts, without another durable seen-ID set.
+        payload = {
+            **payload,
+            "messageId": payload.get("id"),
+            "turnId": payload.get("runId"),
+        }
+        event_type = "thread.message-sent"
+    elif event_type == "thread.settled" and "threadId" not in payload:
+        payload = {**payload, "threadId": payload.get("id")}
     return {
         "sequence": _positive_sequence(row.get("sequence"), "event sequence"),
         "eventId": _text(row.get("event_id"), "event_id"),
         "occurredAt": _text(row.get("occurred_at"), "occurred_at"),
         "type": event_type,
-        "payload": _project_payload(
-            event_type,
-            _object(raw_payload, "payload_json"),
-        ),
+        "payload": _project_payload(event_type, payload),
     }
 
 

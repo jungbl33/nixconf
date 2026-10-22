@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Positive contract check for the read-only T3 event adapter."""
+"""Read-only transport and V1-to-V2 activity replay checks."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ class ExporterModule(Protocol):
     """Dynamically loaded adapter surface."""
 
     ExportDeferredError: type[Exception]
+    ExportError: type[Exception]
     export_events: Callable[..., ExportReportLike]
 
 
@@ -54,6 +55,16 @@ EXPORTER_MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = EXPORTER_MODULE
 SPEC.loader.exec_module(EXPORTER_MODULE)
 EXPORTER = cast(ExporterModule, cast(object, EXPORTER_MODULE))
+
+BRIDGE_SPEC = importlib.util.spec_from_file_location(
+    "t3_activity_bridge",
+    os.environ.get("T3_ACTIVITY_BRIDGE", EXPORTER_PATH.with_name("t3-activity-bridge.py")),
+)
+if BRIDGE_SPEC is None or BRIDGE_SPEC.loader is None:
+    raise RuntimeError("cannot load activity bridge")
+BRIDGE = importlib.util.module_from_spec(BRIDGE_SPEC)
+sys.modules[BRIDGE_SPEC.name] = BRIDGE
+BRIDGE_SPEC.loader.exec_module(BRIDGE)
 
 SCHEMA = """
 CREATE TABLE orchestration_events (
@@ -259,6 +270,198 @@ class SqliteEventExporterTests(unittest.TestCase):
                 self.assertEqual(second.snapshot_high_water, 4)
             finally:
                 connection.close()
+
+
+class V2ActivityReplayTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.database = self.root / "statev2.sqlite"
+        self.connection = sqlite3.connect(self.database)
+        self.addCleanup(self.connection.close)
+        self.connection.execute(SCHEMA)
+        self.connection.execute(
+            "CREATE INDEX idx_orch_events_stream_sequence "
+            "ON orchestration_events(aggregate_kind, stream_id, sequence)"
+        )
+        self.database.chmod(0o600)
+        self.inbox = self.root / "inbox"
+        self.inbox.mkdir(mode=0o700)
+        self.state = self.root / "export-state.json"
+        self.bridge_state = self.root / "bridge-state.json"
+        self.lock = self.root / "bridge-state.json.lock"
+        self.sequence = 0
+        self.captured = []
+
+    def insert(self, event_type, payload, *, event_id=None):
+        self.sequence += 1
+        self.connection.execute(
+            "INSERT INTO orchestration_events "
+            "(event_id, aggregate_kind, stream_id, stream_version, event_type, "
+            "occurred_at, actor_kind, payload_json, metadata_json) "
+            "VALUES (?, 'thread', 'thread-1', ?, ?, ?, 'server', ?, '{}')",
+            (event_id or f"event-{self.sequence}", self.sequence, event_type,
+             _timestamp(self.sequence), json.dumps(payload)),
+        )
+        self.connection.commit()
+
+    def message(self, message_id, role="user", run_id="run-1", **overrides):
+        payload = {
+            "id": message_id, "threadId": "thread-1", "runId": run_id,
+            "nodeId": None, "role": role, "text": message_id,
+            "createdBy": "user" if role == "user" else "agent",
+            "creationSource": "web" if role == "user" else "provider",
+            "streaming": False, "attachments": [],
+            "createdAt": _timestamp(self.sequence + 1),
+            "updatedAt": _timestamp(self.sequence + 1),
+            **overrides,
+        }
+        self.insert("message.updated", payload)
+        return payload
+
+    def run_event(self, status, message_id="question", run_id="run-1", event_type="run.updated"):
+        self.insert(event_type, {
+            "id": run_id, "threadId": "thread-1", "userMessageId": message_id,
+            "status": status, "providerInstanceId": "codex-default",
+            "modelSelection": {"ignored": "not exported"},
+        })
+
+    def export(self, limit=1):
+        return EXPORTER.export_events(
+            database=self.database, inbox=self.inbox, state_path=self.state,
+            lock_path=self.lock, limit=limit,
+        )
+
+    def bridge(self):
+        return BRIDGE.ActivityBridge(
+            inbox=self.inbox, state_path=self.bridge_state,
+            capture=self.captured.append,
+            clock=lambda: dt.datetime(2026, 10, 22, tzinfo=UTC),
+        )
+
+    def drain(self):
+        # Recreate both readers between single-event pages, like timer runs.
+        while True:
+            report = self.export()
+            self.bridge().drain_once()
+            if not report.more_events:
+                break
+
+    def test_snapshots_and_replays_capture_one_exchange(self):
+        self.run_event("preparing", event_type="run.created")
+        question = self.message("question")
+        self.insert("message.updated", question)
+        self.message("answer", "assistant", text="par", streaming=True)
+        self.message("answer", "assistant", text="partial", streaming=True)
+        answer = self.message("answer", "assistant", text="complete answer")
+        self.insert("message.updated", answer)
+        self.run_event("completed")
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        self.assertEqual(
+            [item["excerpt"] for item in self.captured[0]["utterances"]],
+            ["question", "complete answer"],
+        )
+        # Even after ACK removed pending state, later snapshots cannot create
+        # another activity. No persistent seen-message database is needed.
+        self.insert("message.updated", question)
+        self.insert("message.updated", answer)
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        self.assertEqual(_load(self.state)["sequence"], self.sequence)
+
+    def test_queued_message_binds_by_user_message_id(self):
+        question = self.message("question", run_id=None)
+        self.drain()
+        self.assertEqual(len(self.captured), 0)
+        self.run_event("starting", event_type="run.created")
+        self.insert("message.updated", {**question, "runId": "run-1"})
+        self.message("answer", "assistant")
+        self.run_event("completed")
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        self.assertEqual(len(self.captured[0]["utterances"]), 2)
+
+    def test_imported_and_automatic_messages_are_not_human_activity(self):
+        for extras in (
+            {"createdBy": "agent"}, {"createdBy": "system"},
+            {"scheduledTaskId": "schedule-1"}, {"senderThreadId": "agent-thread"},
+            {"notification": {"type": "wake"}}, {"workflowScript": {}},
+        ):
+            self.message(f"automatic-{self.sequence}", **extras)
+        imported = {
+            "id": "old-message", "threadId": "thread-1", "runId": None,
+            "role": "user", "createdBy": "user", "creationSource": "server",
+            "text": "already captured", "streaming": False,
+            "createdAt": _timestamp(1), "updatedAt": _timestamp(1),
+        }
+        self.insert("message.updated", imported, event_id="migration:v1:message:old-message")
+        self.insert("message.updated", imported)
+        self.message("real human message")
+        self.insert("thread.settled", {"id": "thread-1", "settledAt": _timestamp(20)})
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        self.assertEqual(self.captured[0]["utterances"][0]["excerpt"], "real human message")
+
+    def test_terminal_run_keeps_all_steering_messages(self):
+        self.message("question")
+        self.message("steering")
+        self.message("ambiguous answer", "assistant")
+        self.run_event("interrupted")
+        self.drain()
+        self.assertEqual(len(self.captured), 2)
+        self.assertTrue(all(len(item["utterances"]) == 1 for item in self.captured))
+
+    def test_capture_failure_retries_same_identity(self):
+        self.message("question")
+        self.run_event("failed")
+        self.export(limit=512)
+        attempted = []
+
+        def fail_after_write(payload):
+            attempted.append(payload)
+            raise OSError("simulated lost ACK")
+
+        bridge = self.bridge()
+        bridge.capture = fail_after_write
+        with self.assertRaises(BRIDGE.CaptureDeferred):
+            bridge.drain_once()
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        self.assertEqual(attempted[0]["event_id"], self.captured[0]["event_id"])
+        self.assertEqual(self.bridge().inspect_once().pending_exchanges, 0)
+
+    def test_legacy_cursor_survives_database_copy_and_checks_ancestry(self):
+        self.insert("thread.message-sent", {
+            "threadId": "thread-1", "messageId": "legacy", "role": "user",
+            "text": "legacy question", "streaming": False,
+        })
+        self.insert("thread.settled", {"threadId": "thread-1"})
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        original_cursor = _load(self.state)
+        copied = self.root / "copied-statev2.sqlite"
+        with sqlite3.connect(copied) as destination:
+            self.connection.backup(destination)
+        self.connection.close()
+        self.database = copied
+        self.database.chmod(0o600)
+        self.connection = sqlite3.connect(copied)
+        self.addCleanup(self.connection.close)
+        self.message("new question")
+        self.run_event("completed", message_id="new question")
+        self.drain()
+        self.assertEqual(len(self.captured), 2)
+        self.assertEqual(original_cursor["event_id"], "event-2")
+        cursor = _load(self.state)
+        self.connection.execute(
+            "UPDATE orchestration_events SET event_id = 'wrong-ancestry' WHERE sequence = ?",
+            (cursor["sequence"],),
+        )
+        self.connection.commit()
+        with self.assertRaisesRegex(EXPORTER.ExportError, "ancestry changed"):
+            self.export()
 
 
 if __name__ == "__main__":

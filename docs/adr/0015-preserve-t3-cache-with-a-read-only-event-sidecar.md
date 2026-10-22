@@ -24,7 +24,7 @@ T3 package는 provider wrapper만 override하고 `unwrapped` source는 수정하
 
 ```text
 cached stock T3
-  -> state.sqlite read-only snapshot
+  -> statev2.sqlite read-only snapshot
   -> bounded private event projection + export cursor
   -> existing t3-activity-bridge private state
   -> typed activity.capture ACK
@@ -38,13 +38,39 @@ Sidecar는 SQLite URI `mode=ro`와 `PRAGMA query_only=ON`을 사용한다. 활�
 닫은 뒤에만 filesystem spool을 쓴다. 따라서 SecondBrain 호출이나 모델 실행 동안
 WAL reader를 붙잡지 않는다.
 
-선택 이벤트는 exchange 복원에 필요한 다섯 종류로 제한한다.
+V1에서 남은 backlog는 다음 이벤트로 복원한다.
 
 - `thread.message-sent`
 - `thread.turn-start-requested`
 - `thread.turn-interrupt-requested`
 - `thread.session-set`
 - `thread.settled`
+
+### T3 0.1.1 / Orchestrator V2 전환 (2026-10-22)
+
+Upstream은 최초 V2 시작 때 `state.sqlite`를 `statev2.sqlite`로 복사하고 새 DB를
+migration한다. 기존 `orchestration_events` sequence와 event ID가 남으므로 exporter의
+anchor와 bridge retry state는 초기화하지 않는다. DB 읽기 경로만 새 파일로 바꾸며,
+anchor가 다르면 이전과 같이 중단한다. `migration:v1:*`로 다시 가져온 이벤트는
+이미 존재하는 V1 활동의 중복이므로 제외한다.
+
+V2 `message.updated`는 delta가 아닌 전체 snapshot이다. 동일 thread/message ID의
+최초 사용자 snapshot과 최초 non-streaming 응답만 내보낸다. 이전 이벤트 조회는
+upstream의 thread/sequence index를 사용하며 별도 seen-ID DB나 source index를 만들지
+않는다. `createdBy=user`만 사람의 발화로 취급하고 scheduled task, 다른 thread의
+전달, notification, workflow 입력은 제외한다. 사용자 역할을 가진 agent 메시지도
+사람의 활동으로 기록하지 않는다.
+
+`run.created`와 `run.updated`의 `userMessageId`로 대기열의 발화를 정확히 연결하고,
+메시지에 이미 `runId`가 있으면 바로 연결한다. 종료된 run은 연결된 발화를 배출한다.
+추가 지시 여러 개가 같은 run에 묶인 경우 발화는 모두 보존하되, 소유 발화가 모호한
+응답은 임의로 연결하지 않는다. V2의 `thread.settled`는 payload `id`를 thread ID로
+읽는다. 기존 spool 형식·activity ID·ACK 재시도 방식은 유지한다.
+
+배포 전에는 T3 userdata와 activity-capture 디렉터리를 일관된 시점에 함께 백업한다.
+배포 뒤에는 새 DB 생성과 exporter anchor 연속성을 확인한다. 이전 버전으로의 롤백은
+코드 전환만으로 새 활동을 이전 DB에 되돌리지 않으므로 별도 복구 판단이 필요하다.
+이 변경 자체는 DB migration이나 서비스 재시작을 실행하지 않는다.
 
 메시지 본문은 source boundary에서 600자로 제한하고 attachment는 최대 8개의
 bounded type, name, MIME metadata만 보존한다. Bridge가 사용하지 않는 event metadata와

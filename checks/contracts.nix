@@ -2164,6 +2164,15 @@ in
     touch "$out"
   '';
 
+  t3-activity-tests = pkgs.runCommand "t3-activity-tests" { } ''
+    export PYTHONDONTWRITEBYTECODE=1
+    export T3_ACTIVITY_BRIDGE=${../hosts/orion/t3-activity-bridge.py}
+    export T3_SQLITE_EVENT_EXPORTER=${../hosts/orion/t3-sqlite-event-export.py}
+    ${lib.getExe pkgs.python3} -B ${./t3-activity-bridge-test.py}
+    ${lib.getExe pkgs.python3} -B ${./t3-sqlite-event-export-test.py}
+    touch "$out"
+  '';
+
   assertion-contracts = pkgs.runCommand "assertion-contracts" { } ''
     ${
       if lib.all (result: result) assertionResults then

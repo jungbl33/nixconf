@@ -436,12 +436,13 @@ def _load_state(path: Path) -> BridgeState:
     if set(source_manifest) != expected_manifest_ids:
         raise BridgeDataError("source manifest does not match pending capture work")
 
-    mapped_turn_ids = [
-        item["turn_id"] for item in pending.values() if item["turn_id"] is not None
-    ]
-    if len(set(mapped_turn_ids)) != len(mapped_turn_ids):
-        raise BridgeDataError("one turn is mapped to multiple user exchanges")
-    if not set(active_turns.values()).issubset(set(mapped_turn_ids)):
+    # V2 steering messages may share a run with the initial user message.
+    mapped_turns = {
+        (item["thread_id"], item["turn_id"])
+        for item in pending.values()
+        if item["turn_id"] is not None
+    }
+    if not set(active_turns.items()).issubset(mapped_turns):
         raise BridgeDataError("active turn mapping has no pending user exchange")
     return {
         "schema": STATE_SCHEMA,
@@ -747,6 +748,30 @@ class ActivityBridge:
             self._finalize_thread(state_value, thread_id)
             return
 
+        if event_type in {"run.created", "run.updated"}:
+            thread_id = _require_string(payload.get("threadId"), "payload.threadId")
+            run_id = _require_string(payload.get("id"), "payload.id")
+            message_id = _require_string(
+                payload.get("userMessageId"), "payload.userMessageId"
+            )
+            status = _require_string(payload.get("status"), "payload.status")
+            for pending in pending_by_event.values():
+                if pending["thread_id"] != thread_id:
+                    continue
+                if pending["user_message_id"] == message_id:
+                    pending["turn_id"] = run_id
+                if pending["turn_id"] == run_id:
+                    self._observe(pending, event, payload)
+            if status in {"completed", "interrupted", "failed", "cancelled", "rolled_back"}:
+                # Steering can put several human messages in one V2 run.
+                # Preserve every utterance, without guessing which ambiguous
+                # assistant response belongs to which human message.
+                for event_id, _ in self._pending_for_turn(
+                    state_value, thread_id, run_id
+                ):
+                    self._finalize(state_value, event_id)
+            return
+
         if event_type == "thread.turn-start-requested":
             thread_id = _require_string(payload.get("threadId"), "payload.threadId")
             message_id = _require_string(payload.get("messageId"), "payload.messageId")
@@ -858,7 +883,13 @@ class ActivityBridge:
                 "attachment_count": attachment_count,
                 "attachment_summaries": attachment_summaries,
                 "turn_requested": False,
-                "turn_id": None,
+                # V2 may emit run.created before the initial message; queued
+                # messages are bound later by run.userMessageId instead.
+                "turn_id": (
+                    _require_string(payload["turnId"], "payload.turnId")
+                    if payload.get("turnId") is not None
+                    else None
+                ),
                 # Keep occurred_at as source evidence, but start inactivity at
                 # admission so an old backfill page can meet its following page.
                 "last_observed_at": self._wait_frontier(
