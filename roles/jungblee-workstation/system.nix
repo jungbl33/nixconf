@@ -1,6 +1,7 @@
 {
   appearance,
   noctaliaGreeterPackage,
+  fcitx5MozcPackage,
 }:
 {
   config,
@@ -75,7 +76,7 @@ in
     fcitx5 = {
       addons = with pkgs; [
         fcitx5-hangul
-        fcitx5-mozc
+        fcitx5MozcPackage
         fcitx5-gtk
         qt6Packages.fcitx5-qt
       ];

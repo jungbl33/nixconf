@@ -5,6 +5,7 @@
   noctaliaGreeterPackage,
   noctaliaHomeModule,
   noctaliaPackage,
+  fcitx5MozcPackage,
   stylixHomeModule,
   zenPackage,
 }:
@@ -37,7 +38,9 @@ in
     niriNixosModule
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit userName zenPackage; })
-    (import ./system.nix { inherit appearance noctaliaGreeterPackage; })
+    (import ./system.nix {
+      inherit appearance noctaliaGreeterPackage fcitx5MozcPackage;
+    })
     (import ./onepassword.nix { inherit userName; })
   ];
 

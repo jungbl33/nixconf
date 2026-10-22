@@ -109,6 +109,9 @@
         # Use cached Nixpkgs releases built against the same libc as Mesa.
         noctaliaPackage = pkgs.noctalia;
         noctaliaGreeterPackage = pkgs.noctalia-greeter;
+        # Qt 6.12 breaks unstable's Mozc UI build; use the cached stable addon.
+        # https://github.com/google/mozc/issues/1594
+        fcitx5MozcPackage = nixpkgs-stable.legacyPackages.${system}.fcitx5-mozc;
         stylixHomeModule = stylix.homeModules.stylix;
         zenPackage =
           let
