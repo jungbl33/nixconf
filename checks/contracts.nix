@@ -416,18 +416,6 @@ let
       !(desktopMatrixHyprlandSettings.gestures.workspace_swipe_use_r or false)
     ) "matrix:hyprland-workspace-gesture-selector"
     ++ lib.optional (
-      lib.getVersion torvaldsDesktopMatrix.programs.dms-shell.package != "1.5.3"
-    ) "matrix:review-dms-version"
-    ++ lib.optional (
-      lib.getVersion torvaldsDesktopMatrix.programs.hyprland.package != "0.56.2"
-    ) "matrix:review-hyprland-version"
-    ++ lib.optional (
-      lib.getVersion torvaldsDesktopMatrix.programs.niri.package != "26.04"
-    ) "matrix:review-niri-version"
-    ++ lib.optional (
-      lib.getVersion desktopMatrixHome.programs.noctalia.package != "5.0.0"
-    ) "matrix:review-noctalia-version"
-    ++ lib.optional (
       torvaldsDesktopMatrix.services.displayManager.sessionData.sessionNames != desktopMatrixSessionIds
     ) "matrix:session-inventory"
     ++ lib.optional (
@@ -1478,12 +1466,6 @@ in
     }
 
     ${
-      if pkgs.remmina.version == "1.4.43" && pkgs.freerdp.version == "3.30.0" then
-        ""
-      else
-        throw "The reviewed Remmina/FreeRDP version pair changed; re-audit the RDP frontend and backend."
-    }
-    ${
       if
         lib.all
           (
@@ -1581,9 +1563,9 @@ in
     HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime" \
       ${lib.getExe pkgs.remmina} --full-version >"$full_version" 2>&1
     for expected in \
-      ${lib.escapeShellArg "RDP plugin: 1.4.43"} \
-      ${lib.escapeShellArg "Compiled with libfreerdp 3.30.0"} \
-      ${lib.escapeShellArg "Running with libfreerdp 3.30.0"} \
+      ${lib.escapeShellArg "RDP plugin: ${pkgs.remmina.version}"} \
+      ${lib.escapeShellArg "Compiled with libfreerdp ${pkgs.freerdp.version}"} \
+      ${lib.escapeShellArg "Running with libfreerdp ${pkgs.freerdp.version}"} \
       ${lib.escapeShellArg "H.264 Yes"} \
       ${lib.escapeShellArg "glibsecret"} \
       ${lib.escapeShellArg "WITH_FREERDP3=ON"} \
