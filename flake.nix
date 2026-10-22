@@ -91,10 +91,10 @@
       claudeCodePackage = llmAgentsPackages.claude-code;
       bbPackage = llmAgentsPackages.bb-app;
       herdrPackage = llmAgentsPackages.herdr;
-      # T3 is an Orion Codex surface. Keep the cached upstream implementation
-      # and the supported public CLI wrapper, but do not pull disabled provider
-      # executables into its runtime PATH. Activity collection reads T3's
-      # append-only SQLite event transport outside this package boundary.
+      # Orion runs T3 with Codex; Torvalds uses its desktop output to connect.
+      # Keep the cached upstream implementation and supported wrappers without
+      # pulling disabled providers into their PATH. Activity collection stays
+      # outside this package boundary.
       t3CodePackage = llmAgentsPackages.t3code.override {
         providerPackages = [ codexPackage ];
       };
@@ -149,6 +149,7 @@
         modules = [
           (import ./hosts/torvalds {
             inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            t3CodeDesktopPackage = t3CodePackage.desktop;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;

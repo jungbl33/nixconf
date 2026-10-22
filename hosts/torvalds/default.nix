@@ -5,6 +5,7 @@
   homeManagerModule,
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
+  t3CodeDesktopPackage,
 }:
 { pkgs, ... }:
 {
@@ -59,8 +60,13 @@
   home-manager = {
     useUserPackages = true;
     users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
-    # Game-streaming client for Ritchie; Remmina remains the management client.
-    users.jungblee.home.packages = [ pkgs.moonlight-qt ];
+    users.jungblee.home.packages = [
+      # Game-streaming client for Ritchie; Remmina remains the management client.
+      pkgs.moonlight-qt
+      # Client for Orion; the desktop-matrix specialisation inherits this app.
+      # Local environment selection remains an app preference, not a service.
+      t3CodeDesktopPackage
+    ];
   };
 
   # Keep the normal generation as the small, known-good Niri/Noctalia

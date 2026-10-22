@@ -546,6 +546,54 @@ Jujutsu, hook, and writer gates. Explicitly authorized repository work follows
 the bounded workflow below; it does not establish that T3's Git revert is safe
 for a colocated Jujutsu working copy.
 
+#### Torvalds desktop client for Orion
+
+Torvalds installs the existing T3 0.1.1 `desktop` output in Jungblee's Home
+Manager packages. Its normal generation and all four desktop-matrix sessions
+inherit the same app once. The upstream desktop application remains cacheable;
+there is no separate T3 source build or new provider selection. This host-only
+choice does not install the app on Neumann or Turing, and adds no login
+autostart, systemd service, or scheduled task.
+
+After an explicitly approved deployment on Torvalds:
+
+1. Open **T3 Code (Beta)** from the desktop launcher, or run
+   `t3code-desktop` in a terminal. Nix owns app updates; use the pinned package
+   rather than the app's updater or a separate installer.
+2. For use as an Orion client, open **Settings → Connections** and switch off
+   **Local environment**. Upstream defaults this switch to **on**, so the first
+   app launch can start a local backend before you change it. Switching it off
+   restarts the app without a local server, agents or terminals; saved
+   connections and local history are retained. Nix leaves this mutable app
+   preference to the user. Enable it again only when local Torvalds work is
+   wanted; it is not needed for Orion work.
+3. Sign in to the same **T3 Connect** account already linked to Orion and
+   choose the existing **Orion** environment in Connections. Do not run a new
+   `t3 connect` host setup on Torvalds for this purpose. Open the existing
+   Orion project/thread: providers, Codex authentication, workspaces and active
+   agents remain on Orion. No Orion credential files need to be copied to
+   Torvalds, and T3 Connect sign-in is separate from provider authentication.
+4. Open that thread's browser panel and select its existing **server** tab.
+   Remote server tabs stream from Orion. If a new tab opened on the local
+   desktop instead, use **Open in Orion's browser** when that runtime switch
+   is offered. **Open on this computer** selects a different browser and does
+   not share Orion's website login session.
+5. Take control of the server tab, enter website credentials directly into
+   its page, complete any login prompts, then release control for the agent
+   to continue. Website login belongs to that browser/profile, separately
+   from T3 Connect and Codex authentication. Use the same tab/profile when
+   continuing the task; do not send passwords through chat.
+
+The desktop app is an additional client, not a requirement for server browser
+support. T3 0.1.1's web client also supports environments advertising
+`serverBrowser`. A server tab being `available=true` does not prove a client
+has displayed it: the reported web-panel `visible=false` issue has not yet
+been diagnosed, and installing this app does not establish that it is fixed.
+The follow-up Orion tool check successfully opened and inspected GitHub's
+login form; successful account login and Torvalds display/control still need
+an interactive check after deployment. See the pinned upstream
+[remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/remote-access.md).
+
 #### Browser and HTML previews
 
 T3 0.1.1 manages a hash-pinned Chrome for Testing headless shell under
