@@ -110,7 +110,19 @@
         noctaliaPackage = pkgs.noctalia;
         noctaliaGreeterPackage = pkgs.noctalia-greeter;
         stylixHomeModule = stylix.homeModules.stylix;
-        zenPackage = zen-browser.packages.${system}.default;
+        zenPackage =
+          let
+            upstream = zen-browser.packages.${system};
+          in
+          upstream.default.override {
+            zen-browser-unwrapped = upstream.zen-browser-unwrapped.override (
+              pkgs.lib.optionalAttrs (upstream.zen-browser-unwrapped.version == "1.23.3b") {
+                # Official release asset digest; upstream sources.json is stale.
+                # https://github.com/youwen5/zen-browser-flake/issues/24
+                hash = "sha256-uyBF0+IWVNQP6EElAJLurf0sH8gx7vtQkiJ3PIvcoUk=";
+              }
+            );
+          };
       };
 
       orion = nixpkgs-stable.lib.nixosSystem {
