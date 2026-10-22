@@ -369,6 +369,8 @@ preserving them. `./exo.sh fresh` deletes that state and is not a routine
 restart command. Exo's own launcher manages its scheduler and adapters, so
 there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
+### T3 Code on Orion
+
 Orion runs the pinned T3 Code as a persistent `jungblee` user service. It binds
 only `127.0.0.1:39773`, starts after a switch and after boot through the lingering
 user manager, and uses a dedicated non-Git `Conversation` Project. BB and Herdr
@@ -530,7 +532,7 @@ Deploy this change from an external SSH/tmux session: activation may restart
 T3, and persistent timers may immediately begin the bounded history backfill.
 
 The isolated safe-default evidence was recorded against T3 v0.0.33 and is not
-automatically inherited by the currently pinned v0.0.36. Until the fresh-thread
+automatically inherited by the currently pinned v0.1.1. Until the fresh-thread
 permission path is reverified, select **Supervised before the first message of
 every fresh thread**. The service-specific Codex defaults and typed MCP do not
 override a T3 thread's explicit Full-access request. T3 also requires a
@@ -538,9 +540,137 @@ documented Codex compatibility feature switch for MCP elicitation transport,
 and the current conversation lifecycle instruction is best-effort rather than a
 pre-provider transaction. These bounded costs and their removal triggers are
 recorded in [ADR 0010](docs/adr/0010-activate-the-orion-t3-loopback-rollout.md).
-Repository Projects and the canonical raw SecondBrain Project remain behind the separate
+Repository checkpoint/revert safety and the canonical raw SecondBrain Project retain the separate
 [ADR 0009](docs/adr/0009-separate-t3-conversation-runtime-from-repository-work.md)
-checkpoint, Jujutsu, hook, and writer gates.
+Jujutsu, hook, and writer gates. Explicitly authorized repository work follows
+the bounded workflow below; it does not establish that T3's Git revert is safe
+for a colocated Jujutsu working copy.
+
+#### Browser and HTML previews
+
+T3 0.1.1 manages a hash-pinned Chrome for Testing headless shell under
+`~/.local/state/t3code/orion/tools/chrome-headless-shell/`. Its first use may
+download the browser; outbound access to `storage.googleapis.com` and writable
+T3 state are prerequisites. Both collaborative previews and `html_preview`
+use it. `html_render` can publish an HTML answer even when the browser fails,
+so successful publication alone does not verify rendering.
+
+`hosts/orion/t3-runtime.nix` supplies the browser's libraries through a
+service-local `NIX_LD` and `NIX_LD_LIBRARY_PATH`, using Orion's stable package
+set and existing host nix-ld loader. A private Fontconfig configuration supplies
+DejaVu, Noto CJK Sans and color emoji without installing a desktop. The upstream
+T3 derivation and browser executable stay unchanged; native Nix tools do not
+inherit an `LD_LIBRARY_PATH` override. `T3CODE_SERVER_BROWSER_SANDBOX=1` retains
+Chrome's sandbox under the nonroot service. Do not use `sudo t3 browser setup`,
+patch the downloaded binary, or disable the sandbox to repair NixOS libraries.
+
+After an approved deployment, check `preview_status`, then `preview_open` and
+`preview_snapshot` on a disposable page. Preview a small HTML document with
+Korean text and emoji through `html_preview` before publishing with
+`html_render`. These tool calls must succeed in the restarted service; Nix
+evaluation or a standalone browser version check cannot establish that result.
+
+#### Repository projects, implementation and review
+
+1. Register the actual repository directory as a T3 Project, through the app
+   or `t3_project_create` with its absolute `workspaceRoot`. Inspect
+   `t3_project_list` first: `nixconf` is already registered at
+   `/home/jungblee/nixconf`. Keep ordinary conversation in `Conversation`;
+   neither `$HOME` nor the canonical SecondBrain vault is a substitute project.
+2. Keep implementation and independent review as separate assignments. Give an
+   implementation task one outcome, an allowed file scope, and validation
+   requirements. Give review a precise commit/diff and a read-only brief;
+   address findings in the implementation thread. Codex alone can fill both
+   roles. Discover models/options with `orchestrator_capabilities`; additional
+   provider installations are not needed. Preserve selected model options in
+   `delegate_task.target.options`, including inherited options when applicable.
+3. When requesting child work in a separate checkout, use `delegate_task` with
+   `isolation: "worktree"` and retain its `taskId`. Each independent review
+   round is a new delegation with prior findings and responses included. Use
+   `t3_thread_launch` with an explicit `workspaceStrategy` only for a requested
+   separate top-level conversation. `create_threads` shares the caller's
+   checkout. A shell `cd` or `git worktree add` does not bind a T3 thread to a
+   workspace. Reuse an existing checkout through `existing_worktree` when that
+   is the intended workspace.
+4. A new worktree starts from a commit, not uncommitted parent edits. In this
+   colocated repository, inspect `jj status` and select the intended committed
+   base first. T3's worktrees are Git checkouts, not automatically jj workspaces.
+   Keep the existing jj bookmark, sign-on-push and forwarded-agent policy;
+   do not use T3 checkpoint/revert as jj recovery or disable signing when a
+   push fails. Inspect the agent with `SSH_AUTH_SOCK=~/.ssh/auth_sock ssh-add -l`
+   from Bash and restore the workstation's forwarded agent if needed.
+5. Bind project setup to the project, using **Settings → Project → Actions**
+   and the worktree-creation trigger (`runOnWorktreeCreate`). Nix supplies the
+   service's Git, jj, gh, Nix, Bash, Python, direnv and mise; language versions,
+   compilers, dependency installation and build/test commands belong in each
+   repository's dev shell or mise configuration. Run, for example,
+   `nix develop --command nixfmt --check hosts/orion/t3-runtime.nix` in this
+   repository, or `mise exec -- <project-command>` in a mise project. Reviewed
+   direnv projects can use `direnv exec . <project-command>` after explicit
+   trust. A setup script's exported variables do not persist into later agent
+   processes: use the environment command for each action.
+
+T3 terminal/setup sessions use a service-local Bash launcher with `--norc`.
+This avoids the human Bash-to-Nushell trampoline breaking T3's POSIX setup
+completion protocol. SSH and ordinary human shells keep their existing policy.
+The service's fixed PATH deliberately does not import every interactive
+profile package. Project selection, setup actions, thread model, permission mode
+and workspace defaults stay in T3/project settings; Nix does not rewrite these
+per-project choices.
+
+#### Pull requests, scheduled work and remote notifications
+
+The service already supplies `gh` and uses Jungblee's existing GitHub login.
+`gh auth status` checks API authentication; SSH transport and signing separately
+require the forwarded agent. Link each PR with `link_pull_request` immediately
+after creation or when starting work on it, even if `gh` created it; verify
+with `list_thread_pull_requests`. For requested monitoring, use
+`watch_pull_request` and yield so T3 wakes the owning thread on changes. Finish
+with `unwatch_pull_request`. No second shell polling loop or systemd timer is
+needed, and an agent finishing a run does not prove that a PR merged.
+
+T3 owns its persistent scheduled tasks. Create them only when requested, with
+an explicit project, workspace, provider/model and destination thread.
+`schedule_task` takes a structured interval, fixed-time or webhook schedule;
+fixed-time schedules run in Orion's `Asia/Seoul` timezone. Existing-thread
+delivery is the default; use `bindToCurrentThread=false` only when each run
+should start a new conversation. Deleting the destination thread deletes its
+bound schedules. Report the returned next run or webhook URL after creation.
+
+T3 Connect's public application identifiers are already declared in
+`t3-connect.conf`; login, environment linking and preferences remain mutable
+app state. Inspect the same instance with
+`t3 connect status --base-dir ~/.local/state/t3code/orion`. In this deployment,
+use **Settings → Connections** to link/enable it; do not install another T3
+background service. Its managed tunnel needs outbound connectivity (including
+Cloudflare port 7844), not a public inbound T3 port. Tailscale `/launch` and SSH
+remain independent access paths.
+
+A public webhook URL requires the T3 Connect managed tunnel. Configure request
+filters and replay keys in the task, and receive signing secrets through
+`request_secret`, never through chat or Nix. A signed payload can still contain
+untrusted text. No webhook, schedule, or external subscription is provisioned
+by this Nix configuration.
+
+For completion/approval/input alerts on the phone, enable **Publish agent
+activity** under the environment's **Settings → Connections** and **Device
+Notifications** in the mobile app, sign in
+to the same T3 Connect account, and allow OS notifications. Tailscale access
+alone does not deliver background push. The 2026-10-22 read-only inspection
+found Connect authenticated, linked and reachable, but
+`publishAgentActivity=false`; mobile delivery remains unverified until that
+preference is enabled and an actual notification is received.
+
+T3 run/thread/PR/scheduler state describes execution in the app. Actual task
+completion, study progress, schedules and time entries remain SecondBrain's
+typed state. The V2 activity exporter still excludes scheduled inputs,
+cross-thread handoffs, notifications and other agent-generated messages, and
+deduplicates migrated/snapshot events. Do not add a second foreground capture
+or turn automated activity into user work evidence. See the pinned upstream
+[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/project-settings.md),
+[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/remote-access.md),
+and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/mobile-notifications.md)
+for the app-owned controls.
 
 ### Ritchie Remote Desktop
 

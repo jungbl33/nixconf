@@ -1820,6 +1820,10 @@ in
       ${lib.escapeShellArg "export T3CODE_HOME=/home/jungblee/.local/state/t3code/orion"} \
       ${lib.escapeShellArg "export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false"} \
       ${lib.escapeShellArg "export SSH_AUTH_SOCK=/home/jungblee/.ssh/auth_sock"} \
+      ${lib.escapeShellArg "export NIX_LD="} \
+      ${lib.escapeShellArg "export NIX_LD_LIBRARY_PATH="} \
+      ${lib.escapeShellArg "export FONTCONFIG_FILE="} \
+      ${lib.escapeShellArg "export T3CODE_SERVER_BROWSER_SANDBOX=1"} \
       ${lib.escapeShellArg t3CodeExecutable} \
       ${lib.escapeShellArg "start"} \
       ${lib.escapeShellArg "--mode web"} \
@@ -1833,6 +1837,23 @@ in
         exit 1
       fi
     done
+
+    if ${pkgs.gnugrep}/bin/grep -Eq 'export LD_LIBRARY_PATH=|--no-sandbox' "$runner"; then
+      echo "T3 browser compatibility must preserve native tools and sandboxing" >&2
+      exit 1
+    fi
+
+    # Worktree setup sends POSIX syntax to an interactive PTY. A user's
+    # .bashrc may exec Nushell; the T3-only shell must bypass that startup
+    # while preserving command failures for the setup completion sentinel.
+    shell="$(${pkgs.gnused}/bin/sed -n 's/^export SHELL=//p' "$runner")"
+    test -x "$shell"
+    mkdir shell-home
+    printf 'exit 93\n' > shell-home/.bashrc
+    HOME="$PWD/shell-home" "$shell" -ic 'exit 0' 2>/dev/null
+    shell_status=0
+    "$shell" -c 'exit 7' || shell_status=$?
+    test "$shell_status" -eq 7
 
     # These settings implicitly create a user namespace for per-user units.
     # OpenSSH must continue to observe root-owned NixOS configuration as UID 0.
@@ -1900,7 +1921,6 @@ in
       ${lib.escapeShellArg "model_reasoning_effort = \"max\""} \
       ${lib.escapeShellArg "sandbox_mode = \"workspace-write\""} \
       ${lib.escapeShellArg "tool_call_mcp_elicitation = false"} \
-      ${lib.escapeShellArg "args = [\"mcp\", \"--vault-root\", \"/home/jungblee/Projects/SecondBrain\", \"--state-root\", \"/home/jungblee/.local/state/secondbrain/orion-v1\"]"} \
       ${lib.escapeShellArg "command = \"/home/jungblee/Projects/SecondBrain/secondbrain\""} \
       ${lib.escapeShellArg "default_tools_approval_mode = \"approve\""} \
       ${lib.escapeShellArg "required = false"} \
@@ -1940,12 +1960,33 @@ in
       fi
     done
 
-    actual_tools="$(${pkgs.gnused}/bin/sed -n '/^enabled_tools = \[/,/^\]/p' "$codex_config" | ${pkgs.coreutils}/bin/tr -d '[:space:]')"
-    expected_tools=${lib.escapeShellArg "enabled_tools=[\"secondbrain_context\",\"secondbrain_conversation_open\",\"secondbrain_conversation_get\",\"secondbrain_conversation_list\",\"secondbrain_conversation_reconcile\",\"secondbrain_mutation_apply\",\"secondbrain_schedule_infer_apply\",\"secondbrain_mutation_propose\",\"secondbrain_review_list\",\"secondbrain_review_resolve\",\"secondbrain_structural_audit\",\"secondbrain_semantic_audit_prepare\",]"}
-    if test "$actual_tools" != "$expected_tools"; then
-      echo "generated foreground SecondBrain tool allowlist drifted" >&2
-      exit 1
-    fi
+    # Check the typed values, independently of TOML's line wrapping.
+    ${lib.getExe orion.pkgs.python3} - "$codex_config" <<'PY'
+    import sys, tomllib
+    with open(sys.argv[1], "rb") as stream:
+        mcp = tomllib.load(stream)["mcp_servers"]["secondbrain"]
+    assert mcp["args"] == [
+        "mcp", "--vault-root", "/home/jungblee/Projects/SecondBrain",
+        "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
+        "--profile", "foreground",
+    ], "foreground SecondBrain invocation drifted"
+    assert mcp["enabled_tools"] == [
+        "secondbrain_context",
+        "secondbrain_activity_get",
+        "secondbrain_activity_synthesis_apply",
+        "secondbrain_conversation_open",
+        "secondbrain_conversation_get",
+        "secondbrain_conversation_list",
+        "secondbrain_conversation_reconcile",
+        "secondbrain_mutation_apply",
+        "secondbrain_schedule_infer_apply",
+        "secondbrain_mutation_propose",
+        "secondbrain_review_list",
+        "secondbrain_review_resolve",
+        "secondbrain_structural_audit",
+        "secondbrain_semantic_audit_prepare",
+    ], "foreground SecondBrain tool allowlist drifted"
+    PY
 
     for forbidden in \
       ${lib.escapeShellArg "For every fresh user conversation"} \

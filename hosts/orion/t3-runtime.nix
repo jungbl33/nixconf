@@ -23,6 +23,52 @@ let
   t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
 
+  # T3 0.1.1 downloads its hash-pinned Chrome for Testing headless shell.
+  # Keep that browser and the cached T3 package intact. Only foreign ELF
+  # binaries launched by this service need these libraries; LD_LIBRARY_PATH
+  # would also affect Nix-packaged providers and development tools.
+  browserLibraryPath = lib.makeLibraryPath (
+    with pkgs;
+    [
+      alsa-lib
+      at-spi2-core
+      dbus
+      expat
+      fontconfig
+      freetype
+      glib
+      libgbm
+      libxkbcommon
+      nspr
+      nss
+      stdenv.cc.cc
+      systemd
+      libx11
+      libxcomposite
+      libxdamage
+      libxext
+      libxfixes
+      libxrandr
+      libxcb
+    ]
+  );
+  browserFonts = pkgs.makeFontsConf {
+    fontDirectories = with pkgs; [
+      dejavu_fonts
+      noto-fonts-cjk-sans
+      noto-fonts-color-emoji
+    ];
+    impureFontDirectories = [ ];
+    includes = [ "${pkgs.fontconfig.out}/etc/fonts/conf.d" ];
+  };
+
+  # T3's worktree setup runner sends a POSIX completion sentinel to its PTY.
+  # The human interactive Bash startup execs Nushell, which cannot parse it.
+  # Keep only T3's terminal shell in Bash; project environments are explicit.
+  t3Shell = pkgs.writeShellScriptBin "bash" ''
+    exec ${lib.getExe pkgs.bashInteractive} --norc "$@"
+  '';
+
   conversationTools = [
     "secondbrain_context"
     "secondbrain_activity_get"
@@ -72,8 +118,8 @@ let
     };
   };
 
-  # T3 v0.0.36 keeps provider settings in mutable state and has no settings
-  # CLI. Reconcile only the policy keys owned here, clear explicit instances
+  # T3 keeps provider settings in mutable state. Reconcile only the policy
+  # keys owned here, clear explicit instances
   # that would override them, and preserve unrelated presentation preferences.
   t3SettingsPolicy = pkgs.writeShellApplication {
     name = "t3-orion-prepare-runtime";
@@ -156,16 +202,19 @@ let
     pkgs.bashInteractive
     pkgs.coreutils
     pkgs.curl
+    pkgs.direnv
     pkgs.findutils
     pkgs.gawk
     pkgs.gh
     pkgs.git
+    pkgs.glibc.bin
     pkgs.gnugrep
     pkgs.gnused
     pkgs.gnutar
     pkgs.gzip
     pkgs.jq
     pkgs.jujutsu
+    pkgs.mise
     pkgs.nix
     pkgs.openssh
     pkgs.procps
@@ -241,7 +290,11 @@ let
     export SSH_AUTH_SOCK=${lib.escapeShellArg stableSshAgentSocket}
     export PATH=${lib.escapeShellArg providerPath}
     export PYTHONUTF8=1
-    export SHELL=${lib.escapeShellArg (lib.getExe pkgs.bashInteractive)}
+    export SHELL=${lib.escapeShellArg (lib.getExe t3Shell)}
+    export NIX_LD=${lib.escapeShellArg pkgs.stdenv.cc.bintools.dynamicLinker}
+    export NIX_LD_LIBRARY_PATH=${lib.escapeShellArg browserLibraryPath}
+    export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
+    export T3CODE_SERVER_BROWSER_SANDBOX=1
 
     exec ${lib.escapeShellArg t3Executable} \
       --log-level warn \

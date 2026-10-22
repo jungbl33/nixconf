@@ -151,6 +151,16 @@ copy를 production T3 Project로 등록하지 않는다.
   보존·복구하는 계약을 갖는다.
 - repository의 `AGENTS.md`가 실제 provider thread에 적용된다.
 
+2026-10-22의 명시적 Nixconf/T3 보완 요청은 이미 등록된 `nixconf` Project의
+저장소 조사·수정·가벼운 검증을 허용한다. 위 조건을 일반적으로 통과했다고
+해석하지 않고, 승인된 repository 작업의 제한 운영으로 취급한다. T3 0.1.1의
+app-owned 위임과 명시적 worktree 연결을 사용하되, canonical colocated jj
+working copy에서 T3 checkpoint/revert를 복구 수단으로 사용하지 않는다.
+별도 worktree는 선택된 commit에서 시작하는 Git checkout이며 jj workspace를
+자동으로 생성하지 않는다. 각 repository의 지침·서명 정책과 배포 승인 경계를
+유지한다. 실제 프로젝트 연결·setup·독립 검토·PR 감시 절차는 루트 README가
+소유하며, canonical SecondBrain raw Project의 gate는 그대로 남는다.
+
 #### Canonical SecondBrain Project
 
 일반적인 SecondBrain task·일정 대화는 conversation workspace의 typed MCP로
