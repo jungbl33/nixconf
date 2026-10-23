@@ -371,13 +371,20 @@ there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
 ### T3 Code on Orion
 
-This jj candidate runs T3 desktop as the single owner of Orion's existing
-backend in a standard LightDM/Xfce session. It has not been deployed. After
-activation, `t3code.service` follows `graphical-session.target`, waits for the
+Orion runs T3 desktop as the single owner of its existing backend in a standard
+LightDM/Xfce session. The deployed runtime uses the persistent Default profile
+and the [native viewport correction](docs/orion-remote-input.md); an actual remote
+Take control login and agent readback of the same account page have passed.
+The canonical `~/nixconf` checkout now follows this verified runtime. Earlier
+comparison variants remain available through their jj bookmarks and workspaces;
+see [the comparison record](docs/orion-gui-variants.md).
+
+`t3code.service` follows `graphical-session.target`, waits for the
 human to unlock the encrypted keyring through SSH, then binds only
 `127.0.0.1:39773`. It retains the dedicated non-Git `Conversation` Project.
-See [the session/browser candidate](docs/orion-session-browser.md) for scope,
-keyring bootstrap, the bounded upstream corrections and validation limits.
+See [the session/browser setup](docs/orion-session-browser.md) for keyring
+bootstrap and [the Default profile record](docs/orion-default-browser.md) for
+the profile transition and validation limits.
 BB and Herdr remain package-only tools without a declared daemon or listener.
 
 The T3 service uses the exact Nix Codex executable and a separate
