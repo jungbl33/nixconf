@@ -608,7 +608,10 @@ isolated native pointer/text tests and an actual remote login: the user took
 control, completed Google sign-in and released control, then the agent read the
 intended account in the same Default tab. A provider-console login alone was
 not used as proof of remote input.
-Graceful desktop shutdown remains a separate unresolved observation. See the pinned upstream
+The [desktop lifecycle correction](docs/orion-desktop-lifecycle.md) is deployed:
+parent-first termination exited successfully within two seconds, systemd reaped
+the remaining helpers, and a new native Default tab read the same signed-in Google
+account after restart without reauthentication. See the pinned upstream
 [remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/remote-access.md).
 
 #### Browser and HTML previews

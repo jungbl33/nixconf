@@ -1802,7 +1802,8 @@ in
       ${lib.escapeShellArg "WorkingDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
       ${lib.escapeShellArg "Restart=always"} \
       ${lib.escapeShellArg "RestartSec=5"} \
-      ${lib.escapeShellArg "KillMode=control-group"} \
+      ${lib.escapeShellArg "TimeoutStopSec=45"} \
+      ${lib.escapeShellArg "KillMode=mixed"} \
       ${lib.escapeShellArg "UMask=0077"} \
       ${lib.escapeShellArg "StartLimitIntervalSec=300"} \
       ${lib.escapeShellArg "StartLimitBurst=5"} \

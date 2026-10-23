@@ -1,12 +1,15 @@
 # Orion GUI 구성 후보
 
-현재 운영은 E에서 분기한 `orion/gui-remote-input`이다. 사용자가 원격 미리보기의
+현재 운영은 E에서 분기한 `orion/gui-remote-input`과 후속 종료 순서 보완이다.
+사용자가 원격 미리보기의
 Take control로 Google 로그인을 마치고 제어권을 반환한 뒤, agent가 같은 native
 Default 탭에서 의도한 계정의 이름·이메일을 읽었다. 기존 A/B/C/D/E는 보존한다.
 
 2026-10-24. 기본 작업공간 `~/nixconf`도 검증된 운영안의 후속 change로 맞췄다.
 `NH_FLAKE`와 배포 경로는 계속 `~/nixconf`이며 새 경로를 추가하지 않았다.
 이전 기본 작업공간의 비교 기록은 `orion/gui-comparison`에 보존했다.
+후속 [종료 수정](orion-desktop-lifecycle.md)도 운영에 적용했고, 실제 2초 내 정상 종료와
+재시작 뒤 동일 Google 계정의 로그인 유지를 확인했다.
 
 ## 이전 D 전환 기록
 

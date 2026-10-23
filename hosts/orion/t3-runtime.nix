@@ -397,7 +397,11 @@ in
           Restart = "always";
           RestartSec = 5;
           TimeoutStopSec = 45;
-          KillMode = "control-group";
+          # Let Electron finish its asynchronous shutdown before signalling its
+          # helpers. Killing the zygotes with the main process makes Chromium
+          # try to restart its GPU process and abort with SIGTRAP. mixed keeps
+          # systemd's final cleanup of remaining unit processes.
+          KillMode = "mixed";
           UMask = "0077";
 
           # File-system namespace hardening in a per-user unit implicitly

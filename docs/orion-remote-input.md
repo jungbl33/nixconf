@@ -65,4 +65,6 @@ SHA256 검사도 다시 통과했다. 입력 시험용 새 탭은 Default이며 
 기존 `orion-auth` 인증 데이터는 유지한다. 모든 client 종류의 별도 반복 시험을
 완료했다고 주장하지 않는다. Upstream에서 native viewport 전송이 수정되면 같은
 원격 입력 시험으로 확인한 뒤 이 backend 보완을 제거한다.
-전환 중 관찰된 desktop 종료 SIGTRAP는 별도 미해결 사항으로 기록한다.
+전환 중 관찰된 desktop 종료 SIGTRAP는 후속 [종료 수정](orion-desktop-lifecycle.md)에서
+원인을 재현하고 최소 설정으로 보완했다. 2026-10-24 운영 적용 후 2초 내 코드 0
+종료와 재시작한 native Default에서 재인증 없는 동일 계정 읽기까지 확인했다.
