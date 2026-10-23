@@ -582,20 +582,23 @@ After an explicitly approved deployment on Torvalds:
    desktop instead, use **Open in Orion's browser** when that runtime switch
    is offered. **Open on this computer** selects a different browser and does
    not share Orion's website login session.
-5. Take control of the server tab, enter website credentials directly into
-   its page, complete any login prompts, then release control for the agent
-   to continue. Website login belongs to that browser/profile, separately
-   from T3 Connect and Codex authentication. Use the same tab/profile when
-   continuing the task; do not send passwords through chat.
+5. Enter website credentials directly in Orion's T3 desktop app through the
+   existing provider console. Human input through streamed native server tabs
+   currently fails in both mobile and Torvalds clients; Take control alone
+   does not establish that input works. When that remote path works, it can
+   be used instead. Release control afterward so the agent can read the same
+   tab/profile. Website login is separate from T3 Connect and Codex
+   authentication; do not send passwords through chat.
 
 The desktop app is an additional client, not a requirement for server browser
 support. T3 0.1.1's web client also supports environments advertising
 `serverBrowser`. A server tab being `available=true` does not prove a client
-has displayed it: the reported web-panel `visible=false` issue has not yet
-been diagnosed, and installing this app does not establish that it is fixed.
-The follow-up Orion tool check successfully opened and inspected GitHub's
-login form; successful account login and Torvalds display/control still need
-an interactive check after deployment. See the pinned upstream
+has displayed it, and installing this app does not establish that input works.
+The earlier D candidate read the human-authenticated Google account in an
+`orion-auth` native tab and a second tab with that profile. The deployed E
+candidate has also read the intended Google account in a native Default tab.
+Restart persistence, Torvalds-off access and graceful desktop shutdown still
+need verification; remote input remains unresolved. See the pinned upstream
 [remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/remote-access.md).
 
 #### Browser and HTML previews
@@ -604,8 +607,13 @@ T3 0.1.1 manages a hash-pinned Chrome for Testing headless shell under
 `~/.local/state/t3code/orion/tools/chrome-headless-shell/`. Its first use may
 download the browser; outbound access to `storage.googleapis.com` and writable
 T3 state are prerequisites. `html_preview` and general headless profiles use
-it. Authenticated work instead uses the native Electron `orion-auth` profile;
-native attach failure returns an error before a headless context can be created.
+it. The Default candidate uses Orion's native Electron with T3's built-in
+persistent `default` profile. Backend profile registration and native/headless
+selection remain upstream. An unattached native tab can use a separate headless
+context, so verify the actual runtime and account rather than treating the
+profile name as authentication evidence. The existing `orion-auth` session is
+preserved; adopting Default does not transfer its login automatically.
+See the [Default candidate and remaining checks](docs/orion-default-browser.md).
 `html_render` can publish an HTML answer even when the browser fails,
 so successful publication alone does not verify rendering.
 
@@ -620,7 +628,7 @@ Chrome's sandbox under the nonroot service. Do not use `sudo t3 browser setup`,
 patch the downloaded binary, or disable the sandbox to repair NixOS libraries.
 
 After an approved deployment, check `preview_status`, then `preview_open` with
-`profileId="orion-auth"` and
+`profileId="default"` and
 `preview_snapshot` on a disposable page. Preview a small HTML document with
 Korean text and emoji through `html_preview` before publishing with
 `html_render`. These tool calls must succeed in the restarted service; Nix

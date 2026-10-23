@@ -1,4 +1,4 @@
-// Exercise the actual corrected createTab fragment, before any browser starts.
+// Exercise the cached upstream createTab fragment used by the Default candidate.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -37,26 +37,27 @@ async function attempt(profile, attached, { adopted = false, connectError = fals
   return { context, error, fallbacks };
 }
 
-let result = await attempt("orion-auth", false);
-assert.match(result.error?.message ?? "", /requires the native desktop/);
-assert.equal(result.fallbacks, 0, "missing native host must not create a headless context");
+let result = await attempt("default", false);
+assert.equal(result.error, undefined);
+assert.equal(result.context?.kind, "headless", "missing native host retains upstream fallback");
+assert.equal(result.fallbacks, 1);
 
-result = await attempt("orion-auth", true);
+result = await attempt("default", true);
 assert.equal(result.context?.kind, "native");
 assert.equal(result.fallbacks, 0);
 
-result = await attempt("orion-auth", false, { adopted: true });
+result = await attempt("default", false, { adopted: true });
 assert.equal(result.context?.kind, "native", "adopted native popups remain usable");
 assert.equal(result.fallbacks, 0);
 
-result = await attempt("orion-auth", true, { connectError: true });
+result = await attempt("default", true, { connectError: true });
 assert.match(result.error?.message ?? "", /fixture native attach failure/);
 assert.equal(result.fallbacks, 0, "connection failure must propagate");
 
-for (const profile of ["default", "incognito"]) {
+for (const profile of [undefined, "incognito"]) {
   result = await attempt(profile, false);
   assert.equal(result.error, undefined);
   assert.equal(result.context?.kind, "headless", "other profiles retain upstream behavior");
   assert.equal(result.fallbacks, 1);
 }
-console.log("PASS: 6 native/profile context cases; authenticated fallback never created");
+console.log("PASS: 6 Default/native context cases; upstream fallback and errors preserved");

@@ -127,13 +127,19 @@ schedule, or receipt.
 
 Authenticated browser work belongs to Orion's persistent native T3 browser.
 Inspect `preview_status`, reuse a suitable existing tab, and open new agent tabs
-with `profileId="orion-auth"`. Let the human enter credentials and two-factor
-codes through T3's browser control, then read the same tab after control returns.
-This candidate's backend rejects that profile if the native desktop cannot
-attach; never retry an authentication error with Default, no profile, or a
-headless profile. Do not clear/delete this managed profile or extract cookies.
+with `profileId="default"`, T3's built-in persistent profile. Default is scoped
+to Orion's environment; it does not use Torvalds' local browser session.
+Verify the actual native runtime and intended account before authenticated work.
+Upstream can use a separate headless context if the native tab does not attach;
+Default's name alone is not proof of its runtime or authentication. Report a
+missing session or attachment error instead of switching profiles to work around it.
+Let the human enter credentials and two-factor codes in Orion's native desktop
+app, through T3 control when working or the existing provider console, then read
+the same tab after control returns. Do not clear/delete profiles or extract
+cookies. Keep the earlier `orion-auth` session for recovery; adopting Default
+does not migrate that session and may require direct human login again.
 Do not treat a successful GUI configuration or a displayed login form as
 account authentication. Success requires reading the intended account page,
 retaining its session after an approved browser restart, and access while
 Torvalds is off. The encrypted login keyring is unlocked by the human via SSH
-after reboot; no separate desktop viewer is required for the normal flow.
+after reboot.
