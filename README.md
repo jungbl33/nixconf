@@ -582,13 +582,12 @@ After an explicitly approved deployment on Torvalds:
    desktop instead, use **Open in Orion's browser** when that runtime switch
    is offered. **Open on this computer** selects a different browser and does
    not share Orion's website login session.
-5. Enter website credentials directly in Orion's T3 desktop app through the
-   existing provider console. Human input through streamed native server tabs
-   currently fails in both mobile and Torvalds clients; Take control alone
-   does not establish that input works. When that remote path works, it can
-   be used instead. Release control afterward so the agent can read the same
-   tab/profile. Website login is separate from T3 Connect and Codex
-   authentication; do not send passwords through chat.
+5. In the remote preview, select Orion's **Default** server tab and use
+   **Take control** to enter website credentials and two-factor codes directly
+   on the website. Use **Release control** afterward so the agent can read the
+   same tab/profile. The deployed native viewport correction restores the
+   coordinate information remote input needs. Website login is separate from
+   T3 Connect and Codex authentication; do not send passwords through chat.
 
 The desktop app is an additional client, not a requirement for server browser
 support. T3 0.1.1's web client also supports environments advertising
@@ -597,8 +596,12 @@ has displayed it, and installing this app does not establish that input works.
 The earlier D candidate read the human-authenticated Google account in an
 `orion-auth` native tab and a second tab with that profile. The deployed E
 candidate has also read the intended Google account in a native Default tab.
-Restart persistence, Torvalds-off access and graceful desktop shutdown still
-need verification; remote input remains unresolved. See the pinned upstream
+The deployed [native viewport correction](docs/orion-remote-input.md) passed
+isolated native pointer/text tests and an actual remote login: the user took
+control, completed Google sign-in and released control, then the agent read the
+intended account in the same Default tab. A provider-console login alone was
+not used as proof of remote input.
+Graceful desktop shutdown remains a separate unresolved observation. See the pinned upstream
 [remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/remote-access.md).
 
 #### Browser and HTML previews
@@ -609,8 +612,9 @@ download the browser; outbound access to `storage.googleapis.com` and writable
 T3 state are prerequisites. `html_preview` and general headless profiles use
 it. The Default candidate uses Orion's native Electron with T3's built-in
 persistent `default` profile. Backend profile registration and native/headless
-selection remain upstream. An unattached native tab can use a separate headless
-context, so verify the actual runtime and account rather than treating the
+selection remain upstream; the deployed remote-input correction supplies the
+native viewport to viewers. An unattached native tab can use a separate
+headless context, so verify the actual runtime and account rather than treating the
 profile name as authentication evidence. The existing `orion-auth` session is
 preserved; adopting Default does not transfer its login automatically.
 See the [Default candidate and remaining checks](docs/orion-default-browser.md).

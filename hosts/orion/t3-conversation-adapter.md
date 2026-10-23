@@ -139,7 +139,11 @@ the same tab after control returns. Do not clear/delete profiles or extract
 cookies. Keep the earlier `orion-auth` session for recovery; adopting Default
 does not migrate that session and may require direct human login again.
 Do not treat a successful GUI configuration or a displayed login form as
-account authentication. Success requires reading the intended account page,
-retaining its session after an approved browser restart, and access while
-Torvalds is off. The encrypted login keyring is unlocked by the human via SSH
-after reboot.
+account authentication. The human must be able to take control in the remote
+preview, click and type into the intended login page, complete authentication,
+and release control so the agent can read the same account page. A local
+provider-console login alone does not prove that remote input works. Verify
+session retention after an approved browser restart when testing persistence.
+Orion's runtime identity establishes where the browser runs; powering off
+Torvalds is not a required test. The encrypted login keyring is unlocked by
+the human via SSH after reboot.
