@@ -1,6 +1,7 @@
 {
   codexPackage,
   t3CodePackage,
+  t3DesktopElectron,
 }:
 {
   lib,
@@ -282,6 +283,17 @@ let
     '';
   };
 
+  desktop = import ./t3-desktop.nix {
+    inherit
+      pkgs
+      lib
+      t3CodePackage
+      t3DesktopElectron
+      t3State
+      listenPort
+      ;
+  };
+
   t3Runner = pkgs.writeShellScript "t3-orion" ''
     export HOME=${lib.escapeShellArg homeDirectory}
     export CODEX_HOME=${lib.escapeShellArg codexHome}
@@ -296,15 +308,11 @@ let
     export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
     export T3CODE_SERVER_BROWSER_SANDBOX=1
 
-    exec ${lib.escapeShellArg t3Executable} \
-      --log-level warn \
-      start \
-      --mode web \
-      --host 127.0.0.1 \
-      --port ${toString listenPort} \
-      --base-dir ${lib.escapeShellArg t3State} \
-      --no-browser \
-      ${lib.escapeShellArg conversationWorkspace}
+    ${lib.getExe desktop.waitForKeyring}
+    export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
+    export T3CODE_PORT=${toString listenPort}
+    export LD_LIBRARY_PATH=${lib.escapeShellArg desktop.libraryPath}
+    exec ${lib.getExe desktop.package} --password-store=gnome-libsecret
   '';
 
   t3Pair = pkgs.writeShellApplication {
@@ -320,6 +328,27 @@ let
   };
 in
 {
+  # Small review/build targets; none activates the graphical session or T3.
+  system.build.t3OrionSessionDesktop = desktop.package;
+  system.build.t3OrionSession = pkgs.linkFarm "t3-orion-session-preparation" [
+    {
+      name = "desktop";
+      path = desktop.package;
+    }
+    {
+      name = "runner";
+      path = t3Runner;
+    }
+    {
+      name = "prepare";
+      path = desktop.prepare;
+    }
+    {
+      name = "wait-for-keyring";
+      path = desktop.waitForKeyring;
+    }
+  ];
+
   home-manager.users.${userName} =
     { config, ... }:
     {
@@ -351,11 +380,15 @@ in
           ConditionPathExists = codexAuth;
           StartLimitIntervalSec = 300;
           StartLimitBurst = 5;
+          ConditionEnvironment = "DISPLAY";
+          After = [ "graphical-session-pre.target" ];
+          PartOf = [ "graphical-session.target" ];
         };
 
         Service = {
           Type = "simple";
           ExecStartPre = [
+            (lib.getExe desktop.prepare)
             (lib.getExe secondbrainPreflight)
             (lib.getExe t3SettingsPolicy)
           ];
@@ -363,7 +396,7 @@ in
           WorkingDirectory = conversationWorkspace;
           Restart = "always";
           RestartSec = 5;
-          TimeoutStopSec = 30;
+          TimeoutStopSec = 45;
           KillMode = "control-group";
           UMask = "0077";
 
@@ -377,7 +410,7 @@ in
           RestrictSUIDSGID = true;
         };
 
-        Install.WantedBy = [ "default.target" ];
+        Install.WantedBy = [ "graphical-session.target" ];
       };
     };
 }

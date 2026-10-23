@@ -4,16 +4,18 @@
   bbPackage,
   herdrPackage,
   t3CodePackage,
+  t3DesktopElectron,
   homeManagerModule,
 }:
 {
   imports = [
     ./hardware.nix
     ./memory.nix
+    ./desktop-session.nix
     (import ./secondbrain-runtime.nix { inherit codexPackage; })
     (import ./activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3-runtime.nix {
-      inherit codexPackage t3CodePackage;
+      inherit codexPackage t3CodePackage t3DesktopElectron;
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
@@ -62,8 +64,7 @@
   time.timeZone = "Asia/Seoul";
   users.motd = "Welcome to orion — declared, locked, and tracked.";
 
-  # Orion is headless: allow the CLI package without pulling in the desktop
-  # app or its local authentication integration.
+  # The server desktop does not adopt 1Password's separate desktop integration.
   nixpkgs.config.allowUnfreePredicate = package: (package.pname or null) == "1password-cli";
 
   # Exo owns a self-modifying checkout and runs its sandbox through Docker.

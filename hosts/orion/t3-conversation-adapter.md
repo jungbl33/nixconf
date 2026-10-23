@@ -124,3 +124,16 @@ If SecondBrain is unavailable, ordinary conversation continues normally. For
 a request that actually needs durable context or a write, say that those parts
 could not be read or reconciled; do not invent replacement memory, task schema,
 schedule, or receipt.
+
+Authenticated browser work belongs to Orion's persistent native T3 browser.
+Inspect `preview_status`, reuse a suitable existing tab, and open new agent tabs
+with `profileId="orion-auth"`. Let the human enter credentials and two-factor
+codes through T3's browser control, then read the same tab after control returns.
+This candidate's backend rejects that profile if the native desktop cannot
+attach; never retry an authentication error with Default, no profile, or a
+headless profile. Do not clear/delete this managed profile or extract cookies.
+Do not treat a successful GUI configuration or a displayed login form as
+account authentication. Success requires reading the intended account page,
+retaining its session after an approved browser restart, and access while
+Torvalds is off. The encrypted login keyring is unlocked by the human via SSH
+after reboot; no separate desktop viewer is required for the normal flow.

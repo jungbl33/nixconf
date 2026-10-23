@@ -253,7 +253,7 @@ state, so complete these one-time settings after activating a workstation:
 5. Open a new Ghostty window, run `op --version`, then run `op signin` and
    confirm that approval is requested through the desktop app.
 
-On headless Orion, add the account once. `op-login` then signs in and keeps the
+On Orion, add the account once. `op-login` then signs in and keeps the
 session in the current Nushell. `api42` is a separate project command that
 resolves its two secret references and runs from any directory:
 
@@ -371,10 +371,14 @@ there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
 ### T3 Code on Orion
 
-Orion runs the pinned T3 Code as a persistent `jungblee` user service. It binds
-only `127.0.0.1:39773`, starts after a switch and after boot through the lingering
-user manager, and uses a dedicated non-Git `Conversation` Project. BB and Herdr
-remain package-only evaluation tools; neither has a declared daemon or listener.
+This jj candidate runs T3 desktop as the single owner of Orion's existing
+backend in a standard LightDM/Xfce session. It has not been deployed. After
+activation, `t3code.service` follows `graphical-session.target`, waits for the
+human to unlock the encrypted keyring through SSH, then binds only
+`127.0.0.1:39773`. It retains the dedicated non-Git `Conversation` Project.
+See [the session/browser candidate](docs/orion-session-browser.md) for scope,
+keyring bootstrap, the bounded upstream corrections and validation limits.
+BB and Herdr remain package-only tools without a declared daemon or listener.
 
 The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
@@ -599,20 +603,24 @@ an interactive check after deployment. See the pinned upstream
 T3 0.1.1 manages a hash-pinned Chrome for Testing headless shell under
 `~/.local/state/t3code/orion/tools/chrome-headless-shell/`. Its first use may
 download the browser; outbound access to `storage.googleapis.com` and writable
-T3 state are prerequisites. Both collaborative previews and `html_preview`
-use it. `html_render` can publish an HTML answer even when the browser fails,
+T3 state are prerequisites. `html_preview` and general headless profiles use
+it. Authenticated work instead uses the native Electron `orion-auth` profile;
+native attach failure returns an error before a headless context can be created.
+`html_render` can publish an HTML answer even when the browser fails,
 so successful publication alone does not verify rendering.
 
 `hosts/orion/t3-runtime.nix` supplies the browser's libraries through a
 service-local `NIX_LD` and `NIX_LD_LIBRARY_PATH`, using Orion's stable package
 set and existing host nix-ld loader. A private Fontconfig configuration supplies
-DejaVu, Noto CJK Sans and color emoji without installing a desktop. The upstream
-T3 derivation and browser executable stay unchanged; native Nix tools do not
-inherit an `LD_LIBRARY_PATH` override. `T3CODE_SERVER_BROWSER_SANDBOX=1` retains
+DejaVu, Noto CJK Sans and color emoji. The cached original T3 and browser
+executables stay unchanged; the native desktop uses the scoped overlay described
+above. Electron and its backend inherit only T3's exact libsecret library path.
+`T3CODE_SERVER_BROWSER_SANDBOX=1` retains
 Chrome's sandbox under the nonroot service. Do not use `sudo t3 browser setup`,
 patch the downloaded binary, or disable the sandbox to repair NixOS libraries.
 
-After an approved deployment, check `preview_status`, then `preview_open` and
+After an approved deployment, check `preview_status`, then `preview_open` with
+`profileId="orion-auth"` and
 `preview_snapshot` on a disposable page. Preview a small HTML document with
 Korean text and emoji through `html_preview` before publishing with
 `html_render`. These tool calls must succeed in the restarted service; Nix

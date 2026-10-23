@@ -1794,7 +1794,9 @@ in
 
     unit=${lib.escapeShellArg (toString t3CodeUnit)}
     for expected in \
-      ${lib.escapeShellArg "WantedBy=default.target"} \
+      ${lib.escapeShellArg "WantedBy=graphical-session.target"} \
+      ${lib.escapeShellArg "ConditionEnvironment=DISPLAY"} \
+      ${lib.escapeShellArg "PartOf=graphical-session.target"} \
       ${lib.escapeShellArg "ConditionFileIsExecutable=/home/jungblee/Projects/SecondBrain/secondbrain"} \
       ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.codex/auth.json"} \
       ${lib.escapeShellArg "WorkingDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
@@ -1803,7 +1805,9 @@ in
       ${lib.escapeShellArg "KillMode=control-group"} \
       ${lib.escapeShellArg "UMask=0077"} \
       ${lib.escapeShellArg "StartLimitIntervalSec=300"} \
-      ${lib.escapeShellArg "StartLimitBurst=5"}; do
+      ${lib.escapeShellArg "StartLimitBurst=5"} \
+      ${lib.escapeShellArg "NoNewPrivileges=true"} \
+      ${lib.escapeShellArg "RestrictSUIDSGID=true"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$unit"; then
         echo "generated T3 unit is missing: $expected" >&2
         exit 1
@@ -1824,22 +1828,18 @@ in
       ${lib.escapeShellArg "export NIX_LD_LIBRARY_PATH="} \
       ${lib.escapeShellArg "export FONTCONFIG_FILE="} \
       ${lib.escapeShellArg "export T3CODE_SERVER_BROWSER_SANDBOX=1"} \
-      ${lib.escapeShellArg t3CodeExecutable} \
-      ${lib.escapeShellArg "start"} \
-      ${lib.escapeShellArg "--mode web"} \
-      ${lib.escapeShellArg "--host 127.0.0.1"} \
-      ${lib.escapeShellArg "--port 39773"} \
-      ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
-      ${lib.escapeShellArg "--no-browser"} \
-      ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"}; do
+      ${lib.escapeShellArg "export T3CODE_PORT=39773"} \
+      ${lib.escapeShellArg "export XDG_CONFIG_HOME=/home/jungblee/.config"} \
+      ${lib.escapeShellArg (lib.getExe orion.config.system.build.t3OrionSessionDesktop)} \
+      ${lib.escapeShellArg "--password-store=gnome-libsecret"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$runner"; then
         echo "generated T3 runner is missing: $expected" >&2
         exit 1
       fi
     done
 
-    if ${pkgs.gnugrep}/bin/grep -Eq 'export LD_LIBRARY_PATH=|--no-sandbox' "$runner"; then
-      echo "T3 browser compatibility must preserve native tools and sandboxing" >&2
+    if ${pkgs.gnugrep}/bin/grep -Eq -- '--no-sandbox|--mode web|--password-store=basic' "$runner"; then
+      echo "The native T3 owner must preserve sandboxing and encrypted storage" >&2
       exit 1
     fi
 
