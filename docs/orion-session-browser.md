@@ -84,6 +84,13 @@ cgroup과 port가 비어 있는지 확인한 뒤 state와 exporter/collector cur
 백업·이전 system 경로 기록 후 D system을 활성화하고 trigger/worker를 복원한다.
 같은 DB를 여는 두 backend를 병행하지 않는다.
 
+처음 GUI를 추가하는 live switch에서는 기존 user D-Bus가 새 Xfconf 서비스를
+아직 모를 수 있다. 공급된 `xfconfd.service`는 system package의 표준 user unit
+경로에 이미 있다. 전환 helper는 user daemon reload 뒤 해당 unit을 시작하고,
+기존 사용자 bus에서 Home Manager 적용을 확인한다.
+처음 추가된 display manager도 명시적으로 시작한 뒤 그래픽 target을 확인한다.
+이 순서는 일회 전환 절차이며 별도 상시 supervisor를 추가하지 않는다.
+
 실패 시 저장해 둔 이전 system으로 돌아가되 사용자 데이터는 지우지 않는다.
 DB를 과거로 복구해야 할 때는 cursor도 같은 백업 시점으로 함께 복구한다.
 native Electron 로그인 상태가 web headless 프로필로 옮겨진다고 가정하지 않는다.
