@@ -105,7 +105,7 @@ let
     desktopMatrixHome.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
   desktopMatrixNiriusd = "${pkgs.nirius}/bin/niriusd";
   desktopMatrixNoctalia = lib.getExe desktopMatrixHome.programs.noctalia.package;
-  desktopMatrixDms = lib.getExe torvaldsDesktopMatrix.programs.dms-shell.package;
+  desktopMatrixDms = lib.getExe torvaldsDesktopMatrix.programs.dux-shell.package;
   desktopMatrixStartupMatching =
     pattern:
     builtins.filter (
@@ -314,7 +314,7 @@ let
     ++ lib.optional (!torvaldsDesktopMatrix.isSpecialisation) "matrix:not-specialisation"
     ++ lib.optional (!torvalds.config.programs.niri.enable) "base:niri-disabled"
     ++ lib.optional (torvalds.config.programs.hyprland.enable or false) "base:hyprland-enabled"
-    ++ lib.optional (torvalds.config.programs.dms-shell.enable or false) "base:dms-enabled"
+    ++ lib.optional (torvalds.config.programs.dux-shell.enable or false) "base:dms-enabled"
     ++ lib.optional (torvaldsHome.nixconf.desktopMatrix.enable or false) "base:matrix-home-enabled"
     ++ lib.optional (neumannHome.nixconf.desktopMatrix.enable or false) "neumann:matrix-home-enabled"
     ++ lib.optional (turingHome.nixconf.desktopMatrix.enable or false) "turing:matrix-home-enabled"
@@ -335,7 +335,7 @@ let
     ++ lib.optional torvaldsDesktopMatrix.programs.niri.withUWSM "matrix:niri-uwsm-session"
     ++ lib.optional (!torvaldsDesktopMatrix.programs.hyprland.enable) "matrix:hyprland-disabled"
     ++ lib.optional torvaldsDesktopMatrix.programs.hyprland.withUWSM "matrix:hyprland-uwsm-session"
-    ++ lib.optional (!torvaldsDesktopMatrix.programs.dms-shell.enable) "matrix:dms-disabled"
+    ++ lib.optional (!torvaldsDesktopMatrix.programs.dux-shell.enable) "matrix:dms-disabled"
     ++ lib.optional torvaldsDesktopMatrix.programs.steam.gamescopeSession.enable "matrix:steam-session"
     ++ lib.optional (
       !torvaldsDesktopMatrix.services.displayManager.noctalia-greeter.enable
@@ -346,7 +346,7 @@ let
       !desktopMatrixHome.wayland.windowManager.hyprland.enable
     ) "matrix:home-hyprland-disabled"
     ++ lib.optional (!desktopMatrixHome.programs.noctalia.enable) "matrix:noctalia-disabled"
-    ++ lib.optional (torvaldsDesktopMatrix.programs.dms-shell.systemd.enable) "matrix:dms-systemd-owner"
+    ++ lib.optional (torvaldsDesktopMatrix.programs.dux-shell.systemd.enable) "matrix:dms-systemd-owner"
     ++ lib.optional (desktopMatrixHome.programs.noctalia.systemd.enable) "matrix:noctalia-systemd-owner"
     ++ lib.optional (builtins.hasAttr "dms" torvaldsDesktopMatrix.systemd.user.services) "matrix:dms-user-service"
     ++ lib.optional (builtins.hasAttr "noctalia" desktopMatrixHome.systemd.user.services) "matrix:noctalia-user-service"
@@ -1831,6 +1831,7 @@ in
       ${lib.escapeShellArg "export T3CODE_SERVER_BROWSER_SANDBOX=1"} \
       ${lib.escapeShellArg "export T3CODE_PORT=39773"} \
       ${lib.escapeShellArg "export XDG_CONFIG_HOME=/home/jungblee/.config"} \
+      ${lib.escapeShellArg (lib.makeBinPath [ orion.pkgs.tailscale ])} \
       ${lib.escapeShellArg (lib.getExe orion.config.system.build.t3OrionSessionDesktop)} \
       ${lib.escapeShellArg "--password-store=gnome-libsecret"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$runner"; then
@@ -2309,7 +2310,7 @@ in
 
         for expected in \
           ${lib.escapeShellArg (lib.getExe desktopMatrixHome.programs.noctalia.package)} \
-          ${lib.escapeShellArg (lib.getExe torvaldsDesktopMatrix.programs.dms-shell.package)} \
+          ${lib.escapeShellArg (lib.getExe torvaldsDesktopMatrix.programs.dux-shell.package)} \
           ${lib.escapeShellArg "DMS_DISABLE_MATUGEN=1"} \
           ${lib.escapeShellArg " run"}; do
           ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$selected"

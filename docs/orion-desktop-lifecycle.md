@@ -45,6 +45,11 @@ private Xvfb와 private D-Bus에서 실행했다. 운영 로그인이나 브라�
 `--electron`, `--desktop`, `--xvfb`, `--xauth`, `--dbus-daemon`으로 전달한다.
 운영 서비스의 실제 systemd stop 결과와 로그인 유지는 별도 검증이다.
 
+2026-10-25에 T3 0.1.2 / Electron 44.7.2로 같은 격리 검사를 다시 실행했다.
+본체부터 종료하면 약 1초에 코드 0으로 끝나고 자식과 포트도 남지 않았다.
+전체 트리 종료는 약 3.5초 뒤 같은 GPU fatal과 SIGTRAP를 재현했다.
+따라서 입력 갱신 후에도 `KillMode=mixed`를 유지한다.
+
 ## 운영 적용과 검증
 
 외부 Orion 터미널에서 준비된 적용 명령을 사용한다. 현재 T3 제공자 아래의

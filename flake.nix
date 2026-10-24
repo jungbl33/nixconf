@@ -110,23 +110,9 @@
         # Use cached Nixpkgs releases built against the same libc as Mesa.
         noctaliaPackage = pkgs.noctalia;
         noctaliaGreeterPackage = pkgs.noctalia-greeter;
-        # Qt 6.12 breaks unstable's Mozc UI build; use the cached stable addon.
-        # https://github.com/google/mozc/issues/1594
-        fcitx5MozcPackage = nixpkgs-stable.legacyPackages.${system}.fcitx5-mozc;
+        fcitx5MozcPackage = pkgs.fcitx5-mozc;
         stylixHomeModule = stylix.homeModules.stylix;
-        zenPackage =
-          let
-            upstream = zen-browser.packages.${system};
-          in
-          upstream.default.override {
-            zen-browser-unwrapped = upstream.zen-browser-unwrapped.override (
-              pkgs.lib.optionalAttrs (upstream.zen-browser-unwrapped.version == "1.23.3b") {
-                # Official release asset digest; upstream sources.json is stale.
-                # https://github.com/youwen5/zen-browser-flake/issues/24
-                hash = "sha256-uyBF0+IWVNQP6EElAJLurf0sH8gx7vtQkiJ3PIvcoUk=";
-              }
-            );
-          };
+        zenPackage = zen-browser.packages.${system}.default;
       };
 
       orion = nixpkgs-stable.lib.nixosSystem {

@@ -23,7 +23,7 @@ let
 
   brightnessctl = lib.getExe pkgs.brightnessctl;
   browser = lib.getExe' zenPackage browserProgram;
-  dms = lib.getExe pkgs.dms-shell;
+  dms = lib.getExe pkgs.dux-shell;
   ghostty = lib.getExe config.programs.ghostty.package;
   noctalia = lib.getExe config.programs.noctalia.package;
   niriusd = "${pkgs.nirius}/bin/niriusd";

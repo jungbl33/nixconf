@@ -221,6 +221,7 @@ let
     pkgs.procps
     pkgs.python3
     pkgs.ripgrep
+    pkgs.tailscale
     pkgs.unzip
     pkgs.util-linux
     pkgs.which

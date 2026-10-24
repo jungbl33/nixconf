@@ -13,9 +13,9 @@ let
   ) (throw "The cached desktop must declare libsecret.") t3CodePackage.unwrapped.buildInputs;
   package =
     assert lib.assertMsg (
-      t3CodePackage.version == "0.1.1"
+      t3CodePackage.version == "0.1.2"
     ) "Re-review the pinned T3 native correction before updating.";
-    pkgs.runCommand "t3code-orion-session-0.1.1"
+    pkgs.runCommand "t3code-orion-session-${t3CodePackage.version}"
       {
         nativeBuildInputs = [ pkgs.makeWrapper ];
         meta.mainProgram = "t3code-orion-session";

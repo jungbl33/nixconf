@@ -68,3 +68,22 @@ SHA256 검사도 다시 통과했다. 입력 시험용 새 탭은 Default이며 
 전환 중 관찰된 desktop 종료 SIGTRAP는 후속 [종료 수정](orion-desktop-lifecycle.md)에서
 원인을 재현하고 최소 설정으로 보완했다. 2026-10-24 운영 적용 후 2초 내 코드 0
 종료와 재시작한 native Default에서 재인증 없는 동일 계정 읽기까지 확인했다.
+
+## 2026-10-25 입력 갱신 검토
+
+T3 0.1.2와 `v0.1.3-nightly.20261024.3630`도 `broadcastViewport`가 여전히
+`layoutSize(tab)`에 의존하고 `HostedBrowserWebview`의 `renderingActive`에
+`serverDriven`을 포함하지 않는다. 따라서 두 보정을 제거하지 않고 0.1.2의
+실제 cached client/backend hash, preimage, binding과 호출 개수를 다시 확인해
+pin을 갱신했다. 이 검토는 새 버전의 운영 인증 시험을 대신하지 않는다.
+
+0.1.2의 실제 cached 출력에 보정을 적용한 Nix 빌드와 unit 계약 빌드가 통과했다.
+Default/native context 6개 검사와 private Xvfb의 실제 클릭·문자 입력, 100%/125%
+zoom, resize 전달 및 제어권 거부 검사도 통과했다. Resize 검사는 X11의 device
+scale 반올림을 고려해 창에 요청한 크기가 아니라 실제 페이지의 CSS 크기와 비교한다.
+새 runner의 PATH에서 실제 Tailscale MagicDNS 조회도 성공했다. 전체 시스템 적용과
+새 버전의 계정 로그인 유지 확인은 이 격리 검증에 포함하지 않는다.
+
+- [0.1.2 viewport](https://github.com/pingdotgg/t3code/blob/v0.1.2/apps/server/src/preview/ServerBrowser.ts)
+- [0.1.2 rendering](https://github.com/pingdotgg/t3code/blob/v0.1.2/apps/web/src/browser/HostedBrowserWebview.tsx)
+- [nightly viewport](https://github.com/pingdotgg/t3code/blob/v0.1.3-nightly.20261024.3630/apps/server/src/preview/ServerBrowser.ts)

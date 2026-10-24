@@ -61,7 +61,7 @@ app.whenReady().then(async () => {
   assert.equal(messages.length, 0, "original native path publishes no viewport");
   assert.equal(at(100, 100), null, "original client drops pointer input without a viewport");
 
-  const window = new BrowserWindow({ show: false, width: 900, height: 700, useContentSize: true,
+  const window = new BrowserWindow({ show: true, width: 900, height: 700, useContentSize: true,
     webPreferences: { sandbox: true } });
   await window.loadURL("data:text/html," + encodeURIComponent(`<!doctype html>
     <style>body{margin:0}input{position:absolute;left:80px;top:100px;width:240px;height:40px}</style>
@@ -112,9 +112,16 @@ app.whenReady().then(async () => {
 
   window.webContents.setZoomFactor(1);
   await waitUntil(async () => (await readMetrics(session)).zoom === 1);
+  const previousSize = await evaluate("({width:innerWidth,height:innerHeight})");
   messages.length = 0;
   window.setContentSize(713, 537);
-  await waitUntil(() => messages.some(m => m.width === 713 && m.height === 537));
+  // X11 device scaling can round the requested window size. Viewers need the
+  // page's actual CSS viewport, not the dimensions requested from the window.
+  await waitUntil(async () => {
+    const size = await evaluate("({width:innerWidth,height:innerHeight})");
+    return size.width !== previousSize.width && size.height !== previousSize.height &&
+      messages.some(m => m.width === size.width && m.height === size.height);
+  });
   controlRef.current = { controller: "another-viewer" };
   assert.equal(at(100, 100), null, "client still rejects input without ownership");
   const headless = [];

@@ -113,7 +113,7 @@ in
       message = "The Torvalds desktop matrix must expose exactly its four selected sessions.";
     }
     {
-      assertion = !(config.programs.dms-shell.systemd.enable or false);
+      assertion = !(config.programs.dux-shell.systemd.enable or false);
       message = "The desktop matrix requires compositor-owned DMS startup.";
     }
   ];
@@ -128,7 +128,7 @@ in
       withUWSM = false;
     };
 
-    dms-shell = {
+    dux-shell = {
       enable = true;
       systemd.enable = false;
       # Noctalia remains the sole writer for GTK, Qt, terminal, editor, and

@@ -304,6 +304,15 @@ mv ~/.ssh/config ~/.ssh/config.pre-nixconf
 
 ## Applications and command-line tools
 
+The 2026-10-25 refresh queries every flake input. Ten direct inputs advance;
+`nix-index-database` and `stylix` were already current. Unstable's Mozc 3.35.6354
+contains the [Qt UI fix](https://github.com/google/mozc/issues/1594), so the
+stable-package fallback is removed. Zen 1.23.4b's hash matches its
+[official release asset](https://github.com/zen-browser/desktop/releases/tag/1.23.4b),
+so the old archive-hash override is removed too. The optional desktop matrix
+uses the renamed `dux-shell` package/module; its `dms` CLI and session names stay
+the same.
+
 Codex and Claude Code are user capabilities on every host. Their packages,
 along with Orion's T3 Code, BB, and Herdr packages, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
@@ -378,6 +387,12 @@ Take control login and agent readback of the same account page have passed.
 The canonical `~/nixconf` checkout now follows this verified runtime. Earlier
 comparison variants remain available through their jj bookmarks and workspaces;
 see [the comparison record](docs/orion-gui-variants.md).
+
+The 2026-10-25 input refresh selects T3 0.1.2. Its native background rendering
+and remote viewport code still need the two scoped corrections; the current
+nightly was checked too. Keep `KillMode=mixed`. This package review does not
+replace the recorded 0.1.1 production login evidence with an unperformed 0.1.2
+deployment test.
 
 `t3code.service` follows `graphical-session.target`, waits for the
 human to unlock the encrypted keyring through SSH, then binds only
@@ -543,7 +558,7 @@ Deploy this change from an external SSH/tmux session: activation may restart
 T3, and persistent timers may immediately begin the bounded history backfill.
 
 The isolated safe-default evidence was recorded against T3 v0.0.33 and is not
-automatically inherited by the currently pinned v0.1.1. Until the fresh-thread
+automatically inherited by the currently pinned v0.1.2. Until the fresh-thread
 permission path is reverified, select **Supervised before the first message of
 every fresh thread**. The service-specific Codex defaults and typed MCP do not
 override a T3 thread's explicit Full-access request. T3 also requires a
@@ -559,7 +574,7 @@ for a colocated Jujutsu working copy.
 
 #### Torvalds desktop client for Orion
 
-Torvalds installs the existing T3 0.1.1 `desktop` output in Jungblee's Home
+Torvalds installs the pinned T3 0.1.2 `desktop` output in Jungblee's Home
 Manager packages. Its normal generation and all four desktop-matrix sessions
 inherit the same app once. The upstream desktop application remains cacheable;
 there is no separate T3 source build or new provider selection. This host-only
@@ -597,7 +612,7 @@ After an explicitly approved deployment on Torvalds:
    T3 Connect and Codex authentication; do not send passwords through chat.
 
 The desktop app is an additional client, not a requirement for server browser
-support. T3 0.1.1's web client also supports environments advertising
+support. T3 0.1.2's web client also supports environments advertising
 `serverBrowser`. A server tab being `available=true` does not prove a client
 has displayed it, and installing this app does not establish that input works.
 The earlier D candidate read the human-authenticated Google account in an
@@ -612,11 +627,11 @@ The [desktop lifecycle correction](docs/orion-desktop-lifecycle.md) is deployed:
 parent-first termination exited successfully within two seconds, systemd reaped
 the remaining helpers, and a new native Default tab read the same signed-in Google
 account after restart without reauthentication. See the pinned upstream
-[remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/remote-access.md).
+[remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.2/docs/user/remote-access.md).
 
 #### Browser and HTML previews
 
-T3 0.1.1 manages a hash-pinned Chrome for Testing headless shell under
+T3 0.1.2 manages a hash-pinned Chrome for Testing headless shell under
 `~/.local/state/t3code/orion/tools/chrome-headless-shell/`. Its first use may
 download the browser; outbound access to `storage.googleapis.com` and writable
 T3 state are prerequisites. `html_preview` and general headless profiles use
@@ -696,6 +711,13 @@ profile package. Project selection, setup actions, thread model, permission mode
 and workspace defaults stay in T3/project settings; Nix does not rewrite these
 per-project choices.
 
+That PATH includes `tailscale` for T3's remote editor discovery. For a Connect
+connection, **Open in Zed** asks the local Zed to open Orion's project over SSH;
+it does not reuse Connect's transport. T3 advertises the current MagicDNS name
+before its mDNS fallback. Without the CLI, it silently offers `orion.local`,
+which need not resolve from a remote client. The client still needs tailnet
+access and its existing SSH key. No editor hostname is hard-coded in Nix.
+
 #### Pull requests, scheduled work and remote notifications
 
 The service already supplies `gh` and uses Jungblee's existing GitHub login.
@@ -745,9 +767,9 @@ typed state. The V2 activity exporter still excludes scheduled inputs,
 cross-thread handoffs, notifications and other agent-generated messages, and
 deduplicates migrated/snapshot events. Do not add a second foreground capture
 or turn automated activity into user work evidence. See the pinned upstream
-[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/project-settings.md),
-[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/remote-access.md),
-and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.1/docs/user/mobile-notifications.md)
+[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.2/docs/user/project-settings.md),
+[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.2/docs/user/remote-access.md),
+and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.2/docs/user/mobile-notifications.md)
 for the app-owned controls.
 
 ### Ritchie Remote Desktop

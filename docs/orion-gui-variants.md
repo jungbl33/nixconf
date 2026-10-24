@@ -57,7 +57,9 @@ T3 native 페이지 읽기를 확인했다. 사용자가 로그인하고 제어�
   표준 전환을 마쳤고 현재 운영 및 부팅 기본값에 적용됐다. 실제 원격 Take control
   로그인 완료·제어권 반환 후 같은 Default 탭의 계정 읽기까지 확인했다.
 
-`dev` bookmark는 `80887954`에 유지한다. 입력 갱신과 push는 하지 않았다.
+위 비교 당시 `dev` bookmark는 `80887954`에 유지했고 입력 갱신과 push는 하지 않았다.
+2026-10-25 후속 작업은 모든 flake 입력을 최신 조회하고 선택한 운영 계보를
+`main`으로 게시한다. 비교용 bookmark와 workspace는 그대로 보존한다.
 이 비교를 자동으로 Accepted ADR로 승격하지 않는다. 현재 실행으로 확인한 선택은
 `orion/gui-remote-input`이며 cached overlay의 pin 갱신·제거 비용은 남는다.
 

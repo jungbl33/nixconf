@@ -1,4 +1,4 @@
-"""Pinned v0.1.1 native rendering and remote viewport corrections.
+"""Pinned v0.1.2 native rendering and remote viewport corrections.
 
 HostedBrowserWebview.tsx: include serverDriven in renderingActive so native
 server guests remain composited behind the UI when no local panel is shown.
@@ -12,14 +12,14 @@ import re
 import sys
 
 
-ASSET = "apps/server/dist/client/assets/main-4JJ4sDZD.js"
-SHA256 = "20f7ea19f530b147a3d8cfa3b32b10233a6d9db6b2c6f1351ca26165bad87a48"
-BEFORE = "let Me=re||E||s||k,Ne;"
-AFTER = "let Me=f||re||E||s||k,Ne;"
+ASSET = "apps/server/dist/client/assets/main-DWHLmCDv.js"
+SHA256 = "1e2a6d32e767c1b9c246d2f754c572eb10a1479ba059fbbec804e81a32f4e891"
+BEFORE = "let Me=ne||E||s||k,Ne;"
+AFTER = "let Me=f||ne||E||s||k,Ne;"
 BINDING = "serverDriven:u,serverRendering:d}=e,f=u!==void 0&&u"
-BACKEND = "binCli-CAnqOn0G.mjs"
-BACKEND_SHA256 = "c83ef2b2050833621dce85181c39a696e992f2e7506ef7c15498f7eb64967433"
-ENTRY_SHA256 = "e014860cc71dbc7e9be7f4688617c98ec3a157abf5542705257f6c3b685bfcd0"
+BACKEND = "binCli-CZsbRyaF.mjs"
+BACKEND_SHA256 = "fb629f89b31e7f5c39424dbc98cc26811308a8f46be64513e185906914f8d0b2"
+ENTRY_SHA256 = "272919d68040a9e5154ee58a143cb0ac5a8bb8d4455c5b57ea1fd2c61356ad73"
 VIEWPORT_BEFORE = """\tconst broadcastViewport = (tab) => {
 \t\tconst size = layoutSize(tab);
 \t\tif (!size) return;
