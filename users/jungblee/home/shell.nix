@@ -1,5 +1,7 @@
 { lib, pkgs, ... }:
 {
+  imports = [ ./fzf.nix ];
+
   # Fish is an implementation dependency of the Nushell completer, not a
   # second interactive shell policy.
   home.packages = [ pkgs.fish ];
@@ -44,7 +46,6 @@
     };
 
     eza.enable = true;
-    fzf.enable = true;
 
     nushell = {
       enable = true;
@@ -131,7 +132,12 @@
           | where {|path| $path != $env.PWD }
         }
 
-        let multiple_completers = {|spans|
+        let multiple_completers = {|place|
+          # Completion providers always receive command words.
+          let spans = match $place {
+            {command: $command} => $command
+            _ => $place
+          }
           match $spans.0 {
             __zoxide_z | __zoxide_zi => $zoxide_completer
             git | nu => $fish_completer
