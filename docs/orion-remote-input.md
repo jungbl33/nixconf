@@ -87,3 +87,28 @@ scale 반올림을 고려해 창에 요청한 크기가 아니라 실제 페이�
 - [0.1.2 viewport](https://github.com/pingdotgg/t3code/blob/v0.1.2/apps/server/src/preview/ServerBrowser.ts)
 - [0.1.2 rendering](https://github.com/pingdotgg/t3code/blob/v0.1.2/apps/web/src/browser/HostedBrowserWebview.tsx)
 - [nightly viewport](https://github.com/pingdotgg/t3code/blob/v0.1.3-nightly.20261024.3630/apps/server/src/preview/ServerBrowser.ts)
+
+## 2026-10-28 입력 갱신 검토
+
+T3 0.1.3은 `DesktopBrowserHost.syncPainting`의 캡처 상태를
+`usePreviewBridge.createCaptureActivity`로 전달해 숨은 native guest도 캡처 중에는
+그리도록 한다. 따라서 기존 frontend rendering 보정은 제거하고 cached client를
+그대로 사용한다. `broadcastViewport`의 null viewport 문제는 남아 있어 backend
+보정만 유지하며, 새 cached backend와 entry의 전체 hash 및 함수·호출 개수 검사를
+갱신했다. 프로필 선택과 native attach 실패 처리는 upstream 동작을 유지한다.
+
+캐시된 원본에 이 보정만 적용한 작은 Nix 출력
+`/nix/store/h53m7a6324d5j4f2i4r185mghp9r3b6m-t3code-orion-session-0.1.3`의 빌드가
+통과했다. 이 출력의 실제 backend와 upstream client 좌표 변환을 사용해 private
+Xvfb에서 idle/resize viewport 전달, 100%/125% zoom의 클릭·문자 입력, 다른 viewer의
+제어권 거부와 headless 계산 보존을 확인했다. Default/native context 6개 검사도
+통과했고, 실제 0.1.3 provider 설정 변환에 기존 정책을 적용해 Codex만 활성화되는
+것을 확인했다. 전체 flake의 빌드 없는 평가도 통과했다.
+
+이 검토에서는 시스템과 서비스를 전환하지 않았다. 0.1.3의 전체 native stream,
+실제 원격 Take control과 계정 세션 유지는 적용 승인 뒤 확인할 항목이며,
+기존 버전의 운영 인증 증거를 새 버전의 성공으로 간주하지 않는다.
+
+- [0.1.3 capture painting](https://github.com/pingdotgg/t3code/blob/v0.1.3/apps/server/src/preview/DesktopBrowserHost.ts)
+- [0.1.3 capture activity](https://github.com/pingdotgg/t3code/blob/v0.1.3/apps/web/src/components/preview/usePreviewBridge.ts)
+- [0.1.3 viewport](https://github.com/pingdotgg/t3code/blob/v0.1.3/apps/server/src/preview/ServerBrowser.ts)

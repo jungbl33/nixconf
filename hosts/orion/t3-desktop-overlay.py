@@ -1,9 +1,7 @@
-"""Pinned v0.1.2 native rendering and remote viewport corrections.
+"""Pinned v0.1.3 remote viewport correction.
 
-HostedBrowserWebview.tsx: include serverDriven in renderingActive so native
-server guests remain composited behind the UI when no local panel is shown.
 ServerBrowser: publish a native page's measured CSS viewport to remote viewers.
-Browser profiles, native/headless selection and input ownership remain upstream.
+Rendering activity, profiles, native/headless selection and ownership stay upstream.
 """
 
 import hashlib
@@ -12,14 +10,9 @@ import re
 import sys
 
 
-ASSET = "apps/server/dist/client/assets/main-DWHLmCDv.js"
-SHA256 = "1e2a6d32e767c1b9c246d2f754c572eb10a1479ba059fbbec804e81a32f4e891"
-BEFORE = "let Me=ne||E||s||k,Ne;"
-AFTER = "let Me=f||ne||E||s||k,Ne;"
-BINDING = "serverDriven:u,serverRendering:d}=e,f=u!==void 0&&u"
-BACKEND = "binCli-CZsbRyaF.mjs"
-BACKEND_SHA256 = "fb629f89b31e7f5c39424dbc98cc26811308a8f46be64513e185906914f8d0b2"
-ENTRY_SHA256 = "272919d68040a9e5154ee58a143cb0ac5a8bb8d4455c5b57ea1fd2c61356ad73"
+BACKEND = "binCli-CS87O_lj.mjs"
+BACKEND_SHA256 = "78c9e67f27e54215ef29ffee03020e23ad4a7d41aef7ff149d87aa48882514cf"
+ENTRY_SHA256 = "d8898c1585d5532a3e836042447de91d23854b42758619edfb37a38f3118afd3"
 VIEWPORT_BEFORE = """\tconst broadcastViewport = (tab) => {
 \t\tconst size = layoutSize(tab);
 \t\tif (!size) return;
@@ -52,16 +45,6 @@ ATTACH_AFTER = """\t\tif (tab.desktop) {
 def strip_source_map(text):
     # The upstream source map describes the unmodified compiled asset.
     return re.sub(r"(?m)^//# sourceMappingURL=.*$", "", text).encode()
-
-
-def corrected_asset(data):
-    if hashlib.sha256(data).hexdigest() != SHA256:
-        raise ValueError("Cached desktop client hash changed; re-review the Orion correction")
-    text = data.decode()
-    if text.count(BEFORE) != 1 or text.count(BINDING) != 1:
-        raise ValueError("Cached client expression/binding changed; refuse an approximate patch")
-    text = text.replace(BEFORE, AFTER)
-    return strip_source_map(text)
 
 
 def corrected_backend(data):
@@ -100,7 +83,6 @@ def mirror(source, destination, replacements):
         else:
             data = child.read_bytes()
             correction = {
-                "client": corrected_asset,
                 "backend": corrected_backend,
                 "entry": copied_entry,
             }.get(action, lambda value: value)
@@ -117,7 +99,6 @@ def build(source, destination):
             "server": {"dist": {
                 "bin.mjs": "entry",
                 BACKEND: "backend",
-                "client": {"assets": {Path(ASSET).name: "client"}},
             }},
         },
     })
