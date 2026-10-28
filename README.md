@@ -69,10 +69,15 @@ a device has paired successfully on a running host.
 
 ### Torvalds desktop matrix experiment
 
-Torvalds' ordinary boot generation remains the small Niri + Noctalia recovery
-path. The four experimental combinations exist only in its `desktop-matrix`
-NixOS specialisation. After an explicitly approved activation, reboot into that
-specialisation and choose one of these sessions in Noctalia Greeter:
+Torvalds uses Niri + Noctalia. The `desktop-matrix` specialisation is disabled
+by default: NixOS builds every declared specialisation during a normal system
+update even when it is never selected at boot, adding Hyprland and DMS to that
+build.
+
+To resume the experiment, uncomment `./desktop-matrix-specialisation.nix` in
+`hosts/torvalds/default.nix`'s imports. This restores the separate boot entry and
+its build dependencies. After an explicitly approved activation, reboot into
+that specialisation and choose one of these sessions in Noctalia Greeter:
 
 | Greeter session | Compositor | Desktop shell |
 | --- | --- | --- |
@@ -143,7 +148,9 @@ for the overview available in that session. At numeric workspace 1,
 `Super+K` and `Super+Shift+K` remain clamped instead of reproducing Niri's
 dynamic empty workspace above the first.
 
-The static contract verifies specialisation isolation, the exact four session
+When the matrix is disabled, its contract checks the ordinary Niri/Noctalia
+configuration without matrix package dependencies. When enabled, it verifies
+specialisation isolation, the exact four session
 launchers, single-shell startup, Hyprland scrolling semantics, portal routing,
 theme ownership, and the PAM boundary. It does not prove activation, boot-menu
 behavior, Greeter login, compositor compatibility, lock/suspend, screen

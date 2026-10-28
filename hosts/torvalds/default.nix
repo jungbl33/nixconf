@@ -35,6 +35,9 @@
       inherit nixIndexDatabaseHomeModule;
     })
     ./power.nix
+    # Opt in only while comparing desktops; each specialisation is also built
+    # during a normal system update.
+    # ./desktop-matrix-specialisation.nix
   ];
 
   boot.kernelPackages = pkgs.linuxPackages_latest;
@@ -63,18 +66,10 @@
     users.jungblee.home.packages = [
       # Game-streaming client for Ritchie; Remmina remains the management client.
       pkgs.moonlight-qt
-      # Client for Orion; the desktop-matrix specialisation inherits this app.
+      # Client for Orion; an enabled desktop matrix inherits this app.
       # Local environment selection remains an app preference, not a service.
       t3CodeDesktopPackage
     ];
-  };
-
-  # Keep the normal generation as the small, known-good Niri/Noctalia
-  # recovery path. The four-way compositor/shell experiment is a separate
-  # boot entry and therefore cannot make the default desktop unbootable.
-  specialisation."desktop-matrix" = {
-    inheritParentConfig = true;
-    configuration.imports = [ ./desktop-matrix.nix ];
   };
 
   system.stateVersion = "26.05";

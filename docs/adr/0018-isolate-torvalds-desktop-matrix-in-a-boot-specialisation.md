@@ -7,6 +7,14 @@
   [ADR 0016](0016-separate-toolkit-structure-from-noctalia-palette.md),
   [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md)
 
+## 2026-10-28 운영 선택
+
+사용하지 않는 매트릭스는 기본 import에서 제외한다. NixOS는 부팅에 선택하지 않은
+specialisation도 정상 시스템과 함께 빌드하므로, 이 제외로 불필요한 Hyprland와 DMS
+빌드를 막는다. 선언은 `hosts/torvalds/desktop-matrix-specialisation.nix`에 보존하며
+다시 import하면 이 ADR의 네 조합과 전체 matrix contract를 복구한다. 비활성 상태의
+contract는 정상 Niri/Noctalia 구성만 검사하며 matrix package를 요구하지 않는다.
+
 ## 맥락
 
 Jungblee workstation role의 공통 결과는 Niri + Noctalia이며 Neumann과 Turing도 이를

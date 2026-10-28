@@ -2246,120 +2246,137 @@ in
   '';
 
   desktop-matrix-contract =
-    pkgs.runCommand "desktop-matrix-contract"
-      {
-        nativeBuildInputs = [
-          pkgs.desktop-file-utils
-          pkgs.lua5_4
-        ];
-      }
-      ''
+    if !hasTorvaldsDesktopMatrix then
+      pkgs.runCommand "desktop-matrix-disabled-contract" { } ''
         ${
-          if desktopMatrixFailures == [ ] then
+          if
+            torvalds.config.programs.niri.enable
+            && torvaldsHome.programs.noctalia.enable
+            && !(torvalds.config.programs.hyprland.enable or false)
+            && !(torvalds.config.programs.dux-shell.enable or false)
+            && !(torvaldsHome.nixconf.desktopMatrix.enable or false)
+          then
             ""
           else
-            throw "Desktop matrix contracts failed: ${lib.concatStringsSep ", " desktopMatrixFailures}"
+            throw "Torvalds must keep Niri/Noctalia while the desktop matrix is disabled."
         }
-
-        desktops=${lib.escapeShellArg "${torvaldsDesktopMatrix.services.displayManager.sessionData.desktops}/share/wayland-sessions"}
-        set -- "$desktops"/*.desktop
-        if test "$#" -ne 4; then
-          echo "desktop matrix did not materialize exactly four session files" >&2
-          exit 1
-        fi
-        matrix_sessions=${lib.escapeShellArg (toString desktopMatrixSessionPackage)}
-        if test -d "$matrix_sessions/share/xsessions" \
-          && ${pkgs.findutils}/bin/find "$matrix_sessions/share/xsessions" -type f -name '*.desktop' -print -quit \
-            | ${pkgs.gnugrep}/bin/grep -q .; then
-          echo "desktop matrix materialized an unexpected X11 session" >&2
-          exit 1
-        fi
-
-        ${lib.concatMapStringsSep "\n" (
-          id:
-          let
-            metadata = desktopMatrixSessionMetadata.${id};
-            expected = expectedDesktopMatrixSessions.${id};
-            expectedDesktop = pkgs.writeText "expected-${id}.desktop" metadata.desktopEntry;
-          in
-          ''
-            desktop="$desktops/${id}.desktop"
-            test -f "$desktop"
-            desktop-file-validate "$desktop"
-            ${pkgs.diffutils}/bin/cmp ${lib.escapeShellArg (toString expectedDesktop)} "$desktop"
-
-            launcher=${lib.escapeShellArg (toString metadata.launcher)}
-            test -x "$launcher"
-            test -x ${lib.escapeShellArg expected.command}
-            ${pkgs.gnugrep}/bin/grep -Fqx -- \
-              ${lib.escapeShellArg "export NIXCONF_DESKTOP_SHELL=${expected.shell}"} "$launcher"
-            ${pkgs.gnugrep}/bin/grep -Fqx -- \
-              ${lib.escapeShellArg "exec ${expected.command}"} "$launcher"
-          ''
-        ) desktopMatrixSessionIds}
-
-        selected=${lib.escapeShellArg selectedDesktopShell}
-        maintained=${lib.escapeShellArg maintainedDesktopShell}
-        action=${lib.escapeShellArg desktopShellAction}
-        hyprland=${lib.escapeShellArg (toString desktopMatrixHyprlandConfigFile)}
-
-        for executable in \
-          ${lib.escapeShellArg desktopMatrixNoctalia} \
-          ${lib.escapeShellArg desktopMatrixDms}; do
-          test -x "$executable"
-        done
-
-        for helper in "$selected" "$maintained" "$action"; do
-          test -x "$helper"
-          ${pkgs.gnugrep}/bin/grep -Fq -- \
-            ${lib.escapeShellArg "NIXCONF_DESKTOP_SHELL:?matrix session did not select a desktop shell"} \
-            "$helper"
-        done
-
-        for expected in \
-          ${lib.escapeShellArg (lib.getExe desktopMatrixHome.programs.noctalia.package)} \
-          ${lib.escapeShellArg (lib.getExe torvaldsDesktopMatrix.programs.dux-shell.package)} \
-          ${lib.escapeShellArg "DMS_DISABLE_MATUGEN=1"} \
-          ${lib.escapeShellArg " run"}; do
-          ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$selected"
-        done
-        if ${pkgs.gnugrep}/bin/grep -Fq -- \
-          ${lib.escapeShellArg "apply-noctalia-community-themes"} "$selected"; then
-          echo "desktop shell liveness is coupled to Noctalia maintenance" >&2
-          exit 1
-        fi
-
-        ${pkgs.gnugrep}/bin/grep -Fq -- \
-          ${lib.escapeShellArg "apply-noctalia-community-themes"} "$maintained"
-        ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg "dms)"} "$maintained"
-        ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg "exit 0"} "$maintained"
-
-        for expected in \
-          ${lib.escapeShellArg "msg panel-toggle launcher"} \
-          ${lib.escapeShellArg "msg panel-toggle control-center"} \
-          ${lib.escapeShellArg "msg settings-toggle"} \
-          ${lib.escapeShellArg "msg session lock"} \
-          ${lib.escapeShellArg "msg session lock-and-suspend"} \
-          ${lib.escapeShellArg "msg window-switcher"} \
-          ${lib.escapeShellArg "ipc call spotlight toggle"} \
-          ${lib.escapeShellArg "ipc call control-center toggle"} \
-          ${lib.escapeShellArg "ipc call settings focusOrToggle"} \
-          ${lib.escapeShellArg "ipc call lock lock"} \
-          ${lib.escapeShellArg "ipc call powermenu toggle"} \
-          ${lib.escapeShellArg "ipc call hypr toggleOverview"}; do
-          ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$action"
-        done
-
-        ${pkgs.lua5_4}/bin/luac -p "$hyprland"
-        if ${pkgs.gnugrep}/bin/grep -Fq -- \
-          ${lib.escapeShellArg "${desktopMatrixDms} setup"} \
-          "$selected" "$maintained" "$action" "$hyprland"; then
-          echo "desktop matrix runs the stateful DMS setup assistant" >&2
-          exit 1
-        fi
-
         touch "$out"
-      '';
+      ''
+    else
+      pkgs.runCommand "desktop-matrix-contract"
+        {
+          nativeBuildInputs = [
+            pkgs.desktop-file-utils
+            pkgs.lua5_4
+          ];
+        }
+        ''
+          ${
+            if desktopMatrixFailures == [ ] then
+              ""
+            else
+              throw "Desktop matrix contracts failed: ${lib.concatStringsSep ", " desktopMatrixFailures}"
+          }
+
+          desktops=${lib.escapeShellArg "${torvaldsDesktopMatrix.services.displayManager.sessionData.desktops}/share/wayland-sessions"}
+          set -- "$desktops"/*.desktop
+          if test "$#" -ne 4; then
+            echo "desktop matrix did not materialize exactly four session files" >&2
+            exit 1
+          fi
+          matrix_sessions=${lib.escapeShellArg (toString desktopMatrixSessionPackage)}
+          if test -d "$matrix_sessions/share/xsessions" \
+            && ${pkgs.findutils}/bin/find "$matrix_sessions/share/xsessions" -type f -name '*.desktop' -print -quit \
+              | ${pkgs.gnugrep}/bin/grep -q .; then
+            echo "desktop matrix materialized an unexpected X11 session" >&2
+            exit 1
+          fi
+
+          ${lib.concatMapStringsSep "\n" (
+            id:
+            let
+              metadata = desktopMatrixSessionMetadata.${id};
+              expected = expectedDesktopMatrixSessions.${id};
+              expectedDesktop = pkgs.writeText "expected-${id}.desktop" metadata.desktopEntry;
+            in
+            ''
+              desktop="$desktops/${id}.desktop"
+              test -f "$desktop"
+              desktop-file-validate "$desktop"
+              ${pkgs.diffutils}/bin/cmp ${lib.escapeShellArg (toString expectedDesktop)} "$desktop"
+
+              launcher=${lib.escapeShellArg (toString metadata.launcher)}
+              test -x "$launcher"
+              test -x ${lib.escapeShellArg expected.command}
+              ${pkgs.gnugrep}/bin/grep -Fqx -- \
+                ${lib.escapeShellArg "export NIXCONF_DESKTOP_SHELL=${expected.shell}"} "$launcher"
+              ${pkgs.gnugrep}/bin/grep -Fqx -- \
+                ${lib.escapeShellArg "exec ${expected.command}"} "$launcher"
+            ''
+          ) desktopMatrixSessionIds}
+
+          selected=${lib.escapeShellArg selectedDesktopShell}
+          maintained=${lib.escapeShellArg maintainedDesktopShell}
+          action=${lib.escapeShellArg desktopShellAction}
+          hyprland=${lib.escapeShellArg (toString desktopMatrixHyprlandConfigFile)}
+
+          for executable in \
+            ${lib.escapeShellArg desktopMatrixNoctalia} \
+            ${lib.escapeShellArg desktopMatrixDms}; do
+            test -x "$executable"
+          done
+
+          for helper in "$selected" "$maintained" "$action"; do
+            test -x "$helper"
+            ${pkgs.gnugrep}/bin/grep -Fq -- \
+              ${lib.escapeShellArg "NIXCONF_DESKTOP_SHELL:?matrix session did not select a desktop shell"} \
+              "$helper"
+          done
+
+          for expected in \
+            ${lib.escapeShellArg (lib.getExe desktopMatrixHome.programs.noctalia.package)} \
+            ${lib.escapeShellArg (lib.getExe torvaldsDesktopMatrix.programs.dux-shell.package)} \
+            ${lib.escapeShellArg "DMS_DISABLE_MATUGEN=1"} \
+            ${lib.escapeShellArg " run"}; do
+            ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$selected"
+          done
+          if ${pkgs.gnugrep}/bin/grep -Fq -- \
+            ${lib.escapeShellArg "apply-noctalia-community-themes"} "$selected"; then
+            echo "desktop shell liveness is coupled to Noctalia maintenance" >&2
+            exit 1
+          fi
+
+          ${pkgs.gnugrep}/bin/grep -Fq -- \
+            ${lib.escapeShellArg "apply-noctalia-community-themes"} "$maintained"
+          ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg "dms)"} "$maintained"
+          ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg "exit 0"} "$maintained"
+
+          for expected in \
+            ${lib.escapeShellArg "msg panel-toggle launcher"} \
+            ${lib.escapeShellArg "msg panel-toggle control-center"} \
+            ${lib.escapeShellArg "msg settings-toggle"} \
+            ${lib.escapeShellArg "msg session lock"} \
+            ${lib.escapeShellArg "msg session lock-and-suspend"} \
+            ${lib.escapeShellArg "msg window-switcher"} \
+            ${lib.escapeShellArg "ipc call spotlight toggle"} \
+            ${lib.escapeShellArg "ipc call control-center toggle"} \
+            ${lib.escapeShellArg "ipc call settings focusOrToggle"} \
+            ${lib.escapeShellArg "ipc call lock lock"} \
+            ${lib.escapeShellArg "ipc call powermenu toggle"} \
+            ${lib.escapeShellArg "ipc call hypr toggleOverview"}; do
+            ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$action"
+          done
+
+          ${pkgs.lua5_4}/bin/luac -p "$hyprland"
+          if ${pkgs.gnugrep}/bin/grep -Fq -- \
+            ${lib.escapeShellArg "${desktopMatrixDms} setup"} \
+            "$selected" "$maintained" "$action" "$hyprland"; then
+            echo "desktop matrix runs the stateful DMS setup assistant" >&2
+            exit 1
+          fi
+
+          touch "$out"
+        '';
 
   theme-projection-contract = pkgs.runCommand "theme-projection-contract" { } ''
     ${
