@@ -846,6 +846,14 @@ let
     "nix_starship"
   ];
   themeTemplates = torvaldsHome.programs.noctalia.settings.theme.templates;
+  noctaliaTemplateInputs = lib.unique (
+    lib.concatMap (
+      target:
+      map (template: "${template.input_path}") (
+        builtins.attrValues target.home.programs.noctalia.settings.theme.templates.user
+      )
+    ) workstationThemeTargets
+  );
   applyReceiptTemplate = themeTemplates.user.nix_apply_receipt;
   applyReceiptFinalPath = "${torvaldsHome.xdg.stateHome}/noctalia/theme-apply-receipt.json";
   applyReceiptStagedPath = "${applyReceiptFinalPath}.next";
@@ -2361,6 +2369,13 @@ in
         throw "Theme projection contracts failed: ${lib.concatStringsSep ", " failedThemeContracts}"
     }
 
+    for template in ${lib.escapeShellArgs noctaliaTemplateInputs}; do
+      if ! test -s "$template"; then
+        echo "Noctalia template is missing or empty: $template" >&2
+        exit 1
+      fi
+    done
+
     runtime_helper_closure=${lib.escapeShellArg "${noctaliaRuntimeHelperClosure}/store-paths"}
     verify_runtime_helper() {
       candidate="$1"
@@ -2373,7 +2388,7 @@ in
       fi
 
       ${pkgs.gnugrep}/bin/grep -Eo \
-        '/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@:=,]+' \
+        '/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@=,]+' \
         "$candidate" \
         | ${lib.getExe' pkgs.coreutils "sort"} -u > "$runtime_paths"
 

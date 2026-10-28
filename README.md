@@ -1036,6 +1036,14 @@ whenever the palette changes. It first renders a staging file and then publishes
 with a same-directory atomic rename, so Starship never observes a partially
 written document.
 
+The Starship template includes the prompt policy and its terminal-color palette
+in one Nix-generated TOML document. Noctalia 5.4
+[moved its built-in Starship template to the community catalog](https://github.com/noctalia-dev/noctalia/commit/1407471c6db77deccfa6392f1026081ec635e7d1);
+this configuration keeps its own palette mapping. After updating Noctalia, run
+`nix build --no-link .#checks.x86_64-linux.theme-projection-contract` to verify
+that every selected local template input exists. Evaluation alone cannot check
+files inside an unbuilt package.
+
 The workstation's dynamic-theme capsule assigns each declared consumer an
 explicit writer boundary. Nix owns the reviewed default selected-ID inventory
 and declarative consumer selectors. Noctalia's GUI may overlay that inventory
