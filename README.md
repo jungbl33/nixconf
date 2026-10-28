@@ -343,6 +343,13 @@ not cached. For system updates, use cached external package outputs rather than
 adding source-building overrides to bypass a cache miss. Generating local NixOS
 configuration files and wrappers is separate from compiling external packages.
 
+Workstation Ghostty temporarily uses the 1.4.0 package from the exact Nixpkgs
+master revision locked by `nixpkgs-ghostty`. Only the Ghostty application is
+selected from that input; its launchers, service and theme consumers follow
+`programs.ghostty.package`. When the regular `nixos-unstable` input includes
+1.4.0, bind `ghosttyPackage` back to `pkgs.ghostty` in `flake.nix` and remove the
+temporary input. The baseline terminfo selection remains host-local.
+
 Noctalia and its greeter use the workstation Nixpkgs release packages, keeping
 their libc compatible with the system Mesa drivers and using the official NixOS
 binary cache. The upstream flake inputs still supply the configuration modules;

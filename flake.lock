@@ -334,6 +334,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-ghostty": {
+      "locked": {
+        "lastModified": 1793158415,
+        "narHash": "sha256-6r/KHmF3Iu0MCVjCqVV41SLhQdJn8L+xAUr2JYV88OM=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0657ebd01dc36a8d4cdead2b72b375f250f8a38d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0657ebd01dc36a8d4cdead2b72b375f250f8a38d",
+        "type": "github"
+      }
+    },
     "nixpkgs-stable": {
       "locked": {
         "lastModified": 1792615934,
@@ -452,6 +468,7 @@
         "nix-index-database": "nix-index-database",
         "nixos-hardware": "nixos-hardware",
         "nixpkgs": "nixpkgs_2",
+        "nixpkgs-ghostty": "nixpkgs-ghostty",
         "nixpkgs-stable": "nixpkgs-stable",
         "noctalia": "noctalia",
         "noctalia-greeter": "noctalia-greeter",

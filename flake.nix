@@ -21,6 +21,8 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # Temporary Ghostty 1.4.0 selection; remove when nixos-unstable catches up.
+    nixpkgs-ghostty.url = "github:NixOS/nixpkgs/0657ebd01dc36a8d4cdead2b72b375f250f8a38d";
 
     llm-agents = {
       # Keep Numtide's pinned nixpkgs graph. Its packages are tested against
@@ -71,6 +73,7 @@
     {
       nixpkgs,
       nixpkgs-stable,
+      nixpkgs-ghostty,
       llm-agents,
       home-manager,
       home-manager-stable,
@@ -103,6 +106,7 @@
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
       jungbleeWorkstationRole = import ./roles/jungblee-workstation {
+        ghosttyPackage = nixpkgs-ghostty.legacyPackages.${system}.ghostty;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
         noctaliaGreeterModule = noctalia-greeter.nixosModules.default;

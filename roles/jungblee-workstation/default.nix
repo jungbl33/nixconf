@@ -1,4 +1,5 @@
 {
+  ghosttyPackage,
   niriHomeModule,
   niriNixosModule,
   noctaliaGreeterModule,
@@ -66,16 +67,19 @@ in
   # packages that must stay pinned are passed directly instead of reconstructed
   # by an overlay.
   home-manager.useGlobalPkgs = true;
-  home-manager.users.${userName}.imports = [
-    niriHomeModule
-    stylixHomeModule
-    noctaliaHomeModule
-    (import ./home {
-      inherit
-        appearance
-        noctaliaPackage
-        zenPackage
-        ;
-    })
-  ];
+  home-manager.users.${userName} = {
+    programs.ghostty.package = ghosttyPackage;
+    imports = [
+      niriHomeModule
+      stylixHomeModule
+      noctaliaHomeModule
+      (import ./home {
+        inherit
+          appearance
+          noctaliaPackage
+          zenPackage
+          ;
+      })
+    ];
+  };
 }
