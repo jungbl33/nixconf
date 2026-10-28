@@ -10,6 +10,9 @@ in
   # Keep the upstream configuration module; Home Manager moved its competing module here.
   disabledModules = [ "programs/noctalia" ];
 
+  # Bash loads Home Manager's session environment before handing over to Nushell.
+  programs.nushell.loadSessionVariables = false;
+
   imports = [
     (import ./session.nix { inherit communityThemeIds zenPackage; })
     (import ./dynamic-theme.nix {
