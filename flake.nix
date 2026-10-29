@@ -92,6 +92,7 @@
       llmAgentsPackages = llm-agents.packages.${system};
       codexPackage = llmAgentsPackages.codex;
       claudeCodePackage = llmAgentsPackages.claude-code;
+      grokBotPackage = llmAgentsPackages.grok-bot;
       bbPackage = llmAgentsPackages.bb-app;
       herdrPackage = llmAgentsPackages.herdr;
       # Orion runs T3 with Codex; Torvalds uses its desktop output to connect.
@@ -140,7 +141,12 @@
         inherit system;
         modules = [
           (import ./hosts/torvalds {
-            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            inherit
+              codexPackage
+              claudeCodePackage
+              grokBotPackage
+              jungbleeWorkstationRole
+              ;
             t3CodeDesktopPackage = t3CodePackage.desktop;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;

@@ -1,6 +1,7 @@
 {
   codexPackage,
   claudeCodePackage,
+  grokBotPackage,
   hardwareModule,
   homeManagerModule,
   jungbleeWorkstationRole,
@@ -69,7 +70,13 @@
       # Client for Orion; an enabled desktop matrix inherits this app.
       # Local environment selection remains an app preference, not a service.
       t3CodeDesktopPackage
+      # Standalone client for the provider-managed Grok Bot cloud computer.
+      grokBotPackage
     ];
+    users.jungblee.xdg.mimeApps.defaultApplications = {
+      "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
+      "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
+    };
   };
 
   system.stateVersion = "26.05";
