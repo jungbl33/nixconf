@@ -393,7 +393,7 @@ Cursor account. It shares the desktop's Bots and cloud computer; follow the
 needs linking. ChatGPT remains a separate subscription; model selection and
 ChatGPT usage sharing are not promised by this configuration.
 
-Orion also installs Firefox for browser sign-in and registers its web URL
+Orion also installs Google Chrome for browser sign-in and registers its web URL
 handlers. Its Grok Bot window opens in the existing Xfce/provider console.
 For using Orion as the preferred web egress, follow the
 [Orion setup and validation plan](docs/orion-grok-bot.md). The Bot's browser

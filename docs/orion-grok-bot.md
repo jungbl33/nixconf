@@ -8,9 +8,9 @@
 - Torvalds와 같은 cached Grok Bot 0.77.0을 Orion 사용자 패키지에도 포함한다.
 - 기존 LightDM 자동 로그인과 Xfce를 재사용한다. Home Manager의 표준
   `xdg.autostart`가 공식 desktop entry 하나를 연결한다. 다른 자동 시작 항목은 유지한다.
-- Orion에는 일반 웹브라우저가 없었으므로 Firefox를 추가해 외부 브라우저 로그인과
+- Orion에는 일반 웹브라우저가 없었으므로 Google Chrome을 추가해 외부 브라우저 로그인과
   callback을 같은 Orion desktop에서 마칠 수 있게 한다. `grokbot://`, `sand://`는
-  Grok Bot에, 일반 웹 URL은 Firefox에 연결한다.
+  Grok Bot에, 일반 웹 URL은 Chrome에 연결한다.
 - 공급자 cloud computer, 앱 계정과 라우팅 선택은 Grok Bot이 소유한다. Nix는
   라우팅, 로컬 명령 허용, 계정 연결, 로그인 정보 또는 cloud computer를 설정하지 않는다.
 
@@ -25,7 +25,7 @@ Orion의 T3 sandbox, T3 profile, DB, Connect, 제공자 정책은 변경하지 �
    최초 실행은 사용자가 기존 비공개 provider console/Xfce에서 `grok-bot`으로 한다.
    다음 Xfce 로그인부터는 XDG 항목이 실행한다.
 2. 기존 암호화 키링을 사용자 절차로 잠금 해제한 뒤 Grok Bot에 직접 로그인한다.
-   Firefox의 인증 완료가 Orion 앱으로 돌아오는지 확인한다. Torvalds와 같은 Cursor
+   Chrome의 인증 완료가 Orion 앱으로 돌아오는지 확인한다. Torvalds와 같은 Cursor
    계정을 사용한다. 비밀번호·2FA는 해당 인증 화면에서만 입력한다.
 3. Orion 앱에서 Settings → Computer → Your computer의
    **Route traffic through this computer**를 켠다. 앱이 cloud computer 업데이트를
@@ -37,7 +37,7 @@ Orion의 T3 sandbox, T3 profile, DB, Connect, 제공자 정책은 변경하지 �
 
 공식 설명상 이 옵션은 cloud Bot의 새 웹 연결이 선택한 desktop의 연결/IP를 쓰도록
 하며, 해당 앱이 열려 있어야 한다. Bot 실행과 브라우저 자체는 공급자 cloud에 남는다.
-T3 Default와 Firefox, Grok Bot cloud의 website 로그인은 서로 다른 세션이다.
+T3 Default와 Chrome, Grok Bot cloud의 website 로그인은 서로 다른 세션이다.
 자세한 기능 조건은 [설정 문서](https://docs.x.ai/grok-bot/settings-and-notifications)와
 [연결 문제 안내](https://docs.x.ai/grok-bot/troubleshooting)를 따른다.
 
@@ -65,7 +65,7 @@ T3 Default와 Firefox, Grok Bot cloud의 website 로그인은 서로 다른 세�
 | 확인 | 성공 조건 |
 | --- | --- |
 | Orion desktop | 기존 비공개 화면에서 앱이 열리고 의도한 계정의 Bots/대화가 보인다. |
-| 로그인 복귀 | Orion Firefox에서 인증 후 Orion Grok Bot으로 복귀한다. |
+| 로그인 복귀 | Orion Chrome에서 인증 후 Orion Grok Bot으로 복귀한다. |
 | Linux 라우팅 | Orion 앱에 라우팅 항목이 있고 cloud 연결 상태가 정상이다. |
 | Public IP | Grok **브라우저**의 새 연결에서 본 public IP와 같은 시점 Orion의 public IP가 일치한다. |
 | Torvalds 병행 | Torvalds 라우팅을 끈 채 앱을 열고 메시지를 보내도 위 IP가 Orion으로 유지된다. |

@@ -8,6 +8,7 @@
   t3DesktopElectron,
   homeManagerModule,
 }:
+{ pkgs, ... }:
 {
   imports = [
     ./hardware.nix
@@ -65,8 +66,13 @@
   time.timeZone = "Asia/Seoul";
   users.motd = "Welcome to orion — declared, locked, and tracked.";
 
-  # The server desktop does not adopt 1Password's separate desktop integration.
-  nixpkgs.config.allowUnfreePredicate = package: (package.pname or null) == "1password-cli";
+  # Allow only the selected unfree packages from Orion's Nixpkgs.
+  nixpkgs.config.allowUnfreePredicate =
+    package:
+    builtins.elem (package.pname or null) [
+      "1password-cli"
+      "google-chrome"
+    ];
 
   # Exo owns a self-modifying checkout and runs its sandbox through Docker.
   # Keep that daemon inside Jungblee's user namespace instead of granting the
@@ -90,16 +96,18 @@
     users.jungblee = {
       imports = [ ./home.nix ];
       home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
-      home.packages = [ grokBotPackage ];
+      home.packages = [
+        grokBotPackage
+        pkgs.google-chrome
+      ];
 
       # Grok Bot signs in through an external browser on this same desktop.
-      programs.firefox.enable = true;
       xdg.mimeApps = {
         enable = true;
         defaultApplications = {
-          "text/html" = [ "firefox.desktop" ];
-          "x-scheme-handler/http" = [ "firefox.desktop" ];
-          "x-scheme-handler/https" = [ "firefox.desktop" ];
+          "text/html" = [ "google-chrome.desktop" ];
+          "x-scheme-handler/http" = [ "google-chrome.desktop" ];
+          "x-scheme-handler/https" = [ "google-chrome.desktop" ];
           "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
           "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
         };
