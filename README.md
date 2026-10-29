@@ -364,9 +364,9 @@ binary cache. The upstream flake inputs still supply the configuration modules;
 they do not supply the runtime binaries. Initrd `*-modules-shrunk` derivations
 select and copy the required kernel modules rather than recompiling the kernel.
 
-### Grok Bot on Torvalds
+### Grok Bot on Torvalds and Orion
 
-Torvalds installs the official **Grok Bot desktop client** through the existing
+Both hosts install the official **Grok Bot desktop client** through the existing
 `numtide/llm-agents.nix` package. This is separate from Grok chat and the Grok
 Build CLI. The locked package is 0.77.0 for Linux x86-64; the official stable
 feed and upstream package report 0.78.1 on 2026-10-29. This addition retains the
@@ -374,15 +374,15 @@ existing input lock and cached package. Update it through the flake inputs.
 
 The upstream Linux package launcher includes `--no-sandbox`. This configuration
 reuses that launcher; it is an explicit limitation of this packaged client.
-Grok Bot's computer is provider-managed. Installing this client adds no Orion
-backend, T3 provider, or startup service.
+Grok Bot's computer is provider-managed. Orion reuses its existing Xfce session
+and standard XDG autostart for this client; it adds no Bot backend or T3 provider.
 
 On Torvalds, bring this checkout to the prepared commit and apply it with the
 existing `nh os switch` workflow. Open **Grok Bot** from the launcher or run
 `grok-bot`. Complete the browser sign-in described in the
 [official setup guide](https://docs.x.ai/grok-bot/get-started). The app currently
 uses Cursor authentication; let the account screen show which access or account
-link is required. Torvalds registers both `grokbot://` and the older `sand://`
+link is required. Both hosts register `grokbot://` and the older `sand://`
 callback with `grok-bot.desktop` so the browser can return to the app. Complete
 passwords, two-factor authentication, plan selection, and payment yourself.
 
@@ -393,9 +393,15 @@ Cursor account. It shares the desktop's Bots and cloud computer; follow the
 needs linking. ChatGPT remains a separate subscription; model selection and
 ChatGPT usage sharing are not promised by this configuration.
 
-Package and configuration checks do not establish a successful Torvalds GUI
-launch, browser callback, login, or working Bot. Verify those after activation.
-To remove the client, remove its Torvalds package and protocol associations;
+Orion also installs Firefox for browser sign-in and registers its web URL
+handlers. Its Grok Bot window opens in the existing Xfce/provider console.
+For using Orion as the preferred web egress, follow the
+[Orion setup and validation plan](docs/orion-grok-bot.md). The Bot's browser
+remains in the provider cloud; T3 Default website logins are separate.
+
+Package and configuration checks do not establish a successful GUI launch,
+browser callback, login, or routing. Verify those after activation. To remove
+the client, remove its host package, protocol associations and Orion autostart;
 local app data and the provider's account/cloud data need separate user review.
 
 ### Exo on Orion

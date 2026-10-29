@@ -1,6 +1,7 @@
 {
   codexPackage,
   claudeCodePackage,
+  grokBotPackage,
   bbPackage,
   herdrPackage,
   t3CodePackage,
@@ -89,6 +90,25 @@
     users.jungblee = {
       imports = [ ./home.nix ];
       home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+      home.packages = [ grokBotPackage ];
+
+      # Grok Bot signs in through an external browser on this same desktop.
+      programs.firefox.enable = true;
+      xdg.mimeApps = {
+        enable = true;
+        defaultApplications = {
+          "text/html" = [ "firefox.desktop" ];
+          "x-scheme-handler/http" = [ "firefox.desktop" ];
+          "x-scheme-handler/https" = [ "firefox.desktop" ];
+          "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
+          "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
+        };
+      };
+      # Reuse LightDM/Xfce's session startup; routing stays an app preference.
+      xdg.autostart = {
+        enable = true;
+        entries = [ "${grokBotPackage}/share/applications/grok-bot.desktop" ];
+      };
     };
   };
 

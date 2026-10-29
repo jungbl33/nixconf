@@ -127,6 +127,7 @@
             inherit
               codexPackage
               claudeCodePackage
+              grokBotPackage
               bbPackage
               herdrPackage
               t3CodePackage
