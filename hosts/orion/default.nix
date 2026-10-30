@@ -110,6 +110,7 @@
           "x-scheme-handler/https" = [ "google-chrome.desktop" ];
           "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
           "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
+          "x-scheme-handler/t3code" = [ "com.t3tools.T3Code.desktop" ];
         };
       };
       # Reuse LightDM/Xfce's session startup; routing stays an app preference.

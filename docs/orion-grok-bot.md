@@ -20,6 +20,19 @@ Orion의 T3 sandbox, T3 profile, DB, Connect, 제공자 정책은 변경하지 �
 
 ## 사용자가 적용 후 설정할 항목
 
+최초 적용에서 `~/.config/mimeapps.list` 충돌이 나면 기존 파일을 확인하고 한 번 보관한다.
+2026-10-30 Orion의 기존 파일에는 `t3code://` 연결만 있었으며, 같은 연결을 Nix 선언에도
+포함했다. 다른 연결을 추가해 두었다면 필요한 값을 먼저 Nix 선언에 옮긴다. 기존 파일은
+자동 병합하지 않으며 전역 백업이나 `force` 덮어쓰기를 켜지 않는다.
+
+```nu
+open ~/.config/mimeapps.list
+mv -n ~/.config/mimeapps.list ~/.config/mimeapps.list.pre-nixconf
+```
+
+이미 같은 백업이 있으면 덮어쓰지 말고 다른 보관 이름을 선택한다. 이 일회성 이행 뒤 아래
+적용을 다시 수행한다. 이후 이 파일의 URL 연결은 Home Manager가 관리한다.
+
 1. 변경을 Orion에 반영하고 승인된 관리자 경로에서 기존 `nh os switch`로 적용한다.
    현재 작업에서는 activation이나 세션 재시작을 수행하지 않았다. 이미 열린 세션에서의
    최초 실행은 사용자가 기존 비공개 provider console/Xfce에서 `grok-bot`으로 한다.
