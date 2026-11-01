@@ -49,7 +49,8 @@
     enable = true;
     clean = {
       enable = true;
-      extraArgs = "--keep 5 --keep-since 7d";
+      # Preserve project environments and input sources between visits.
+      extraArgs = "--keep 5 --keep-since 7d --no-direnv";
     };
   };
 }

@@ -1306,8 +1306,15 @@ direnv allow
 
 The checked-in `.envrc` disables nix-direnv's last-known-good fallback before
 calling `use flake`: a broken current dev shell is an error, not a silently
-successful older environment. The weekly `nh clean` policy may remove direnv
-GC roots, after which the next entry safely realizes the shell again.
+successful older environment. On a cache refresh, nix-direnv also runs
+`nix flake archive` to retain the whole flake input graph, including system
+inputs unrelated to the dev shell. A cold cache can therefore download those
+sources as well as the development tools; it does not build all host systems.
+The weekly `nh clean` uses `--no-direnv` to preserve project GC roots and avoid
+collecting these caches between visits. New input revisions and manually
+removed caches still require fresh downloads. Retired checkouts retain their
+cached environment until their `.direnv` directory is removed; normal GC can
+then reclaim paths that have no other roots.
 
 Jujutsu uses Watchman as its filesystem-monitor backend on all hosts. The
 backend lets `jj` ask for changed paths instead of rescanning a large working
