@@ -1207,6 +1207,16 @@ overlay. UI choices including `theme.templates` and lockscreen values may
 therefore override Nix defaults and are not Doctor failures. Reset the relevant
 UI override when adopting the Nix default again.
 
+Niri enables background blur by default for all windows, layer-shell surfaces,
+and their popups through unconditional compositor rules. The policy is shared
+by Neumann, Torvalds, and Turing and uses Niri's native blur strength and xray
+defaults. Opacity follows the existing compositor and application settings;
+blur is visible through translucent areas, while opaque content covers it.
+Compositor-defined blur follows surface geometry, so client-drawn margins or
+irregular shapes can show a blurred rectangle. After activation, verify windows,
+panels, and popups in the actual Niri session; configuration validation alone
+does not prove the rendered effect or GPU cost.
+
 Niri starts `apply-noctalia-community-themes` independently and in parallel.
 This best-effort worker owns its small root initialization and cleanup plus the
 bounded cache observation, forced `templates-apply` requests, and resulting

@@ -361,6 +361,8 @@ in
           match = [ ];
           geometry-corner-radius = 20;
           clip-to-geometry = true;
+          background-effect.blur = true;
+          popups.background-effect.blur = true;
         }
         {
           match._props.is-focused = true;
@@ -373,6 +375,10 @@ in
       ];
 
       layer-rule = [
+        {
+          background-effect.blur = true;
+          popups.background-effect.blur = true;
+        }
         {
           match._props.namespace = "^noctalia-overview.*";
           place-within-backdrop = true;
