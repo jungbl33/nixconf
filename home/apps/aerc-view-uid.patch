@@ -1,0 +1,283 @@
+--- a/lib/ipc/receive.go
++++ b/lib/ipc/receive.go
+@@ -10,6 +10,7 @@
+ 	"time"
+ 
+ 	"git.sr.ht/~rjarry/aerc/lib/log"
++	"git.sr.ht/~rjarry/aerc/lib/ui"
+ 	"git.sr.ht/~rjarry/aerc/lib/xdg"
+ )
+ 
+@@ -58,7 +59,6 @@
+ 			continue
+ 		}
+ 
+-		defer conn.Close()
+ 		clientId := atomic.AddInt64(&lastId, 1)
+ 		log.Debugf("unix:%d accepted connection", clientId)
+ 		scanner := bufio.NewScanner(conn)
+@@ -91,13 +91,22 @@
+ 				break
+ 			}
+ 		}
++		conn.Close()
+ 		log.Tracef("unix:%d closed connection", clientId)
+ 	}
+ }
+ 
+ func (as *AercServer) handleMessage(req *Request) *Response {
+-	err := as.handler.Command(req.Arguments)
+-	if err != nil {
++	if len(req.Arguments) == 0 {
++		return &Response{} // ping
++	}
++	// Only the socket goroutine needs this handoff. Startup and interactive
++	// commands already run on the UI loop.
++	result := make(chan error, 1)
++	ui.QueueFunc(func() {
++		result <- as.handler.Command(req.Arguments)
++	})
++	if err := <-result; err != nil {
+ 		return &Response{Error: err.Error()}
+ 	}
+ 	return &Response{}
+--- /dev/null
++++ b/lib/ipc/receive_ui_test.go
+@@ -0,0 +1,48 @@
++package ipc
++
++import (
++	"errors"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"git.sr.ht/~rjarry/aerc/lib/ui"
++)
++
++type unreadyStore struct {
++	called atomic.Bool
++}
++
++func (s *unreadyStore) Command([]string) error {
++	s.called.Store(true)
++	return errors.New("message store not ready")
++}
++
++func TestIPCWaitsForUIResult(t *testing.T) {
++	store := &unreadyStore{}
++	server := AercServer{handler: store}
++	reply := make(chan *Response, 1)
++	go func() { reply <- server.handleMessage(&Request{Arguments: []string{":view-uid", "M1"}}) }()
++	select {
++	case cb := <-ui.Callbacks:
++		if store.called.Load() {
++			t.Fatal("handler executed before UI callback")
++		}
++		cb()
++		if !store.called.Load() {
++			t.Fatal("handler did not execute inside UI callback")
++		}
++	case <-reply:
++		t.Fatal("acknowledged before UI dispatch")
++	case <-time.After(time.Second):
++		t.Fatal("no UI callback")
++	}
++	select {
++	case resp := <-reply:
++		if resp.Error != "message store not ready" {
++			t.Fatalf("unexpected IPC response %q", resp.Error)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("timed out waiting for IPC response")
++	}
++}
+--- a/app/account.go
++++ b/app/account.go
+@@ -479,10 +479,6 @@
+ 		if acct.newConn && len(msg.Threads) == 0 {
+ 			acct.checkMailOnStartup()
+ 		}
+-	case *types.FullMessage:
+-		if store, ok := acct.dirlist.SelectedMsgStore(); ok {
+-			store.Update(msg)
+-		}
+ 	case *types.MessageInfo:
+ 		if store, ok := acct.dirlist.MsgStore(msg.Info.Directory); ok {
+ 			isFlagUpdateResponse := false
+--- a/lib/msgstore.go
++++ b/lib/msgstore.go
+@@ -214,7 +214,12 @@
+ 			Directory: store.Name,
+ 			Uids:      toFetch,
+ 		}, func(msg types.WorkerMessage) {
+-			if _, ok := msg.(*types.Error); ok {
++			switch msg.(type) {
++			case *types.FullMessage:
++				// The selected folder can change or differ from :view-uid's
++				// target. Only the requesting store owns this body reader.
++				store.Update(msg)
++			case *types.Error, *types.Cancelled:
+ 				for _, uid := range toFetch {
+ 					delete(store.pendingBodies, uid)
+ 					delete(store.bodyCallbacks, uid)
+--- a/commands/account/view.go
++++ b/commands/account/view.go
+@@ -46,17 +46,23 @@
+ 	if msg == nil {
+ 		return nil
+ 	}
++	v.open(acct, store, msg)
++	return nil
++}
++
++func (v ViewMessage) open(acct *app.AccountView, store *lib.MessageStore, msg *models.MessageInfo) {
+ 	_, deleted := store.Deleted[msg.Uid]
+ 	if deleted {
+-		return nil
++		return
+ 	}
+ 	if msg.Error != nil {
+ 		app.PushError(msg.Error.Error())
+-		return nil
++		return
+ 	}
++	conf := acct.Directories().UiConfig(store.Name)
+ 	lib.NewMessageStoreView(
+ 		msg,
+-		!v.Peek && acct.UiConfig().AutoMarkRead,
++		!v.Peek && conf.AutoMarkRead,
+ 		store,
+ 		app.CryptoProvider(),
+ 		app.DecryptKeys,
+@@ -72,10 +78,10 @@
+ 			}
+ 			data := state.NewDataSetter()
+ 			data.SetAccount(acct.AccountConfig())
+-			data.SetFolder(acct.Directories().SelectedDirectory())
++			data.SetFolder(acct.Directories().Directory(store.Name))
+ 			data.SetHeaders(msg.RFC822Headers, &models.OriginalMail{})
+ 			var buf bytes.Buffer
+-			err = templates.Render(acct.UiConfig().TabTitleViewer, &buf,
++			err = templates.Render(conf.TabTitleViewer, &buf,
+ 				data.Data())
+ 			if err != nil {
+ 				acct.PushError(err)
+@@ -87,5 +93,4 @@
+ 				app.NewTab(viewer, buf.String())
+ 			}
+ 		})
+-	return nil
+ }
+--- /dev/null
++++ b/commands/account/view_uid.go
+@@ -0,0 +1,109 @@
++package account
++
++import (
++	"context"
++	"errors"
++
++	"git.sr.ht/~rjarry/aerc/app"
++	"git.sr.ht/~rjarry/aerc/commands"
++	"git.sr.ht/~rjarry/aerc/lib/ui"
++	"git.sr.ht/~rjarry/aerc/models"
++	"git.sr.ht/~rjarry/aerc/worker/types"
++)
++
++type ViewUid struct {
++	Account    string `opt:"-a" desc:"Account name."`
++	Folder     string `opt:"-f" desc:"Folder name."`
++	Peek       bool   `opt:"-p" desc:"Peek message without marking it as read."`
++	Background bool   `opt:"-b" desc:"Open message in a background tab."`
++	Uid        string `opt:"uid" desc:"Message UID."`
++}
++
++func init() {
++	commands.Register(ViewUid{})
++}
++
++func (ViewUid) Description() string {
++	return "View the message with the specified UID in a new tab."
++}
++
++func (ViewUid) Context() commands.CommandContext {
++	return commands.GLOBAL
++}
++
++func (ViewUid) Aliases() []string {
++	return []string{"view-uid"}
++}
++
++func (v ViewUid) Execute(args []string) error {
++	var (
++		acct *app.AccountView
++		err  error
++	)
++	if v.Account != "" {
++		acct, err = app.Account(v.Account)
++		if err != nil {
++			return err
++		}
++	} else {
++		acct = app.SelectedAccount()
++		if acct == nil {
++			return errors.New("No account selected")
++		}
++	}
++
++	if v.Uid == "" {
++		return errors.New("uid is required")
++	}
++	folder := v.Folder
++	if folder == "" {
++		folder = acct.AccountConfig().Default
++	}
++	store := acct.Store()
++	dirs := acct.Directories()
++	if folder != "" && dirs != nil {
++		named, ok := dirs.MsgStore(folder)
++		if !ok && store != nil {
++			return errors.New("folder not found: " + folder)
++		}
++		store = named
++	}
++	if store == nil || dirs == nil {
++		return errors.New("message store not ready")
++	}
++
++	view := ViewMessage{Peek: v.Peek, Background: v.Background}
++	uid := models.UID(v.Uid)
++	if msg := store.Messages[uid]; msg != nil && msg.Envelope != nil {
++		view.open(acct, store, msg)
++		return nil
++	}
++
++	// FetchHeaders can suppress the callback for a pending list fetch.
++	// This click needs its own result, independent of folder selection.
++	var fetched *models.MessageInfo
++	acct.Worker().PostAction(context.Background(), &types.FetchMessageHeaders{
++		Uids:      []models.UID{uid},
++		Directory: store.Name,
++	}, func(resp types.WorkerMessage) {
++		switch r := resp.(type) {
++		case *types.MessageInfo:
++			// JMAP can return other messages from the same thread.
++			if r.Info != nil && r.Info.Uid == uid {
++				fetched = r.Info
++			}
++		case *types.Done:
++			defer ui.Invalidate()
++			target := store.Messages[uid]
++			if target == nil || target.Envelope == nil {
++				target = fetched
++			}
++			if target == nil || target.Envelope == nil {
++				app.PushError("message not found: " + string(uid))
++				return
++			}
++			view.open(acct, store, target)
++		}
++	})
++	return nil
++}

@@ -5,6 +5,7 @@
   torvalds,
   turing,
   vega,
+  grimoireHome,
 }:
 let
   lib = pkgs.lib;
@@ -35,6 +36,7 @@ let
   };
 in
 (import ./editors.nix { inherit pkgs; })
+// (import ./aven.nix fleetArgs)
 // (import ./access.nix fleetArgs)
 // (import ./t3.nix fleetArgs)
 // (import ./rex.nix {
@@ -48,6 +50,7 @@ in
     torvalds
     ;
 })
+// (import ./mail.nix workstationArgs)
 // (import ./theme.nix workstationArgs)
 // (import ./luciole.nix workstationArgs)
 // (import ./niri.nix workstationArgs)
@@ -62,6 +65,8 @@ in
       vega
       ;
   };
+  grimoire-contract = import ./grimoire.nix (fleetArgs // { inherit grimoireHome; });
+  grimoire-home = grimoireHome.activationPackage;
   nix-cache-trust = import ./nix-cache-trust.nix (fleetHosts // { inherit vega; });
   vega-contract = import ./vega.nix { inherit lib pkgs vega; };
   inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };

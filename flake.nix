@@ -73,6 +73,10 @@
       url = "github:noctalia-dev/noctalia-greeter";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    noctalia-jmap-mail-notifier = {
+      url = "github:jungbl33/noctalia-jmap-mail-notifier";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     stylix = {
       url = "github:nix-community/stylix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -97,6 +101,7 @@
       noctalia,
       luciole,
       noctalia-greeter,
+      noctalia-jmap-mail-notifier,
       stylix,
       zen-browser,
       ...
@@ -105,6 +110,8 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       llmAgentsPackages = llm-agents.packages.${system};
+      avenPackage = llmAgentsPackages.aven;
+      avenDesktopPackage = import ./roles/jungblee-workstation/aven-desktop.nix { inherit pkgs; };
       aiCliPackages = {
         codexPackage = llmAgentsPackages.codex;
         antigravityPackage = llmAgentsPackages.antigravity-cli;
@@ -135,6 +142,7 @@
         aiCliPackages
         // {
           inherit
+            avenDesktopPackage
             grokBotPackage
             niriPackage
             niriWindowRules
@@ -146,10 +154,12 @@
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
           noctaliaPackage = noctalia.packages.${system}.default;
+          jmapMailPluginSource = noctalia-jmap-mail-notifier.outPath;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;
           zenPackage = zen-browser.packages.${system}.default;
+          agenixNixosModule = agenix.nixosModules.default;
         }
       );
 
@@ -160,6 +170,7 @@
             aiCliPackages
             // {
               inherit
+                avenPackage
                 grokBotPackage
                 t3CodePackage
                 ;
@@ -233,6 +244,11 @@
           ))
         ];
       };
+
+      grimoireHome = home-manager.lib.homeManagerConfiguration {
+        inherit pkgs;
+        modules = [ ./home/grimoire-standalone.nix ];
+      };
     in
     {
       nixosConfigurations = {
@@ -243,6 +259,10 @@
           turing
           vega
           ;
+      };
+
+      homeConfigurations = {
+        "jungblee@grimoire" = grimoireHome;
       };
 
       packages.${system} = {
@@ -260,6 +280,7 @@
             torvalds
             turing
             vega
+            grimoireHome
             ;
         })
         // {

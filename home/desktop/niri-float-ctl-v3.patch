@@ -1,0 +1,1074 @@
+diff --git a/ipc.c b/ipc.c
+index af2da71102..2ad966a9a2 100644
+--- a/ipc.c
++++ b/ipc.c
+@@ -11,8 +11,11 @@
+ #include <sys/socket.h>
+ #include <sys/time.h>
+ #include <sys/un.h>
++#include <time.h>
+ #include <unistd.h>
+ 
++enum { NIRI_TIMEOUT_SEC = 2 };
++
+ static const char *const MATCH_OPTS_JSON =
+     "{\"app_id\":null,\"title\":null,\"pid\":null,\"focused_workspace\":false,"
+     "\"active_workspace\":false,\"workspace_id\":null,\"workspace_index\":null,"
+@@ -175,6 +178,12 @@ static bool write_all(int fd, const char *buf, size_t len) {
+     return true;
+ }
+ 
++int64_t monotonic_us(void) {
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return now.tv_sec * 1000000LL + now.tv_nsec / 1000;
++}
++
+ static char *conn_read_line(niri_conn_t *c) {
+     static const size_t MAX_LINE = 16u * 1024u * 1024u;
+     for (;;) {
+@@ -329,6 +338,26 @@ static bool parse_window(json_t *win, win_info_t *out) {
+     if (!json_is_object(layout)) {
+         return false;
+     }
++    json_t *size = json_object_get(layout, "tile_size");
++    out->tile_size.w = json_number_value(json_array_get(size, 0));
++    out->tile_size.h = json_number_value(json_array_get(size, 1));
++    if (json_array_size(size) != 2 || !isfinite(out->tile_size.w) || out->tile_size.w <= 0 ||
++        !isfinite(out->tile_size.h) || out->tile_size.h <= 0) {
++        return false;
++    }
++    out->focus_secs = -1;
++    json_t *timestamp = json_object_get(win, "focus_timestamp");
++    if (timestamp && !json_is_null(timestamp)) {
++        json_t *secs = json_object_get(timestamp, "secs");
++        json_t *nanos = json_object_get(timestamp, "nanos");
++        if (!json_is_integer(secs) || json_integer_value(secs) < 0 ||
++            !json_is_integer(nanos) || json_integer_value(nanos) < 0 ||
++            json_integer_value(nanos) >= 1000000000) {
++            return false;
++        }
++        out->focus_secs = json_integer_value(secs);
++        out->focus_nanos = json_integer_value(nanos);
++    }
+     json_t *pos = json_object_get(layout, "tile_pos_in_workspace_view");
+     if (!json_is_null(pos)) {
+         if (json_array_size(pos) != 2 || !json_is_number(json_array_get(pos, 0)) ||
+@@ -453,7 +482,7 @@ static json_t *niri_query(niri_conn_t *c, const char *request, const char *varia
+ 
+ bool niri_connect(const char *sock_path, niri_conn_t *out) {
+     memset(out, 0, sizeof(*out));
+-    out->fd = connect_unix_socket(sock_path, 2);
++    out->fd = connect_unix_socket(sock_path, NIRI_TIMEOUT_SEC);
+     return out->fd >= 0;
+ }
+ 
+@@ -573,15 +602,26 @@ bool niri_focus_tiling(niri_conn_t *c) {
+     return niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}") == MOVE_HANDLED;
+ }
+ 
++static bool window_action(niri_conn_t *c, const char *name, uint64_t id) {
++    char cmd[128];
++    snprintf(cmd, sizeof(cmd), "{\"Action\":{\"%s\":{\"id\":%llu}}}", name, (unsigned long long)id);
++    return niri_action(c, cmd) == MOVE_HANDLED;
++}
++
++bool niri_focus_window(niri_conn_t *c, uint64_t win_id) {
++    return window_action(c, "FocusWindow", win_id);
++}
++
++bool niri_reset_window_height(niri_conn_t *c, uint64_t win_id) {
++    return window_action(c, "ResetWindowHeight", win_id);
++}
++
++bool niri_move_window_to_tiling(niri_conn_t *c, uint64_t win_id) {
++    return window_action(c, "MoveWindowToTiling", win_id);
++}
++
+ bool niri_move_window_to_floating(niri_conn_t *c, uint64_t win_id) {
+-    char cmd[256];
+-    snprintf(
+-        cmd,
+-        sizeof(cmd),
+-        "{\"Action\":{\"MoveWindowToFloating\":{\"id\":%llu}}}",
+-        (unsigned long long)win_id
+-    );
+-    return niri_action(c, cmd) == MOVE_HANDLED;
++    return window_action(c, "MoveWindowToFloating", win_id);
+ }
+ 
+ move_result_t niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uint64_t ws_id, bool focus) {
+@@ -597,58 +637,77 @@ move_result_t niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uin
+     return niri_action(c, cmd);
+ }
+ 
++typedef struct {
++    const char *kind;
++    double value;
++} axis_change_t;
++
++static bool move_floating(niri_conn_t *c, uint64_t id, axis_change_t x, axis_change_t y) {
++    char cmd[256];
++    int n = snprintf(
++        cmd, sizeof(cmd),
++        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"%s\":%.17g},\"y\":{\"%s\":%.17g}}}}",
++        (unsigned long long)id, x.kind, x.value, y.kind, y.value
++    );
++    return n > 0 && (size_t)n < sizeof(cmd) && niri_action(c, cmd) == MOVE_HANDLED;
++}
++
+ bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta) {
+-    char cmd[256];
+-    int n = snprintf(
+-        cmd,
+-        sizeof(cmd),
+-        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"AdjustFixed\":%.3f},\"y\":{\"AdjustFixed\":%.3f}}}}",
+-        (unsigned long long)win_id,
+-        delta.x,
+-        delta.y
+-    );
+-    if (n <= 0 || (size_t)n >= sizeof(cmd)) {
+-        return false;
+-    }
+-    return niri_action(c, cmd) == MOVE_HANDLED;
+-}
+-
+-bool niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct) {
+-    char cmd[256];
+-    int n = snprintf(
+-        cmd,
+-        sizeof(cmd),
++    return move_floating(c, win_id, (axis_change_t){"AdjustFixed", delta.x},
++                         (axis_change_t){"AdjustFixed", delta.y});
++}
++
++bool niri_set_floating_pos_pct(niri_conn_t *c, uint64_t win_id, point_t pos_pct) {
++    return move_floating(c, win_id, (axis_change_t){"SetProportion", pos_pct.x},
++                         (axis_change_t){"SetProportion", pos_pct.y});
++}
++
++/* Split the working-area span across two steps so the intermediate position
++ * isn't clamped at the far edge before we subtract the tile and inset. */
++static axis_change_t place_axis(bool end, double tile, int step) {
++    if (!end) {
++        return (axis_change_t){"SetFixed", 20.0};
++    }
++    if (step == 1) {
++        return (axis_change_t){"AdjustFixed", -(tile + 20.0)};
++    }
++    return (axis_change_t){step == 0 ? "SetProportion" : "AdjustProportion", 50.0};
++}
++
++bool niri_place_floating_corner(niri_conn_t *c, const win_info_t *win, const char *corner) {
++    bool right = corner[1] == 'r';
++    bool bottom = corner[0] == 'b';
++    int steps = right || bottom ? 3 : 1;
++    for (int i = 0; i < steps; i++) {
++        if (!move_floating(c, win->id, place_axis(right, win->tile_size.w, i),
++                           place_axis(bottom, win->tile_size.h, i))) {
++            return false;
++        }
++    }
++    return true;
++}
++
++bool niri_set_window_width_pct(niri_conn_t *c, uint64_t win_id, double width_pct) {
++    char cmd[256];
++    int n = snprintf(
++        cmd, sizeof(cmd),
+         "{\"Action\":{\"SetWindowWidth\":{\"id\":%llu,\"change\":{\"SetProportion\":%.3f}}}}",
+-        (unsigned long long)win_id,
+-        size_pct.w
++        (unsigned long long)win_id, width_pct
+     );
+-    if (n <= 0 || (size_t)n >= sizeof(cmd) || niri_action(c, cmd) != MOVE_HANDLED) {
++    return n > 0 && (size_t)n < sizeof(cmd) && niri_action(c, cmd) == MOVE_HANDLED;
++}
++
++bool niri_set_window_size_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct) {
++    char cmd[256];
++    if (!niri_set_window_width_pct(c, win_id, size_pct.w)) {
+         return false;
+     }
+-
+-    n = snprintf(
+-        cmd,
+-        sizeof(cmd),
++    int n = snprintf(
++        cmd, sizeof(cmd),
+         "{\"Action\":{\"SetWindowHeight\":{\"id\":%llu,\"change\":{\"SetProportion\":%.3f}}}}",
+-        (unsigned long long)win_id,
+-        size_pct.h
+-    );
+-    if (n <= 0 || (size_t)n >= sizeof(cmd) || niri_action(c, cmd) != MOVE_HANDLED) {
+-        return false;
+-    }
+-
+-    n = snprintf(
+-        cmd,
+-        sizeof(cmd),
+-        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"SetProportion\":%.3f},\"y\":{\"SetProportion\":%.3f}}}}",
+-        (unsigned long long)win_id,
+-        pos_pct.x,
+-        pos_pct.y
+-    );
+-    if (n <= 0 || (size_t)n >= sizeof(cmd)) {
+-        return false;
+-    }
+-    return niri_action(c, cmd) == MOVE_HANDLED;
++        (unsigned long long)win_id, size_pct.h
++    );
++    return n > 0 && (size_t)n < sizeof(cmd) && niri_action(c, cmd) == MOVE_HANDLED;
+ }
+ 
+ /* --- Nirius IPC --- */
+@@ -719,6 +778,22 @@ static bool nirius_action(const char *sock_path, const char *json_payload) {
+     return st == NIRIUS_OK;
+ }
+ 
++bool nirius_set_pip_follow(const char *sock_path, uint64_t id, bool enabled) {
++    char payload[128];
++    int n = snprintf(
++        payload,
++        sizeof(payload),
++        "{\"FollowModeSet\":{\"id\":%llu,\"mode\":\"%s\",\"policy\":%s}}",
++        (unsigned long long)id,
++        enabled ? "On" : "Off",
++        enabled ? "\"IfInvisible\"" : "null"
++    );
++    if (n <= 0 || (size_t)n >= sizeof(payload)) {
++        return false;
++    }
++    return nirius_action(sock_path, payload);
++}
++
+ bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move) {
+     char payload[512];
+     int n = snprintf(
+diff --git a/ipc.h b/ipc.h
+index dc1c7f05bb..61d96efd72 100644
+--- a/ipc.h
++++ b/ipc.h
+@@ -30,6 +30,9 @@
+     bool is_pip;
+     bool has_pos;
+     point_t pos;
++    dims_t tile_size;
++    int64_t focus_secs; /* -1 if never focused */
++    int64_t focus_nanos;
+ } win_info_t;
+ 
+ typedef struct {
+@@ -93,6 +96,7 @@ bool ws_list_contains(const ws_list_t *list, uint64_t id);
+ 
+ bool niri_connect(const char *sock_path, niri_conn_t *out);
+ void niri_close(niri_conn_t *c);
++int64_t monotonic_us(void);
+ 
+ focused_win_status_t niri_query_focused_window(niri_conn_t *c, win_info_t *out);
+ bool niri_query_windows(niri_conn_t *c, win_list_t *out);
+@@ -100,12 +104,19 @@ bool niri_query_focused_output_size(niri_conn_t *c, dims_t *out);
+ bool niri_query_focused_output_size(niri_conn_t *c, dims_t *out);
+ 
+ bool niri_focus_tiling(niri_conn_t *c);
++bool niri_focus_window(niri_conn_t *c, uint64_t win_id);
++bool niri_reset_window_height(niri_conn_t *c, uint64_t win_id);
++bool niri_move_window_to_tiling(niri_conn_t *c, uint64_t win_id);
+ bool niri_move_window_to_floating(niri_conn_t *c, uint64_t win_id);
+ move_result_t niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uint64_t ws_id, bool focus);
+ bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta);
+-bool niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct);
++bool niri_set_window_width_pct(niri_conn_t *c, uint64_t win_id, double width_pct);
++bool niri_set_window_size_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct);
++bool niri_set_floating_pos_pct(niri_conn_t *c, uint64_t win_id, point_t pos_pct);
++bool niri_place_floating_corner(niri_conn_t *c, const win_info_t *win, const char *corner);
+ 
+ nirius_status_t nirius_list_scratchpad(const char *sock_path, id_list_t *ids_out);
++bool nirius_set_pip_follow(const char *sock_path, uint64_t id, bool enabled);
+ bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move);
+ bool nirius_scratchpad_remove(const char *sock_path, uint64_t id);
+ bool nirius_scratchpad_hide_all(const char *sock_path);
+diff --git a/main.c b/main.c
+index d36102805e..f00350fc39 100644
+--- a/main.c
++++ b/main.c
+@@ -3,6 +3,8 @@
+ #include "ipc.h"
+ #include "state.h"
+ 
++#include <ctype.h>
++#include <errno.h>
+ #include <limits.h>
+ #include <math.h>
+ #include <stdbool.h>
+@@ -11,15 +13,27 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/un.h>
++#include <time.h>
+ 
+ typedef enum {
+     CMD_FLOAT,
++    CMD_TOGGLE,
++    CMD_RESET,
++    CMD_RESET_PIP,
++    CMD_CORNER,
++    CMD_CORNER_PIP,
++    CMD_PIP_FOCUS,
+     CMD_FLOAT_HIDE,
++    CMD_PIP_HIDE,
+     CMD_SCRATCHPAD_TOGGLE,
+     CMD_SCRATCHPAD_HIDE,
+ } ctl_command_t;
+ 
+ typedef struct {
++    bool active_window;
++    bool has_tiled_width;
++    double tiled_width_pct;
++    const char *corner;
+     const char *niri_sock;
+     char nirius_sock[PATH_MAX];
+     bool has_nirius_sock;
+@@ -49,33 +63,51 @@ static bool is_eligible_float(const win_info_t *w) {
+     return w != NULL && w->is_floating && !w->is_pip;
+ }
+ 
++static bool is_pip_float(const win_info_t *w) {
++    return w != NULL && w->is_floating && w->is_pip;
++}
++
+ static void desktop_snapshot_free(desktop_snapshot_t *snap) {
+     win_list_free(&snap->wins);
+     ws_list_free(&snap->wss);
+     memset(snap, 0, sizeof(*snap));
+ }
+ 
+-static bool desktop_snapshot_load(niri_conn_t *c, desktop_snapshot_t *snap) {
++static const ws_info_t *focused_workspace(const ws_list_t *wss) {
++    for (size_t i = 0; i < wss->len; i++) {
++        if (wss->items[i].is_focused) {
++            return &wss->items[i];
++        }
++    }
++    return NULL;
++}
++
++static bool desktop_snapshot_load(niri_conn_t *c, desktop_snapshot_t *snap, bool active_window) {
+     for (int attempt = 0; attempt < 3; attempt++) {
+         if (!niri_query_windows(c, &snap->wins) || !niri_query_workspaces(c, &snap->wss)) {
+             return false;
+         }
++        const ws_info_t *ws = focused_workspace(&snap->wss);
++        snap->focused_ws = ws;
++        const win_info_t *focused = NULL;
+         for (size_t i = 0; i < snap->wins.len; i++) {
+             if (snap->wins.items[i].is_focused) {
+-                snap->fw = &snap->wins.items[i];
++                focused = &snap->wins.items[i];
+                 break;
+             }
+         }
+-        for (size_t i = 0; i < snap->wss.len; i++) {
+-            if (snap->wss.items[i].is_focused) {
+-                snap->focused_ws = &snap->wss.items[i];
+-                break;
++        const win_info_t *selected = focused;
++        if (active_window) {
++            if (!ws || !ws->has_active_window) {
++                return true;
+             }
++            selected = win_list_find(&snap->wins, ws->active_window_id);
++        } else if (!focused) {
++            return true;
+         }
+-        const ws_info_t *ws = snap->focused_ws;
+-        const win_info_t *fw = snap->fw;
+-        if (!fw || (ws && fw->has_ws && fw->ws_id == ws->id &&
+-                    (!ws->has_active_window || ws->active_window_id == fw->id))) {
++        if (selected && ws && selected->has_ws && selected->ws_id == ws->id &&
++            (!focused || focused == selected) && (!ws->has_active_window || ws->active_window_id == selected->id)) {
++            snap->fw = selected;
+             return true;
+         }
+         desktop_snapshot_free(snap);
+@@ -293,6 +325,11 @@ static bool collect_visible_ordinary_floats(
+ 
+ /* --- Command implementations --- */
+ 
++static bool reset_float_geometry(niri_conn_t *c, uint64_t id) {
++    return niri_set_window_size_pct(c, id, DEFAULT_FLOAT_SIZE_PCT) &&
++        niri_set_floating_pos_pct(c, id, DEFAULT_FLOAT_POS_PCT);
++}
++
+ static bool float_window(
+     niri_conn_t *c,
+     const ctl_config_t *cfg,
+@@ -309,7 +346,7 @@ static bool float_window(
+     if (!first) {
+         return true;
+     }
+-    return niri_set_float_geometry_pct(c, id, DEFAULT_FLOAT_SIZE_PCT, DEFAULT_FLOAT_POS_PCT) &&
++    return reset_float_geometry(c, id) &&
+         (!cfg->has_state_path || local_state_save(cfg->state_path, st));
+ }
+ 
+@@ -320,37 +357,45 @@ static bool cmd_float(
+     local_state_t *st
+ ) {
+     const win_info_t *fw = snap->fw;
+-    if (!fw || fw->is_floating) {
+-        return true;
+-    }
+-    if (fw->is_pip) {
+-        return niri_move_window_to_floating(c, fw->id);
+-    }
+     dims_t out;
+     if (!niri_query_focused_output_size(c, &out)) {
+         return false;
+     }
+     point_list_t peers = {0};
++    win_list_t refreshed = {0};
+     bool ok = false;
+     for (size_t i = 0; i < snap->wins.len; i++) {
+         const win_info_t *p = &snap->wins.items[i];
+-        if (is_eligible_float(p) && p->has_pos && p->has_ws && p->ws_id == fw->ws_id &&
++        if (p != fw && is_eligible_float(p) && p->has_pos && p->has_ws && p->ws_id == fw->ws_id &&
+             !point_list_push(&peers, p->pos)) {
+             goto cleanup;
+         }
+     }
+-    bool first = !id_list_contains(&st->floated_ids, fw->id);
+-    if (!float_window(c, cfg, st, fw->id)) {
++    bool reset = fw->is_floating || !id_list_contains(&st->floated_ids, fw->id);
++    bool placed = fw->is_floating ? reset_float_geometry(c, fw->id) : float_window(c, cfg, st, fw->id);
++    if (!placed) {
+         goto cleanup;
+     }
+     win_info_t after;
+-    focused_win_status_t status = niri_query_focused_window(c, &after);
+-    if (status == FOCUSED_WIN_ERR || status == FOCUSED_WIN_INVALID) {
+-        goto cleanup;
++    if (cfg->active_window) {
++        if (!niri_query_windows(c, &refreshed)) {
++            goto cleanup;
++        }
++        const win_info_t *original = win_list_find(&refreshed, fw->id);
++        if (!is_eligible_float(original) || !original->has_ws || original->ws_id != fw->ws_id) {
++            ok = true;
++            goto cleanup;
++        }
++        after = *original;
++    } else {
++        focused_win_status_t status = niri_query_focused_window(c, &after);
++        if (status == FOCUSED_WIN_ERR || status == FOCUSED_WIN_INVALID) {
++            goto cleanup;
++        }
+     }
+-    if (status == FOCUSED_WIN_OK && after.id == fw->id && after.has_pos) {
++    if (after.id == fw->id && after.has_pos) {
+         ok = nudge_window_away_from_peers(c, fw->id, &after.pos, out, &peers);
+-    } else if (first) {
++    } else if (reset) {
+         point_t pos = {
+             .x = out.w * (DEFAULT_FLOAT_POS_PCT.x / 100.0),
+             .y = out.h * (DEFAULT_FLOAT_POS_PCT.y / 100.0),
+@@ -361,6 +406,7 @@ static bool cmd_float(
+     }
+ 
+ cleanup:
++    win_list_free(&refreshed);
+     point_list_free(&peers);
+     return ok;
+ }
+@@ -409,16 +455,12 @@ static bool stash_window(
+     return result == MOVE_HANDLED;
+ }
+ 
+-static bool restore_local_floats(
+-    niri_conn_t *c,
+-    const char *path,
++static bool collect_restore_targets(
+     const desktop_snapshot_t *snap,
+-    local_state_t *st
++    const parked_list_t *parked,
++    id_list_t *targets
+ ) {
+     uint64_t ws_id = snap->focused_ws->id;
+-    parked_list_t *parked = &st->parked_floats;
+-    id_list_t targets = {0};
+-    bool ok = false;
+     bool matching = false;
+     for (size_t i = 0; i < parked->len; i++) {
+         if (parked->items[i].ws_id == ws_id) {
+@@ -429,10 +471,26 @@ static bool collect_restore_targets(
+     for (size_t i = 0; i < parked->len; i++) {
+         parked_entry_t entry = parked->items[i];
+         bool restore = matching ? entry.ws_id == ws_id : !ws_list_contains(&snap->wss, entry.ws_id);
+-        if (restore && !id_list_push(&targets, entry.id)) {
+-            goto cleanup;
++        if (restore && !id_list_push(targets, entry.id)) {
++            return false;
+         }
+     }
++    return true;
++}
++
++static bool restore_local_floats(
++    niri_conn_t *c,
++    const char *path,
++    const desktop_snapshot_t *snap,
++    local_state_t *st
++) {
++    uint64_t ws_id = snap->focused_ws->id;
++    parked_list_t *parked = &st->parked_floats;
++    id_list_t targets = {0};
++    bool ok = false;
++    if (!collect_restore_targets(snap, parked, &targets)) {
++        goto cleanup;
++    }
+     for (size_t i = 0; i < targets.len; i++) {
+         uint64_t id = targets.items[i];
+         if (niri_move_window_to_workspace(c, id, ws_id, i + 1 == targets.len) != MOVE_HANDLED) {
+@@ -603,9 +661,222 @@ static bool prune_local_state(local_state_t *st, const win_list_t *wins) {
+             changed = true;
+         }
+     }
++    for (size_t i = st->parked_pips.len; i > 0; i--) {
++        uint64_t id = st->parked_pips.items[i - 1].id;
++        if (!is_pip_float(win_list_find(wins, id))) {
++            parked_list_remove(&st->parked_pips, id);
++            changed = true;
++        }
++    }
+     return changed;
+ }
+ 
++static bool pip_on_workspace(const win_info_t *w, uint64_t ws_id) {
++    return is_pip_float(w) && w->has_ws && w->ws_id == ws_id;
++}
++
++static bool win_more_recent(const win_info_t *a, const win_info_t *b) {
++    return !b || a->focus_secs > b->focus_secs ||
++        (a->focus_secs == b->focus_secs && a->focus_nanos > b->focus_nanos) ||
++        (a->focus_secs == b->focus_secs && a->focus_nanos == b->focus_nanos && a->id < b->id);
++}
++
++static const win_info_t *select_pip(const desktop_snapshot_t *snap, const parked_list_t *parked) {
++    const ws_info_t *ws = snap->focused_ws;
++    const win_info_t *best = NULL;
++    for (size_t i = 0; i < snap->wins.len; i++) {
++        const win_info_t *w = &snap->wins.items[i];
++        if (!pip_on_workspace(w, ws->id) || parked_home(parked, w->id)) {
++            continue;
++        }
++        if (w->is_focused || (ws->has_active_window && ws->active_window_id == w->id)) {
++            return w;
++        }
++        if (win_more_recent(w, best)) {
++            best = w;
++        }
++    }
++    return best;
++}
++
++static bool focus_non_pip_on_workspace(niri_conn_t *c, const desktop_snapshot_t *snap) {
++    uint64_t ws_id = snap->focused_ws->id;
++    bool has_tiled = false;
++    const win_info_t *best_float = NULL;
++    for (size_t i = 0; i < snap->wins.len; i++) {
++        const win_info_t *w = &snap->wins.items[i];
++        if (!w->has_ws || w->ws_id != ws_id || w->is_pip) {
++            continue;
++        }
++        if (!w->is_floating) {
++            has_tiled = true;
++            break;
++        }
++        if (win_more_recent(w, best_float)) {
++            best_float = w;
++        }
++    }
++    if (has_tiled) {
++        return niri_focus_tiling(c);
++    }
++    return best_float ? niri_focus_window(c, best_float->id) : niri_focus_tiling(c);
++}
++
++static bool reset_pip(niri_conn_t *c, const win_info_t *pip) {
++    if (!niri_set_window_size_pct(c, pip->id, (dims_t){25.0, 25.0})) {
++        return false;
++    }
++
++    /* Clients can commit an aspect-constrained size several frames later.
++     * Keep the deadline as the loop bound so late replies still place the PiP. */
++    const int64_t interval_us = 15000;
++    int64_t deadline = monotonic_us() + 150000;
++    win_info_t latest = *pip;
++    bool changed = false;
++    while (monotonic_us() + interval_us < deadline) {
++        nanosleep(&(struct timespec){.tv_nsec = interval_us * 1000}, NULL);
++        win_list_t wins = {0};
++        if (!niri_query_windows(c, &wins)) {
++            return false;
++        }
++        const win_info_t *w = win_list_find(&wins, pip->id);
++        if (!pip_on_workspace(w, pip->ws_id)) {
++            win_list_free(&wins);
++            return true;
++        }
++        bool same = w->tile_size.w == latest.tile_size.w && w->tile_size.h == latest.tile_size.h;
++        latest = *w;
++        win_list_free(&wins);
++        if (changed && same) {
++            break;
++        }
++        changed |= !same;
++    }
++
++    ws_list_t wss = {0};
++    if (!niri_query_workspaces(c, &wss)) {
++        return false;
++    }
++    const ws_info_t *ws = focused_workspace(&wss);
++    bool still_focused = ws && ws->id == pip->ws_id;
++    ws_list_free(&wss);
++    return !still_focused || niri_place_floating_corner(c, &latest, "br");
++}
++
++static move_result_t stash_pip(
++    niri_conn_t *c,
++    const char *path,
++    local_state_t *st,
++    uint64_t id,
++    uint64_t bottom,
++    uint64_t home
++) {
++    if (!parked_list_set(&st->parked_pips, id, home) || !local_state_save(path, st)) {
++        return MOVE_REJECTED;
++    }
++    move_result_t result = niri_move_window_to_workspace(c, id, bottom, false);
++    if (result == MOVE_REJECTED) {
++        parked_list_remove(&st->parked_pips, id);
++        if (!local_state_save(path, st)) {
++            fprintf(stderr, "niri-float-ctl: failed to roll back PiP recovery record\n");
++        }
++    }
++    return result;
++}
++
++static bool cmd_pip_hide(
++    niri_conn_t *c,
++    const ctl_config_t *cfg,
++    const desktop_snapshot_t *snap,
++    local_state_t *st
++) {
++    if (!cfg->has_state_path) {
++        fprintf(stderr, "niri-float-ctl: no local state path is configured for pip-hide\n");
++        return false;
++    }
++    bool dirty = prune_local_state(st, &snap->wins);
++    if (dirty && !local_state_save(cfg->state_path, st)) {
++        return false;
++    }
++
++    uint64_t ws_id = snap->focused_ws->id;
++    id_list_t visible = {0};
++    id_list_t targets = {0};
++    bool ok = false;
++    if (!collect_restore_targets(snap, &st->parked_pips, &targets)) {
++        goto cleanup;
++    }
++
++    /* A previous move may have succeeded without a follow-mode reply.
++     * Finish that restore before considering any new hide. */
++    bool returned = false;
++    for (size_t i = 0; i < snap->wins.len; i++) {
++        const win_info_t *w = &snap->wins.items[i];
++        if (!pip_on_workspace(w, ws_id)) {
++            continue;
++        }
++        if (id_list_contains(&targets, w->id)) {
++            returned = true;
++        } else if (!parked_home(&st->parked_pips, w->id) && !id_list_push(&visible, w->id)) {
++            goto cleanup;
++        }
++    }
++
++    ok = true;
++    if (visible.len && !returned) {
++        uint64_t bottom;
++        if (!find_bottom_workspace(&snap->wss, snap->focused_ws, &bottom)) {
++            goto cleanup;
++        }
++        for (size_t i = 0; i < visible.len; i++) {
++            uint64_t id = visible.items[i];
++            if (!nirius_set_pip_follow(cfg->nirius_sock, id, false)) {
++                ok = false;
++                goto cleanup;
++            }
++            move_result_t result = stash_pip(c, cfg->state_path, st, id, bottom, ws_id);
++            if (result != MOVE_HANDLED) {
++                /* A lost reply may mean the PiP is already on the stash. */
++                if (result == MOVE_REJECTED) {
++                    (void)nirius_set_pip_follow(cfg->nirius_sock, id, true);
++                }
++                ok = false;
++                goto cleanup;
++            }
++        }
++        if (snap->fw && id_list_contains(&visible, snap->fw->id)) {
++            ok = niri_focus_tiling(c);
++        }
++    } else {
++        for (size_t i = 0; i < targets.len; i++) {
++            uint64_t id = targets.items[i];
++            if (!pip_on_workspace(win_list_find(&snap->wins, id), ws_id)) {
++                win_list_t after = {0};
++                ok = niri_move_window_to_workspace(c, id, ws_id, false) == MOVE_HANDLED &&
++                    niri_query_windows(c, &after) && pip_on_workspace(win_list_find(&after, id), ws_id);
++                win_list_free(&after);
++                if (!ok) {
++                    goto cleanup;
++                }
++            }
++            if (!nirius_set_pip_follow(cfg->nirius_sock, id, true)) {
++                ok = false;
++                goto cleanup;
++            }
++            parked_list_remove(&st->parked_pips, id);
++            if (!local_state_save(cfg->state_path, st)) {
++                ok = false;
++                goto cleanup;
++            }
++        }
++    }
++
++cleanup:
++    id_list_free(&visible);
++    id_list_free(&targets);
++    return ok;
++}
++
+ static bool run_command(
+     ctl_command_t cmd,
+     niri_conn_t *c,
+@@ -613,14 +884,66 @@ static bool run_command(
+     const desktop_snapshot_t *snap,
+     local_state_t *st
+ ) {
+-    if (cmd == CMD_FLOAT) {
+-        prune_local_state(st, &snap->wins);
+-        return cmd_float(c, cfg, snap, st);
+-    }
+-    if (!snap->focused_ws ||
+-        (cmd == CMD_SCRATCHPAD_TOGGLE && (!snap->fw || snap->fw->is_pip))) {
++    const win_info_t *fw = snap->fw;
++    if (!snap->focused_ws) {
+         return true;
+     }
++    switch (cmd) {
++        case CMD_TOGGLE:
++        case CMD_FLOAT:
++            if (!fw || fw->is_pip) {
++                return true;
++            }
++            if (fw->is_floating) {
++                return cmd == CMD_FLOAT || niri_move_window_to_tiling(c, fw->id);
++            }
++            prune_local_state(st, &snap->wins);
++            return cmd_float(c, cfg, snap, st);
++        case CMD_CORNER:
++            return !is_eligible_float(fw) || niri_place_floating_corner(c, fw, cfg->corner);
++        case CMD_RESET:
++            if (!fw) {
++                return true;
++            }
++            if (!fw->is_pip) {
++                if (fw->is_floating) {
++                    return cmd_float(c, cfg, snap, st);
++                }
++                if (cfg->has_tiled_width && !niri_set_window_width_pct(c, fw->id, cfg->tiled_width_pct)) {
++                    return false;
++                }
++                return niri_reset_window_height(c, fw->id);
++            }
++            /* fall through */
++        case CMD_RESET_PIP:
++        case CMD_CORNER_PIP:
++        case CMD_PIP_FOCUS: {
++            if (cmd == CMD_PIP_FOCUS && fw && fw->is_pip) {
++                return focus_non_pip_on_workspace(c, snap);
++            }
++            const win_info_t *pip = select_pip(snap, &st->parked_pips);
++            if (!pip) {
++                return true;
++            }
++            if (cmd == CMD_PIP_FOCUS) {
++                return niri_focus_window(c, pip->id);
++            }
++            if (cmd == CMD_CORNER_PIP) {
++                return niri_place_floating_corner(c, pip, cfg->corner);
++            }
++            return reset_pip(c, pip);
++        }
++        case CMD_PIP_HIDE:
++            return cmd_pip_hide(c, cfg, snap, st);
++        case CMD_SCRATCHPAD_TOGGLE:
++            if (!fw || fw->is_pip) {
++                return true;
++            }
++            break;
++        case CMD_FLOAT_HIDE:
++        case CMD_SCRATCHPAD_HIDE:
++            break;
++    }
+ 
+     bool ok = false;
+     bool dirty = prune_local_state(st, &snap->wins);
+@@ -661,18 +984,12 @@ static bool run_command(
+         }
+     }
+     const id_list_t *scratchpad = st->nirius_owned ? &daemon_ids : &st->hidden_ids;
+-    switch (cmd) {
+-        case CMD_FLOAT_HIDE:
+-            ok = cmd_float_hide(c, cfg, snap, st, scratchpad);
+-            break;
+-        case CMD_SCRATCHPAD_TOGGLE:
+-            ok = cmd_scratchpad_toggle(c, cfg, snap, st, scratchpad);
+-            break;
+-        case CMD_SCRATCHPAD_HIDE:
+-            ok = cmd_scratchpad_hide(c, cfg, snap, st, scratchpad);
+-            break;
+-        case CMD_FLOAT:
+-            break;
++    if (cmd == CMD_FLOAT_HIDE) {
++        ok = cmd_float_hide(c, cfg, snap, st, scratchpad);
++    } else if (cmd == CMD_SCRATCHPAD_TOGGLE) {
++        ok = cmd_scratchpad_toggle(c, cfg, snap, st, scratchpad);
++    } else {
++        ok = cmd_scratchpad_hide(c, cfg, snap, st, scratchpad);
+     }
+ cleanup:
+     id_list_free(&daemon_ids);
+@@ -682,22 +999,55 @@ static bool run_command(
+ /* --- Startup configuration & dispatch --- */
+ 
+ static void print_usage(FILE *stream) {
+-    fprintf(stream, "Usage: niri-float-ctl [--state PATH] <float | float-hide | scratchpad-toggle | scratchpad-hide>\n");
+-}
+-
+-static bool parse_command(const char *arg, ctl_command_t *out) {
++    fprintf(stream,
++        "Usage: niri-float-ctl [--state PATH] [--active-window] [--tiled-width PCT] COMMAND\n"
++        "  float | toggle | reset [pip] | corner [pip] <tl|tr|bl|br>\n"
++        "  float-hide | pip-hide | pip-focus | scratchpad-toggle | scratchpad-hide\n");
++}
++
++static bool parse_pct(const char *s, double *out) {
++    if (!s || !s[0] || isspace((unsigned char)s[0])) {
++        return false;
++    }
++    char *end = NULL;
++    errno = 0;
++    double val = strtod(s, &end);
++    if (errno != 0 || end == s || *end != '\0' || !isfinite(val) || val <= 0.0 || val > 100.0) {
++        return false;
++    }
++    *out = val;
++    return true;
++}
++
++static bool parse_command(int count, const char **args, ctl_config_t *cfg, ctl_command_t *out) {
+     static const struct {
+         const char *name;
+         ctl_command_t cmd;
+     } commands[] = {
+         {"float", CMD_FLOAT},
++        {"toggle", CMD_TOGGLE},
++        {"reset", CMD_RESET},
+         {"float-hide", CMD_FLOAT_HIDE},
++        {"pip-hide", CMD_PIP_HIDE},
++        {"pip-focus", CMD_PIP_FOCUS},
+         {"scratchpad-toggle", CMD_SCRATCHPAD_TOGGLE},
+         {"scratchpad-hide", CMD_SCRATCHPAD_HIDE},
+     };
+-    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+-        if (strcmp(arg, commands[i].name) == 0) {
+-            *out = commands[i].cmd;
++    if (count == 1) {
++        for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
++            if (strcmp(args[0], commands[i].name) == 0) {
++                *out = commands[i].cmd;
++                return true;
++            }
++        }
++    } else if (count == 2 && !strcmp(args[0], "reset") && !strcmp(args[1], "pip")) {
++        *out = CMD_RESET_PIP;
++        return true;
++    } else if ((count == 2 || (count == 3 && !strcmp(args[1], "pip"))) && !strcmp(args[0], "corner")) {
++        const char *corner = args[count - 1];
++        if (!strcmp(corner, "tl") || !strcmp(corner, "tr") || !strcmp(corner, "bl") || !strcmp(corner, "br")) {
++            cfg->corner = corner;
++            *out = count == 3 ? CMD_CORNER_PIP : CMD_CORNER;
+             return true;
+         }
+     }
+@@ -705,8 +1055,6 @@ static bool parse_command(const char *arg, ctl_command_t *out) {
+ }
+ 
+ static bool load_config(ctl_config_t *cfg, const char *state_path) {
+-    memset(cfg, 0, sizeof(*cfg));
+-
+     const char *niri_sock = getenv("NIRI_SOCKET");
+     if (!niri_sock || niri_sock[0] == '\0') {
+         fprintf(stderr, "niri-float-ctl: NIRI_SOCKET is not set\n");
+@@ -784,32 +1132,37 @@ static bool load_config(ctl_config_t *cfg, const char *state_path) {
+ 
+ int main(int argc, char **argv) {
+     const char *state_path = NULL;
+-    const char *command = NULL;
+-    if (argc == 2) {
+-        command = argv[1];
+-    } else if (argc == 4 && strcmp(argv[1], "--state") == 0) {
+-        state_path = argv[2];
+-        command = argv[3];
+-    } else if (argc == 4 && strcmp(argv[2], "--state") == 0) {
+-        state_path = argv[3];
+-        command = argv[1];
+-    }
+-    if (!command || (state_path && !*state_path)) {
+-        print_usage(stderr);
+-        return 2;
+-    }
+-    if (strcmp(command, "--help") == 0 || strcmp(command, "-h") == 0) {
++    ctl_config_t cfg = {0};
++    const char *args[3];
++    int count = 0;
++    for (int i = 1; i < argc; i++) {
++        if (!strcmp(argv[i], "--state") && !state_path && i + 1 < argc &&
++            argv[i + 1][0] && strncmp(argv[i + 1], "--", 2) != 0) {
++            state_path = argv[++i];
++        } else if (!strcmp(argv[i], "--active-window") && !cfg.active_window) {
++            cfg.active_window = true;
++        } else if (!strcmp(argv[i], "--tiled-width") && !cfg.has_tiled_width && i + 1 < argc) {
++            if (!parse_pct(argv[++i], &cfg.tiled_width_pct)) {
++                print_usage(stderr);
++                return 2;
++            }
++            cfg.has_tiled_width = true;
++        } else if (count < 3) {
++            args[count++] = argv[i];
++        } else {
++            print_usage(stderr);
++            return 2;
++        }
++    }
++    if (count == 1 && (!strcmp(args[0], "--help") || !strcmp(args[0], "-h"))) {
+         print_usage(stdout);
+         return 0;
+     }
+     ctl_command_t cmd;
+-    if (!parse_command(command, &cmd)) {
+-        fprintf(stderr, "niri-float-ctl: unknown command: %s\n", command);
++    if (!parse_command(count, args, &cfg, &cmd) || (cfg.has_tiled_width && cmd != CMD_RESET)) {
+         print_usage(stderr);
+         return 2;
+     }
+-
+-    ctl_config_t cfg;
+     if (!load_config(&cfg, state_path)) {
+         return 1;
+     }
+@@ -829,7 +1182,8 @@ int main(int argc, char **argv) {
+         fprintf(stderr, "niri-float-ctl: failed to connect to NIRI_SOCKET (%s)\n", cfg.niri_sock);
+         goto cleanup;
+     }
+-    if (desktop_snapshot_load(&conn, &snap) && run_command(cmd, &conn, &cfg, &snap, &state)) {
++    if (desktop_snapshot_load(&conn, &snap, cfg.active_window) &&
++        run_command(cmd, &conn, &cfg, &snap, &state)) {
+         rc = 0;
+     }
+ 
+diff --git a/state.c b/state.c
+index b47e11f56a..253aeddfe1 100644
+--- a/state.c
++++ b/state.c
+@@ -107,8 +107,8 @@ static bool load_id_array(json_t *obj, const char *key, id_list_t *out) {
+     return true;
+ }
+ 
+-static bool load_parked_array(json_t *obj, parked_list_t *out) {
+-    json_t *arr = json_object_get(obj, "parked_floats");
++static bool load_parked_array(json_t *obj, const char *key, parked_list_t *out) {
++    json_t *arr = json_object_get(obj, key);
+     if (!arr) {
+         return true;
+     }
+@@ -166,7 +166,8 @@ state_load_status_t local_state_load(const char *path, local_state_t *st) {
+     if ((owner && !json_is_boolean(owner)) ||
+         !load_id_array(root, "floated_ids", &st->floated_ids) ||
+         !load_id_array(root, "hidden_ids", &st->hidden_ids) ||
+-        !load_parked_array(root, &st->parked_floats)) {
++        !load_parked_array(root, "parked_floats", &st->parked_floats) ||
++        !load_parked_array(root, "parked_pips", &st->parked_pips)) {
+         json_decref(root);
+         local_state_free(st);
+         fprintf(stderr, "niri-float-ctl: corrupt state file %s: malformed state field\n", path);
+@@ -185,23 +186,27 @@ static bool append_ids(json_t *array, const id_list_t *ids) {
+     return true;
+ }
+ 
++static bool append_parked(json_t *array, const parked_list_t *list) {
++    for (size_t i = 0; i < list->len; i++) {
++        parked_entry_t entry = list->items[i];
++        json_t *record = json_pack("{s:I,s:I}", "id", (json_int_t)entry.id, "ws", (json_int_t)entry.ws_id);
++        if (!record || json_array_append_new(array, record) != 0) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ static json_t *encode_state(const local_state_t *st) {
+-    json_t *root = json_pack("{s:b,s:[],s:[],s:[]}",
+-        "nirius_owned", st->nirius_owned, "floated_ids", "hidden_ids", "parked_floats");
++    json_t *root = json_pack("{s:b,s:[],s:[],s:[],s:[]}",
++        "nirius_owned", st->nirius_owned, "floated_ids", "hidden_ids", "parked_floats", "parked_pips");
+     if (!root || !append_ids(json_object_get(root, "floated_ids"), &st->floated_ids) ||
+-        !append_ids(json_object_get(root, "hidden_ids"), &st->hidden_ids)) {
++        !append_ids(json_object_get(root, "hidden_ids"), &st->hidden_ids) ||
++        !append_parked(json_object_get(root, "parked_floats"), &st->parked_floats) ||
++        !append_parked(json_object_get(root, "parked_pips"), &st->parked_pips)) {
+         json_decref(root);
+         return NULL;
+     }
+-    json_t *parked = json_object_get(root, "parked_floats");
+-    for (size_t i = 0; i < st->parked_floats.len; i++) {
+-        parked_entry_t entry = st->parked_floats.items[i];
+-        json_t *record = json_pack("{s:I,s:I}", "id", (json_int_t)entry.id, "ws", (json_int_t)entry.ws_id);
+-        if (!record || json_array_append_new(parked, record) != 0) {
+-            json_decref(root);
+-            return NULL;
+-        }
+-    }
+     return root;
+ }
+ 
+@@ -268,4 +273,5 @@ void local_state_free(local_state_t *st) {
+     id_list_free(&st->floated_ids);
+     id_list_free(&st->hidden_ids);
+     parked_list_free(&st->parked_floats);
++    parked_list_free(&st->parked_pips);
+ }
+diff --git a/state.h b/state.h
+index a2f8651241..010776a791 100644
+--- a/state.h
++++ b/state.h
+@@ -19,6 +19,7 @@
+     id_list_t floated_ids;
+     id_list_t hidden_ids;
+     parked_list_t parked_floats;
++    parked_list_t parked_pips;
+ } local_state_t;
+ 
+ typedef enum {

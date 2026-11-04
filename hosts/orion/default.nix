@@ -1,4 +1,5 @@
 {
+  avenPackage,
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
@@ -13,6 +14,7 @@
   imports = [
     ./hardware.nix
     ./backup.nix
+    (import ./aven.nix { inherit avenPackage; })
     ./memory.nix
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
@@ -25,6 +27,7 @@
         t3CodePackage
         agenixNixosModule
         ;
+      extraPathPackages = [ avenPackage ];
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix

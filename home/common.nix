@@ -4,6 +4,7 @@
     ./apps/helix/base.nix
     ./apps/zed/base.nix
     ./forwarded-agent.nix
+    ./grimoire.nix
     ./apps/nushell.nix
     ./apps/tmux.nix
     ./apps/vcs.nix

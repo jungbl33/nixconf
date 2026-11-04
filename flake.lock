@@ -451,6 +451,26 @@
         "type": "github"
       }
     },
+    "noctalia-jmap-mail-notifier": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797509188,
+        "narHash": "sha256-mIFX4LUw1IPc6UbMUxoOcp6A+02DwJ1vGFEv2aChoEE=",
+        "owner": "jungbl33",
+        "repo": "noctalia-jmap-mail-notifier",
+        "rev": "a2264f12d0c9db92f84189e31c7f697cff8d8768",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jungbl33",
+        "repo": "noctalia-jmap-mail-notifier",
+        "type": "github"
+      }
+    },
     "nur": {
       "inputs": {
         "flake-parts": [
@@ -506,6 +526,7 @@
         "nixpkgs": "nixpkgs_3",
         "noctalia": "noctalia",
         "noctalia-greeter": "noctalia-greeter",
+        "noctalia-jmap-mail-notifier": "noctalia-jmap-mail-notifier",
         "rex": "rex",
         "stylix": "stylix",
         "zen-browser": "zen-browser"

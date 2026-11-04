@@ -153,24 +153,27 @@ window after activation.
 Niri imports the released [COSMIC floating exceptions](https://github.com/pop-os/cosmic-comp/blob/master/data/tiling-exceptions.ron)
 from the pinned Nixpkgs source. These rules affect placement only. Includes are
 applied in order, so a later local rule can set `open-floating false` to tile
-a matching app. Firefox and Zen picture-in-picture use the rules above. Manually
-floating a window (`Super+Ctrl+I`) runs `niri-float-ctl float` for ordinary
-floating only: first-time floating windows receive a default `60% × 70%` size
-and non-overlapping placement on the current workspace without entering the
-scratchpad (skipping PiP windows). `Super+Shift+I` (`niri-float-ctl float-hide`)
-temporarily hides or restores only ordinary floating windows belonging to the
-current workspace via `niriusd` (preserving focus on tiling, keeping browser
-PiP and global scratchpad windows untouched, never leaking across workspaces,
-and recovering orphaned floats onto the current workspace if their home
-workspace closed). For global cross-workspace windows, `Super+Alt+I` (use left Alt
-on `kr104`) runs `niri-float-ctl scratchpad-toggle` to add the focused window
-to the global `niriusd` scratchpad (floating it with default sizing if tiled,
-stashing it away, and returning focus to tiling) or release an existing
-scratchpad window back to ordinary floating on the current workspace (excluding
-PiP windows). `Super+Alt+Shift+I` (`niri-float-ctl scratchpad-hide`, left Alt
-on `kr104`) shows or hides global scratchpad windows on any workspace and
-staggers summoned windows away from existing ordinary floating windows and each
-other.
+a matching app. Firefox and Zen picture-in-picture use the rules above.
+
+`niri-float-ctl` and `niriusd` handle what Niri's own floating layer does not.
+The Float (`Super+F`) and PiP (`Super+P`) menus run it on the active window:
+
+| Menu keys | Action |
+| --- | --- |
+| `F F` | Float the window, or return it to tiling. A window floated for the first time gets `60% × 70%` of the screen and a place that does not cover other floats |
+| `F Tab` | Switch focus between floating and tiled windows |
+| `F H` | Hide or show the ordinary floats of the current workspace. PiP and drawer windows stay as they are. Floats whose workspace has closed return to the current one |
+| `F R` | Reset the size of a float, the default width (⅔) and height of a tiled window, or the size and corner of a PiP |
+| `F Q W / A S` | Move the float to a corner (stays open to compare corners); the four keys are laid out like the screen |
+| `F D` | Open or close the drawer, the `niriusd` scratchpad shared by all workspaces |
+| `F T` | Put the window into the drawer, or take it out to the current workspace. PiP windows cannot be stashed |
+| `P R` | Reset PiP to its default size in the bottom-right corner |
+| `P Q W / A S` | Move PiP to a corner and keep its size (stays open to compare corners) |
+| `P H` | Hide or show PiP |
+| `P Tab` | Switch focus between PiP and the other windows |
+
+PiP windows follow the active workspace. Tiling a PiP window ends that; a
+follow policy set by hand on any other window is kept.
 
 An input update can change the imported matches. Inspect the generated KDL with
 `nix build --no-link --print-out-paths .#checks.x86_64-linux.niri-window-rules`.
@@ -180,78 +183,77 @@ Niri and COSMIC can match missing window attributes differently.
 
 ### Shared Niri keyboard workflow
 
-Neumann, Torvalds, and Turing share this keymap. With `H/J/K/L`, `Super`
-changes focus, `Super+Ctrl` moves the selected window, `Super+Alt+J/K`
-transfers directly to adjacent workspaces, and `Super+Shift` resizes it.
-Use left Ctrl (or Caps Lock, remapped to Left Ctrl via `keyd`) or left Alt on
-the `kr104` layout, which reserves the right keys for Hanja and Hangul.
+Neumann, Torvalds, and Turing share this keymap. A few reflexes are direct keys;
+everything else is in single-page menus, so nothing has to be memorized. **Super+/**
+opens all of them, and `?` there lists the direct keys.
 
-All keys in this table include **Super**. `1..9,0` means workspace indices
-1 through 10 on the current monitor, not permanent workspace identities.
+All keys in this table include **Super**. Workspace numbers are positions on the
+current monitor, not permanent workspace identities.
 
 | Keys | Action |
 | --- | --- |
-| `H/L` | Focus the left/right column, or floating window in that direction |
-| `J/K` | Focus the window below/above (next/previous tab in a tabbed column), then the next workspace in that direction at the edge |
-| `U/I` | Focus the tiling/floating layer |
-| Arrow keys | Focus the monitor in that physical direction |
-| `1..9,0` | Focus the indexed workspace |
-| `Ctrl+H/L` | Move the column left/right, or move the floating window left/right |
-| `Ctrl+J/K` | Move the window down/up within its column, then to the adjacent workspace at the edge. Floating windows move down/up on screen |
-| `Ctrl+U/I` | Send the selected window to tiling, or float it on the current workspace (`60% × 70%` first-float default size + non-overlapping cascade) |
-| `Shift+I` | Temporarily hide or restore ordinary floating windows belonging to the current workspace via `niriusd` (excluding browser PiP and global scratchpads) |
-| `Alt+I` | Add the selected window to the global scratchpad and stash it, or release a scratchpad window back to ordinary floating (excluding browser PiP) |
-| `Alt+Shift+I` | Show or hide explicit global scratchpad windows across any workspace via `niriusd` (leaving ordinary floating windows and browser PiP untouched) |
-| `Alt+J/K` | Transfer the whole column, or floating window, to the adjacent workspace and follow |
-| `Alt+Shift+J/K` | Transfer only the selected window (tiled or floating) to the adjacent workspace and follow |
-| `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
-| `Ctrl+Arrow` | Transfer the whole column, or floating window, to that monitor |
-| `Shift+1..9,0` | Transfer only the selected window to that workspace and follow |
-| `Shift+Arrow` | Transfer only the selected window to that monitor |
-| `Shift+H/L` | Decrease/increase width in 10% steps |
-| `Shift+J/K` | Increase/decrease window height in 10% steps |
-| `Ctrl+Shift+J/K`, `Ctrl+Shift+1..9,0` | Reorder the workspace itself |
-| `Ctrl+Shift+Arrow` | Transfer the workspace to that monitor |
-| `R`, `Shift+R` | Cycle width presets forward/backward (75%, 50%) |
-| `Ctrl+R` | Restore automatic height allocation; tiled/tabbed only |
-| `[` / `]` | Join the adjacent column if alone, or detach the selected window toward that side |
-| `Ctrl+[` / `Ctrl+]` | Swap the selected window with the active window in the adjacent column |
-| `T` | Toggle the column's vertical split/tab display without changing membership |
-| `F`, `Shift+F`, `M` | Toggle full column width, fullscreen, or ordinary window maximization |
-| `C` | Center the view on the tiled column, or center the floating window's position |
-| `Super` (release alone), `Tab`, `Space` | Toggle overview (tapping Super alone or Super+Tab) or launcher |
-| `Enter`, `E`, `B`, `Q` | Open a terminal, file manager, browser, or close the selected window |
-| `Shift+B` | Open Little Zen quick lookup (floats centered) |
-| `V` (hold) | Push-to-talk: unmute the default audio source while held and mute on release (`allow-when-locked`) |
-| `S`, `,` | Toggle control center or shell settings |
-| `Escape`, `Shift+Escape` | Lock, or lock and suspend |
-| `Shift+/` (`?`) | Show native shortcut help |
-| `Ctrl+Escape` | Toggle application shortcut inhibition; this key cannot itself be inhibited |
+| `Super` (release alone) | Toggle the overview; type there to launch an application |
+| `Space` | Application launcher |
+| `/` | All commands |
+| Left/Right or `H/L` | Focus the column in that direction, then the next monitor at the edge |
+| Up/Down or `K/J` | Focus the window above/below, then the next workspace at the edge |
+| `Shift` + the same keys | Take the column (left/right) or the window (up/down) along |
+| `1..9`, `Shift+1..9` | Focus that workspace, or send the window there |
+| `Page Up`, `Page Down` | Focus the workspace above/below |
+| `Tab` | Return to the previous workspace |
+| Wheel, `Shift`+wheel | Focus the next workspace, or the next column |
+| `` ` ``, `` Shift+` `` | Recent windows of the current application |
+| `Return`, `B`, `Shift+B` | Terminal, Zen Browser, Little Zen quick lookup |
+| `Q`, `Z` | Close the window, zoom (maximize) the column |
+| `V` (hold) | Voice push-to-talk: unmute the microphone while held, also on the lock screen |
+| `Escape` | Lock |
+| `Ctrl+Escape` | Toggle application shortcut inhibition; an application cannot inhibit this key itself |
 
-Recent-use navigation stays on **Alt+Tab / Alt+Shift+Tab**. **Alt+grave /
-Alt+Shift+grave** limits it to the current application's windows. These four
-explicit native MRU bindings replace the defaults, so Super+Shift+Tab no longer
-opens an unrelated recent-window switcher. Print / Ctrl+Print / Alt+Print retain
-region / screen / window capture. Device keys retain volume, brightness, and
-playback control. Launches, closes, toggles, layer switches, column membership
-edits, preset cycles, and captures do not repeat while held; directional
-navigation, rearrangement, and size increments do. Workstations track
-`niri-unstable` from `niri-nix` for animated cross-workspace window movement,
-bare-`Super` release overview, guaranteed press/release binds (`Super+V`
-push-to-talk), and the `GlobalShortcuts` portal via `xdg-desktop-portal-gnome`.
+**Alt+Tab / Alt+Shift+Tab** switch between all recent windows. **Print** takes a
+screenshot without closing open menus and tooltips. Volume, brightness, and
+playback keys work on the lock screen and while an application inhibits
+shortcuts. Turing, whose volume keys are disabled in `hosts/turing/input.nix`,
+uses `Super+=`, `Super+-`, and `Super+Backspace` (mute) instead.
 
-A group is a Niri column; browser tabs are a different object. Membership edits
-and tab display do nothing to floating windows. Width is shared by a tiled
-column, while height follows its split/tab allocation and application size
-constraints. Maximizing/fullscreening a member of a split column can separate
-it into another column; leaving that state is not a general layout undo.
-Floating windows temporarily enter tiling for these states and can return on
-exit. Transfers preserve floating membership. Native tools such as the MRU
-switcher, screenshot UI, and launcher retain their own selection/cancel keys.
+| Menu | Contents |
+| --- | --- |
+| `Super+A` Apps | Role-first daily apps: Terminal (Ghostty), Browser (Zen), Editor (Zed), Files (Luciole), Mail (aerc), Chat (Beeper), Notes (Obsidian), Agenda (Aven) |
+| `Super+M` Move | Columns, windows, joining and splitting, swapping, tabs, new workspace, monitors, workspace order |
+| `Super+R` Resize | Width and height steps, ⅓ · ½ · ⅔ (default) · full, fullscreen, windowed fullscreen, center, reset to default |
+| `Super+F` Float, `Super+P` PiP | See [Niri floating windows](#niri-floating-windows) |
+| `Super+C` Capture & Cast | Screenshots, annotation, live drawing, color picker, screen-share target |
+| `Super+S` System | Clipboard, notifications, quick settings, Do Not Disturb, keep awake, sleep, power, settings |
 
-After activation, exercise both split and tabbed columns, floating windows,
-workspace transfers, and a second monitor. Check Alt-based MRU, Super overview,
-the inhibition escape key in a remote application, and maximization/restoration.
+A menu closes after its action. Rows marked `↻` keep it open because pressing the
+key again does something more; `Esc` or `Enter` ends those pages. Pressing the
+same menu key again closes it, pressing another `Super+<key>` switches menus, and
+`Super+arrows` or `H/J/K/L` moves focus across windows while a sticky menu stays
+open. `Backspace` goes up one page. In Move and Resize, `H/J/K/L` work like the
+arrows.
+
+`home/desktop/niri.nix` defines each menu once and derives both the page in
+`Super+/` and its direct `Super+<key>` binding from it. Two wrappers support
+them: `niri-which-key` toggles/replaces an open menu and merges Noctalia's live
+three-color palette template onto the Nix-managed menu config, and
+`niri-which-key-capture` waits until the menu has disappeared before a capture
+starts. `home/desktop/wlr-which-key-v3.patch` closes a menu that loses keyboard
+focus, tolerates the Super key that opened it, and adds the `label` and `hidden`
+entry fields.
+
+Workstations track `niri-unstable` from `niri-nix` for animated cross-workspace
+window movement, the bare-`Super` release overview, press/release binds (used
+by push-to-talk), and the `GlobalShortcuts` portal via
+`xdg-desktop-portal-gnome`.
+
+A Niri column can hold several windows, stacked or as tabs; browser tabs are a
+different object. Joining, swapping, and tab display do nothing to floating
+windows. Width is shared by a tiled column, while height follows its split/tab
+allocation and application size constraints. Maximizing or fullscreening a
+member of a split column can separate it into another column; leaving that state
+is not a general layout undo.
+
+After activation, exercise split and tabbed columns, floating windows, the
+menus, and a second monitor. Check `Super+Ctrl+Escape` in a remote application.
 Generated configuration checks cannot prove keyboard ergonomics or compositor
 behavior in the running session.
 
@@ -549,6 +551,64 @@ The [upstream login-server lifecycle](https://www.superlogical.com/rex/docs/linu
 keeps account servers alive when the login controller restarts or upgrades;
 each account server keeps its current binary until its sessions end. Package
 and configuration checks do not prove an actual iPhone connection or PAM login.
+
+### Aven on Orion and workstations (experiment)
+
+`exp/aven` installs headless `aven` from the existing `llm-agents` input on
+Orion, installs the prebuilt GPUI `aven-desktop` package
+(`roles/jungblee-workstation/aven-desktop.nix`, which embeds the `aven`
+CLI/TUI/MCP and launches the GUI when opened from the desktop launcher without
+a terminal) on Torvalds, Turing, and Neumann, and declares Orion's private
+end-to-end encrypted sync server (`hosts/orion/aven.nix`).
+
+To try Aven locally without configuring sync, press **Super+A**, then **A** or open
+**Aven** from the Noctalia launcher on a workstation, or run `aven demo` /
+`aven` in a terminal on any host. To enable private Tailscale-only HTTPS sync
+through Orion (`https://orion.tailscale.jungbl33.com`, resolving to Orion's
+Tailscale IP `100.96.78.10`), use the host-scoped `host-setup aven`
+(`host-setup-aven`) wrapper or run the underlying commands directly:
+
+```sh
+# On Orion (as jungblee; supports --status, --join, and --force)
+host-setup aven
+# Equivalent underlying steps:
+# aven server setup --url https://orion.tailscale.jungbl33.com
+# sudo systemctl start aven-server
+# systemctl status acme-orion.tailscale.jungbl33.com caddy aven-server
+
+# On the first client device (using the one-hour setup invitation; supports --status, --join, --invite, --daemon-only, --force)
+host-setup aven
+# Equivalent underlying steps:
+# aven sync setup
+# aven config set sync.enabled true
+# aven daemon install
+
+# Add laptops or the iOS/Android Aven app (keep Tailscale enabled on the phone)
+host-setup aven --invite
+# Equivalent underlying command:
+# aven sync invite
+
+# Join an additional NixOS workstation (or refresh only the daemon with --daemon-only)
+host-setup aven --join
+# Join Orion's own client DB for T3 agents (aven is on Orion T3 PATH; synced by aven-sync)
+host-setup aven --join
+```
+
+`aven-server.service` is gated by
+`ConditionPathExists=/home/jungblee/.local/state/aven/server/sync-server.sqlite`
+and binds loopback `127.0.0.1:3746` only. Orion reuses the shared
+[Tailscale HTTPS](#tailscale-https-tailscalejungbl33com) ACME, Caddy, and
+`tailscale0`-only firewall baseline (using `hosts/orion/tailscale-cloudflare-dns.age`
+on `main`) while overriding the root virtual host with
+`reverse_proxy http://127.0.0.1:3746`. Port `3746` remains loopback-only and
+closed in the firewall.
+
+The sync server holds only client-encrypted data and is not a backup; keep local
+backups (`aven backup`) separately. Package and configuration checks do not prove
+live ACME certificate issuance, TLS handshakes, sync, mobile pairing, Cloudflare
+Tunnel reachability, Grok Bot MCP calls, or the desktop reminder daemon. Removing
+`exp/aven` from the composition removes the package and Orion units while leaving
+local SQLite databases under `~/.local/state/aven` for user review.
 
 ### T3 Code on Orion
 
@@ -857,50 +917,43 @@ Defender Firewall inbound TCP `443` to the `Tailscale` interface.
 
 ### Ritchie Remote Desktop
 
-Neumann, Torvalds, and Turing install the declarative `ritchie-rdp` launcher. Search for
-**Ritchie Remote Desktop** in Noctalia or run this command in a graphical Niri
-session:
+Neumann, Torvalds, and Turing install the declarative `ritchie-rdp` launcher
+and its matching `sdl-freerdp` binary (`home/desktop/remote-access.nix`).
+Search for **Ritchie Remote Desktop** in Noctalia or run this command in a
+graphical Niri session:
 
 ```nu
 ritchie-rdp
 ```
 
-The launcher opens a dedicated profile in the pinned Remmina graphical
-frontend. Remmina uses libfreerdp 3 directly as its RDP backend, with
-H.264, NLA, dynamic resolution, automatic reconnect, remote audio, clipboard,
-and RDP-UDP transport available. It connects through the Tailscale MagicDNS
-name `ritchie` as the local Windows account `RITCHIE\User`; no fixed tailnet IP
-is part of the profile.
+The launcher runs the SDL3 native Wayland `sdl-freerdp` client
+(`SDL_VIDEO_DRIVER=wayland`) from a locally overridden FreeRDP 3 build with
+`openh264 = null` (so FreeRDP selects FFmpeg `libavcodec` instead of OpenH264
+for Windows GPU-encoded H.264/AVC444 streams) and `WITH_RDPEUDP=ON` (enabling
+UDP multitransport). It connects through the Tailscale MagicDNS name `ritchie`
+as the local Windows account `RITCHIE\User` with `/sec:nla`, `/cert:tofu`,
+`/gfx:avc444`, `/multitransport:udp`, `/network:auto`, `+dynamic-resolution`,
+`+auto-reconnect` (`/auto-reconnect-max-retries:10`), text-only clipboard
+(`/clipboard:direction-to:all,files-to:off`), and `/sound:sys:pulse`. No fixed
+tailnet IP, password, PIN, certificate bypass, file clipboard, or device
+redirection (drive, microphone, USB, printer, smart-card) is enabled.
 
-Home Manager seeds one private mutable profile under
-`~/.local/share/remmina/` only when no profile carries the managed Ritchie
-marker. Remmina may rename its profile file after graphical edits, so the
-launcher resolves that marker instead of depending on a filename. Open the
-full Remmina app, select **Ritchie**, and choose edit to change display,
-toolbar, fullscreen, quality, monitor, clipboard, audio, or device options.
-Later activations preserve the edited profile; an ambiguous duplicate marker
-fails closed instead of opening an arbitrary connection.
-
-The safe initial profile uses a single dynamically resizing window because
-native Wayland multi-monitor behavior is less reliable; enable multi-monitor
-in Remmina only after testing it with the current Niri layout. Clipboard and
-local audio are enabled, while drive, microphone, USB, printer, serial,
-parallel, smart-card, gateway, and SSH-tunnel redirection start disabled.
-
-Enter the account's actual Windows password in Remmina; a Windows Hello PIN
-will not work for RDP. Selecting password storage uses the workstation's
-GNOME Keyring/libsecret integration. No password, PIN, certificate bypass, or
-credential is stored in this repository or placed on the command line. The
-initial profile keeps NLA and certificate verification enabled; confirm the
-first fingerprint and investigate an unexpected later certificate change
-instead of selecting an ignore-certificate option.
+Enter the account's actual Windows password in the SDL credential dialog; a
+Windows Hello PIN will not work for RDP. FreeRDP stores accepted TOFU server
+certificates under `~/.config/freerdp/server`. Confirm the first fingerprint
+and investigate any unexpected later certificate change rather than bypassing
+verification. For one-off overrides (such as `/gfx:avc420` or
+`/multitransport:tcp-only`), invoke the installed `sdl-freerdp` binary directly.
 
 Ritchie remains Windows-owned mutable state: Remote Desktop and NLA must stay
 enabled, Tailscale must run unattended, and the PC must remain powered and
-awake. Its Windows Firewall should permit RDP only from the intended tailnet
-peers. Tailnet policy should separately grant only the owner identity access to
-Ritchie TCP and UDP 3389. Do not expose 3389 through a router port-forward or
-Tailscale Funnel.
+awake. Full-screen 60 FPS GPU H.264 encoding additionally relies on Windows
+Terminal Services policies (`bEnumerateHWBeforeSW=1`,
+`AVCHardwareEncodePreferred=1`, `AVC444ModePreferred=1`, and
+`DWMFRAMEINTERVAL=15`). Its Windows Firewall should permit RDP only from the
+intended tailnet peers. Tailnet policy should separately grant only the owner
+identity access to Ritchie TCP and UDP 3389. Do not expose 3389 through a
+router port-forward or Tailscale Funnel.
 
 ### Ritchie game streaming
 
@@ -953,6 +1006,63 @@ check the actual game's compatibility before considering additional drivers.
 References: [Sunshine setup](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html),
 [display/network options](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html),
 and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide).
+
+### Fastmail JMAP on workstations (experiment)
+
+[The mail module](home/apps/mail.nix) configures Neumann, Torvalds, and Turing
+for `me@jungbl33.com` at `https://api.fastmail.com/jmap/session`. It registers
+the pinned [JMAP Mail Notifier](https://github.com/jungbl33/noctalia-jmap-mail-notifier)
+flake source as a read-only Noctalia `path` plugin source (`jmap-mail`, after the
+built-in `official` and `community` git sources in
+[home/desktop/noctalia.nix](home/desktop/noctalia.nix)) and enables
+`jungbl33/jmap-mail-notifier`. Add its **inbox** widget in Noctalia
+under **Settings → Bar** on each workstation. Keep credentials out of Noctalia's
+settings, which override the managed configuration.
+
+- Click the widget or a summary notification to toggle the unread Inbox panel.
+  **Open mail** focuses or launches aerc. Clicking a message row or an individual
+  notification passes its JMAP ID to the packaged
+  [aerc-open-mail](home/apps/aerc-open-mail.py) as `-- {id}`. The plugin hides
+  **Mark as read** when the server reports read-only access or rejects the write.
+- The opener uses aerc's Unix socket and the global
+  [`:view-uid` command](home/apps/aerc-view-uid.patch) to open the Inbox message
+  even when a different folder is selected. Concurrent clicks share one Ghostty
+  launch. Closing its window [terminates aerc on SIGHUP](home/apps/aerc-no-sighup-reload.patch).
+  Use `:reload` inside aerc to reload configuration.
+- aerc previews HTML with `w3m` and [renders supported images](home/apps/aerc-inline-octet-stream-images.patch)
+  through Vaxis, including GIF and image attachments mislabeled as
+  `application/octet-stream`. Use `:open` for an external viewer.
+
+#### Provisioning and rotation
+
+[agenix](roles/jungblee-workstation/fastmail-secrets.nix) uses the enrolled
+workstation's `/etc/age/host.key` to install two files owned by `jungblee` with
+mode `0400`. Noctalia reads `/run/agenix/fastmail-jmap-notify` (read-only Mail).
+aerc reads `/run/agenix/fastmail-jmap-mail` (Mail and Submission) through
+`source-cred-cmd`.
+
+1. Run `host-setup age-key` on each new workstation. Add its public key to
+   [fastmail-enrollment.nix](roles/jungblee-workstation/fastmail-enrollment.nix).
+   Keep an independent recovery recipient. [Both agenix rules](roles/jungblee-workstation/fastmail-agenix-rules.nix)
+   use all enrolled host and recovery keys.
+2. Point `NH_FLAKE` at the checkout. Run the appropriate
+   [setup command](roles/jungblee-workstation/host-setup-fastmail.sh) as your
+   regular user. Enter tokens only at the prompts.
+   - For initial setup, run `host-setup fastmail`. It prompts for the
+     notification token first, then the mail token.
+   - After changing recipients, run `host-setup fastmail --rekey` on an enrolled
+     host that can decrypt the existing pair, or use
+     `host-setup fastmail --rekey -i /path/to/recovery.agekey`. Rekeying preserves
+     the token values.
+   - To replace tokens, run `host-setup fastmail --force`. Add `--notify-only`
+     or `--mail-only` to replace just one when the other ciphertext exists.
+3. Include both encrypted `.age` files in the checkout used by each workstation,
+   then run `nh os switch` there. Neither file is needed for bootstrap. A lone
+   ciphertext, directory, or symlink fails the NixOS assertion. Hosts outside
+   the enrollment list receive neither secret.
+4. Run `host-setup fastmail --status` to check enrollment, the two ciphertext
+   paths, and the presence of readable, nonempty runtime files. This check
+   does not authenticate to Fastmail or compare the decrypted tokens.
 
 ### Other workstation applications
 
@@ -1125,7 +1235,7 @@ Appearance (`style == "Fusion"`, custom palette, WhiteSur icons,
 `xdgdesktopportal`) and Sarasa font settings, Qt session variables
 (`QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE`), and FileChooser portal
 routing (`luciole;gtk`) on Neumann, Torvalds, and Turing; `luciole-contract`
-checks Luciole's portal registration, `Mod+E` binding, directory MIME default,
+checks Luciole's portal registration, Apps menu launch entry, directory MIME default,
 floating chooser rule, validated `config.toml`, and Noctalia palette template;
 `theme-projection-contract` checks
 `nix_gtk_apply` synchronous `/gtk/apply.sh` hook wiring, validated Noctalia
