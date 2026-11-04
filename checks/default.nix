@@ -40,8 +40,21 @@
     ;
   lib = pkgs.lib;
 })
+// (import ./rex.nix {
+  inherit orion pkgs;
+  lib = pkgs.lib;
+})
 // (import ./assertions.nix {
   inherit orion pkgs torvalds;
+  lib = pkgs.lib;
+})
+// (import ./mail.nix {
+  inherit
+    neumann
+    pkgs
+    torvalds
+    turing
+    ;
   lib = pkgs.lib;
 })
 // (import ./theme.nix {

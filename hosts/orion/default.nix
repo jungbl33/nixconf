@@ -9,6 +9,7 @@
   t3CodePackage,
   homeManagerModule,
   agenixNixosModule,
+  rexNixosModule,
 }:
 { lib, pkgs, ... }:
 let
@@ -21,6 +22,7 @@ in
     ./memory.nix
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
+    rexNixosModule
     (import ./secondbrain/secondbrain-runtime.nix { inherit codexPackage; })
     (import ./activity-capture/activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3/t3-runtime.nix {
@@ -77,6 +79,17 @@ in
   services.tailscale = {
     useRoutingFeatures = "server";
     extraSetFlags = [ "--advertise-exit-node" ];
+  };
+
+  # The iPhone client reaches this account through Tailscale HTTPS.
+  services.rex.loginServer = {
+    enable = true;
+    accounts.jungblee.principals = [ "tailscale:dlwjdqls0828@gmail.com" ];
+    defaults."tailscale:dlwjdqls0828@gmail.com" = "jungblee";
+    tailscaleServe = {
+      enable = true;
+      httpsPort = 7297;
+    };
   };
 
   time.timeZone = "Asia/Seoul";

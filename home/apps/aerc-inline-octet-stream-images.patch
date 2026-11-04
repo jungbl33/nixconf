@@ -1,0 +1,135 @@
+--- a/app/msgviewer.go
++++ b/app/msgviewer.go
+@@ -8,6 +8,7 @@
+ 	"io"
+ 	"os"
+ 	"os/exec"
++	"path/filepath"
+ 	"slices"
+ 	"strings"
+ 	"sync/atomic"
+@@ -29,6 +30,7 @@
+ 	"go.rockorager.dev/vaxis/widgets/align"
+ 
+ 	// Image support
++	_ "image/gif"
+ 	_ "image/jpeg"
+ 	_ "image/png"
+ 
+@@ -40,6 +42,7 @@
+ // All imported image types need to be explicitly stated here. We want to check
+ // if we _can_ display something before we download it
+ var supportedImageTypes = []string{
++	"image/gif",
+ 	"image/jpeg",
+ 	"image/png",
+ 	"image/bmp",
+@@ -47,6 +50,17 @@
+ 	"image/webp",
+ }
+ 
++var supportedImageExtensions = []string{
++	".bmp",
++	".gif",
++	".jpeg",
++	".jpg",
++	".png",
++	".tif",
++	".tiff",
++	".webp",
++}
++
+ var _ ProvidesMessages = (*MessageViewer)(nil)
+ 
+ type MessageViewer struct {
+@@ -633,16 +647,20 @@
+ 
+ func (pv *PartViewer) decodeImage() {
+ 	atomic.StoreInt32(&pv.copying, copying)
++	source := pv.source
+ 	go func() {
+ 		defer log.PanicHandler()
+-		defer pv.Invalidate()
+-		defer atomic.StoreInt32(&pv.copying, 0)
+-		img, _, err := image.Decode(pv.source)
+-		if err != nil {
+-			log.Errorf("error decoding image: %v", err)
+-			return
+-		}
+-		pv.image = img
++		img, _, err := image.Decode(source)
++		ui.QueueFunc(func() {
++			if err != nil {
++				log.Errorf("error decoding image: %v", err)
++				pv.err = err
++			} else {
++				pv.image = img
++			}
++			atomic.StoreInt32(&pv.copying, 0)
++			pv.Invalidate()
++		})
+ 	}()
+ }
+ 
+@@ -836,7 +854,7 @@
+ func (pv *PartViewer) Draw(ctx *ui.Context) {
+ 	style := pv.uiConfig.GetStyle(config.STYLE_DEFAULT)
+ 	switch {
+-	case pv.filter == nil && canInline(pv.part.FullMIMEType()) && pv.err == nil:
++	case pv.filter == nil && canInlinePart(pv.part) && pv.err == nil:
+ 		pv.inlineImg = true
+ 	case pv.filter == nil:
+ 		// No filter, can't inline, and/or we attempted to inline an image
+@@ -1000,3 +1018,15 @@
+ func canInline(mime string) bool {
+ 	return slices.Contains(supportedImageTypes, mime)
+ }
++
++func canInlinePart(part *models.BodyStructure) bool {
++	mime := part.FullMIMEType()
++	if canInline(mime) {
++		return true
++	}
++	if mime != "application/octet-stream" {
++		return false
++	}
++	ext := strings.ToLower(filepath.Ext(part.FileName()))
++	return ext == "" || slices.Contains(supportedImageExtensions, ext)
++}
+--- /dev/null
++++ b/app/msgviewer_inline_test.go
+@@ -0,0 +1,34 @@
++package app
++
++import (
++	"bytes"
++	"image"
++	"image/png"
++	"testing"
++	"time"
++
++	"git.sr.ht/~rjarry/aerc/lib/ui"
++)
++
++func TestImagePublishedByUI(t *testing.T) {
++	var pngData bytes.Buffer
++	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
++		t.Fatal(err)
++	}
++	for _, data := range [][]byte{pngData.Bytes(), nil} {
++		pv := PartViewer{source: bytes.NewReader(data)}
++		pv.decodeImage()
++		select {
++		case cb := <-ui.Callbacks:
++			if pv.image != nil || pv.err != nil {
++				t.Fatal("published before UI callback")
++			}
++			cb()
++		case <-time.After(time.Second):
++			t.Fatal("no UI callback")
++		}
++		if (pv.err != nil) != (data == nil) || (pv.image != nil) != (data != nil) {
++			t.Fatalf("unexpected image %v, error %v", pv.image, pv.err)
++		}
++	}
++}

@@ -12,8 +12,8 @@ Options:
   -h, --help  Show this help and app list
 
 App names:
-  Core:     t3, zen, obsidian
-  Optional: vesktop, steam, ritchie, sober (Neumann)
+  Core:     t3, zen, obsidian, fastmail
+  Optional: flectar, vesktop, steam, ritchie, sober (Neumann)
 EOF
 }
 
@@ -26,6 +26,8 @@ declare -rA app_markers=(
   [t3]="$config_home/t3code-v2"
   [zen]="$config_home/zen|$HOME/.zen"
   [obsidian]="$config_home/obsidian"
+  [fastmail]="$config_home/com.fastmail.Fastmail|$config_home/Fastmail"
+  [flectar]="$data_home/flectar-mail|$config_home/flectar-mail"
   [vesktop]="$config_home/vesktop/state.json"
   [steam]="$data_home/Steam"
   [ritchie]="$config_home/Moonlight Game Streaming Project|$config_home/remmina/remmina.pref"
@@ -36,6 +38,8 @@ declare -rA app_cmd=(
   [t3]='t3code-desktop'
   [zen]='zen'
   [obsidian]='obsidian'
+  [fastmail]='fastmail'
+  [flectar]='flectar-mail'
   [vesktop]='vesktop'
   [steam]='steam'
   [ritchie]='moonlight'
@@ -46,6 +50,8 @@ declare -rA app_pattern=(
   [t3]='t3code-desktop|t3code/apps/desktop'
   [zen]='(/|\.)zen(-wrapped)?([[:space:]]|$)|/zen-bin'
   [obsidian]='(/|\.)obsidian(-wrapped)?([[:space:]]|$)|/obsidian'
+  [fastmail]='(/|\.)fastmail(-desktop)?(-wrapped)?([[:space:]]|$)|/fastmail'
+  [flectar]='(/|\.)flectar-mail(-wrapped)?([[:space:]]|$)'
   [vesktop]='(/|\.)vesktop(-wrapped)?([[:space:]]|$)|/vesktop'
   [steam]='(/|\.)steam(-wrapped)?([[:space:]]|$)'
   [ritchie]='(/|\.)moonlight(-wrapped)?([[:space:]]|$)'
@@ -56,6 +62,8 @@ declare -rA app_note=(
   [t3]='Sign in to T3 Connect; keep Local environment OFF when t3code.service runs'
   [zen]='Sign in / sync Zen profile and enable 1Password extension'
   [obsidian]='Sign in to Obsidian Sync and open SecondBrain'
+  [fastmail]='Sign in to Fastmail Desktop and disable in-app notifications (Noctalia owns alerts)'
+  [flectar]='Optional JMAP GUI; keep notifications off'
   [vesktop]='Sign in to Discord account'
   [steam]='Sign in to Steam'
   [ritchie]='Pair Moonlight PIN or save Ritchie RDP credentials in Remmina (ritchie-rdp)'
@@ -141,9 +149,9 @@ if [[ "$mode" != "guide" && ${#target_apps[@]} -gt 0 ]]; then
   exit 2
 fi
 
-core_apps=(t3 zen obsidian)
+core_apps=(t3 zen obsidian fastmail)
 
-optional_apps=(vesktop steam ritchie)
+optional_apps=(flectar vesktop steam ritchie)
 if [[ "${HOST_NAME:-}" == "neumann" ]] \
   && command -v flatpak >/dev/null 2>&1 \
   && flatpak info --user org.vinegarhq.Sober >/dev/null 2>&1; then

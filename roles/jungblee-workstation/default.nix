@@ -3,6 +3,7 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
+  flectarMailPackage,
   grokBotPackage,
   lucioleHomeModule,
   luciolePackage,
@@ -15,6 +16,7 @@
   stylixHomeModule,
   t3CodePackage,
   zenPackage,
+  agenixNixosModule,
 }:
 let
   userName = "jungblee";
@@ -74,6 +76,9 @@ in
         userName
         ;
     })
+    (import ./fastmail-secrets.nix {
+      inherit agenixNixosModule userName;
+    })
   ];
 
   users.users.${userName}.extraGroups = [ "networkmanager" ];
@@ -104,6 +109,7 @@ in
     _module.args = {
       inherit
         appearance
+        flectarMailPackage
         grokBotPackage
         luciolePackage
         niriPackage

@@ -514,6 +514,54 @@ the client, remove its shared workstation package and protocol associations,
 and Orion's separate package, protocol associations, and autostart;
 local app data and the provider's account/cloud data need separate user review.
 
+### Rex on Orion (experiment)
+
+`exp/rex` adds the official Rex Linux server to Orion through its upstream
+NixOS module. The `rex` flake input selects the preview and uses the root
+Nixpkgs for packaging. Review a Rex update on its topic before
+refreshing the personal composition.
+
+The owner already has access to the iPhone beta client. Its remote connection
+uses Orion's existing Tailscale enrollment and HTTPS at:
+
+```text
+https://orion.tail40b338.ts.net:7297
+```
+
+After an approved activation, turn on Tailscale on the iPhone, sign in as the
+same owner allowed in `services.rex.loginServer.accounts.jungblee.principals`,
+and enter this URL in Rex's remote server address field. The login server
+selects `jungblee` by default. If the tailnet policy restricts Orion to TCP 443,
+extend the existing owner-to-Orion grant to include TCP 7297. Account enrollment
+and tailnet policy remain operator state.
+
+The official login server verifies Tailscale identity, opens a PAM login
+session and starts the terminal server as `jungblee`, with the existing home
+and login shell. Only the exact owner principal is admitted; root, wildcard and
+anonymous account grants are absent. The module installs the CLI, terminfo and
+SSH fallback globally. There is no separate Home Manager Rex service.
+
+The module owns `rex-login-server.service` and `rex-tailscale-serve.service`.
+It maps HTTPS 7297 to a dedicated Unix socket. Keep other Serve mappings
+intact when maintaining this port. Orion's tailnet needs MagicDNS and HTTPS.
+
+Use `systemctl status rex-login-server rex-tailscale-serve` and
+`tailscale serve status` to check the 7297 mapping.
+Connect from the iPhone, verify `id -un` is `jungblee`, the home and Nushell/PATH
+are correct, then close and reopen the app and reattach the same terminal.
+After the account server exists, `rex --autostart=false ls` on Orion should
+show the same sessions; verify this before treating local and phone work as
+one server. SSH agent forwarding is not automatically inherited by an iPhone
+Rex session; Git authentication and the existing signing policy need separate
+confirmation.
+
+The [upstream login-server lifecycle](https://www.superlogical.com/rex/docs/linux/login-server)
+keeps account servers alive when the login controller restarts or upgrades;
+each account server keeps its current binary until its sessions end. Package
+and configuration checks do not prove an actual iPhone connection or PAM login.
+Removing `exp/rex` from the composition removes the controller and its Serve
+mapping; review live terminals and mutable Rex data before activating removal.
+
 ### Exo on Orion
 
 Orion supplies Exo's host prerequisites but does not package its source. Exo
@@ -1046,6 +1094,68 @@ check the actual game's compatibility before considering additional drivers.
 References: [Sunshine setup](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html),
 [display/network options](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html),
 and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide).
+
+### Fastmail JMAP on workstations (experiment)
+
+`exp/fastmail` adds Fastmail JMAP (`me@jungbl33.com`, `https://api.fastmail.com/jmap/session`)
+across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail.nix):
+
+- **Noctalia JMAP notification & inbox panel plugin (`jungblee/fastmail-jmap`)**:
+  Deployed to `~/.local/share/noctalia/plugins/fastmail-jmap/` (keeping Noctalia's
+  built-in `official`, `community`, and `local` plugin sources intact). Its
+  `[[service]]` uses `noctalia.httpStream()` for real-time JMAP SSE push,
+  `Email/changes` with `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()`
+  catch-up, and persistent `state.json` under `noctalia.pluginDataDir()`.
+  Notifications use native clickable `noctalia.notify()` toasts (`plugin_api = 56`)
+  that open the message via `aerc-open-mail` (`:view-uid`). The sync cursor advances
+  once Noctalia accepts the notifications for enqueueing. Display and user
+  interaction are unconfirmed. Clicking the `jungblee/fastmail-jmap:inbox`
+  bar widget toggles `jungblee/fastmail-jmap:inbox-panel`, an attached popup
+  showing unread Inbox mail with inline JMAP text/HTML body previews and direct
+  **Open in aerc** handoff.
+- **Fastmail Desktop (`pkgs.fastmail-desktop`)**: Official GUI client. Disable
+  in-app desktop notifications so Noctalia remains the single notification owner.
+- **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
+  leaving `image/*` and `application/octet-stream` unset in `[filters]` with two
+  focused patches: [aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch)
+  for native Vaxis/Kitty Graphics Protocol image attachments and
+  [aerc-view-uid.patch](home/apps/aerc-view-uid.patch) adding a global `:view-uid`
+  command invoked over IPC by [aerc-open-mail.py](home/apps/aerc-open-mail.py)
+  (paired with `w3m` HTML preview and `xdg-open` `:open`).
+- **Flectar Mail (`roles/jungblee-workstation/flectar-mail.nix`)**: Custom
+  AppImage wrapper for the native Rust GUI (alpha caveat: upstream JMAP send
+  issue `#572`; notifications remain owned by Noctalia).
+
+API tokens are provisioned via `agenix` onto `/run/agenix/fastmail-jmap-notify`
+(read-only Mail scope for Noctalia) and `/run/agenix/fastmail-jmap-mail` (Mail +
+Submission scope for `aerc`), owned by `jungblee` (`0400`) and decrypted on boot
+using each workstation's `/etc/age/host.key` identity. Plaintext tokens never
+enter Nix or Git.
+
+To enroll, inspect, or rotate tokens across workstations:
+
+1. Bootstrap each workstation's identity key (`host-setup age-key`) and add
+   its `age1...` public key to
+   [roles/jungblee-workstation/fastmail-enrollment.nix](roles/jungblee-workstation/fastmail-enrollment.nix)
+   (imported by
+   [roles/jungblee-workstation/fastmail-agenix-rules.nix](roles/jungblee-workstation/fastmail-agenix-rules.nix)).
+2. Create, rekey, or verify the encrypted `.age` files with
+   `host-setup fastmail` (`host-setup-fastmail`, supporting `--status`, `--force`,
+   `--notify-only`, `--mail-only`, and `--rekey [-i <recovery.agekey>]`):
+
+   ```nu
+   host-setup fastmail --status
+   host-setup fastmail
+   # Later when adding hosts or rotating tokens:
+   host-setup fastmail --rekey -i /path/to/recovery.agekey
+   ```
+
+3. Run `nh os switch`.
+   [roles/jungblee-workstation/fastmail-secrets.nix](roles/jungblee-workstation/fastmail-secrets.nix)
+   automatically activates decryption once both `.age` files exist alongside
+   `fastmail-enrollment.nix`. Before a workstation is enrolled (or before both
+   `.age` files exist), switching and booting remain clean and the Noctalia
+   plugin stays in `retrying` mode without failing activation.
 
 ### Other workstation applications
 
@@ -1645,7 +1755,8 @@ user-manager linger, the user service and its sole explicit continuous-sync
 process. It also distinguishes the native T3 owner from its waiting runner,
 checks T3 providers and T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
 and ensures no Tailscale Serve target forwards to loopback port 39773 and
-Tailscale Funnel remains disabled. Missing external Tailscale enrollment
+Tailscale Funnel remains disabled. It also checks Orion's Rex login server and
+Tailscale Serve units. Missing external Tailscale enrollment
 remains `UNPROVEN`; runtime drift after those prerequisites is a failure.
 `Obsidian vault status` notes that the provider exposes no stable last-success
 or replication-lag contract. These are boundary observations, not proof of
