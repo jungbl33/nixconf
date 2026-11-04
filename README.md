@@ -220,6 +220,7 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | `F`, `Shift+F`, `M` | Toggle full column width, fullscreen, or ordinary window maximization |
 | `C` | Center the view on the tiled column, or center the floating window's position |
 | `Super` (release alone), `Tab`, `Space` | Toggle overview (tapping Super alone or Super+Tab) or launcher |
+| `A` | Open Aven |
 | `Enter`, `E`, `B`, `Q` | Open a terminal, file manager, browser, or close the selected window |
 | `Shift+B` | Open Little Zen quick lookup (floats centered) |
 | `V` (hold) | Push-to-talk: unmute the default audio source while held and mute on release (`allow-when-locked`) |
@@ -549,6 +550,64 @@ The [upstream login-server lifecycle](https://www.superlogical.com/rex/docs/linu
 keeps account servers alive when the login controller restarts or upgrades;
 each account server keeps its current binary until its sessions end. Package
 and configuration checks do not prove an actual iPhone connection or PAM login.
+
+### Aven on Orion and workstations (experiment)
+
+`exp/aven` installs headless `aven` from the existing `llm-agents` input on
+Orion, installs the prebuilt GPUI `aven-desktop` package
+(`roles/jungblee-workstation/aven-desktop.nix`, which embeds the `aven`
+CLI/TUI/MCP and launches the GUI when opened from the desktop launcher without
+a terminal) on Torvalds, Turing, and Neumann, and declares Orion's private
+end-to-end encrypted sync server (`hosts/orion/aven.nix`).
+
+To try Aven locally without configuring sync, press **Super+A** or open
+**Aven** from the Noctalia launcher on a workstation, or run `aven demo` /
+`aven` in a terminal on any host. To enable private Tailscale-only HTTPS sync
+through Orion (`https://orion.tailscale.jungbl33.com`, resolving to Orion's
+Tailscale IP `100.96.78.10`), use the host-scoped `host-setup aven`
+(`host-setup-aven`) wrapper or run the underlying commands directly:
+
+```sh
+# On Orion (as jungblee; supports --status, --join, and --force)
+host-setup aven
+# Equivalent underlying steps:
+# aven server setup --url https://orion.tailscale.jungbl33.com
+# sudo systemctl start aven-server
+# systemctl status acme-orion.tailscale.jungbl33.com caddy aven-server
+
+# On the first client device (using the one-hour setup invitation; supports --status, --join, --invite, --daemon-only, --force)
+host-setup aven
+# Equivalent underlying steps:
+# aven sync setup
+# aven config set sync.enabled true
+# aven daemon install
+
+# Add laptops or the iOS/Android Aven app (keep Tailscale enabled on the phone)
+host-setup aven --invite
+# Equivalent underlying command:
+# aven sync invite
+
+# Join an additional NixOS workstation (or refresh only the daemon with --daemon-only)
+host-setup aven --join
+# Join Orion's own client DB for T3 agents (aven is on Orion T3 PATH; synced by aven-sync)
+host-setup aven --join
+```
+
+`aven-server.service` is gated by
+`ConditionPathExists=/home/jungblee/.local/state/aven/server/sync-server.sqlite`
+and binds loopback `127.0.0.1:3746` only. Orion reuses the shared
+[Tailscale HTTPS](#tailscale-https-tailscalejungbl33com) ACME, Caddy, and
+`tailscale0`-only firewall baseline (using `hosts/orion/tailscale-cloudflare-dns.age`
+on `main`) while overriding the root virtual host with
+`reverse_proxy http://127.0.0.1:3746`. Port `3746` remains loopback-only and
+closed in the firewall.
+
+The sync server holds only client-encrypted data and is not a backup; keep local
+backups (`aven backup`) separately. Package and configuration checks do not prove
+live ACME certificate issuance, TLS handshakes, sync, mobile pairing, Cloudflare
+Tunnel reachability, Grok Bot MCP calls, or the desktop reminder daemon. Removing
+`exp/aven` from the composition removes the package and Orion units while leaving
+local SQLite databases under `~/.local/state/aven` for user review.
 
 ### T3 Code on Orion
 
@@ -953,6 +1012,63 @@ check the actual game's compatibility before considering additional drivers.
 References: [Sunshine setup](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html),
 [display/network options](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html),
 and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide).
+
+### Fastmail JMAP on workstations (experiment)
+
+[The mail module](home/apps/mail.nix) configures Neumann, Torvalds, and Turing
+for `me@jungbl33.com` at `https://api.fastmail.com/jmap/session`. It registers
+the pinned [JMAP Mail Notifier](https://github.com/jungbl33/noctalia-jmap-mail-notifier)
+flake source as a read-only Noctalia `path` plugin source (`jmap-mail`, after the
+built-in `official` and `community` git sources in
+[home/desktop/noctalia.nix](home/desktop/noctalia.nix)) and enables
+`jungbl33/jmap-mail-notifier`. Add its **inbox** widget in Noctalia
+under **Settings → Bar** on each workstation. Keep credentials out of Noctalia's
+settings, which override the managed configuration.
+
+- Click the widget or a summary notification to toggle the unread Inbox panel.
+  **Open mail** focuses or launches aerc. Clicking a message row or an individual
+  notification passes its JMAP ID to the packaged
+  [aerc-open-mail](home/apps/aerc-open-mail.py) as `-- {id}`. The plugin hides
+  **Mark as read** when the server reports read-only access or rejects the write.
+- The opener uses aerc's Unix socket and the global
+  [`:view-uid` command](home/apps/aerc-view-uid.patch) to open the Inbox message
+  even when a different folder is selected. Concurrent clicks share one Ghostty
+  launch. Closing its window [terminates aerc on SIGHUP](home/apps/aerc-no-sighup-reload.patch).
+  Use `:reload` inside aerc to reload configuration.
+- aerc previews HTML with `w3m` and [renders supported images](home/apps/aerc-inline-octet-stream-images.patch)
+  through Vaxis, including GIF and image attachments mislabeled as
+  `application/octet-stream`. Use `:open` for an external viewer.
+
+#### Provisioning and rotation
+
+[agenix](roles/jungblee-workstation/fastmail-secrets.nix) uses the enrolled
+workstation's `/etc/age/host.key` to install two files owned by `jungblee` with
+mode `0400`. Noctalia reads `/run/agenix/fastmail-jmap-notify` (read-only Mail).
+aerc reads `/run/agenix/fastmail-jmap-mail` (Mail and Submission) through
+`source-cred-cmd`.
+
+1. Run `host-setup age-key` on each new workstation. Add its public key to
+   [fastmail-enrollment.nix](roles/jungblee-workstation/fastmail-enrollment.nix).
+   Keep an independent recovery recipient. [Both agenix rules](roles/jungblee-workstation/fastmail-agenix-rules.nix)
+   use all enrolled host and recovery keys.
+2. Point `NH_FLAKE` at the checkout. Run the appropriate
+   [setup command](roles/jungblee-workstation/host-setup-fastmail.sh) as your
+   regular user. Enter tokens only at the prompts.
+   - For initial setup, run `host-setup fastmail`. It prompts for the
+     notification token first, then the mail token.
+   - After changing recipients, run `host-setup fastmail --rekey` on an enrolled
+     host that can decrypt the existing pair, or use
+     `host-setup fastmail --rekey -i /path/to/recovery.agekey`. Rekeying preserves
+     the token values.
+   - To replace tokens, run `host-setup fastmail --force`. Add `--notify-only`
+     or `--mail-only` to replace just one when the other ciphertext exists.
+3. Include both encrypted `.age` files in the checkout used by each workstation,
+   then run `nh os switch` there. Neither file is needed for bootstrap. A lone
+   ciphertext, directory, or symlink fails the NixOS assertion. Hosts outside
+   the enrollment list receive neither secret.
+4. Run `host-setup fastmail --status` to check enrollment, the two ciphertext
+   paths, and the presence of readable, nonempty runtime files. This check
+   does not authenticate to Fastmail or compare the decrypted tokens.
 
 ### Other workstation applications
 

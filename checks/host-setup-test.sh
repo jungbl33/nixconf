@@ -521,7 +521,6 @@ test_gui_apps() {
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
   grep -qE 'ritchie[[:space:]]+\[INIT\]' <<<"$status_out"
   grep -qE 'vesktop[[:space:]]+\[INIT\]' <<<"$status_out"
-
   HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" PATH="$TORVALDS_BIN" \
     host-setup-gui-apps zen >/dev/null
   expect_exit 2 "torvalds: host-setup-gui-apps sober (non-neumann)" \

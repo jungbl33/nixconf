@@ -1,5 +1,5 @@
 {
-  description = "Explicit NixOS configurations for Orion, Torvalds, Turing, and Neumann";
+  description = "Explicit NixOS configurations for Orion, Vega, Torvalds, Turing, and Neumann";
 
   # Client cache hints for this checkout. Jungblee's user capsule grants Nix
   # administrator authority, so nh can use newly declared URLs/keys before
@@ -10,10 +10,12 @@
     extra-substituters = [
       "https://cache.numtide.com"
       "https://noctalia.cachix.org"
+      "http://vega:8080/nixconf"
     ];
     extra-trusted-public-keys = [
       "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
       "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
+      "nixconf:QZRVz1HIm8dzeD/vKaA60Y6aQJDy+M+8Md+yeY8f0kI="
     ];
   };
 
@@ -71,6 +73,10 @@
       url = "github:noctalia-dev/noctalia-greeter";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    noctalia-jmap-mail-notifier = {
+      url = "github:jungbl33/noctalia-jmap-mail-notifier";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     stylix = {
       url = "github:nix-community/stylix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -95,6 +101,7 @@
       noctalia,
       luciole,
       noctalia-greeter,
+      noctalia-jmap-mail-notifier,
       stylix,
       zen-browser,
       ...
@@ -103,6 +110,8 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       llmAgentsPackages = llm-agents.packages.${system};
+      avenPackage = llmAgentsPackages.aven;
+      avenDesktopPackage = import ./roles/jungblee-workstation/aven-desktop.nix { inherit pkgs; };
       aiCliPackages = {
         codexPackage = llmAgentsPackages.codex;
         antigravityPackage = llmAgentsPackages.antigravity-cli;
@@ -133,6 +142,7 @@
         aiCliPackages
         // {
           inherit
+            avenDesktopPackage
             grokBotPackage
             niriPackage
             niriWindowRules
@@ -144,10 +154,12 @@
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
           noctaliaPackage = noctalia.packages.${system}.default;
+          jmapMailPluginSource = noctalia-jmap-mail-notifier.outPath;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;
           zenPackage = zen-browser.packages.${system}.default;
+          agenixNixosModule = agenix.nixosModules.default;
         }
       );
 
@@ -158,6 +170,7 @@
             aiCliPackages
             // {
               inherit
+                avenPackage
                 grokBotPackage
                 t3CodePackage
                 ;
@@ -167,6 +180,11 @@
             }
           ))
         ];
+      };
+
+      vega = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [ ./hosts/vega ];
       };
 
       torvalds = nixpkgs.lib.nixosSystem {
@@ -226,6 +244,11 @@
           ))
         ];
       };
+
+      grimoireHome = home-manager.lib.homeManagerConfiguration {
+        inherit pkgs;
+        modules = [ ./home/grimoire-standalone.nix ];
+      };
     in
     {
       nixosConfigurations = {
@@ -234,12 +257,18 @@
           orion
           torvalds
           turing
+          vega
           ;
+      };
+
+      homeConfigurations = {
+        "jungblee@grimoire" = grimoireHome;
       };
 
       packages.${system} = {
         agenix = agenix.packages.${system}.default;
         bootvine = pkgs.bootvine;
+        vega-bootstrap-disk = import ./hosts/vega/bootstrap-disk.nix { inherit pkgs; };
       };
 
       checks.${system} =
@@ -250,6 +279,8 @@
             neumann
             torvalds
             turing
+            vega
+            grimoireHome
             ;
         })
         // {

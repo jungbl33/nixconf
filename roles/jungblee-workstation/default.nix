@@ -1,7 +1,9 @@
 {
+  avenDesktopPackage,
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
+  jmapMailPluginSource,
   grokBotPackage,
   lucioleHomeModule,
   luciolePackage,
@@ -16,6 +18,7 @@
   stylixHomeModule,
   t3CodePackage,
   zenPackage,
+  agenixNixosModule,
 }:
 let
   userName = "jungblee";
@@ -36,7 +39,11 @@ let
     icons.light = "WhiteSur";
   };
 in
-{ config, pkgs, ... }:
+{
+  config,
+  pkgs,
+  ...
+}:
 let
   ownerAccount = config.users.users.${userName} or { };
   ownerHome = config.home-manager.users.${userName} or { };
@@ -57,6 +64,7 @@ in
     niriNixosModule
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit zenPackage; })
+    (import ./aven.nix { inherit avenDesktopPackage userName; })
     (import ./system.nix { inherit luciolePackage niriPackage; })
     (import ./greeter.nix { cursor = appearance.cursor; })
     ./input-method.nix
@@ -69,6 +77,9 @@ in
         t3CodePackage
         userName
         ;
+    })
+    (import ./fastmail-secrets.nix {
+      inherit agenixNixosModule userName;
     })
   ];
 
@@ -100,6 +111,7 @@ in
     _module.args = {
       inherit
         appearance
+        jmapMailPluginSource
         grokBotPackage
         luciolePackage
         niriFloatCtlPackage

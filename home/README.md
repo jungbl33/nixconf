@@ -12,6 +12,9 @@
 | 공통 T3 Desktop·Grok Bot·Moonlight 선택과 Grok 콜백 | `workstation.nix` |
 | Ghostty의 패키지·설정·세션·테마 연결 | `apps/ghostty.nix` |
 | Luciole 파일 매니저·Noctalia 테마·MIME·피커 창 규칙 | `apps/luciole.nix` |
+| Fastmail 계정·Noctalia JMAP 알림 플러그인 설정 | `apps/mail.nix` |
+| 알림 클릭 시 aerc에서 해당 메일 열기 | `apps/aerc-open-mail.py` · `apps/aerc-view-uid.patch` |
+| aerc 이미지 미리보기·Ghostty 종료 처리 | `apps/aerc-inline-octet-stream-images.patch` · `apps/aerc-no-sighup-reload.patch` |
 | Zed 공통 언어 설정 / 로컬 GUI | `apps/zed/base.nix` / `desktop.nix` |
 | Helix 공통 편집 설정 / 그래픽 연결 | `apps/helix/base.nix` / `desktop.nix` |
 | Niri의 창 규칙·단축키·키보드 배치 | `desktop/niri.nix` |
@@ -21,6 +24,8 @@
 | 공통 언어 검사 / 설치 도구 | `language-policy.nix` / `common.nix` |
 | 프롬프트 문법 | `prompt-policy.nix` |
 | 에이전트 전역 안내(Grice 격률 · `jj-workflow` · `toolbox`) | `common.nix` · `agent-reply-policy.md` |
+| 공용 원격 빌더 `grimoire` SSH 별칭·온디맨드 래퍼 | `grimoire.nix` · `grimoire-build.sh` |
+| 공용 호스트 `grimoire`용 standalone Home Manager 구성 | `grimoire-standalone.nix` |
 
 Helix·Zed의 `desktop.nix`는 `imports = [ ./base.nix ];`로 기본 구성을 함께 선택한다.
 `common.nix`도 같은 파일 경로를 import하므로 Nix 모듈의 경로 기준 중복 제거를 사용한다.
@@ -29,7 +34,7 @@ Helix·Zed의 `desktop.nix`는 `imports = [ ./base.nix ];`로 기본 구성을 �
 양쪽에서 사용된다. Desktop 설정이 GUI 패키지와 환경별 연결을 추가한다.
 
 일반 모듈은 Home Manager의 표준 `config`, `lib`, `pkgs`를 사용한다. Appearance·외부
-T3 Desktop·Grok Bot·Luciole·`niriWindowRules`는 persona의 제한된 Home 인자로 전달된다. 같은 파일 이름의
+JMAP 메일 플러그인·T3 Desktop·Grok Bot·Luciole·Niri·`niriWindowRules`는 persona의 제한된 Home 인자로 전달된다. 같은 파일 이름의
 공통화나 일괄 variant 생성, 전역 입력 주입, 자동 discovery는 하지 않는다.
 
 이 배치는 앱 구현을 찾는 비용을 줄이고, 적용 대상은 manifest에서 확인하는 탐색을

@@ -37,6 +37,7 @@ let
       baseUnit = cfg.systemd.services."acme-${domain}" or null;
       renewUnit = cfg.systemd.services."acme-order-renew-${domain}" or null;
       caddy = cfg.services.caddy;
+      expectedRootUpstreams = lib.optional (name == "orion") "127.0.0.1:3746";
       expectedT3Port = if name == "orion" then 39773 else 3773;
       expectedEnvFile = expectedEnvFileByHost.${name};
       firewallInterfaces = cfg.networking.firewall.interfaces;
@@ -96,6 +97,7 @@ let
         caddy
         domain
         failures
+        expectedRootUpstreams
         expectedT3Port
         ;
     }
@@ -203,7 +205,7 @@ in
         check_caddy() {
           echo "Checking HTTPS routes for $1"
           ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config "$2" > caddy.json
-          ${lib.getExe pkgs.jq} -e --arg domain "$1" --arg upstream "$3" '
+          ${lib.getExe pkgs.jq} -e --arg domain "$1" --arg upstream "$3" --argjson rootUpstreams "$4" '
             def handlers: .. | objects | select(has("handler"));
             def unconditional_handlers:
               [
@@ -227,9 +229,13 @@ in
               [.routes[] | {match, upstreams: [upstreams]}] | sort_by(.match);
             def site_route($host):
               .routes[] | select(.match == [{host: [$host]}]);
-            def root_ok($domain):
+            def root_ok($domain; $rootUpstreams):
               (site_route($domain) | first_terminal) as $h
-              | $h != null and $h.handler == "static_response" and (($h.status_code // 200 | tonumber) == 200);
+              | if ($rootUpstreams | length) == 0 then
+                  $h != null and $h.handler == "static_response" and (($h.status_code // 200 | tonumber) == 200)
+                else
+                  $h != null and $h.handler == "reverse_proxy" and ([$h | upstreams] == $rootUpstreams)
+                end;
             def t3_ok($t3; $upstream):
               (site_route($t3) | first_terminal) as $h
               | $h != null
@@ -257,10 +263,10 @@ in
                   (.status_code // 200 | tonumber) as $code | $code < 300 or $code >= 400)
                 and tls_hosts($tags) == ([$domain, $t3] | sort)
                 and sites == ([
-                  {match: [{host: [$domain]}], upstreams: []},
+                  {match: [{host: [$domain]}], upstreams: $rootUpstreams},
                   {match: [{host: [$t3]}], upstreams: [$upstream]}
                 ] | sort_by(.match))
-                and root_ok($domain)
+                and root_ok($domain; $rootUpstreams)
                 and t3_ok($t3; $upstream)
               )
           ' caddy.json
@@ -271,6 +277,7 @@ in
               entry.domain
               (toString entry.caddy.configFile)
               "127.0.0.1:${toString entry.expectedT3Port}"
+              (builtins.toJSON entry.expectedRootUpstreams)
             ]
           }
         '') hostChecks}

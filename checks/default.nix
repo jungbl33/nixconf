@@ -4,6 +4,8 @@
   neumann,
   torvalds,
   turing,
+  vega,
+  grimoireHome,
 }:
 let
   lib = pkgs.lib;
@@ -34,6 +36,7 @@ let
   };
 in
 (import ./editors.nix { inherit pkgs; })
+// (import ./aven.nix fleetArgs)
 // (import ./access.nix fleetArgs)
 // (import ./t3.nix fleetArgs)
 // (import ./rex.nix {
@@ -47,13 +50,25 @@ in
     torvalds
     ;
 })
+// (import ./mail.nix workstationArgs)
 // (import ./theme.nix workstationArgs)
 // (import ./luciole.nix workstationArgs)
 // (import ./niri.nix workstationArgs)
 // (import ./tailscale-https.nix fleetArgs)
 // {
   t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
-  nix-cache-trust = import ./nix-cache-trust.nix fleetHosts;
+  backup-contract = import ./backup.nix {
+    inherit
+      lib
+      orion
+      pkgs
+      vega
+      ;
+  };
+  grimoire-contract = import ./grimoire.nix (fleetArgs // { inherit grimoireHome; });
+  grimoire-home = grimoireHome.activationPackage;
+  nix-cache-trust = import ./nix-cache-trust.nix (fleetHosts // { inherit vega; });
+  vega-contract = import ./vega.nix { inherit lib pkgs vega; };
   inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };
   package-search = import ./package-search.nix fleetArgs;
   project-shell = import ./project-shell.nix fleetArgs;
@@ -70,4 +85,5 @@ in
   neumann = neumann.config.system.build.toplevel;
   torvalds = torvalds.config.system.build.toplevel;
   turing = turing.config.system.build.toplevel;
+  vega = vega.config.system.build.toplevel;
 }

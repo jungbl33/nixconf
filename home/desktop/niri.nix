@@ -17,9 +17,16 @@ let
     patches = (old.patches or [ ]) ++ [ ./nirius-scratchpad-id-and-hide.patch ];
   });
   niriusd = lib.getExe' niriusPackage "niriusd";
-  niriFloatCtlBin = lib.getExe niriFloatCtlPackage;
+  niriBin = lib.getExe niriPackage;
+  # Carry pip-hide locally while testing the Mod+W keymap in megamerge before
+  # pushing exp/pip-hide to the public niri-float-ctl repository.
+  niriFloatCtlPatched = niriFloatCtlPackage.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./niri-float-ctl-pip-hide.patch ];
+  });
+  niriFloatCtlBin = lib.getExe niriFloatCtlPatched;
   noctalia = lib.getExe config.programs.noctalia.package;
   playerctl = lib.getExe pkgs.playerctl;
+  wlrWhichKey = lib.getExe pkgs.wlr-which-key;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
   pushToTalk = pkgs.writeShellApplication {
     name = "niri-push-to-talk";
@@ -119,7 +126,7 @@ let
 in
 {
   home.packages = [
-    niriFloatCtlPackage
+    niriFloatCtlPatched
     niriusPackage
   ];
 
@@ -351,6 +358,13 @@ in
           _props.repeat = false;
           toggle-overview = [ ];
         };
+        "Mod+W" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Open window / float / PiP / system leader menu";
+          };
+          spawn = [ wlrWhichKey ];
+        };
         "Mod+Shift+Slash" = {
           _props.repeat = false;
           show-hotkey-overlay = [ ];
@@ -580,36 +594,6 @@ in
             "float"
           ];
         };
-        "Mod+Shift+I" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Hide or restore floating windows on this workspace";
-          };
-          spawn = [
-            niriFloatCtlBin
-            "float-hide"
-          ];
-        };
-        "Mod+Alt+I" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Add or remove window from scratchpad";
-          };
-          spawn = [
-            niriFloatCtlBin
-            "scratchpad-toggle"
-          ];
-        };
-        "Mod+Alt+Shift+I" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Show or hide global scratchpad windows";
-          };
-          spawn = [
-            niriFloatCtlBin
-            "scratchpad-hide"
-          ];
-        };
         "Mod+Ctrl+Left".move-column-to-monitor-left = [ ];
         "Mod+Ctrl+Right".move-column-to-monitor-right = [ ];
         "Mod+Ctrl+Up".move-column-to-monitor-up = [ ];
@@ -685,6 +669,114 @@ in
         "Mod+Ctrl+Shift+9".move-workspace-to-index = 9;
         "Mod+Ctrl+Shift+0".move-workspace-to-index = 10;
       };
+    };
+  };
+
+  programs.wlr-which-key = {
+    enable = true;
+    settings = {
+      font = "${appearance.fonts.monospace} 12";
+      background = "#181825e6";
+      color = "#cdd6f4";
+      border = "#89b4fa";
+      separator = " ➜ ";
+      border_width = 2;
+      corner_r = 10;
+      padding = 16;
+      rows_per_column = 8;
+      column_padding = 28;
+      anchor = "center";
+      inhibit_compositor_keyboard_shortcuts = true;
+      auto_kbd_layout = true;
+      menu = [
+        {
+          key = "f";
+          desc = "Float window (default size + cascade)";
+          cmd = "${niriFloatCtlBin} float";
+        }
+        {
+          key = "t";
+          desc = "Move window to tiling";
+          cmd = "${niriBin} msg action move-window-to-tiling";
+        }
+        {
+          key = "h";
+          desc = "Hide / restore workspace floats";
+          cmd = "${niriFloatCtlBin} float-hide";
+        }
+        {
+          key = "s";
+          desc = "Scratchpad toggle focused window";
+          cmd = "${niriFloatCtlBin} scratchpad-toggle";
+        }
+        {
+          key = "a";
+          desc = "Scratchpad show / hide all";
+          cmd = "${niriFloatCtlBin} scratchpad-hide";
+        }
+        {
+          key = "p";
+          desc = "PiP hide / restore";
+          cmd = "${niriFloatCtlBin} pip-hide";
+        }
+        {
+          key = "w";
+          desc = "Window / column layout";
+          submenu = [
+            {
+              key = "c";
+              desc = "Center window";
+              cmd = "${niriBin} msg action center-window";
+            }
+            {
+              key = "m";
+              desc = "Maximize window to edges";
+              cmd = "${niriBin} msg action maximize-window-to-edges";
+            }
+            {
+              key = "t";
+              desc = "Toggle tabbed column display";
+              cmd = "${niriBin} msg action toggle-column-tabbed-display";
+            }
+            {
+              key = "r";
+              desc = "Reset window height";
+              cmd = "${niriBin} msg action reset-window-height";
+            }
+          ];
+        }
+        {
+          key = "x";
+          desc = "System / session";
+          submenu = [
+            {
+              key = "l";
+              desc = "Lock session";
+              cmd = "${noctalia} msg session lock";
+            }
+            {
+              key = "s";
+              desc = "Lock and suspend";
+              cmd = "${noctalia} msg session lock-and-suspend";
+            }
+            {
+              key = "c";
+              desc = "Toggle control center";
+              cmd = "${noctalia} msg panel-toggle control-center";
+            }
+            {
+              key = "k";
+              desc = "Show Niri hotkey overlay";
+              cmd = "${niriBin} msg action show-hotkey-overlay";
+            }
+            {
+              key = "i";
+              desc = "Toggle shortcut inhibition";
+              cmd = "${niriBin} msg action toggle-keyboard-shortcuts-inhibit";
+            }
+          ];
+        }
+      ];
     };
   };
 
