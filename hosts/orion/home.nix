@@ -9,6 +9,18 @@ let
   osc = lib.getExe pkgs.osc;
   python = lib.getExe pkgs.python3;
   api42Script = "${config.home.homeDirectory}/Projects/42api/coalition_circles.py";
+  hostSetupOnePassword = pkgs.writeShellApplication {
+    name = "host-setup-onepassword";
+    runtimeInputs = [
+      pkgs._1password-cli
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    runtimeEnv = {
+      USER_NAME = config.home.username;
+    };
+    text = builtins.readFile ./host-setup-onepassword.sh;
+  };
 in
 {
   # Orion has no dynamic theme provider, so Home Manager owns the complete
@@ -61,6 +73,7 @@ in
   # to own the optional Obsidian Headless CLI.
   home = {
     packages = [
+      hostSetupOnePassword
       pkgs._1password-cli
       pkgs.gcc
       pkgs.gnumake

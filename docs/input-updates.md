@@ -1,17 +1,20 @@
 # Input update reviews
 
-Review input updates against the committed configuration. Use a candidate lock
-to evaluate and compare the changes before adopting it.
+At 04:00 every day in Asia/Seoul, the T3 task in the existing Nixconf
+conversation reviews the inputs, adopts verified updates in the local
+repository, reviews their affected docs and checks, and then checks the rest
+of the repository for stale material. The repository review also runs when
+inputs are unchanged or a candidate is held.
 
 ## Make and evaluate a candidate
 
 Read the repository instructions and inspect `jj status` and the intended
-revision first. Preserve other work. Generate a candidate outside the tracked
-source tree:
+revision first. Preserve other work. A candidate can be generated outside the
+tracked source tree:
 
 ```sh
-repo=$PWD
-review_dir=$(mktemp -d)
+repo=/home/jungblee/nixconf
+review_dir=$(mktemp -d "$repo/.direnv/input-review.XXXXXXXX")
 nix flake update --flake "$repo" --output-lock-file "$review_dir/flake.lock"
 nix eval --json --reference-lock-file "$review_dir/flake.lock" \
   --no-write-lock-file "$repo#nixosConfigurations.orion.config.system.nixos.version"
@@ -28,15 +31,18 @@ Temporary review directories may be removed after the report.
 ## Decide whether to adopt
 
 Compare root inputs and their dependency locks, then inspect the upstream
-release notes and source for relevant changes. A fixed tag stays fixed unless a separately reviewed tag change is justified. Keep external
-packages' own dependency graph when it is needed to reuse their binary cache.
+release notes and source for relevant changes. A fixed tag stays fixed unless a separately reviewed tag change is justified.
+Keep external packages' own dependency graph when it is needed to reuse their
+binary cache.
 
 Evaluate all four hosts, including NixOS and Home Manager assertions and
 warnings. Check the selected package versions, generated configuration, and
 only the existing lightweight fixtures affected by the update. Pay particular
-attention to Orion's T3 native browser, public Connect build settings,
-Codex-only provider policy, libsecret/keyring API, and activity-export schema.
-Check the workstations' Niri, Noctalia, and theme interfaces as well.
+attention to Orion's T3 native browser, Connect build settings, declared
+provider policy, libsecret/keyring API, and activity-export schema. Check the
+workstations' Niri, Noctalia, and theme interfaces. When a selected topic
+enables out-of-tree kernel modules or manually supplied installers, check
+kernel compatibility and manual source requirements.
 
 Query the configured binary caches for exact selected store paths with Nix.
 Distinguish cached upstream implementations, local wrapper/configuration
@@ -44,12 +50,55 @@ derivations, unavailable substitutes, and manually supplied licensed sources.
 Do not start a broad system build to discover a cache miss. A dry run can reveal
 the closure cost; cache metadata and evaluation do not prove runtime success.
 
-Report changed input and application versions, material fixes/security changes,
-per-host risks, failed checks, cache gaps, and a clear recommendation to adopt or
-hold. Identify checks still needing deployment, a real GUI/account, a VM, or a
-reboot. Keep review work separate from applying the chosen configuration.
+## Adopt verified changes
 
-When adopting an update, review the affected documentation, examples, and
-checks in the same change. Keep current behavior, operational constraints, and
-recovery procedures. Remove superseded steps and one-time status or verification
-reports. Read exact versions and store paths from the selected flake.
+Adopt the verified candidate when material changes are understood, affected
+checks pass, and the work can be done without disturbing concurrent changes.
+For an independently safe subset, evaluate the resulting lock before adoption.
+Record blockers and keep the accepted revision for anything unresolved.
+
+Use the [megamerge workflow](development-workflow.md). Land shared input
+updates on `main` and keep experimental dependencies with their owning topic.
+Evaluate the shared and selected trees with their own locks. Rebase the selected
+topics, preserve any required merge resolutions, and leave a clean working-copy
+commit. Keep both trees usable at every committed step.
+
+Review the affected docs, examples, tests, and diagnostics against the new
+inputs. Correct verified drift in the owning commit, then rerun affected
+checks against the exact revision to be kept. Keep regression coverage for
+behavior that consumers rely on.
+
+## Review the rest of the repository
+
+Review the remaining tracked documentation, configurations, scripts, examples,
+and checks against their current owners and callers. Look for broken
+references, superseded procedures or defaults, retired features, and tests
+that freeze private implementation details without guarding behavior.
+
+Check the shared tree and selected composition against the
+[adoption and merge policy](development-workflow.md#adopt-remove-and-apply).
+Confirm that new main commits stand on their own and that an adopted default
+includes its declaration, documentation and relevant checks. Flag defaults
+already adopted for shared use that still live only on experimental topics.
+Check that the selected topics start at main and that the merge contains only
+necessary resolutions. Report discrepancies with their commits or files. Keep unrelated
+topic promotion or history repair in its own change.
+
+Read the shared tree separately. Flag trial and rollout narratives, one-time
+status or verification reports, superseded workarounds, and version or cache
+snapshots that can be read from the flake. Retain reasons, constraints, and
+procedures that still matter to someone using, maintaining, or recovering the
+configuration. Apply this pass even when the input lock does not change.
+
+Report verified unrelated findings with file paths and evidence. Leave
+unrelated edits for their own changes.
+
+In the existing conversation, report the adoption or hold decision, important
+input and runtime changes, cache or manual installer gaps, the revisions kept,
+checks run, and any material areas still unverified. Distinguish static and
+fixture evidence from results that require a GUI, account, VM, or restart.
+
+The scheduled task can update local commits and bookmarks. Publishing and
+system activation require separate authorization. Keep `stateVersion`,
+credentials, and provider enrollment under their existing ownership. The
+activity collector's generated-message exclusion also applies to these runs.

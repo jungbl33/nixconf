@@ -1,6 +1,22 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   userName = "jungblee";
+  hostSetupFingerprint = pkgs.writeShellApplication {
+    name = "host-setup-fingerprint";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.fprintd
+    ];
+    runtimeEnv = {
+      USER_NAME = userName;
+    };
+    text = builtins.readFile ./host-setup-fingerprint.sh;
+  };
 
   # This host security capability consumes the Noctalia lockscreen supplied by
   # Jungblee's workstation role, but Torvalds remains its composition authority.
@@ -46,6 +62,8 @@ let
 in
 {
   services.fprintd.enable = true;
+
+  environment.systemPackages = [ hostSetupFingerprint ];
 
   security.pam.services =
     (lib.genAttrs passwordOnlyPamServices (_: {

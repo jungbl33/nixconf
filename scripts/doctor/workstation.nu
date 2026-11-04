@@ -104,6 +104,68 @@ def workstation-laptop-power-observations [target_host: string] {
   [$sleep_check $power_check]
 }
 
+def t3-workstation-desktop-settings-valid [settings: record] {
+  (
+    ($settings.localEnvironmentEnabled? == false)
+    and ($settings.serverExposureMode? == "local-only")
+    and ($settings.tailscaleServeEnabled? == false)
+  )
+}
+
+def workstation-t3-observations [] {
+  let t3_state = ($env.HOME | path join ".t3")
+  let t3_service = (systemd-unit-state --user "t3code.service")
+  let t3_service_check = (service-state-observation "T3 Code user service" $t3_service ["running"])
+  let t3_running = (
+    $t3_service.observable
+    and ($t3_service.load == "loaded")
+    and ($t3_service.active == "active")
+    and ($t3_service.sub == "running")
+  )
+
+  let t3_listener = if $t3_running {
+    loopback-tcp-listener-state 3773
+  } else {
+    null
+  }
+  let t3_listener_check = if not $t3_running {
+    observation "T3 Code loopback listener" "UNPROVEN" "t3code.service is not running"
+  } else if not $t3_listener.observable {
+    observation "T3 Code loopback listener" "UNPROVEN" $t3_listener.detail
+  } else if $t3_listener.loopback_only {
+    observation "T3 Code loopback listener" "PASS" "port 3773 listens only on 127.0.0.1"
+  } else {
+    observation "T3 Code loopback listener" "FAIL" "port 3773 is absent or has a non-loopback/additional listener"
+  }
+
+  let desktop_settings_path = ($t3_state | path join "userdata" "desktop-settings.json")
+  let desktop_settings_guard = (guarded-runtime-file-state $desktop_settings_path)
+  let desktop_settings_check = if $desktop_settings_guard.state == "absent" {
+    observation "T3 desktop settings" "UNPROVEN" "desktop-settings.json is absent"
+  } else if $desktop_settings_guard.state == "unsafe" {
+    observation "T3 desktop settings" "FAIL" "desktop-settings.json is not a regular non-symlink file"
+  } else {
+    let parsed = (parse-json-record (try { open --raw $desktop_settings_path } catch { "" }))
+    if not $parsed.ok {
+      observation "T3 desktop settings" "FAIL" "desktop-settings.json is invalid JSON"
+    } else if (t3-workstation-desktop-settings-valid $parsed.value) {
+      observation "T3 desktop settings" "PASS" "localEnvironmentEnabled=false, serverExposureMode=local-only, tailscaleServeEnabled=false"
+    } else {
+      observation "T3 desktop settings" "FAIL" "desktop-settings.json enables local backend or non-loopback exposure"
+    }
+  }
+
+  let t3_providers_check = (
+    t3-providers-observation
+      "T3 providers"
+      ($t3_state | path join "userdata" "settings.json")
+      $t3_required_providers
+  )
+  let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
+
+  [$t3_service_check $t3_listener_check $desktop_settings_check $t3_providers_check $t3_connect_check]
+}
+
 def workstation-session-observations [target_host: string, state_home: string] {
   let noctalia_config = if (command-exists "noctalia") {
     ^noctalia config export full | complete
@@ -868,5 +930,5 @@ def workstation-observations [
   let theme_checks = (workstation-theme-pipeline-observations $config_home $cache_home $state_home $pinned)
   let laptop_power_checks = (workstation-laptop-power-observations $target_host)
 
-  $access_checks ++ $session_checks ++ $theme_checks ++ $laptop_power_checks
+  $access_checks ++ $session_checks ++ $theme_checks ++ $laptop_power_checks ++ (workstation-t3-observations)
 }

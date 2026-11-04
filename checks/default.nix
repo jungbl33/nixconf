@@ -6,7 +6,27 @@
   turing,
 }:
 (import ./editors.nix { inherit pkgs; })
+// (import ./aven.nix {
+  inherit
+    neumann
+    orion
+    pkgs
+    torvalds
+    turing
+    ;
+  lib = pkgs.lib;
+})
 // (import ./access.nix {
+  inherit
+    neumann
+    orion
+    pkgs
+    torvalds
+    turing
+    ;
+  lib = pkgs.lib;
+})
+// (import ./tailscale-https.nix {
   inherit
     neumann
     orion
@@ -21,11 +41,30 @@
   lib = pkgs.lib;
 })
 // (import ./t3.nix {
+  inherit
+    neumann
+    orion
+    pkgs
+    torvalds
+    turing
+    ;
+  lib = pkgs.lib;
+})
+// (import ./rex.nix {
   inherit orion pkgs;
   lib = pkgs.lib;
 })
 // (import ./assertions.nix {
   inherit orion pkgs torvalds;
+  lib = pkgs.lib;
+})
+// (import ./mail.nix {
+  inherit
+    neumann
+    pkgs
+    torvalds
+    turing
+    ;
   lib = pkgs.lib;
 })
 // (import ./theme.nix {
@@ -78,7 +117,26 @@
       ;
     lib = pkgs.lib;
   };
+  agent-reply-policy = import ./agent-reply-policy.nix {
+    inherit
+      neumann
+      orion
+      pkgs
+      torvalds
+      turing
+      ;
+    lib = pkgs.lib;
+  };
   doctor-syntax = import ./doctor.nix { inherit pkgs; };
+  host-setup-contract = import ./host-setup.nix {
+    inherit
+      pkgs
+      orion
+      neumann
+      torvalds
+      turing
+      ;
+  };
   formatting = pkgs.runCommand "nixconf-formatting" { } ''
     ${pkgs.findutils}/bin/find ${../.} -type f -name '*.nix' -exec ${pkgs.nixfmt}/bin/nixfmt --check {} +
     touch "$out"

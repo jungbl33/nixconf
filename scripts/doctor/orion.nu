@@ -109,6 +109,15 @@ def orion-tailscale-exposure-observations [] {
   [$targets_check $funnel_check]
 }
 
+def orion-rex-observations [] {
+  let server_state = (systemd-unit-state "rex-login-server.service")
+  let serve_state = (systemd-unit-state "rex-tailscale-serve.service")
+  [
+    (service-state-observation "Rex login server" $server_state ["running"])
+    (service-state-observation "Rex Tailscale Serve" $serve_state ["exited" "running"])
+  ]
+}
+
 def parse-process-row [line: string] {
   let parsed = ($line | parse --regex '^\s*(?<pid>\d+)\s+(?<ppid>\d+)\s+(?<command>.*)$')
   if ($parsed | is-empty) {
@@ -517,9 +526,16 @@ def orion-t3-observations [] {
     observation "T3 Code loopback listener" "FAIL" "port 39773 is absent or has a non-loopback/additional listener"
   }
 
+  let t3_providers_check = (
+    t3-providers-observation
+      "T3 providers"
+      ($t3_state | path join "userdata" "settings.json")
+      $t3_required_providers
+  )
+
   let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
 
-  [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_connect_check]
+  [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_providers_check $t3_connect_check]
 }
 
 def orion-observations [
@@ -604,5 +620,6 @@ def orion-observations [
     ++ $t3_checks
     ++ [$secondbrain_timers_check]
     ++ (orion-tailscale-exposure-observations)
+    ++ (orion-rex-observations)
   )
 }

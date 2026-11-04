@@ -11,14 +11,17 @@
 | workstation에서 사용할 GUI·연결 | `workstation.nix` |
 | 공통 T3 Desktop·Grok Bot·Moonlight 선택과 Grok 콜백 | `workstation.nix` |
 | Ghostty의 패키지·설정·세션·테마 연결 | `apps/ghostty.nix` |
+| Fastmail·aerc·Flectar 메일 클라이언트 설정과 JMAP 연동 | `apps/mail.nix` |
 | Zed 공통 언어 설정 / 로컬 GUI | `apps/zed/base.nix` / `desktop.nix` |
 | Helix 공통 편집 설정 / 그래픽 연결 | `apps/helix/base.nix` / `desktop.nix` |
 | Niri의 창 규칙·단축키·키보드 배치 | `desktop/niri.nix` |
 | Noctalia shell·lockscreen·startup 순서 | `desktop/noctalia.nix` |
+| Noctalia Fastmail JMAP 알림·인박스 팝업 플러그인 | `desktop/noctalia/plugins/fastmail-jmap/` |
 | 공통 theme 프로토콜·bootstrap worker·receipt·검증 | `desktop/theme/` (`protocol.nix`, `default.nix`) |
 | GTK·Qt endpoint / 공통 모양·폰트 | `desktop/toolkits.nix` / `appearance.nix` |
 | 공통 언어 검사 / 설치 도구 | `language-policy.nix` / `language-tools.nix` |
 | 프롬프트 문법 | `prompt-policy.nix` |
+| 에이전트 최종 응답 정책(Grice 격률) | `common.nix` · `agent-reply-policy.md` |
 
 Helix·Zed의 `desktop.nix`는 `imports = [ ./base.nix ];`로 기본 구성을 함께 선택한다.
 `common.nix`도 같은 파일 경로를 import하므로 Nix 모듈의 경로 기준 중복 제거를 사용한다.

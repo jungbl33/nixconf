@@ -15,6 +15,28 @@ Workstations select `pkgs.linuxPackages_latest` from the unified
 permanent 7.x pin). Kernel and matching NVIDIA module changes take effect after
 an approved deployment and reboot.
 
+## Onboarding and recovery
+
+Declarative Nix builds and switches cover packages, services, and policy; follow
+these four stages to complete non-declarative setup on a new or recovered host:
+
+1. **Install or switch**: mount filesystems and run `sudo ./install <host>` on a
+   fresh machine (`orion`, `neumann`, `torvalds`, `turing`), or `nh os switch`
+   from `~/nixconf` on an existing host (rebooting first if kernel/NVIDIA changed).
+2. **Run host-scoped CLI setup**: execute `host-setup` to list only the
+   `host-setup-*` commands enabled on this machine, run `host-setup status`
+   (`--status`) to inspect every enabled command at once (or
+   `host-setup <name> --status`), and run `host-setup <name>` (with `--help` for
+   command flags and post-CLI notes).
+3. **Complete remaining GUI/external steps**: follow the chronological checklist in
+   [docs/onboarding.md](docs/onboarding.md) (`host-setup ai`, `host-setup gh`,
+   `host-setup onepassword` / `host-setup grok-bot` / `host-setup gui-apps`,
+   T3 desktop sign-in + `host-setup t3-connect` / `host-setup t3-link`, Tailscale
+   exit-node approval, Torvalds BIOS/firmware, Exo checkout, and any active
+   feature module post-steps).
+4. **Verify**: run `nu scripts/doctor.nu` in a fresh session and repair any
+   remaining `FAIL` or `UNPROVEN` prerequisites.
+
 ## Architecture
 
 The repository uses explicit host manifests, one exact persona role, and
@@ -25,7 +47,7 @@ concrete host capabilities:
 - `hosts/<name>/default.nix` is an auditable bill of materials. Hardware facts,
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
-  shared Home Manager environment across all hosts. Codex
+  shared Home Manager environment across all hosts. Codex, Antigravity CLI,
   and Claude Code are installed here for every host from Numtide's pinned agent
   package set. BB and Herdr are Orion-only evaluation capabilities. Orion's
   host-local T3 capsule separately owns its persistent user service.
@@ -121,7 +143,7 @@ a device has paired successfully on a running host.
 ### Browser picture-in-picture
 
 Firefox and Zen windows with app IDs ending in `firefox` or `zen` and the title
-`Picture-in-Picture` open as floating windows. This local rule belongs to the
+`Picture-in-Picture` or `화면 속 화면` open as floating windows. This local rule belongs to the
 base workstation configuration and remains enabled independently of optional
 shared application exception data. Verify placement with a newly opened PiP
 window after activation.
@@ -198,7 +220,9 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | `F`, `Shift+F`, `M` | Toggle full column width, fullscreen, or ordinary window maximization |
 | `C` | Center the view on the tiled column, or center the floating window's position |
 | `Super` (release alone), `Tab`, `Space` | Toggle overview (tapping Super alone or Super+Tab) or launcher |
+| `A` | Open Aven |
 | `Enter`, `E`, `B`, `Q` | Open a terminal, file manager, browser, or close the selected window |
+| `Shift+B` | Open Little Zen quick lookup (floats centered) |
 | `V` (hold) | Push-to-talk: unmute the default audio source while held and mute on release (`allow-when-locked`) |
 | `S`, `,` | Toggle control center or shell settings |
 | `Escape`, `Shift+Escape` | Lock, or lock and suspend |
@@ -257,13 +281,16 @@ declarative defaults; inspect them if the running behavior differs.
 ### Roblox on Neumann (Sober)
 
 Neumann enables NixOS' standard Flatpak support and reuses the workstation's
-Wayland portals. After activating that configuration, install the official
-[Sober Flathub package](https://vinegarhq.org/Sober/Installation.html) once as
-`jungblee` (without `sudo`):
+Wayland portals. After activating that configuration, run `host-setup sober`
+(`host-setup-sober`) as `jungblee` without `sudo` to install the official
+[Sober Flathub package](https://vinegarhq.org/Sober/Installation.html) (pass
+`--status`, `--update`, or `--force` as needed):
 
 ```sh
-flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user flathub org.vinegarhq.Sober
+host-setup sober
+# Equivalent underlying Flatpak steps:
+# flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+# flatpak install --user flathub org.vinegarhq.Sober
 ```
 
 Launch **Sober** from Noctalia's application launcher or run
@@ -290,7 +317,8 @@ through the unlocked desktop app. Orion installs only the plain CLI; it has no
 local app integration variable, or 1Password SSH-agent socket.
 
 The app keeps its account and security preferences in proprietary mutable
-state, so complete these one-time settings after activating a workstation:
+state, so run `host-setup onepassword` (or `host-setup onepassword --status`)
+after activating a workstation and complete these one-time settings:
 
 1. Open and unlock 1Password.
 2. Under **Settings → Security**, enable **Unlock using system authentication**.
@@ -298,15 +326,17 @@ state, so complete these one-time settings after activating a workstation:
    **Use the SSH Agent**.
 4. Keep 1Password in the system tray, but leave its own **Start at login**
    disabled because the compositor owns startup.
-5. Open a new Ghostty window, run `op --version`, then run `op signin` and
-   confirm that approval is requested through the desktop app.
+5. Confirm in `host-setup onepassword --status` (or a new Ghostty window with
+   `op --version` and `op signin`) that approval is requested through the desktop app.
 
-On Orion, add the account once. `op-login` then signs in and keeps the
-session in the current Nushell. `api42` is a separate project command that
-resolves its two secret references and runs from any directory:
+On Orion, add the account once with Orion's `host-setup onepassword`
+(`host-setup-onepassword`, which runs `op account add` idempotently). `op-login`
+then signs in and keeps the session in the current Nushell. `api42` is a
+separate project command that resolves its two secret references and runs from
+any directory:
 
 ```nu
-op account add
+host-setup onepassword
 op-login
 api42
 ```
@@ -349,7 +379,7 @@ sudo chown -R $"($env.USER):users" .jj .git
 
 ## Applications and command-line tools
 
-Codex and Claude Code are user capabilities on every host. Their packages,
+Codex, Antigravity CLI, and Claude Code are user capabilities on every host. Their packages,
 along with Orion's T3 Code, BB, and Herdr packages, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
@@ -473,6 +503,54 @@ the client, remove its shared workstation package and protocol associations,
 and Orion's separate package, protocol associations, and autostart;
 local app data and the provider's account/cloud data need separate user review.
 
+### Rex on Orion (experiment)
+
+`exp/rex` adds the official Rex Linux server to Orion through its upstream
+NixOS module. The `rex` flake input selects the preview and uses the root
+Nixpkgs for packaging. Review a Rex update on its topic before
+refreshing the personal composition.
+
+The owner already has access to the iPhone beta client. Its remote connection
+uses Orion's existing Tailscale enrollment and HTTPS at:
+
+```text
+https://orion.tail40b338.ts.net:7297
+```
+
+After an approved activation, turn on Tailscale on the iPhone, sign in as the
+same owner allowed in `services.rex.loginServer.accounts.jungblee.principals`,
+and enter this URL in Rex's remote server address field. The login server
+selects `jungblee` by default. If the tailnet policy restricts Orion to TCP 443,
+extend the existing owner-to-Orion grant to include TCP 7297. Account enrollment
+and tailnet policy remain operator state.
+
+The official login server verifies Tailscale identity, opens a PAM login
+session and starts the terminal server as `jungblee`, with the existing home
+and login shell. Only the exact owner principal is admitted; root, wildcard and
+anonymous account grants are absent. The module installs the CLI, terminfo and
+SSH fallback globally. There is no separate Home Manager Rex service.
+
+The module owns `rex-login-server.service` and `rex-tailscale-serve.service`.
+It maps HTTPS 7297 to a dedicated Unix socket. Keep other Serve mappings
+intact when maintaining this port. Orion's tailnet needs MagicDNS and HTTPS.
+
+Use `systemctl status rex-login-server rex-tailscale-serve` and
+`tailscale serve status` to check the 7297 mapping.
+Connect from the iPhone, verify `id -un` is `jungblee`, the home and Nushell/PATH
+are correct, then close and reopen the app and reattach the same terminal.
+After the account server exists, `rex --autostart=false ls` on Orion should
+show the same sessions; verify this before treating local and phone work as
+one server. SSH agent forwarding is not automatically inherited by an iPhone
+Rex session; Git authentication and the existing signing policy need separate
+confirmation.
+
+The [upstream login-server lifecycle](https://www.superlogical.com/rex/docs/linux/login-server)
+keeps account servers alive when the login controller restarts or upgrades;
+each account server keeps its current binary until its sessions end. Package
+and configuration checks do not prove an actual iPhone connection or PAM login.
+Removing `exp/rex` from the composition removes the controller and its Serve
+mapping; review live terminals and mutable Rex data before activating removal.
+
 ### Exo on Orion
 
 Orion supplies Exo's host prerequisites but does not package its source. Exo
@@ -502,20 +580,76 @@ preserving them. `./exo.sh fresh` deletes that state and is not a routine
 restart command. Exo's own launcher manages its scheduler and adapters, so
 there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
+### Aven on Orion and workstations
+
+`exp/aven` installs headless `aven` from the existing `llm-agents` input on
+Orion, installs the prebuilt GPUI `aven-desktop` package
+(`roles/jungblee-workstation/aven-desktop.nix`, which embeds the `aven`
+CLI/TUI/MCP and launches the GUI when opened from the desktop launcher without
+a terminal) on Torvalds, Turing, and Neumann, and declares Orion's private
+end-to-end encrypted sync server (`hosts/orion/aven.nix`). Existing
+SecondBrain/TaskNotes and T3 MCP configurations remain unchanged while Aven is
+evaluated.
+
+To try Aven locally without configuring sync, press **Super+A** or open
+**Aven** from the Noctalia launcher on a workstation, or run `aven demo` /
+`aven` in a terminal on any host. To enable private Tailscale-only HTTPS sync
+through Orion (`https://orion.tailscale.jungbl33.com`, resolving to Orion's
+Tailscale IP `100.96.78.10`), use the host-scoped `host-setup aven`
+(`host-setup-aven`) wrapper or run the underlying commands directly:
+
+```sh
+# On Orion (as jungblee; supports --status and --force)
+host-setup aven
+# Equivalent underlying steps:
+# aven server setup --url https://orion.tailscale.jungbl33.com
+# sudo systemctl start aven-server
+# systemctl status acme-orion.tailscale.jungbl33.com caddy aven-server
+
+# On the first client device (using the one-hour setup invitation; supports --status, --force)
+host-setup aven
+# Equivalent underlying steps:
+# aven sync setup
+# aven config set sync.enabled true
+# aven daemon install
+
+# Add laptops or the iOS/Android Aven app
+host-setup aven --invite
+# Equivalent underlying command:
+# aven sync invite
+```
+
+`aven-server.service` is gated by
+`ConditionPathExists=/home/jungblee/.local/state/aven/server/sync-server.sqlite`
+and binds loopback `127.0.0.1:3746` only. `security.acme` obtains a Let's
+Encrypt certificate for `orion.tailscale.jungbl33.com` using Cloudflare DNS-01
+with the `agenix`-encrypted token in `hosts/orion/aven-cloudflare-dns.age`
+(rekey rules in `hosts/orion/aven-agenix-rules.nix`; from `hosts/orion/`, run
+`RULES=./aven-agenix-rules.nix nix run ../..#agenix -- --rekey -i /path/to/recovery.agekey`),
+and Caddy terminates HTTPS on port `443` with HTTP redirects disabled while the
+host firewall allows port `443` only on `tailscale0`, keeping the public
+interface closed on ports `80`, `443`, and `3746`. The sync
+server holds only client-encrypted data and is not a backup; keep local backups
+(`aven backup`) separately. Package and configuration checks do not prove live
+ACME certificate issuance, TLS handshakes, sync, mobile pairing, or the desktop
+reminder daemon. Removing `exp/aven` from the composition removes the package
+and Orion units while leaving local SQLite databases under `~/.local/state/aven`
+for user review.
+
 ### T3 Code on Orion
 
 Orion's T3 desktop owns the backend and native browser in its LightDM/Xfce
 session. It uses the persistent Default profile, encrypted login keyring, and
-the Codex provider. Use T3 Connect for normal access and SSH for administration
+the Codex, Antigravity, and Claude Code providers. Use T3 Connect for normal access and SSH for administration
 and recovery. See the [Orion T3 runbook](docs/t3-operations.md) for setup and
 recovery.
 
 The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
-authentication out of store, disables other T3 providers and provider updates,
-and projects the canonical SecondBrain stdio MCP through its current mutable
-checkout. Foreground TaskNotes lookup, typed mutation/receipt boundaries, and
-dependency rules are defined in
+authentication out of store, exposes Codex, Antigravity, and Claude Code while disabling
+provider updates, and projects the canonical SecondBrain
+stdio MCP through its current mutable checkout. Foreground TaskNotes lookup,
+typed mutation/receipt boundaries, and dependency rules are defined in
 [hosts/orion/t3/t3-conversation-adapter.md](hosts/orion/t3/t3-conversation-adapter.md);
 T3 SQLite and Codex history are runtime presentation while TaskNotes-backed
 SecondBrain Markdown remains semantic authority.
@@ -544,8 +678,9 @@ owns study progress, work time, and schedules. See
 [ADR 0014](docs/adr/0014-capture-t3-activity-before-weekly-secretary-synthesis.md)
 and [ADR 0015](docs/adr/0015-preserve-t3-cache-with-a-read-only-event-sidecar.md).
 
-Use an external SSH session for maintenance that can restart T3. Select
-**Supervised** before the first message of a fresh thread when approval
+Use an external SSH session for maintenance that can restart T3 (or run
+`host-setup t3-pair` / `host-setup-t3-pair` when creating a temporary local
+port-forwarded pairing token). Select **Supervised** before the first message of a fresh thread when approval
 boundaries matter. The service-specific Codex defaults and typed MCP do not
 override a thread's explicit Full-access request. Repository checkpoint and
 revert ownership follows [ADR 0009](docs/adr/0009-separate-t3-conversation-runtime-from-repository-work.md).
@@ -560,20 +695,23 @@ Use the app as a client when doing work on Orion.
 1. Open **T3 Code (Beta)** from the desktop launcher, or run
    `t3code-desktop` in a terminal. Nix owns app updates; use the pinned package
    rather than the app's updater or a separate installer.
-2. For use as an Orion client, open **Settings → Environments** and switch off
-   **Local environment**. Upstream defaults this switch to **on**, so the first
-   app launch can start a local backend before you change it. Switching it off
-   restarts the app without a local server, agents or terminals; saved
-   connections and local history are retained. Nix leaves this mutable app
-   preference to the user. Enable it again only when local workstation work is
-   wanted; it is not needed for Orion work.
+2. Workstations run a persistent loopback `t3code.service` (`127.0.0.1:3773`)
+   whose `t3-workstation-prepare-runtime` pre-start step automatically writes
+   `localEnvironmentEnabled: false`, `serverExposureMode: "local-only"`, and
+   `tailscaleServeEnabled: false` to `~/.t3/userdata/desktop-settings.json` and
+   enables the pinned `codex`, `antigravity`, and `claudeAgent` providers in
+   `~/.t3/userdata/settings.json`. Leave **Local environment** off when using
+   the desktop app with Orion so it does not compete with `t3code.service` on
+   `~/.t3`.
 3. Sign in to the same **T3 Connect** account already linked to Orion and
-   choose the existing **Orion** environment in Environments. Do not run a new
-   `t3 connect` host setup on the workstation for this purpose. Open the existing
-   Orion project/thread: providers, Codex authentication, workspaces and active
-   agents remain on Orion. No Orion credential files need to be copied to
-   the workstation, and T3 Connect sign-in is separate from provider
-   authentication.
+   choose **Orion** (or another linked host) in Environments. To expose the
+   workstation's own `t3code.service` in T3 Connect, run `host-setup t3-connect`
+   (which uses `T3CODE_CLOUDFLARED_PATH`); for Tailscale HTTPS peer links, use
+   `host-setup t3-link` ([docs/t3-operations.md](docs/t3-operations.md)).
+   Opening an existing Orion project/thread keeps providers, Codex
+   authentication, workspaces, and active agents on Orion; no Orion credential
+   files need to be copied to the workstation, and T3 Connect sign-in is
+   separate from provider authentication.
 4. Open that thread's browser panel and select its existing **server** tab.
    Remote server tabs stream from Orion. If a new tab opened on the local
    desktop instead, use **Open in Orion's browser** when that runtime switch
@@ -723,11 +861,14 @@ for the app-owned controls.
 ### Tailscale and Orion exit node
 
 All four NixOS hosts explicitly enable the Tailscale client. After the first
-switch on each host, enroll it once into the same tailnet account already used
-by the phone:
+switch on each host, run `host-setup tailscale` (`host-setup-tailscale`, which
+runs `sudo tailscale up --qr` idempotently with host flags) to enroll it once
+into the same tailnet account already used by the phone:
 
 ```nu
-sudo tailscale up --qr
+host-setup tailscale
+# Equivalent underlying command:
+# sudo tailscale up --qr
 ```
 
 Scan the QR code with the phone and complete the same identity-provider login.
@@ -757,6 +898,66 @@ exit node or enabling IP forwarding on those machines. See the
 
 Tailscale provides private networking independently of Orion's T3 Connect and
 SSH access.
+
+### Tailscale HTTPS (`*.tailscale.jungbl33.com`)
+
+`profiles/tailscale-https.nix` imports `agenix` and configures Tailscale-only
+HTTPS on each NixOS host (`<host>.tailscale.jungbl33.com` and wildcard
+`*.<host>.tailscale.jungbl33.com`):
+
+- `security.acme` obtains a Let's Encrypt certificate covering both
+  `<host>.tailscale.jungbl33.com` and `*.<host>.tailscale.jungbl33.com` via
+  Cloudflare DNS-01 (`1.1.1.1:53`, backed by wildcard `*.<host>.tailscale.jungbl33.com`
+  `A` records) using an `agenix`-encrypted credential (`dnsSecretEnrollment` ->
+  `/run/agenix/tailscale-cloudflare-dns`). Unenrolled hosts without an explicit
+  override gate `acme-order-renew-<host>.tailscale.jungbl33.com.service` with
+  `ConditionPathExists` so switches and boots succeed cleanly before enrollment.
+- Workstations (`neumann`, `torvalds`, `turing`) use a native `age` host identity
+  at `/etc/age/host.key` (`age.identityPaths`) so `sshd` stays off on desktops
+  and laptops; `orion` uses its SSH host key and `hosts/orion/aven.nix` secret.
+- `services.caddy` terminates TLS on TCP `443` with `auto_https disable_redirects`,
+  serves a `200` readiness response on `<host>.tailscale.jungbl33.com`, and
+  when `t3ProxyPort` is set, proxies `t3.<host>.tailscale.jungbl33.com` to
+  `http://127.0.0.1:<t3ProxyPort>` (`39773` on `orion`, `3773` on workstations).
+- The firewall opens TCP `443` only on `tailscale0`, keeping ports `80` and
+  `443` closed on public and LAN interfaces.
+
+On each workstation (`neumann`, `torvalds`, `turing`), run `host-setup age-key`
+(`host-setup-age-key`, with `--status` or `--public-key`) once to generate
+`/etc/age/host.key` idempotently and print its `age1...` public key without
+installing `.env` files manually:
+
+```nu
+host-setup age-key
+# Equivalent underlying steps:
+# let k = (nix build --no-link --print-out-paths nixpkgs#age | str trim | path join bin age-keygen)
+# sudo install -d -m 0700 -o root -g root /etc/age
+# if (sudo test -s /etc/age/host.key | complete).exit_code != 0 {
+#   sudo $k -o /etc/age/host.key
+#   sudo chmod 0400 /etc/age/host.key
+# }
+# sudo $k -y /etc/age/host.key
+```
+
+Then enroll `hosts/<host>/tailscale-cloudflare-dns.age` with rules in
+`hosts/<host>/tailscale-agenix-rules.nix` (naming the host's `age1...` key and
+the independent administrator recovery key), pass `dnsSecretEnrollment` to
+`profiles/tailscale-https.nix` in `hosts/<host>/default.nix`, and run `nh os switch`.
+
+To expose another local service behind `<host>.tailscale.jungbl33.com`, override
+`services.caddy.virtualHosts."<host>.tailscale.jungbl33.com".extraConfig` in that
+host or feature module (for example `reverse_proxy http://127.0.0.1:<port>`). To
+split additional services by subdomain, add virtual hosts for
+`<service>.<host>.tailscale.jungbl33.com` reusing
+`useACMEHost = "<host>.tailscale.jungbl33.com"` (for example, `t3ProxyPort`
+exposes `t3.<host>.tailscale.jungbl33.com` across all four hosts).
+
+For Windows host `ritchie` (`ritchie.tailscale.jungbl33.com`), build or download
+Caddy with the `caddy-dns/cloudflare` plugin, supply
+`CLOUDFLARE_DNS_API_TOKEN` from `~/.config/cloudflare/acme/ritchie.env`, use a
+`Caddyfile` with `auto_https disable_redirects` and
+`tls { dns cloudflare {env.CLOUDFLARE_DNS_API_TOKEN} }`, and restrict Windows
+Defender Firewall inbound TCP `443` to the `Tailscale` interface.
 
 ### Ritchie Remote Desktop
 
@@ -857,6 +1058,67 @@ References: [Sunshine setup](https://docs.lizardbyte.dev/projects/sunshine/lates
 [display/network options](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html),
 and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide).
 
+### Fastmail JMAP on workstations (experiment)
+
+`exp/fastmail` adds Fastmail JMAP (`me@jungbl33.com`, `https://api.fastmail.com/jmap/session`)
+across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail.nix):
+
+- **Noctalia JMAP notification & inbox panel plugin (`jungblee/fastmail-jmap`)**:
+  Deployed to `~/.local/share/noctalia/plugins/fastmail-jmap/` (keeping Noctalia's
+  built-in `official`, `community`, and `local` plugin sources intact). Its
+  `[[service]]` uses `noctalia.httpStream()` for real-time JMAP SSE push,
+  `Email/changes` with `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()`
+  catch-up, and persistent `state.json` under `noctalia.pluginDataDir()`.
+  Notifications use native clickable `noctalia.notify()` toasts (`plugin_api = 56`)
+  that launch directly into the message via `aerc-open-mail` (`:view-uid`); state
+  advances only after delivery succeeds. Clicking the `jungblee/fastmail-jmap:inbox`
+  bar widget toggles `jungblee/fastmail-jmap:inbox-panel`, an attached popup
+  showing unread Inbox mail with inline JMAP text/HTML body previews and direct
+  **Open in aerc** handoff.
+- **Fastmail Desktop (`pkgs.fastmail-desktop`)**: Official GUI client. Disable
+  in-app desktop notifications so Noctalia remains the single notification owner.
+- **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
+  leaving `image/*` and `application/octet-stream` unset in `[filters]` with two
+  focused patches: [aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch)
+  for native Vaxis/Kitty Graphics Protocol image attachments and
+  [aerc-view-uid.patch](home/apps/aerc-view-uid.patch) adding a global `:view-uid`
+  command invoked over IPC by [aerc-open-mail.py](home/apps/aerc-open-mail.py)
+  (paired with `w3m` HTML preview and `xdg-open` `:open`).
+- **Flectar Mail (`roles/jungblee-workstation/flectar-mail.nix`)**: Custom
+  AppImage wrapper for the native Rust GUI (alpha caveat: upstream JMAP send
+  issue `#572`; notifications remain owned by Noctalia).
+
+API tokens are provisioned via `agenix` onto `/run/agenix/fastmail-jmap-notify`
+(read-only Mail scope for Noctalia) and `/run/agenix/fastmail-jmap-mail` (Mail +
+Submission scope for `aerc`), owned by `jungblee` (`0400`) and decrypted on boot
+using each workstation's `/etc/age/host.key` identity. Plaintext tokens never
+enter Nix or Git.
+
+To enroll, inspect, or rotate tokens across workstations:
+
+1. Bootstrap each workstation's identity key (`host-setup age-key`) and add
+   its `age1...` public key to
+   [roles/jungblee-workstation/fastmail-enrollment.nix](roles/jungblee-workstation/fastmail-enrollment.nix)
+   (imported by
+   [roles/jungblee-workstation/fastmail-agenix-rules.nix](roles/jungblee-workstation/fastmail-agenix-rules.nix)).
+2. Create, rekey, or verify the encrypted `.age` files with
+   `host-setup fastmail` (`host-setup-fastmail`, supporting `--status`, `--force`,
+   `--notify-only`, `--mail-only`, and `--rekey [-i <recovery.agekey>]`):
+
+   ```nu
+   host-setup fastmail --status
+   host-setup fastmail
+   # Later when adding hosts or rotating tokens:
+   host-setup fastmail --rekey -i /path/to/recovery.agekey
+   ```
+
+3. Run `nh os switch`.
+   [roles/jungblee-workstation/fastmail-secrets.nix](roles/jungblee-workstation/fastmail-secrets.nix)
+   automatically activates decryption once both `.age` files exist alongside
+   `fastmail-enrollment.nix`. Before a workstation is enrolled (or before both
+   `.age` files exist), switching and booting remain clean and the Noctalia
+   plugin stays in `waiting-token` / retry mode without failing activation.
+
 ### Other workstation applications
 
 Neumann, Torvalds, and Turing use Home Manager's Obsidian module with its desktop
@@ -891,13 +1153,17 @@ parallel with the database-provided wrappers.
 Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
 an already-running GUI application. Nix instead provides Node.js and places
 `~/.local/bin` on `PATH`; it does not declaratively install Obsidian Headless.
-After the first activation, install it once as mutable operator state:
+After the first activation, run `host-setup obsidian-sync`
+(`host-setup-obsidian-sync`, with `--status`, `--upgrade`, `--vault`, or
+`--force`), or run the underlying setup steps once as mutable operator state:
 
 ```nu
-npm install --global --prefix ~/.local obsidian-headless
-ob login
-ob sync-list-remote
-ob sync-setup --vault "REMOTE_VAULT_NAME_OR_ID" --path /absolute/path/to/local-vault
+host-setup obsidian-sync
+# Equivalent underlying steps:
+# npm install --global --prefix ~/.local obsidian-headless
+# ob login
+# ob sync-list-remote
+# ob sync-setup --vault "REMOTE_VAULT_NAME_OR_ID" --path /home/jungblee/Projects/SecondBrain
 ```
 
 Replace the example vault identifier and absolute path with the intended remote
@@ -976,8 +1242,9 @@ Fingerprint authentication is intentionally limited to Noctalia's lockscreen
 and Polkit authorization. Noctalia talks to fprintd directly, while PAM
 fingerprint authentication is enabled only for `polkit-1`; greetd, login, sudo,
 su, and remote administration remain password- or key-authenticated. After the
-first rebuild, update the reader firmware and enroll one finger as mutable
-machine state:
+first rebuild, update the reader firmware if needed, then run
+`host-setup fingerprint` (`host-setup-fingerprint`) to enroll and verify one
+finger as mutable machine state:
 
 ```nu
 lsusb | find 06cb:00bd
@@ -985,9 +1252,12 @@ fwupdmgr get-devices
 sudo fwupdmgr refresh
 sudo fwupdmgr get-updates
 sudo fwupdmgr update
-fprintd-enroll -f right-index-finger jungblee
-fprintd-list jungblee
-fprintd-verify -f right-index-finger jungblee
+host-setup fingerprint
+host-setup fingerprint --verify
+# Equivalent underlying commands:
+# fprintd-enroll -f right-index-finger jungblee
+# fprintd-list jungblee
+# fprintd-verify -f right-index-finger jungblee
 ```
 
 Firmware changes may require a complete shutdown and power-on. Nix enables the
@@ -1147,8 +1417,9 @@ check actual performance on Torvalds.
 
 Tiled windows use 94% opacity when active and 86% otherwise; floating
 windows use 96% and 92%. The `is-active` matcher keeps the workspace's selected
-window steady when a launcher takes keyboard focus. Firefox/Zen PiP stays
-floating and fully opaque even while another window is active.
+window steady when a launcher takes keyboard focus. Firefox/Zen PiP opens
+floating, compact (25% × 25%), unfocused in the bottom-right corner, and stays
+fully opaque even while another window is active.
 
 Ghostty uses an opaque client background and the ordinary Niri window opacity
 above, including its text. On Torvalds, Ghostty renders the Dawn background
@@ -1406,16 +1677,19 @@ Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
 ownership, Jujutsu policy, failed user units, and the Tailscale daemon,
 `BackendState`, and self hostname. An unenrolled node or one awaiting external
 machine approval is `UNPROVEN`, not a successful connection. Torvalds adds its
-1Password, SSH, suspend, fingerprint, and Noctalia effective-state and theme observations.
+1Password, SSH, suspend, fingerprint, Noctalia effective-state and theme
+observations, and workstation `t3code.service` (port 3773), desktop settings,
+T3 providers, and T3 Connect status.
 Turing adds the same workstation checks but skips fingerprint enrollment
 because GX701GX has no declared fingerprint capability. Neumann applies the
 same graphical checks and skips fingerprint and laptop power checks. Orion adds the
 forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
 user-manager linger, the user service and its sole explicit continuous-sync
 process. It also distinguishes the native T3 owner from its waiting runner,
-checks T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
+checks T3 providers and T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
 and ensures no Tailscale Serve target forwards to loopback port 39773 and
-Tailscale Funnel remains disabled. Missing external Tailscale enrollment
+Tailscale Funnel remains disabled. It also checks Orion's Rex login server and
+Tailscale Serve units. Missing external Tailscale enrollment
 remains `UNPROVEN`; runtime drift after those prerequisites is a failure.
 `Obsidian vault status` notes that the provider exposes no stable last-success
 or replication-lag contract. These are boundary observations, not proof of
@@ -1425,7 +1699,9 @@ complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
 The doctor never applies templates, enrolls a fingerprint or Tailscale node,
 changes Serve/Funnel state, performs HTTPS consent, logs into Obsidian, starts a
 service, or restarts a process. After inspecting a failure or unproven
-prerequisite, use the narrow recovery command documented in the relevant
-section above, then rerun the doctor in a fresh real host session. Runtime
-validation must still be performed after activation; this document does not
-claim that those checks have already passed.
+prerequisite, run `host-setup status` / `host-setup` (or the feature-specific `host-setup-<name>`
+command documented in the relevant section above) and follow
+[docs/onboarding.md](docs/onboarding.md) for non-CLI steps, then rerun the
+doctor in a fresh real host session. Runtime validation must still be performed
+after activation; this document does not claim that those checks have already
+passed.

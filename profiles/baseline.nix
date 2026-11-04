@@ -1,4 +1,14 @@
 { config, pkgs, ... }:
+let
+  hostSetup = pkgs.writeShellApplication {
+    name = "host-setup";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.gnused
+    ];
+    text = builtins.readFile ./host-setup.sh;
+  };
+in
 {
   # Fleet-wide operator contract: every host exposes the same base locale,
   # terminal knowledge, Nix workflow, recovery tools, and bounded GC policy.
@@ -6,6 +16,7 @@
   # extract a narrower profile only after a host independently omits or changes
   # one of those decisions or gives it a different lifecycle owner.
   environment.systemPackages = [
+    hostSetup
     pkgs.git
     pkgs.vim
     pkgs.nix-inspect

@@ -1,5 +1,7 @@
 {
   codexPackage,
+  antigravityPackage,
+  claudeCodePackage,
   t3CodePackage,
   agenixNixosModule,
   keyringEnrollment ? null,
@@ -70,12 +72,8 @@ let
     includes = [ "${pkgs.fontconfig.out}/etc/fonts/conf.d" ];
   };
 
-  # T3's worktree setup runner sends a POSIX completion sentinel to its PTY.
-  # The human interactive Bash startup execs Nushell, which cannot parse it.
-  # Keep only T3's terminal shell in Bash; project environments are explicit.
-  t3Shell = pkgs.writeShellScriptBin "bash" ''
-    exec ${lib.getExe pkgs.bashInteractive} --norc "$@"
-  '';
+  # Project environments and shells live under the shared t3Setup bundle; keep only
+  # Orion's conversation adapter config, runtime policy, and graphical session local here.
 
   conversationTools = [
     "secondbrain_context"
@@ -127,8 +125,9 @@ let
   };
 
   # T3 keeps provider settings in mutable state under .providerInstances.
-  # Reconcile only the policy keys owned here, remove retired top-level
-  # .providers keys, and preserve unrelated presentation preferences.
+  # Keep the existing Antigravity instance ID and sign-in choices while
+  # enforcing the three pinned executables, removing retired top-level .providers
+  # keys, and preserving unrelated presentation preferences.
   t3SettingsPolicy = pkgs.writeShellApplication {
     name = "t3-orion-prepare-runtime";
     runtimeInputs = [
@@ -141,24 +140,17 @@ let
       settings_file="$settings_dir/settings.json"
 
       install -d -m 0700 "$settings_dir"
-      temporary="$(mktemp "$settings_dir/.settings.json.XXXXXX")"
-      trap 'rm -f "$temporary"' EXIT
+      ${t3Setup.writeCheckedJsonFile}
 
-      if test -e "$settings_file" || test -L "$settings_file"; then
-        test -f "$settings_file"
-        test ! -L "$settings_file"
-        test -O "$settings_file"
-        jq -e 'type == "object"' "$settings_file" >/dev/null
-        input=("$settings_file")
-      else
-        input=(--null-input)
-      fi
-
-      jq \
+      # $codex, $codex_home, $codex_model, $codex_reasoning_effort, $agy, and $claude are jq --arg variables.
+      # shellcheck disable=SC2016
+      write_checked_json_file "$settings_file" \
         --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
         --arg codex_home ${lib.escapeShellArg codexHome} \
         --arg codex_model ${lib.escapeShellArg codexModel} \
         --arg codex_reasoning_effort ${lib.escapeShellArg codexReasoningEffort} \
+        --arg agy ${lib.escapeShellArg (lib.getExe antigravityPackage)} \
+        --arg claude ${lib.escapeShellArg (lib.getExe claudeCodePackage)} \
         '((. // {}) | del(.providers)) * {
           enableProviderUpdateChecks: false,
           textGenerationModelSelection: {
@@ -180,17 +172,19 @@ let
                 | .launchArgs = "--strict-config"
               )
           ),
+          antigravity: (
+            ((.providerInstances.antigravity | select(.driver == "antigravity")) // {})
+            | .driver = "antigravity"
+            | .enabled = true
+            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $agy)
+          ),
           claudeAgent: (
             ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
             | .driver = "claudeAgent"
-            | .enabled = false
-            | .config |= (. // {})
+            | .enabled = true
+            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
           )
-        }' "''${input[@]}" >"$temporary"
-
-      chmod 0600 "$temporary"
-      mv -f "$temporary" "$settings_file"
-      trap - EXIT
+        }'
 
       # The pinned CLI has no project-list command. Its exact already-exists
       # result is the only idempotent success alternative to a new Project.
@@ -217,6 +211,8 @@ let
 
   providerPath = lib.makeBinPath [
     codexPackage
+    antigravityPackage
+    claudeCodePackage
     pkgs.bashInteractive
     pkgs.coreutils
     pkgs.curl
@@ -301,7 +297,7 @@ let
     export SSH_AUTH_SOCK=${lib.escapeShellArg stableSshAgentSocket}
     export PATH=${lib.escapeShellArg providerPath}
     export PYTHONUTF8=1
-    export SHELL=${lib.escapeShellArg (lib.getExe t3Shell)}
+    export SHELL=${lib.escapeShellArg (lib.getExe t3Setup.shell)}
     export NIX_LD=${lib.escapeShellArg pkgs.stdenv.cc.bintools.dynamicLinker}
     export NIX_LD_LIBRARY_PATH=${lib.escapeShellArg browserLibraryPath}
     export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
@@ -310,7 +306,7 @@ let
     ${lib.getExe desktop.waitForKeyring} || exit 78
     export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
     export T3CODE_PORT=${toString listenPort}
-    export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg (lib.getExe pkgs.cloudflared)}
+    export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg t3Setup.cloudflaredPath}
     export LD_LIBRARY_PATH=${lib.escapeShellArg desktop.libraryPath}
     exec ${lib.getExe' desktop.package "t3code-desktop"} --password-store=gnome-libsecret
   '';
@@ -325,6 +321,33 @@ let
         --base-dir ${lib.escapeShellArg t3State} \
         --ttl 15m "$@"
     '';
+  };
+  hostSetupT3Pair = pkgs.writeShellApplication {
+    name = "host-setup-t3-pair";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.systemd
+    ];
+    runtimeEnv = {
+      T3_PAIR_BIN = lib.getExe t3Pair;
+      T3_BIN = t3Executable;
+      T3_STATE = t3State;
+      LISTEN_PORT = toString listenPort;
+      USER_NAME = userName;
+    };
+    text = builtins.readFile ./host-setup-t3-pair.sh;
+  };
+
+  t3Setup = import ../../../profiles/t3-setup.nix {
+    inherit
+      lib
+      pkgs
+      t3CodePackage
+      t3State
+      listenPort
+      userName
+      ;
+    hostName = "orion";
   };
 in
 {
@@ -349,16 +372,7 @@ in
         keyringEnrollment == null || builtins.any (lib.hasPrefix "age1") keyringEnrollment.recipients;
       message = "Orion's automatic keyring unlock requires an independent administrator age recovery recipient.";
     }
-    {
-      assertion = builtins.all (
-        scope:
-        !(builtins.elem listenPort (scope.allowedTCPPorts or [ ]))
-        && !(builtins.any (range: range.from <= listenPort && listenPort <= range.to) (
-          scope.allowedTCPPortRanges or [ ]
-        ))
-      ) ([ config.networking.firewall ] ++ builtins.attrValues config.networking.firewall.interfaces);
-      message = "Orion's T3 port must remain closed; Connect and SSH use its loopback backend.";
-    }
+    (t3Setup.mkClosedPortAssertion config "Orion's T3 port must remain closed; Connect and SSH use its loopback backend.")
   ];
 
   # Small review/build targets; none activates the graphical session or T3.
@@ -387,6 +401,7 @@ in
     { config, ... }:
     {
       home.file = {
+        "${codexHomeRelative}/AGENTS.md".source = ../../../home/agent-reply-policy.md;
         "${codexHomeRelative}/auth.json".source = config.lib.file.mkOutOfStoreSymlink codexAuth;
         "${codexHomeRelative}/config.toml".source = codexConfig;
         "${codexHomeRelative}/skills/tasknotes".source = config.lib.file.mkOutOfStoreSymlink tasknotesSkill;
@@ -395,8 +410,12 @@ in
       home.packages = [
         t3CodePackage
         t3Pair
+        hostSetupT3Pair
         desktop.unlockKeyring
-      ];
+      ]
+      ++ t3Setup.packages;
+
+      home.sessionVariables = t3Setup.sessionVariables;
 
       xdg.mimeApps = {
         enable = true;

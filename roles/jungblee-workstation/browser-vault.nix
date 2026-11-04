@@ -28,12 +28,43 @@ in
 
   home-manager.users.jungblee = {
     home.packages = [ zenPackage ];
-    wayland.windowManager.niri.settings.binds."Mod+B" = {
-      _props = {
-        repeat = false;
-        hotkey-overlay-title = "Open Zen Browser";
+    wayland.windowManager.niri.settings = {
+      binds = {
+        "Mod+B" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Open Zen Browser";
+          };
+          spawn = [ browserExecutable ];
+        };
+        "Mod+Shift+B" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Open Little Zen quick lookup";
+          };
+          # Route through Zen's external-link Little Zen setting so Linux/Wayland
+          # gets a global Little Zen trigger despite ZenGlobalShortcuts being
+          # Windows/macOS-only.
+          spawn = [
+            browserExecutable
+            "https://www.google.com/ai"
+          ];
+        };
       };
-      spawn = [ browserExecutable ];
+
+      window-rule = lib.mkAfter [
+        {
+          # Little Zen is an ephemeral quick-lookup window; float it centered
+          # above the current workspace instead of claiming a tiling column.
+          match._props = {
+            app-id = "^zen$";
+            title = "(^|— )Little Zen$";
+          };
+          open-floating = true;
+          default-column-width.proportion = 0.65;
+          default-window-height.proportion = 0.78;
+        }
+      ];
     };
 
     xdg.mimeApps = {

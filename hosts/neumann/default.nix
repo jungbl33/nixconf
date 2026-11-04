@@ -1,8 +1,11 @@
 {
+  avenPackage,
   codexPackage,
+  antigravityPackage,
   claudeCodePackage,
   hardwareModules,
   homeManagerModule,
+  agenixNixosModule,
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
 }:
@@ -14,8 +17,19 @@
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/tailscale-client.nix
+    (import ../../profiles/tailscale-https.nix {
+      inherit agenixNixosModule;
+      hostIdentityPath = "/etc/age/host.key";
+      t3ProxyPort = 3773;
+    })
     (import ../../users/jungblee {
-      inherit codexPackage claudeCodePackage homeManagerModule;
+      inherit
+        avenPackage
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        homeManagerModule
+        ;
       homeStateVersion = "25.05";
     })
     jungbleeWorkstationRole
@@ -58,6 +72,18 @@
 
   # Sober is distributed through Flathub; reuse the workstation's portals.
   services.flatpak.enable = true;
+
+  environment.systemPackages = [
+    (pkgs.writeShellApplication {
+      name = "host-setup-sober";
+      runtimeInputs = [
+        pkgs.coreutils
+        pkgs.flatpak
+        pkgs.gnugrep
+      ];
+      text = builtins.readFile ./host-setup-sober.sh;
+    })
+  ];
 
   time.timeZone = "Asia/Seoul";
 

@@ -16,6 +16,7 @@ pkgs.runCommand "nixconf-doctor-syntax"
       pkgs.python3
     ];
     NIXCONF_GTK_SETTINGS_FIXTURE = gtkSettingsFixture;
+    NIXCONF_JQ_EXE = pkgs.lib.getExe pkgs.jq;
     NIXCONF_COMMUNITY_CACHE_INSPECTOR = ../home/desktop/theme/community-cache-ready.py;
     NIXCONF_COMMUNITY_INVENTORY = builtins.toJSON (
       import ../home/desktop/theme/community-inventory.nix

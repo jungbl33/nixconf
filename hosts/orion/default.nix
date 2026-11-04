@@ -1,5 +1,7 @@
 {
+  avenPackage,
   codexPackage,
+  antigravityPackage,
   claudeCodePackage,
   grokBotPackage,
   bbPackage,
@@ -7,29 +9,51 @@
   t3CodePackage,
   homeManagerModule,
   agenixNixosModule,
+  rexNixosModule,
 }:
 { pkgs, ... }:
 {
   imports = [
     ./hardware.nix
+    (import ./aven.nix { inherit avenPackage; })
     ./memory.nix
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
+    rexNixosModule
     (import ./secondbrain/secondbrain-runtime.nix { inherit codexPackage; })
     (import ./activity-capture/activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3/t3-runtime.nix {
-      inherit codexPackage t3CodePackage agenixNixosModule;
+      inherit
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        t3CodePackage
+        agenixNixosModule
+        ;
+      keyringEnrollment = {
+        file = ./t3/login-keyring.age;
+        recipients = (import ./t3/agenix-rules.nix)."login-keyring.age".publicKeys;
+      };
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
+    (import ../../profiles/tailscale-https.nix {
+      inherit agenixNixosModule;
+      t3ProxyPort = 39773;
+    })
     (import ../../users/jungblee {
-      inherit codexPackage claudeCodePackage homeManagerModule;
+      inherit
+        avenPackage
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        homeManagerModule
+        ;
       homeStateVersion = "26.05";
     })
-    # BB and Herdr remain package-only evaluation capabilities. T3's active
-    # lifecycle is owned separately by the host-local t3-runtime capsule.
+    # BB and Herdr remain Orion-only evaluation packages.
     ({ ... }: {
       home-manager.users.jungblee.home.packages = [
         bbPackage
@@ -59,6 +83,17 @@
   services.tailscale = {
     useRoutingFeatures = "server";
     extraSetFlags = [ "--advertise-exit-node" ];
+  };
+
+  # The iPhone client reaches this account through Tailscale HTTPS.
+  services.rex.loginServer = {
+    enable = true;
+    accounts.jungblee.principals = [ "tailscale:dlwjdqls0828@gmail.com" ];
+    defaults."tailscale:dlwjdqls0828@gmail.com" = "jungblee";
+    tailscaleServe = {
+      enable = true;
+      httpsPort = 7297;
+    };
   };
 
   time.timeZone = "Asia/Seoul";

@@ -283,8 +283,8 @@ def _project_payload(event_type: str, raw: JsonObject) -> JsonObject:
         "thread.settled": ("threadId", "settledAt", "updatedAt"),
         "thread.turn-interrupt-requested": ("threadId", "turnId", "createdAt"),
         "thread.turn-start-requested": ("threadId", "messageId", "createdAt"),
-        "run.created": ("id", "threadId", "userMessageId", "status"),
-        "run.updated": ("id", "threadId", "userMessageId", "status"),
+        "run.created": ("id", "threadId", "userMessageId", "status", "providerInstanceId"),
+        "run.updated": ("id", "threadId", "userMessageId", "status", "providerInstanceId"),
     }
     try:
         return _pick(raw, fields[event_type])

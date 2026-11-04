@@ -181,71 +181,91 @@ let
       jq -c . "$output"
     '';
   };
+  hostSetupObsidianSync = pkgs.writeShellApplication {
+    name = "host-setup-obsidian-sync";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.nodejs_22
+      pkgs.systemd
+    ];
+    runtimeEnv = {
+      HOME_DIR = homeDirectory;
+      USER_NAME = userName;
+      OB_BIN = obExecutable;
+      AUTH_TOKEN = authToken;
+      VAULT_PATH = vaultPath;
+    };
+    text = builtins.readFile ./host-setup-obsidian-sync.sh;
+  };
 in
 {
-  home-manager.users.${userName}.systemd.user = {
-    services = {
-      obsidian-sync = {
-        Unit = {
-          Description = "Continuously synchronize the SecondBrain Obsidian vault";
-          ConditionFileIsExecutable = obExecutable;
-          ConditionPathIsDirectory = vaultPath;
-          ConditionPathExists = authToken;
-          StartLimitIntervalSec = 300;
-          StartLimitBurst = 5;
+  home-manager.users.${userName} = {
+    home.packages = [ hostSetupObsidianSync ];
+
+    systemd.user = {
+      services = {
+        obsidian-sync = {
+          Unit = {
+            Description = "Continuously synchronize the SecondBrain Obsidian vault";
+            ConditionFileIsExecutable = obExecutable;
+            ConditionPathIsDirectory = vaultPath;
+            ConditionPathExists = authToken;
+            StartLimitIntervalSec = 300;
+            StartLimitBurst = 5;
+          };
+
+          Service = {
+            Type = "simple";
+            ExecStart = "${lib.getExe pkgs.nodejs_22} ${lib.escapeShellArg obExecutable} sync --path ${lib.escapeShellArg vaultPath} --continuous";
+            WorkingDirectory = vaultPath;
+            Restart = "always";
+            RestartSec = 15;
+            TimeoutStopSec = 30;
+          };
+
+          Install.WantedBy = [ "default.target" ];
         };
 
-        Service = {
-          Type = "simple";
-          ExecStart = "${lib.getExe pkgs.nodejs_22} ${lib.escapeShellArg obExecutable} sync --path ${lib.escapeShellArg vaultPath} --continuous";
-          WorkingDirectory = vaultPath;
-          Restart = "always";
-          RestartSec = 15;
-          TimeoutStopSec = 30;
-        };
+        secondbrain-maintenance = {
+          Unit = {
+            Description = "Evaluate bounded TaskNotes and SecondBrain maintenance";
+            ConditionFileIsExecutable = secondbrainExecutable;
+            ConditionPathIsDirectory = [
+              vaultPath
+              conversationWorkspace
+            ];
+            ConditionPathExists = [
+              codexHomeAuth
+              codexConfig
+              maintenancePrompt
+            ];
+            StartLimitIntervalSec = 1800;
+            StartLimitBurst = 2;
+          };
 
-        Install.WantedBy = [ "default.target" ];
+          Service = orionContract.userServiceHardening // {
+            Type = "oneshot";
+            ExecStart = lib.getExe maintenanceRunner;
+            WorkingDirectory = conversationWorkspace;
+            Restart = "on-failure";
+            RestartSec = 300;
+            TimeoutStartSec = "20min";
+            KillMode = "control-group";
+            UMask = "0077";
+          };
+        };
       };
 
-      secondbrain-maintenance = {
-        Unit = {
-          Description = "Evaluate bounded TaskNotes and SecondBrain maintenance";
-          ConditionFileIsExecutable = secondbrainExecutable;
-          ConditionPathIsDirectory = [
-            vaultPath
-            conversationWorkspace
-          ];
-          ConditionPathExists = [
-            codexHomeAuth
-            codexConfig
-            maintenancePrompt
-          ];
-          StartLimitIntervalSec = 1800;
-          StartLimitBurst = 2;
+      timers.secondbrain-maintenance = {
+        Unit.Description = "Run daily bounded SecondBrain maintenance";
+        Timer = {
+          OnCalendar = "*-*-* 04:15:00";
+          Persistent = true;
+          RandomizedDelaySec = "15m";
+          Unit = "secondbrain-maintenance.service";
         };
-
-        Service = orionContract.userServiceHardening // {
-          Type = "oneshot";
-          ExecStart = lib.getExe maintenanceRunner;
-          WorkingDirectory = conversationWorkspace;
-          Restart = "on-failure";
-          RestartSec = 300;
-          TimeoutStartSec = "20min";
-          KillMode = "control-group";
-          UMask = "0077";
-        };
+        Install.WantedBy = [ "timers.target" ];
       };
-    };
-
-    timers.secondbrain-maintenance = {
-      Unit.Description = "Run daily bounded SecondBrain maintenance";
-      Timer = {
-        OnCalendar = "*-*-* 04:15:00";
-        Persistent = true;
-        RandomizedDelaySec = "15m";
-        Unit = "secondbrain-maintenance.service";
-      };
-      Install.WantedBy = [ "timers.target" ];
     };
   };
 }

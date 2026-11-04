@@ -153,13 +153,22 @@ in
           opacity = 0.96;
         }
         {
-          # PiP remains readable while another window has focus. Keep this after
+          # PiP opens compact in the bottom-right corner without stealing focus
+          # and remains readable while another window has focus. Keep this after
           # the appearance rules so they cannot fade the video.
           match._props = {
             app-id = "(firefox|zen)$";
-            title = "^Picture-in-Picture$";
+            title = "^(Picture-in-Picture|화면 속 화면)$";
           };
           open-floating = true;
+          open-focused = false;
+          default-floating-position._props = {
+            x = 20;
+            y = 20;
+            relative-to = "bottom-right";
+          };
+          default-column-width.proportion = 0.25;
+          default-window-height.proportion = 0.25;
           opacity = 1.0;
         }
       ];

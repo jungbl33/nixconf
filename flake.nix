@@ -31,6 +31,11 @@
       url = "github:numtide/llm-agents.nix";
     };
 
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -71,6 +76,7 @@
       nixpkgs,
       agenix,
       llm-agents,
+      rex,
       home-manager,
       nix-index-database,
       nixos-hardware,
@@ -85,15 +91,22 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       llmAgentsPackages = llm-agents.packages.${system};
+      avenPackage = llmAgentsPackages.aven;
+      avenDesktopPackage = import ./roles/jungblee-workstation/aven-desktop.nix { inherit pkgs; };
       codexPackage = llmAgentsPackages.codex;
+      antigravityPackage = llmAgentsPackages.antigravity-cli;
       claudeCodePackage = llmAgentsPackages.claude-code;
       grokBotPackage = llmAgentsPackages.grok-bot;
       bbPackage = llmAgentsPackages.bb-app;
       herdrPackage = llmAgentsPackages.herdr;
-      # Orion runs T3 with Codex; workstations use its desktop output to connect.
+      # Keep all three AI agent CLIs wrapped into every host's T3 runtime.
       # Reuse upstream's Connect-enabled build and cached implementation.
       t3CodePackage = llmAgentsPackages.t3code.override {
-        providerPackages = [ codexPackage ];
+        providerPackages = [
+          codexPackage
+          antigravityPackage
+          claudeCodePackage
+        ];
       };
 
       niriPackage = niri-nix.packages.${system}.niri-unstable;
@@ -103,11 +116,22 @@
         inherit pkgs niriPackage;
         cosmicSource = pkgs.cosmic-comp.src;
       };
+      flectarMailPackage = import ./roles/jungblee-workstation/flectar-mail.nix { inherit pkgs; };
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
       jungbleeWorkstationRole = import ./roles/jungblee-workstation {
-        inherit grokBotPackage niriPackage niriWindowRules;
+        inherit
+          avenDesktopPackage
+          flectarMailPackage
+          codexPackage
+          antigravityPackage
+          claudeCodePackage
+          grokBotPackage
+          niriPackage
+          niriWindowRules
+          t3CodePackage
+          ;
         t3CodeDesktopPackage = t3CodePackage.desktop;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
@@ -115,6 +139,7 @@
         noctaliaHomeModule = noctalia.homeModules.default;
         stylixHomeModule = stylix.homeModules.stylix;
         zenPackage = zen-browser.packages.${system}.default;
+        agenixNixosModule = agenix.nixosModules.default;
       };
 
       orion = nixpkgs.lib.nixosSystem {
@@ -122,7 +147,9 @@
         modules = [
           (import ./hosts/orion {
             inherit
+              avenPackage
               codexPackage
+              antigravityPackage
               claudeCodePackage
               grokBotPackage
               bbPackage
@@ -131,6 +158,7 @@
               ;
             homeManagerModule = home-manager.nixosModules.home-manager;
             agenixNixosModule = agenix.nixosModules.default;
+            rexNixosModule = rex.nixosModules.default;
           })
         ];
       };
@@ -141,11 +169,14 @@
           (import ./hosts/torvalds {
             inherit
               codexPackage
+              antigravityPackage
               claudeCodePackage
               jungbleeWorkstationRole
               ;
+            avenPackage = avenDesktopPackage;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
+            agenixNixosModule = agenix.nixosModules.default;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
           })
         ];
@@ -155,7 +186,13 @@
         inherit system;
         modules = [
           (import ./hosts/turing {
-            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            inherit
+              codexPackage
+              antigravityPackage
+              claudeCodePackage
+              jungbleeWorkstationRole
+              ;
+            avenPackage = avenDesktopPackage;
             hardwareModules = [
               "${nixos-hardware}/common/gpu/nvidia/turing"
               nixos-hardware.nixosModules.common-cpu-intel
@@ -164,6 +201,7 @@
               nixos-hardware.nixosModules.common-pc-ssd
             ];
             homeManagerModule = home-manager.nixosModules.home-manager;
+            agenixNixosModule = agenix.nixosModules.default;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
           })
         ];
@@ -173,13 +211,20 @@
         inherit system;
         modules = [
           (import ./hosts/neumann {
-            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            inherit
+              codexPackage
+              antigravityPackage
+              claudeCodePackage
+              jungbleeWorkstationRole
+              ;
+            avenPackage = avenDesktopPackage;
             hardwareModules = [
               nixos-hardware.nixosModules.common-cpu-intel
               nixos-hardware.nixosModules.common-gpu-nvidia-nonprime
               nixos-hardware.nixosModules.common-pc-ssd
             ];
             homeManagerModule = home-manager.nixosModules.home-manager;
+            agenixNixosModule = agenix.nixosModules.default;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
           })
         ];

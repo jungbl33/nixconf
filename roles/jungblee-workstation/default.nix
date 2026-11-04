@@ -1,4 +1,9 @@
 {
+  avenDesktopPackage,
+  flectarMailPackage,
+  codexPackage,
+  antigravityPackage,
+  claudeCodePackage,
   grokBotPackage,
   niriHomeModule,
   niriNixosModule,
@@ -7,8 +12,10 @@
   noctaliaGreeterModule,
   noctaliaHomeModule,
   stylixHomeModule,
+  t3CodePackage,
   t3CodeDesktopPackage,
   zenPackage,
+  agenixNixosModule,
 }:
 let
   userName = "jungblee";
@@ -29,20 +36,45 @@ let
     icons.light = "WhiteSur";
   };
 in
-{ config, ... }:
+{
+  config,
+  pkgs,
+  ...
+}:
 let
   ownerAccount = config.users.users.${userName} or { };
   ownerHome = config.home-manager.users.${userName} or { };
+  hostSetupGuiApps = pkgs.writeShellApplication {
+    name = "host-setup-gui-apps";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.procps
+    ];
+    text = builtins.readFile ./host-setup-gui-apps.sh;
+  };
 in
 {
   imports = [
     niriNixosModule
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit zenPackage; })
+    (import ./aven.nix { inherit avenDesktopPackage userName; })
     (import ./system.nix { inherit niriPackage; })
     (import ./greeter.nix { cursor = appearance.cursor; })
     ./input-method.nix
     ./onepassword.nix
+    (import ./fastmail-secrets.nix {
+      inherit agenixNixosModule userName;
+    })
+    (import ./t3.nix {
+      inherit
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        t3CodePackage
+        userName
+        ;
+    })
   ];
 
   users.users.${userName}.extraGroups = [ "networkmanager" ];
@@ -73,12 +105,16 @@ in
     _module.args = {
       inherit
         appearance
+        flectarMailPackage
         grokBotPackage
         niriPackage
         niriWindowRules
         t3CodeDesktopPackage
         ;
     };
+    home.packages = [
+      hostSetupGuiApps
+    ];
     imports = [
       niriHomeModule
       stylixHomeModule

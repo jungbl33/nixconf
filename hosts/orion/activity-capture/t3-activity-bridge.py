@@ -827,6 +827,12 @@ class ActivityBridge:
                 payload.get("userMessageId"), "payload.userMessageId"
             )
             status = _require_string(payload.get("status"), "payload.status")
+            provider_value = payload.get("providerInstanceId")
+            provider = (
+                _validate_origin(provider_value, "provider")
+                if provider_value is not None
+                else None
+            )
             rebound_from: set[str] = set()
             for pending in pending_by_event.values():
                 if pending["thread_id"] != thread_id:
@@ -837,6 +843,8 @@ class ActivityBridge:
                         rebound_from.add(previous_turn_id)
                     pending["turn_id"] = run_id
                 if pending["turn_id"] == run_id:
+                    if provider is not None:
+                        pending["provider"] = provider
                     self._observe(pending, event, payload)
             for previous_turn_id in rebound_from:
                 self._prune_active_turn(state_value, thread_id, previous_turn_id)
