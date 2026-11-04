@@ -1,9 +1,13 @@
 {
   pkgs,
+  portableDotfiles,
+  guestCli,
   orion,
   neumann,
   torvalds,
   turing,
+  vega,
+  grimoireHome,
 }:
 let
   lib = pkgs.lib;
@@ -48,14 +52,35 @@ in
     torvalds
     ;
 })
+// (import ./mail.nix workstationArgs)
 // (import ./theme.nix workstationArgs)
 // (import ./luciole.nix workstationArgs)
 // (import ./niri.nix workstationArgs)
 // (import ./tailscale-https.nix fleetArgs)
 // {
   t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
-  nix-cache-trust = import ./nix-cache-trust.nix fleetHosts;
-  inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };
+  backup-contract = import ./backup.nix {
+    inherit
+      lib
+      orion
+      pkgs
+      vega
+      ;
+  };
+  grimoire-contract = import ./grimoire.nix (fleetArgs // { inherit grimoireHome; });
+  grimoire-home = grimoireHome.activationPackage;
+  nix-cache-trust = import ./nix-cache-trust.nix (fleetHosts // { inherit vega; });
+  vega-contract = import ./vega.nix { inherit lib pkgs vega; };
+  inspect-contract = import ./inspect.nix { inherit orion pkgs torvalds; };
+  orion-hjem-contract = import ./hjem-orion.nix { inherit lib orion pkgs; };
+  portable-dotfiles-contract = import ./portable-dotfiles.nix {
+    inherit
+      guestCli
+      lib
+      pkgs
+      portableDotfiles
+      ;
+  };
   package-search = import ./package-search.nix fleetArgs;
   project-shell = import ./project-shell.nix fleetArgs;
   agent-reply-policy = import ./agent-reply-policy.nix fleetArgs;
@@ -71,4 +96,5 @@ in
   neumann = neumann.config.system.build.toplevel;
   torvalds = torvalds.config.system.build.toplevel;
   turing = turing.config.system.build.toplevel;
+  vega = vega.config.system.build.toplevel;
 }

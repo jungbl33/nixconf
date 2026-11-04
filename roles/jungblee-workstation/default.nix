@@ -3,7 +3,7 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
-  grokBotPackage,
+  jmapMailPluginSource,
   lucioleHomeModule,
   luciolePackage,
   niriFloatCtlPackage,
@@ -17,6 +17,8 @@
   stylixHomeModule,
   t3CodePackage,
   zenPackage,
+  agenixNixosModule,
+  ardiaPackage,
 }:
 let
   userName = "jungblee";
@@ -76,6 +78,9 @@ in
         userName
         ;
     })
+    (import ./jmap-mail-secrets.nix {
+      inherit agenixNixosModule userName;
+    })
   ];
 
   users.users.${userName}.extraGroups = [ "networkmanager" ];
@@ -106,7 +111,7 @@ in
     _module.args = {
       inherit
         appearance
-        grokBotPackage
+        jmapMailPluginSource
         luciolePackage
         niriFloatCtlPackage
         niriPackage
@@ -117,6 +122,7 @@ in
     };
     home.packages = [
       hostSetupGuiApps
+      ardiaPackage
     ];
     imports = [
       niriHomeModule

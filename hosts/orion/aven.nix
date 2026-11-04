@@ -116,7 +116,7 @@ in
     reverse_proxy http://${bindAddress}
   '';
 
-  home-manager.users.jungblee.home.packages = [ avenPackage ];
+  hjem.users.jungblee.packages = [ avenPackage ];
 
   environment.systemPackages = [ hostSetupAven ];
 }

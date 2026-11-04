@@ -1,5 +1,5 @@
 {
-  description = "Explicit NixOS configurations for Orion, Torvalds, Turing, and Neumann";
+  description = "Explicit NixOS configurations for Orion, Vega, Torvalds, Turing, and Neumann";
 
   # Client cache hints for this checkout. Jungblee's user capsule grants Nix
   # administrator authority, so nh can use newly declared URLs/keys before
@@ -10,10 +10,12 @@
     extra-substituters = [
       "https://cache.numtide.com"
       "https://noctalia.cachix.org"
+      "http://vega:8080/nixconf"
     ];
     extra-trusted-public-keys = [
       "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
       "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
+      "nixconf:QZRVz1HIm8dzeD/vKaA60Y6aQJDy+M+8Md+yeY8f0kI="
     ];
   };
 
@@ -38,6 +40,10 @@
 
     home-manager = {
       url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    hjem = {
+      url = "github:feel-co/hjem";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nix-index-database = {
@@ -71,12 +77,20 @@
       url = "github:noctalia-dev/noctalia-greeter";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    noctalia-jmap-mail-notifier = {
+      url = "github:jungbl33/noctalia-jmap-mail-notifier";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     stylix = {
       url = "github:nix-community/stylix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     zen-browser = {
       url = "github:youwen5/zen-browser-flake";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    ardia = {
+      url = "github:ardia-browser/ardia?dir=packaging/nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -88,6 +102,7 @@
       llm-agents,
       rex,
       home-manager,
+      hjem,
       nix-index-database,
       nixos-hardware,
       niri-nix,
@@ -95,8 +110,10 @@
       noctalia,
       luciole,
       noctalia-greeter,
+      noctalia-jmap-mail-notifier,
       stylix,
       zen-browser,
+      ardia,
       ...
     }:
     let
@@ -110,7 +127,6 @@
         antigravityPackage = llmAgentsPackages.antigravity-cli;
         claudeCodePackage = llmAgentsPackages.claude-code;
       };
-      grokBotPackage = llmAgentsPackages.grok-bot;
       # Keep all three AI agent CLIs wrapped into every host's T3 runtime.
       # Reuse upstream's Connect-enabled build and cached implementation.
       t3CodePackage = llmAgentsPackages.t3code.override {
@@ -136,7 +152,6 @@
         // {
           inherit
             avenDesktopPackage
-            grokBotPackage
             niriPackage
             niriWindowRules
             t3CodePackage
@@ -147,10 +162,13 @@
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
           noctaliaPackage = noctalia.packages.${system}.default;
+          jmapMailPluginSource = noctalia-jmap-mail-notifier.outPath;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;
           zenPackage = zen-browser.packages.${system}.default;
+          agenixNixosModule = agenix.nixosModules.default;
+          ardiaPackage = ardia.packages.${system}.default;
         }
       );
 
@@ -162,15 +180,19 @@
             // {
               inherit
                 avenPackage
-                grokBotPackage
                 t3CodePackage
                 ;
-              homeManagerModule = home-manager.nixosModules.home-manager;
+              hjemModule = hjem.nixosModules.default;
               agenixNixosModule = agenix.nixosModules.default;
               rexNixosModule = rex.nixosModules.default;
             }
           ))
         ];
+      };
+
+      vega = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [ ./hosts/vega ];
       };
 
       torvalds = nixpkgs.lib.nixosSystem {
@@ -230,6 +252,19 @@
           ))
         ];
       };
+      grimoireHome = home-manager.lib.homeManagerConfiguration {
+        inherit pkgs;
+        modules = [ ./home/grimoire-standalone.nix ];
+      };
+
+      portableDotfiles = import ./portable-dotfiles.nix {
+        inherit pkgs;
+        inherit (nixpkgs) lib;
+      };
+      guestCli = import ./guest-cli.nix {
+        inherit pkgs portableDotfiles;
+        inherit (nixpkgs) lib;
+      };
     in
     {
       nixosConfigurations = {
@@ -238,22 +273,34 @@
           orion
           torvalds
           turing
+          vega
           ;
+      };
+
+      homeConfigurations = {
+        "jungblee@grimoire" = grimoireHome;
       };
 
       packages.${system} = {
         agenix = agenix.packages.${system}.default;
         bootvine = pkgs.bootvine;
+        vega-bootstrap-disk = import ./hosts/vega/bootstrap-disk.nix { inherit pkgs; };
+        portable-dotfiles = portableDotfiles;
+        guest-cli = guestCli;
       };
 
       checks.${system} =
         (import ./checks {
           inherit
             pkgs
+            portableDotfiles
+            guestCli
             orion
             neumann
             torvalds
             turing
+            vega
+            grimoireHome
             ;
         })
         // {

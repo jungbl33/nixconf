@@ -37,8 +37,26 @@ let
       baseUnit = cfg.systemd.services."acme-${domain}" or null;
       renewUnit = cfg.systemd.services."acme-order-renew-${domain}" or null;
       caddy = cfg.services.caddy;
+      tailscaleAuth = cfg.services.tailscaleAuth;
+      hasStudyBoard = name == "orion";
+      caddyUnit = cfg.systemd.services.caddy or { };
+      caddyExtraGroups = cfg.users.users.caddy.extraGroups or [ ];
+      caddySupGroups = caddyUnit.serviceConfig.SupplementaryGroups or [ ];
+      authUnit = cfg.systemd.services.tailscale-nginx-auth or { };
+      studyBoardUnit =
+        if (cfg ? hjem) && (cfg.hjem.users ? jungblee) then
+          cfg.hjem.users.jungblee.systemd.services.study-board or null
+        else
+          cfg.home-manager.users.jungblee.systemd.user.services.study-board or null;
+      studyBoardEnvFile =
+        if studyBoardUnit == null then
+          null
+        else
+          studyBoardUnit.serviceConfig.EnvironmentFile or studyBoardUnit.Service.EnvironmentFile or null;
       expectedRootUpstreams = lib.optional (name == "orion") "127.0.0.1:3746";
       expectedT3Port = if name == "orion" then 39773 else 3773;
+      expectedBoardUpstream = if hasStudyBoard then "127.0.0.1:7310" else "";
+      expectedBoardAuthSocket = if hasStudyBoard then "unix/${tailscaleAuth.socketPath}" else "";
       expectedEnvFile = expectedEnvFileByHost.${name};
       firewallInterfaces = cfg.networking.firewall.interfaces;
       tailscaleFirewall = firewallInterfaces.${tailscaleInterface} or { };
@@ -90,7 +108,27 @@ let
           !(portAllowedInScope 443 tailscaleFirewall)
         ) "${name}-https-port-closed-on-tailscale"
         ++ lib.optional (lib.any (portAllowedInScope 443) nonTailscaleFirewallScopes) "${name}-https-port-opened-outside-tailscale"
-        ++ lib.optional (lib.any (portAllowedInScope 80) allFirewallScopes) "${name}-http-port-opened";
+        ++ lib.optional (lib.any (portAllowedInScope 80) allFirewallScopes) "${name}-http-port-opened"
+        ++ lib.optionals hasStudyBoard (
+          lib.optional (!tailscaleAuth.enable) "${name}-tailscale-auth-disabled"
+          ++ lib.optional (
+            !(builtins.elem tailscaleAuth.group caddyExtraGroups)
+            || !(builtins.elem tailscaleAuth.group caddySupGroups)
+          ) "${name}-caddy-missing-tailscale-auth-group"
+          ++ lib.optional (
+            !(builtins.elem "tailscale-nginx-auth.socket" (caddyUnit.wants or [ ]))
+            || !(builtins.elem "tailscale-nginx-auth.socket" (caddyUnit.after or [ ]))
+          ) "${name}-caddy-missing-tailscale-auth-socket-order"
+          ++ lib.optional (
+            !(builtins.elem "tailscaled.service" (authUnit.partOf or [ ]))
+          ) "${name}-tailscale-auth-missing-tailscaled-partof"
+          ++ lib.optional (
+            cfg.systemd.services ? study-board-tailscale-serve
+          ) "${name}-legacy-study-board-tailscale-serve-still-enabled"
+          ++ lib.optional (
+            studyBoardEnvFile != "/home/jungblee/Projects/study/board/board.env"
+          ) "${name}-study-board-env-file-drifted"
+        );
     in
     {
       inherit
@@ -99,6 +137,8 @@ let
         failures
         expectedRootUpstreams
         expectedT3Port
+        expectedBoardUpstream
+        expectedBoardAuthSocket
         ;
     }
   ) hosts;
@@ -205,7 +245,12 @@ in
         check_caddy() {
           echo "Checking HTTPS routes for $1"
           ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config "$2" > caddy.json
-          ${lib.getExe pkgs.jq} -e --arg domain "$1" --arg upstream "$3" --argjson rootUpstreams "$4" '
+          ${lib.getExe pkgs.jq} -e \
+            --arg domain "$1" \
+            --arg upstream "$3" \
+            --argjson rootUpstreams "$4" \
+            --arg boardUpstream "$5" \
+            --arg boardAuthSocket "$6" '
             def handlers: .. | objects | select(has("handler"));
             def unconditional_handlers:
               [
@@ -241,6 +286,25 @@ in
               | $h != null
                 and $h.handler == "reverse_proxy"
                 and ([$h | upstreams] == [$upstream]);
+            def board_ok($board; $authSock; $upstream):
+              if $upstream == "" then
+                true
+              else
+                [site_route($board) | unconditional_handlers[] | select(.handler == "reverse_proxy")] as $proxies
+                | ($proxies | length) == 2
+                and ([$proxies[0] | upstreams] == [$authSock])
+                and ($proxies[0].rewrite == {method: "GET", uri: "/auth"})
+                and ($proxies[0].headers.request.set."Remote-Addr" == ["{http.request.remote.host}"])
+                and ($proxies[0].headers.request.set."Remote-Port" == ["{http.request.remote.port}"])
+                and (any(($proxies[0].handle_response // [])[];
+                  .match.status_code == [2]
+                  and ([.routes[].handle[] | select(.handler == "headers") | .request] as $hdrs
+                    | ($hdrs | length) == 2
+                    and ($hdrs[0].delete == ["Tailscale-User-Login"])
+                    and ($hdrs[1].set."Tailscale-User-Login" == ["{http.reverse_proxy.header.Tailscale-User}"]))
+                ))
+                and ([$proxies[1] | upstreams] == [$upstream])
+              end;
 
             # Resolve generated certificate tags back to the ACME files.
             def tls_hosts($tags):
@@ -251,7 +315,17 @@ in
                   else .match.sni[] end] | sort;
 
             ("t3." + $domain) as $t3
+            | ("board." + $domain) as $board
             | ("/var/lib/acme/" + $domain) as $acme
+            | (if $boardUpstream == "" then [$domain, $t3] else [$domain, $t3, $board] end | sort) as $expectedHosts
+            | (
+                [
+                  {match: [{host: [$domain]}], upstreams: $rootUpstreams},
+                  {match: [{host: [$t3]}], upstreams: [$upstream]}
+                ]
+                + (if $boardUpstream == "" then [] else [{match: [{host: [$board]}], upstreams: [$boardAuthSocket, $boardUpstream]}] end)
+                | sort_by(.match)
+              ) as $expectedSites
             | [.apps.tls.certificates.load_files[]
                 | select(.certificate == ($acme + "/cert.pem") and .key == ($acme + "/key.pem"))
                 | .tags[]] as $tags
@@ -261,13 +335,11 @@ in
                 and (.listen | length > 0 and all(endswith(":443")))
                 and all(handlers | select(.handler == "static_response");
                   (.status_code // 200 | tonumber) as $code | $code < 300 or $code >= 400)
-                and tls_hosts($tags) == ([$domain, $t3] | sort)
-                and sites == ([
-                  {match: [{host: [$domain]}], upstreams: $rootUpstreams},
-                  {match: [{host: [$t3]}], upstreams: [$upstream]}
-                ] | sort_by(.match))
+                and tls_hosts($tags) == $expectedHosts
+                and sites == $expectedSites
                 and root_ok($domain; $rootUpstreams)
                 and t3_ok($t3; $upstream)
+                and board_ok($board; $boardAuthSocket; $boardUpstream)
               )
           ' caddy.json
         }
@@ -278,6 +350,8 @@ in
               (toString entry.caddy.configFile)
               "127.0.0.1:${toString entry.expectedT3Port}"
               (builtins.toJSON entry.expectedRootUpstreams)
+              entry.expectedBoardUpstream
+              entry.expectedBoardAuthSocket
             ]
           }
         '') hostChecks}

@@ -7,17 +7,18 @@
   turing,
 }:
 let
-  orionHome = orion.config.home-manager.users.jungblee;
+  getUserEnv = import ./user-env.nix { inherit lib; };
+  orionEnv = getUserEnv orion;
   orionT3CodePackage = lib.findFirst (
     package: lib.getName package == "t3code"
-  ) (throw "Orion does not install the pinned T3 Code package.") orionHome.home.packages;
+  ) (throw "Orion does not install the pinned T3 Code package.") orionEnv.packages;
 
   findHostT3Exe =
     pkgName: host:
     let
       pkg = lib.findFirst (
         p: (lib.getName p) == pkgName && (p.outputName or "out") == "out"
-      ) null host.config.home-manager.users.jungblee.home.packages;
+      ) null (getUserEnv host).packages;
     in
     if pkg == null then
       throw "${host.config.networking.hostName} is missing ${pkgName}."
@@ -27,7 +28,7 @@ in
 {
   t3code-unit-contract =
     let
-      t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
+      t3CodeUnit = (orionEnv.xdgConfigFile "systemd/user/t3code.service").source;
       t3CodeExecutable = lib.getExe orionT3CodePackage;
       t3PairExecutable = findHostT3Exe "t3-orion-pair" orion;
     in
@@ -279,9 +280,9 @@ in
 
   t3-orion-policy-contract =
     let
-      t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
-      t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
-      t3CodexAuthProjection = orionHome.home.file.".local/state/codex/t3-orion/auth.json".source;
+      t3CodeUnit = (orionEnv.xdgConfigFile "systemd/user/t3code.service").source;
+      t3CodexConfig = (orionEnv.xdgStateFile "codex/t3-orion/config.toml").source;
+      t3CodexAuthProjection = (orionEnv.xdgStateFile "codex/t3-orion/auth.json").source;
     in
     pkgs.runCommand "t3-orion-policy-contract" { } ''
       unit=${lib.escapeShellArg (toString t3CodeUnit)}
@@ -392,7 +393,7 @@ in
 
   t3-session-prepare-contract =
     let
-      t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
+      t3CodeUnit = (orionEnv.xdgConfigFile "systemd/user/t3code.service").source;
     in
     pkgs.runCommand "t3-session-prepare-contract" { } ''
       ${lib.getExe orion.pkgs.python3} - \
@@ -579,7 +580,8 @@ in
         lib.mapAttrsToList (
           name: host:
           let
-            pkgsList = host.config.home-manager.users.jungblee.home.packages;
+            userEnv = getUserEnv host;
+            pkgsList = userEnv.packages;
             t3OutPkg = lib.findFirst (
               p: (lib.getName p) == "t3code" && (p.outputName or "out") == "out"
             ) null pkgsList;
@@ -593,9 +595,7 @@ in
             !hasPkgName "host-setup-t3-connect" pkgsList
           ) "${name}-host-setup-t3-connect-missing"
           ++ lib.optional (
-            !(lib.hasSuffix "/bin/cloudflared" (
-              host.config.home-manager.users.jungblee.home.sessionVariables.T3CODE_CLOUDFLARED_PATH or ""
-            ))
+            !(lib.hasSuffix "/bin/cloudflared" (userEnv.sessionVariables.T3CODE_CLOUDFLARED_PATH or ""))
           ) "${name}-t3code-cloudflared-session-var-missing"
         ) allHosts
       );

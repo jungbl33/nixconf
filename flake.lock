@@ -20,6 +20,28 @@
         "type": "github"
       }
     },
+    "ardia": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "dir": "packaging/nix",
+        "lastModified": 1798633830,
+        "narHash": "sha256-nrvKN4QYrBjhbF6EPDzwTFFI7mc5e0uZWg8dRYHGRoU=",
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "rev": "6d841ac3c894ed59030fbe1a268fff9687d1770d",
+        "type": "github"
+      },
+      "original": {
+        "dir": "packaging/nix",
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "type": "github"
+      }
+    },
     "base16": {
       "inputs": {
         "fromYaml": "fromYaml",
@@ -212,6 +234,26 @@
         "ref": "51.2",
         "repo": "gnome-shell",
         "type": "gitlab"
+      }
+    },
+    "hjem": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798581216,
+        "narHash": "sha256-185V9XkUsBkIVpNO/pWF8sZcXdtsko5lJCEwOBiPu2E=",
+        "owner": "feel-co",
+        "repo": "hjem",
+        "rev": "c498394da46e48fd817dfeefe513ad60fadaab23",
+        "type": "github"
+      },
+      "original": {
+        "owner": "feel-co",
+        "repo": "hjem",
+        "type": "github"
       }
     },
     "home-manager": {
@@ -451,6 +493,26 @@
         "type": "github"
       }
     },
+    "noctalia-jmap-mail-notifier": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798629908,
+        "narHash": "sha256-9E6SHndwzyRxYmH1mZJSwjP6VMOnyJeJpBAIZTlSXeI=",
+        "owner": "jungbl33",
+        "repo": "noctalia-jmap-mail-notifier",
+        "rev": "6eb8b83b91e4b6200852f2113de4481357ffc8cc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jungbl33",
+        "repo": "noctalia-jmap-mail-notifier",
+        "type": "github"
+      }
+    },
     "nur": {
       "inputs": {
         "flake-parts": [
@@ -496,6 +558,8 @@
     "root": {
       "inputs": {
         "agenix": "agenix",
+        "ardia": "ardia",
+        "hjem": "hjem",
         "home-manager": "home-manager",
         "llm-agents": "llm-agents",
         "luciole": "luciole",
@@ -506,6 +570,7 @@
         "nixpkgs": "nixpkgs_3",
         "noctalia": "noctalia",
         "noctalia-greeter": "noctalia-greeter",
+        "noctalia-jmap-mail-notifier": "noctalia-jmap-mail-notifier",
         "rex": "rex",
         "stylix": "stylix",
         "zen-browser": "zen-browser"

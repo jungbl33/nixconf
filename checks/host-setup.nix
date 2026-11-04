@@ -23,15 +23,15 @@ let
     in
     name == "host-setup" || lib.hasPrefix "host-setup-" name;
 
+  getUserEnv = import ./user-env.nix { inherit lib; };
+
   collectHostSetupPkgs =
     host:
     let
       sysPkgs = builtins.filter isHostSetupPkg host.config.environment.systemPackages;
-      hmUsers = host.config.home-manager.users or { };
-      hmPkgs =
-        if hmUsers ? jungblee then builtins.filter isHostSetupPkg hmUsers.jungblee.home.packages else [ ];
+      userPkgs = builtins.filter isHostSetupPkg (getUserEnv host).packages;
     in
-    sysPkgs ++ hmPkgs;
+    sysPkgs ++ userPkgs;
 
   hostSetupPkgsByHost = lib.mapAttrs (_: collectHostSetupPkgs) hosts;
   hostSetupNamesByHost = lib.mapAttrs (_: map lib.getName) hostSetupPkgsByHost;
@@ -44,7 +44,7 @@ let
     assert builtins.all (hostName: hasCmd hostName "host-setup-onepassword") (builtins.attrNames hosts);
     assert builtins.all (hostName: hasCmd hostName "host-setup-ai") (builtins.attrNames hosts);
     assert builtins.all (hostName: hasCmd hostName "host-setup-gh") (builtins.attrNames hosts);
-    assert builtins.all (hostName: hasCmd hostName "host-setup-grok-bot") (builtins.attrNames hosts);
+    assert builtins.all (hostName: !hasCmd hostName "host-setup-grok-bot") (builtins.attrNames hosts);
     assert !hasCmd "orion" "host-setup-gui-apps";
     assert hasCmd "neumann" "host-setup-gui-apps";
     assert hasCmd "torvalds" "host-setup-gui-apps";
@@ -73,8 +73,9 @@ let
 
   homePackage =
     host: name:
-    lib.findFirst (pkg: lib.getName pkg == name) (throw "Missing ${name} for host-setup probes")
-      host.config.home-manager.users.jungblee.home.packages;
+    lib.findFirst (
+      pkg: lib.getName pkg == name
+    ) (throw "Missing ${name} for host-setup probes") (getUserEnv host).packages;
 
   mockOpStub = pkgs.writeShellScriptBin "op" ''
     if [ "''${1:-}" = "account" ]; then
@@ -136,7 +137,7 @@ pkgs.runCommand "host-setup-contract"
         t3 = homePackage orion "t3code";
       }
     );
-    ORION_HOME = orion.config.home-manager.users.jungblee.home.homeDirectory;
+    ORION_HOME = (getUserEnv orion).homeDirectory;
   }
   ''
     ${lib.concatMapStringsSep "\n" mkHostCheck [

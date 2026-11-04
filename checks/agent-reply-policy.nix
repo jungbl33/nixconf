@@ -7,6 +7,7 @@
   turing,
 }:
 let
+  getUserEnv = import ./user-env.nix { inherit lib; };
   expectedPolicy = ../home/agent-reply-policy.md;
   expectedSource = "${expectedPolicy}";
   sharedRulePaths = [
@@ -20,14 +21,24 @@ let
         host:
         let
           hostName = host.config.networking.hostName;
-          hmFiles = host.config.home-manager.users.jungblee.home.file;
-          paths =
-            sharedRulePaths ++ lib.optional (hostName == "orion") ".local/state/codex/t3-orion/AGENTS.md";
+          userEnv = getUserEnv host;
+          shared = map (path: {
+            inherit hostName path;
+            file = userEnv.file path;
+            expectedTarget = if userEnv.isHjem then "${userEnv.homeDirectory}/${path}" else path;
+          }) sharedRulePaths;
+          t3Projection = lib.optional (hostName == "orion") {
+            inherit hostName;
+            path = ".local/state/codex/t3-orion/AGENTS.md";
+            file = userEnv.xdgStateFile "codex/t3-orion/AGENTS.md";
+            expectedTarget =
+              if userEnv.isHjem then
+                "${userEnv.xdgStateDir}/codex/t3-orion/AGENTS.md"
+              else
+                ".local/state/codex/t3-orion/AGENTS.md";
+          };
         in
-        map (path: {
-          inherit hostName path;
-          file = hmFiles.${path} or null;
-        }) paths
+        shared ++ t3Projection
       )
       [
         neumann
@@ -38,7 +49,8 @@ let
 
   missing = map (entry: "${entry.hostName}:${entry.path}") (
     builtins.filter (
-      entry: entry.file == null || !entry.file.enable || (entry.file.target or null) != entry.path
+      entry:
+      entry.file == null || !entry.file.enable || (entry.file.target or null) != entry.expectedTarget
     ) projections
   );
   distinctSources = lib.unique (

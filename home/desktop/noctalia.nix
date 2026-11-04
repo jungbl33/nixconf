@@ -27,6 +27,22 @@ in
         polkit_agent = true;
       };
       notification.enable_daemon = true;
+      # Keep Noctalia's built-in git sources first (lowest precedence) so feature
+      # modules can append pinned path sources; inspect the merged list via ./inspect.
+      plugins.source = lib.mkBefore [
+        {
+          name = "official";
+          kind = "git";
+          location = "https://github.com/noctalia-dev/official-plugins";
+          enabled = true;
+        }
+        {
+          name = "community";
+          kind = "git";
+          location = "https://github.com/noctalia-dev/community-plugins";
+          enabled = true;
+        }
+      ];
       lockscreen = {
         enabled = true;
         # Keep the compositor lock and suspend in one ordered transaction.

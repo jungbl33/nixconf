@@ -11,11 +11,11 @@
 7. [T3를 목표 오케스트레이터로 채택하되 canonical 활성화를 잠근다](0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
 9. [T3 conversation runtime과 repository 작업의 단계적 분리](0009-separate-t3-conversation-runtime-from-repository-work.md) — SecondBrain/Conversation 워크스페이스 결합은 2026-12-13 퇴역, 저장소 checkpoint/revert 경계는 유지
 10. [Orion T3 loopback 제한 운영의 즉시 활성화](0010-activate-the-orion-t3-loopback-rollout.md) — ingress·프로세스 소유권은 ADR 0021이 보완
-13. [Ritchie RDP에 Remmina와 FreeRDP 3을 채택](0013-adopt-remmina-over-freerdp-for-ritchie.md)
 16. [toolkit 구조와 Noctalia 동적 palette 권위 분리](0016-separate-toolkit-structure-from-noctalia-palette.md)
 17. [Noctalia liveness와 theme 보조 작업 분리](0017-separate-noctalia-liveness-from-theme-maintenance.md)
 20. [기능별 Nix 구성 배치](0020-trial-feature-local-configuration.md)
 21. [Orion T3는 Connect와 SSH를 사용한다](0021-use-connect-and-ssh-for-orion-t3.md)
+22. [Ritchie RDP를 FFmpeg·UDP 기반 SDL3 FreeRDP로 되돌리고 Remmina를 제거한다](0022-return-to-sdl3-freerdp-with-ffmpeg-and-udp-for-ritchie.md)
 
 ## Retired
 
@@ -31,3 +31,4 @@
 6. [Noctalia 시작 시 정책 수렴과 community 실패 격리](0006-reconcile-noctalia-policy-at-launch.md) — ADR 0017이 대체
 11. [Orion T3의 owner 전용 tailnet ingress](0011-adopt-tailnet-ingress-for-orion-t3.md) — ADR 0021이 대체
 12. [Ritchie에 SDL3 기반 private tailnet RDP를 채택](0012-adopt-private-tailnet-rdp-for-ritchie.md) — ADR 0013이 대체
+13. [Ritchie RDP에 Remmina와 FreeRDP 3을 채택](0013-adopt-remmina-over-freerdp-for-ritchie.md) — ADR 0022가 대체

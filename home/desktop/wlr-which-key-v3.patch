@@ -1,0 +1,271 @@
+diff --git a/src/config/compat.rs b/src/config/compat.rs
+index ec151ce..cbb1116 100644
+--- a/src/config/compat.rs
++++ b/src/config/compat.rs
+@@ -69,12 +69,16 @@ impl From<Config> for super::Config {
+                         keep_open,
+                     } => super::Entry::Cmd {
+                         key: key.into(),
++                        label: None,
++                        hidden: false,
+                         cmd,
+                         desc,
+                         keep_open,
+                     },
+                     Entry::Recursive { submenu, desc } => super::Entry::Recursive {
+                         key: key.into(),
++                        label: None,
++                        hidden: false,
+                         submenu: map_entries(submenu),
+                         desc,
+                     },
+diff --git a/src/config/entry.rs b/src/config/entry.rs
+index 1873437..fd3084f 100644
+--- a/src/config/entry.rs
++++ b/src/config/entry.rs
+@@ -8,12 +8,16 @@ use crate::key::Key;
+ pub enum Entry {
+     Cmd {
+         key: Key,
++        label: Option<String>,
++        hidden: bool,
+         cmd: String,
+         desc: String,
+         keep_open: bool,
+     },
+     Recursive {
+         key: Key,
++        label: Option<String>,
++        hidden: bool,
+         submenu: Vec<Self>,
+         desc: String,
+     },
+@@ -23,6 +27,10 @@ pub enum Entry {
+ #[serde(deny_unknown_fields)]
+ struct RawEntry {
+     key: Key,
++    /// Pango markup shown in the key column instead of the key itself.
++    label: Option<String>,
++    /// Accept the key without drawing a row for it.
++    hidden: Option<bool>,
+     desc: String,
+     cmd: Option<String>,
+     keep_open: Option<bool>,
+@@ -42,12 +50,16 @@ impl TryFrom<RawEntry> for Entry {
+             }
+             Ok(Self::Recursive {
+                 key: value.key,
++                label: value.label,
++                hidden: value.hidden.unwrap_or(false),
+                 submenu,
+                 desc: value.desc,
+             })
+         } else {
+             Ok(Self::Cmd {
+                 key: value.key,
++                label: value.label,
++                hidden: value.hidden.unwrap_or(false),
+                 cmd: value
+                     .cmd
+                     .context("either or 'submenu' or 'cmd' is required")?,
+diff --git a/src/main.rs b/src/main.rs
+index f40c411..3f1865a 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -123,6 +123,7 @@ fn main() -> anyhow::Result<()> {
+         seats,
+         keyboards: Vec::new(),
+         kbd_repeat: None,
++        ignore_initial_mod4: true,
+         outputs: Vec::new(),
+         keyboard_shortcuts_inhibit_manager,
+         keyboard_shortcuts_inhibitors: HashMap::new(),
+@@ -172,6 +173,9 @@ struct State {
+     seats: Seats,
+     keyboards: Vec<Keyboard>,
+     kbd_repeat: Option<(Timer, menu::Action)>,
++    /// The menu is usually opened with a Super chord, so treat Super as released
++    /// until it actually is.
++    ignore_initial_mod4: bool,
+     outputs: Vec<Output>,
+     keyboard_shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+     keyboard_shortcuts_inhibitors: HashMap<WlSeat, ZwpKeyboardShortcutsInhibitorV1>,
+@@ -340,6 +344,23 @@ impl State {
+     }
+ }
+ 
++impl State {
++    /// Get the modifiers to match keys with, ignoring the Super press that opened the menu.
++    fn effective_modifiers(&mut self, event: &KeyboardEvent) -> ModifierState {
++        let mut modifiers = ModifierState::from_xkb_state(&event.xkb_state);
++        // Compositors disagree on whether the modifiers event precedes the key event, so a press
++        // or a release of Super itself also ends the initial hold, whatever the state says.
++        let is_super = matches!(event.keysym, xkb::Keysym::Super_L | xkb::Keysym::Super_R);
++        if is_super || !modifiers.mod_mod4 {
++            self.ignore_initial_mod4 = false;
++        }
++        if self.ignore_initial_mod4 {
++            modifiers.mod_mod4 = false;
++        }
++        modifiers
++    }
++}
++
+ impl SeatHandler for State {
+     fn get_seats(&mut self) -> &mut Seats {
+         &mut self.seats
+@@ -385,7 +406,7 @@ impl KeyboardHandler for State {
+ 
+     fn key_presed(&mut self, conn: &mut Connection<Self>, event: KeyboardEvent) {
+         self.kbd_repeat = None;
+-        let modifiers = ModifierState::from_xkb_state(&event.xkb_state);
++        let modifiers = self.effective_modifiers(&event);
+         let action = if let Some(action) = self.menu.get_action(modifiers, event.keysym) {
+             Some(action)
+         } else if self.config.auto_kbd_layout {
+@@ -415,8 +436,22 @@ impl KeyboardHandler for State {
+         }
+     }
+ 
+-    fn key_released(&mut self, _: &mut Connection<Self>, _: KeyboardEvent) {
++    fn key_released(&mut self, _: &mut Connection<Self>, event: KeyboardEvent) {
++        self.kbd_repeat = None;
++        self.effective_modifiers(&event);
++    }
++
++    // Without focus there are no more key releases, so a held key would repeat forever and the
++    // menu could not be closed.
++    fn leave_surface(
++        &mut self,
++        conn: &mut Connection<Self>,
++        _: WlKeyboard,
++        _: wl_keyboard::LeaveArgs,
++    ) {
+         self.kbd_repeat = None;
++        self.exit = true;
++        conn.break_dispatch_loop();
+     }
+ }
+ 
+diff --git a/src/menu.rs b/src/menu.rs
+index 9ccc0a9..6eb56e2 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -19,6 +19,8 @@ pub struct Menu {
+ struct MenuPage {
+     item_height: f64,
+     columns: Vec<MenuColumn>,
++    /// Bindings which are matched, but not drawn.
++    hidden: Vec<(Key, Action)>,
+     parent: Option<usize>,
+ }
+ 
+@@ -75,40 +77,61 @@ impl Menu {
+         self.pages.push(MenuPage {
+             item_height: self.separator.height,
+             columns: Vec::new(),
++            hidden: Vec::new(),
+             parent,
+         });
+ 
+-        for (entry_i, entry) in entries.iter().enumerate() {
+-            let item = match entry {
++        let mut visible_i = 0;
++        for entry in entries {
++            let (key, label, hidden, desc, action) = match entry {
+                 config::Entry::Cmd {
+                     key,
++                    label,
++                    hidden,
+                     cmd,
+                     desc,
+                     keep_open,
+-                } => MenuItem {
+-                    action: Action::Exec {
++                } => (
++                    key,
++                    label,
++                    *hidden,
++                    desc.clone(),
++                    Action::Exec {
+                         cmd: cmd.into(),
+                         keep_open: *keep_open,
+                     },
+-                    key_comp: ComputedText::new(key.to_string(), context, &config.font.0),
+-                    val_comp: ComputedText::new(desc, context, &config.font.0),
+-                    key: key.clone(),
+-                },
++                ),
+                 config::Entry::Recursive {
+                     key,
++                    label,
++                    hidden,
+                     submenu: entries,
+                     desc,
+                 } => {
+                     let new_page = self.push_page(context, entries, config, Some(cur_page))?;
+-                    MenuItem {
+-                        action: Action::Submenu(new_page),
+-                        key_comp: ComputedText::new(key.to_string(), context, &config.font.0),
+-                        val_comp: ComputedText::new(format!("+{desc}"), context, &config.font.0),
+-                        key: key.clone(),
+-                    }
++                    (
++                        key,
++                        label,
++                        *hidden,
++                        format!("+{desc}"),
++                        Action::Submenu(new_page),
++                    )
+                 }
+             };
+ 
++            if hidden {
++                self.pages[cur_page].hidden.push((key.clone(), action));
++                continue;
++            }
++
++            let key_text = label.clone().unwrap_or_else(|| key.to_string());
++            let item = MenuItem {
++                action,
++                key_comp: ComputedText::new(key_text, context, &config.font.0),
++                val_comp: ComputedText::new(desc, context, &config.font.0),
++                key: key.clone(),
++            };
++
+             let height = f64::max(item.key_comp.height, item.val_comp.height);
+             if height > self.pages[cur_page].item_height {
+                 self.pages[cur_page].item_height = height;
+@@ -116,7 +139,8 @@ impl Menu {
+ 
+             let col_i = config
+                 .rows_per_column
+-                .map_or(0, |rows_per_column| entry_i / rows_per_column);
++                .map_or(0, |rows_per_column| visible_i / rows_per_column);
++            visible_i += 1;
+ 
+             if col_i == self.pages[cur_page].columns.len() {
+                 self.pages[cur_page].columns.push(MenuColumn {
+@@ -132,6 +156,10 @@ impl Menu {
+             }
+         }
+ 
++        if visible_i == 0 {
++            bail!("Menu pages need at least one visible entry");
++        }
++
+         Ok(cur_page)
+     }
+ 
+@@ -231,6 +259,11 @@ impl Menu {
+                 .iter()
+                 .find_map(|i| i.key.matches(sym, modifiers).then(|| i.action.clone()))
+         });
++        let action = action.or_else(|| {
++            page.hidden
++                .iter()
++                .find_map(|(key, action)| key.matches(sym, modifiers).then(|| action.clone()))
++        });
+         if action.is_some() {
+             return action;
+         }

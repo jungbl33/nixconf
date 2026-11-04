@@ -1,4 +1,8 @@
-{ lib, pkgs }:
+{
+  lib ? null,
+  pkgs ? null,
+  jjStarshipBin ? if lib != null && pkgs != null then lib.getExe pkgs.jj-starship else "jj-starship",
+}:
 {
   add_newline = true;
 
@@ -8,8 +12,8 @@
   };
 
   custom.jj = {
-    when = "${lib.getExe pkgs.jj-starship} detect";
-    shell = [ (lib.getExe pkgs.jj-starship) ];
+    when = "${jjStarshipBin} detect";
+    shell = [ jjStarshipBin ];
     format = "$output ";
   };
 

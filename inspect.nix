@@ -31,19 +31,40 @@ in
   hosts = builtins.mapAttrs (
     _: nixos:
     let
+      hasHjem =
+        (nixos.options ? hjem)
+        && (nixos.options.hjem ? users)
+        && (nixos.options.hjem.users.valueMeta.attrs ? jungblee);
+      hasHome =
+        (nixos.options ? home-manager)
+        && (nixos.options.home-manager ? users)
+        && (nixos.options.home-manager.users.valueMeta.attrs ? jungblee);
       # The evaluated user submodule includes its actual values and definitions.
-      home = nixos.options.home-manager.users.valueMeta.attrs.jungblee.configuration;
+      user =
+        if hasHjem then
+          nixos.options.hjem.users.valueMeta.attrs.jungblee.configuration
+        else if hasHome then
+          nixos.options.home-manager.users.valueMeta.attrs.jungblee.configuration
+        else
+          null;
+      userPackages =
+        if hasHjem then
+          user.config.packages
+        else if hasHome then
+          user.config.home.packages
+        else
+          [ ];
     in
     {
       system = nixos.config;
-      home = home.config;
+      home = if user != null then user.config else null;
       options = {
         system = nixos.options;
-        home = home.options;
+        home = if user != null then user.options else null;
       };
       packages = {
         system = packageGroups nixos.config.environment.systemPackages;
-        home = packageGroups home.config.home.packages;
+        home = if user != null then packageGroups userPackages else { };
       };
     }
   ) configurations;

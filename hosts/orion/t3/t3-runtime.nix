@@ -292,77 +292,81 @@ in
       (t3Setup.mkClosedPortAssertion config "Orion's T3 port must remain closed; Connect, Caddy, and SSH use its loopback backend.")
     ];
 
-  home-manager.users.${userName} =
-    { config, ... }:
-    {
-      home.file = {
-        "${codexHomeRelative}/AGENTS.md".source = ../../../home/agent-reply-policy.md;
-        "${codexHomeRelative}/auth.json".source = config.lib.file.mkOutOfStoreSymlink codexAuth;
-        "${codexHomeRelative}/config.toml".source = codexConfig;
+  hjem.users.${userName} = {
+    xdg.state.files = {
+      "t3code/orion" = {
+        type = "directory";
+        permissions = "700";
       };
-
-      home.packages = [
-        t3CodePackage
-        t3Pair
-        hostSetupT3Pair
-        unlockKeyring
-      ]
-      ++ t3Setup.packages;
-
-      home.sessionVariables = t3Setup.sessionVariables;
-
-      xdg.mimeApps = {
-        enable = true;
-        defaultApplications."x-scheme-handler/t3code" = [ "com.t3tools.T3Code.desktop" ];
+      "codex/t3-orion" = {
+        type = "directory";
+        permissions = "700";
       };
-
-      systemd.user.tmpfiles.rules = [
-        "d ${t3State} 0700 - - -"
-        "d ${codexHome} 0700 - - -"
-      ];
-
-      systemd.user.services.t3code = {
-        Unit = {
-          Description = "T3 Code service on Orion";
-          ConditionPathExists = codexAuth;
-          StartLimitIntervalSec = 300;
-          StartLimitBurst = 5;
-          ConditionEnvironment = "DISPLAY";
-          After = [ "graphical-session-pre.target" ];
-          PartOf = [ "graphical-session.target" ];
-        };
-
-        Service = {
-          Type = "simple";
-          ExecStartPre = [
-            (lib.getExe t3Preflight)
-            (lib.getExe t3PrepareRuntime)
-          ];
-          ExecStart = lib.getExe t3Runner;
-          WorkingDirectory = homeDirectory;
-          Restart = "always";
-          RestartSec = 5;
-          # Invalid bootstrap credentials require repair, not repeated attempts.
-          RestartPreventExitStatus = [ 78 ];
-          TimeoutStopSec = 45;
-          # Let Electron finish its asynchronous shutdown before signalling its
-          # helpers. Killing the zygotes with the main process makes Chromium
-          # try to restart its GPU process and abort with SIGTRAP. mixed keeps
-          # systemd's final cleanup of remaining unit processes.
-          KillMode = "mixed";
-          UMask = "0077";
-
-          # File-system namespace hardening in a per-user unit implicitly
-          # enables PrivateUsers. That hides UID 0 behind the overflow UID,
-          # so OpenSSH rejects root-owned NixOS ssh_config includes as having
-          # a bad owner. Codex owns command sandboxing; keep this parent
-          # service in the host user namespace.
-          LockPersonality = true;
-          NoNewPrivileges = true;
-          RestrictSUIDSGID = true;
-        };
-
-        Install.WantedBy = [ "graphical-session.target" ];
+      "codex/t3-orion/AGENTS.md".source = ../../../home/agent-reply-policy.md;
+      "codex/t3-orion/config.toml".source = codexConfig;
+      # Keep the symlink indirection in the Nix store so fresh hosts can link
+      # before `codex login` creates the live file, while runtime reads resolve
+      # directly to the user-owned ~/.codex/auth.json outside the store.
+      "codex/t3-orion/auth.json" = {
+        source = pkgs.runCommandLocal "t3-orion-codex-auth-link" { } ''
+          ln -s ${lib.escapeShellArg codexAuth} "$out"
+        '';
+        followSymlinks = false;
       };
     };
+
+    packages = [
+      t3CodePackage
+      t3Pair
+      hostSetupT3Pair
+      unlockKeyring
+    ]
+    ++ t3Setup.packages;
+
+    environment.sessionVariables = t3Setup.sessionVariables;
+
+    xdg.mime-apps.default-applications."x-scheme-handler/t3code" = [ "com.t3tools.T3Code.desktop" ];
+
+    systemd.services.t3code = {
+      description = "T3 Code service on Orion";
+      after = [ "graphical-session-pre.target" ];
+      partOf = [ "graphical-session.target" ];
+      wantedBy = [ "graphical-session.target" ];
+      unitConfig = {
+        ConditionPathExists = codexAuth;
+        ConditionEnvironment = "DISPLAY";
+        StartLimitIntervalSec = 300;
+        StartLimitBurst = 5;
+      };
+      serviceConfig = {
+        Type = "simple";
+        ExecStartPre = [
+          (lib.getExe t3Preflight)
+          (lib.getExe t3PrepareRuntime)
+        ];
+        ExecStart = lib.getExe t3Runner;
+        WorkingDirectory = homeDirectory;
+        Restart = "always";
+        RestartSec = 5;
+        # Invalid bootstrap credentials require repair, not repeated attempts.
+        RestartPreventExitStatus = [ 78 ];
+        TimeoutStopSec = 45;
+        # Let Electron finish its asynchronous shutdown before signalling its
+        # helpers. Killing the zygotes with the main process makes Chromium
+        # try to restart its GPU process and abort with SIGTRAP. mixed keeps
+        # systemd's final cleanup of remaining unit processes.
+        KillMode = "mixed";
+        UMask = "0077";
+
+        # File-system namespace hardening in a per-user unit implicitly
+        # enables PrivateUsers. That hides UID 0 behind the overflow UID,
+        # so OpenSSH rejects root-owned NixOS ssh_config includes as having
+        # a bad owner. Codex owns command sandboxing; keep this parent
+        # service in the host user namespace.
+        LockPersonality = true;
+        NoNewPrivileges = true;
+        RestrictSUIDSGID = true;
+      };
+    };
+  };
 }

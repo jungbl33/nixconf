@@ -7,7 +7,8 @@
   turing,
 }:
 let
-  orionHome = orion.config.home-manager.users.jungblee;
+  getUserEnv = import ./user-env.nix { inherit lib; };
+  orionEnv = getUserEnv orion;
   workstations = [
     {
       name = "Neumann";
@@ -24,25 +25,22 @@ let
   ];
 
   packageName = package: package.pname or (lib.getName package);
-  packageNames = home: map packageName home.home.packages;
-  orionPackageNames = packageNames orionHome;
-  orionSystemPackageNames = map packageName orion.config.environment.systemPackages;
+  packageNames = packages: map packageName packages;
+  orionPackageNames = packageNames orionEnv.packages;
+  orionSystemPackageNames = packageNames orion.config.environment.systemPackages;
   hasPackagePrefix = prefix: names: lib.any (name: lib.hasPrefix prefix name) names;
 
   # Hosts can share rendered files. Exercise each distinct shell config once.
-  workstationHomes = map (entry: entry.host.config.home-manager.users.jungblee) workstations;
-  nuConfig = home: home.home.file."${home.programs.nushell.configDir}/config.nu".source;
-  bashrcs = lib.unique (
-    map (home: home.home.file.".bashrc".source) (workstationHomes ++ [ orionHome ])
-  );
+  workstationEnvs = map (entry: getUserEnv entry.host) workstations;
+  bashrcs = lib.unique (map (env: env.bashrcSource) (workstationEnvs ++ [ orionEnv ]));
 
   workstationResults =
     { name, host }:
     let
       home = host.config.home-manager.users.jungblee;
       index = home.programs.nix-index;
-      homePackageNames = packageNames home;
-      systemPackageNames = map packageName host.config.environment.systemPackages;
+      homePackageNames = packageNames home.home.packages;
+      systemPackageNames = packageNames host.config.environment.systemPackages;
     in
     [
       {
@@ -75,7 +73,7 @@ let
     {
       label = "Orion package-search exclusion";
       assertion =
-        !orionHome.programs.nix-index.enable
+        (orionEnv.isHjem || !orionEnv.user.programs.nix-index.enable)
         && !hasPackagePrefix "nix-index-with-" orionPackageNames
         && !hasPackagePrefix "comma-with-db" orionPackageNames
         && !builtins.elem "nix-index" orionPackageNames
@@ -84,7 +82,7 @@ let
         && !hasPackagePrefix "comma-with-db" orionSystemPackageNames
         && !builtins.elem "nix-index" orionSystemPackageNames
         && !builtins.elem "comma" orionSystemPackageNames
-        && !(orionHome.home.sessionVariables ? COMMA_CACHING);
+        && !(orionEnv.sessionVariables ? COMMA_CACHING);
     }
   ];
   failed = map (result: result.label) (builtins.filter (result: !result.assertion) results);
@@ -115,9 +113,9 @@ else
           error make { msg: "Nushell could not find hello in the packaged index" }
         }
       '
-    '') (lib.unique (map nuConfig workstationHomes))}
+    '') (lib.unique (map (env: env.nuConfigSource) workstationEnvs))}
     ${lib.getExe pkgs.nushell} --no-config-file -c '
-      source ${nuConfig orionHome}
+      source ${orionEnv.nuConfigSource}
       if $env.config.hooks.command_not_found? != null {
         error make { msg: "Orion unexpectedly installed a command-not-found hook" }
       }

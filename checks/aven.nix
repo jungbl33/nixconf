@@ -14,10 +14,11 @@ let
       turing
       ;
   };
+  getUserEnv = import ./user-env.nix { inherit lib; };
   syncDomain = "orion.tailscale.jungbl33.com";
-  orionAvenPackages = builtins.filter (
-    pkg: (pkg.pname or null) == "aven"
-  ) orion.config.home-manager.users.jungblee.home.packages;
+  orionAvenPackages =
+    builtins.filter (pkg: (pkg.pname or null) == "aven")
+      (getUserEnv orion).packages;
   orionAvenBin =
     if orionAvenPackages == [ ] then null else lib.getExe (builtins.head orionAvenPackages);
   workstationAvenPackages = lib.mapAttrs (

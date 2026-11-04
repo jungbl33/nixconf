@@ -3,9 +3,8 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
-  grokBotPackage,
   t3CodePackage,
-  homeManagerModule,
+  hjemModule,
   agenixNixosModule,
   rexNixosModule,
 }:
@@ -13,10 +12,11 @@
 {
   imports = [
     ./hardware.nix
+    ./backup.nix
     (import ./aven.nix { inherit avenPackage; })
     ./memory.nix
-    (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
+    ./study-board.nix
     rexNixosModule
     (import ./t3/t3-runtime.nix {
       inherit
@@ -44,9 +44,8 @@
         codexPackage
         antigravityPackage
         claudeCodePackage
-        homeManagerModule
+        hjemModule
         ;
-      homeStateVersion = "26.05";
       t3StateRel = ".local/state/t3code/orion";
     })
   ];
@@ -94,22 +93,18 @@
     package:
     builtins.elem (package.pname or null) [
       "1password-cli"
-      "google-chrome"
     ];
 
   # Orion's user manager owns persistent background lifecycles (such as T3),
   # so linger belongs to the host rather than any application capsule.
   users.users.jungblee.linger = true;
 
-  # Deployment history and local paths belong to this Home instance, not to
-  # the reusable personal environment behind the Jungblee capsule. File
-  # ownership conflicts fail activation and are migrated explicitly.
-  home-manager = {
-    useGlobalPkgs = true;
-    useUserPackages = true;
+  # Keep file ownership explicit: never silently clobber local user edits.
+  hjem = {
+    clobberByDefault = false;
     users.jungblee = {
       imports = [ ./home.nix ];
-      home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+      environment.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
     };
   };
 

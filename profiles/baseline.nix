@@ -17,6 +17,7 @@ in
   # one of those decisions or gives it a different lifecycle owner.
   environment.systemPackages = [
     hostSetup
+    pkgs.attic-client
     pkgs.git
     pkgs.vim
     pkgs.nix-inspect
@@ -31,15 +32,23 @@ in
       "nix-command"
       "flakes"
     ];
-    # Default agent cache for all clients. The named operator's additional
-    # daemon rights belong to the user capsule; other users need this allowlist.
-    extra-substituters = [ "https://cache.numtide.com" ];
+    # Default fleet caches (Numtide + Vega's Tailscale-only Attic cache).
+    # The named operator's additional daemon rights belong to the user capsule;
+    # other users need this allowlist.
+    extra-substituters = [
+      "https://cache.numtide.com"
+      "http://vega:8080/nixconf"
+    ];
     extra-trusted-public-keys = [
       "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
+      "nixconf:QZRVz1HIm8dzeD/vKaA60Y6aQJDy+M+8Md+yeY8f0kI="
     ];
     require-sigs = true;
     show-trace = true;
-    trusted-substituters = [ "https://cache.numtide.com" ];
+    trusted-substituters = [
+      "https://cache.numtide.com"
+      "http://vega:8080/nixconf"
+    ];
     # A colocated Jujutsu repository routinely makes Git report a dirty tree.
     warn-dirty = false;
   };
@@ -54,6 +63,15 @@ in
       message = "The fleet trust policy must require signatures for substituted paths.";
     }
   ];
+
+  # Default `nh os` operations across all hosts (including hosts without a
+  # local checkout) to the published personal integration bookmark rather than
+  # changing `NH_FLAKE`: `doctor.nu` and `host-setup fastmail` expect
+  # `NH_FLAKE` to point at a local filesystem checkout. Using
+  # `sessionVariables` exports it through PAM (including non-interactive SSH
+  # sessions) and `/etc/set-environment`, while explicit installables such as
+  # `nh os switch .` still override it for local testing.
+  environment.sessionVariables.NH_OS_FLAKE = "github:jungbl33/nixconf/push-mlnyurqqulwu";
 
   programs.nh = {
     enable = true;

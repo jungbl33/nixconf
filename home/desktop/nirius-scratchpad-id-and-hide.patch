@@ -1,5 +1,5 @@
 diff --git a/src/cmds.rs b/src/cmds.rs
-index 7efdf32..68e0ec2 100644
+index 7efdf32..9027d17 100644
 --- a/src/cmds.rs
 +++ b/src/cmds.rs
 @@ -15,7 +15,10 @@
@@ -14,7 +14,24 @@ index 7efdf32..68e0ec2 100644
  };
  use niri_ipc::{
      Action, Request, Response, Window, Workspace, WorkspaceReferenceArg,
-@@ -128,6 +131,9 @@ pub enum NiriusCmd {
+@@ -96,6 +99,16 @@ pub enum NiriusCmd {
+         )]
+         policy: Option<FollowPolicy>,
+     },
++    /// Set follow-mode for a specific window without changing focus.
++    FollowModeSet {
++        #[clap(long, value_name = "WINDOW_ID")]
++        id: u64,
++        #[clap(value_enum)]
++        mode: FollowMode,
++        /// When to move the window (default when on: if-invisible).
++        #[clap(long, value_enum)]
++        policy: Option<FollowPolicy>,
++    },
+     /// Marks or unmarks the currently focused window with the given or default
+     /// mark.  You can switch to the marked window or cycle trough all marked
+     /// windows using the `focus-marked` command.
+@@ -128,6 +141,9 @@ pub enum NiriusCmd {
              help = "Toggle scratchpad state without moving the window"
          )]
          no_move: bool,
@@ -24,7 +41,7 @@ index 7efdf32..68e0ec2 100644
      },
      /// Shows a window from the scratchpad or moves it back to the scratchpad
      /// if the current window is a scratchpad window.  Repeated invocations
-@@ -148,8 +154,35 @@ pub enum NiriusCmd {
+@@ -148,8 +164,43 @@ pub enum NiriusCmd {
      /// if current window is a scratchpad window.
      ScratchpadShowAll,
  
@@ -57,10 +74,29 @@ index 7efdf32..68e0ec2 100644
 +
 +    /// Lists all temporarily parked floating windows with their home workspace.
 +    ListParkedFloats,
++}
++
++#[derive(
++    clap::ValueEnum, PartialEq, Eq, Debug, Clone, Copy, Deserialize, Serialize,
++)]
++pub enum FollowMode {
++    On,
++    Off,
  }
  
  /// Determines when a window in follow-mode is moved to the workspace the user
-@@ -319,12 +352,23 @@ pub fn exec_nirius_cmd(cmd: NiriusCmd) -> Result<String, String> {
+@@ -307,6 +358,10 @@ pub fn exec_nirius_cmd(cmd: NiriusCmd) -> Result<String, String> {
+             command,
+         ),
+         NiriusCmd::ToggleFollowMode { policy } => toggle_follow_mode(*policy),
++        NiriusCmd::FollowModeSet { id, mode, policy } => STATE
++            .write()
++            .expect("Could not write() STATE.")
++            .set_follow_mode(*id, *mode, *policy),
+         NiriusCmd::ToggleMark { mark } => toggle_mark(mark_or_default(mark)),
+         NiriusCmd::FocusMarked { mark } => focus_marked(mark_or_default(mark)),
+         NiriusCmd::ListMarked { mark, all } => {
+@@ -319,12 +374,23 @@ pub fn exec_nirius_cmd(cmd: NiriusCmd) -> Result<String, String> {
          NiriusCmd::ScratchpadToggle {
              match_opts,
              no_move,
@@ -85,7 +121,7 @@ index 7efdf32..68e0ec2 100644
      }
  }
  
-@@ -416,59 +460,63 @@ fn focus_or_spawn(
+@@ -416,59 +482,63 @@ fn focus_or_spawn(
  }
  
  fn focus(match_opts: &MatchOptions) -> Result<String, String> {
@@ -193,7 +229,7 @@ index 7efdf32..68e0ec2 100644
      }
  }
  
-@@ -724,12 +772,65 @@ pub fn move_window_to_workspace(
+@@ -724,12 +794,65 @@ pub fn move_window_to_workspace(
  }
  
  /// Moves the window to the given workspace and then focuses it.
@@ -261,7 +297,7 @@ index 7efdf32..68e0ec2 100644
  }
  
  /// Calls `f` for each item, returning the number of items processed or the
-@@ -822,151 +923,210 @@ fn list_all_marked() -> Result<String, String> {
+@@ -822,151 +945,210 @@ fn list_all_marked() -> Result<String, String> {
  fn scratchpad_toggle(
      match_opts: &MatchOptions,
      no_move: bool,
@@ -591,7 +627,7 @@ index 7efdf32..68e0ec2 100644
      }
  }
  
-@@ -980,3 +1140,39 @@ fn list_scratchpad() -> Result<String, String> {
+@@ -980,3 +1162,39 @@ fn list_scratchpad() -> Result<String, String> {
      let str = list_windows(scratch_wins);
      Ok(str)
  }
@@ -682,10 +718,10 @@ index 0161c58..df9dcf0 100644
  /// workspace.
  fn move_follow_mode_windows(state: &State) -> Result<String, String> {
 diff --git a/src/state.rs b/src/state.rs
-index 42592d1..70abb1d 100644
+index 42592d1..07c5968 100644
 --- a/src/state.rs
 +++ b/src/state.rs
-@@ -14,7 +14,7 @@
+@@ -14,20 +14,110 @@
  // this program.  If not, see <https://www.gnu.org/licenses/>.
  
  use std::{
@@ -694,10 +730,22 @@ index 42592d1..70abb1d 100644
      sync::{LazyLock, RwLock},
  };
  
-@@ -22,12 +22,89 @@ use niri_ipc::{Window, Workspace};
+ use niri_ipc::{Window, Workspace};
  
- use crate::cmds::FollowPolicy;
- 
+-use crate::cmds::FollowPolicy;
++use crate::cmds::{FollowMode, FollowPolicy};
++
++fn is_pip_window(win: &Window) -> bool {
++    win.is_floating
++        && win.app_id.as_deref().is_some_and(|app| {
++            app.ends_with("firefox") || app.ends_with("zen")
++        })
++        && matches!(
++            win.title.as_deref(),
++            Some("Picture-in-Picture" | "화면 속 화면")
++        )
++}
++
 +pub enum FocusTarget {
 +    AlreadyFocused,
 +    InPlace,
@@ -771,12 +819,14 @@ index 42592d1..70abb1d 100644
 +    HideAll,
 +    Show { focused_ws_id: u64, ids: Vec<u64> },
 +}
-+
+ 
  pub struct State {
      pub all_windows: VecDeque<Window>,
      pub all_workspaces: Vec<Workspace>,
      /// The windows in follow-mode together with their policy.
      pub follow_mode_wins: HashMap<u64, FollowPolicy>,
++    /// Remember PiPs even after unpinning so move events cannot re-pin them.
++    seen_pip_wins: HashSet<u64>,
      pub scratchpad_win_ids: Vec<u64>,
 +    pub hidden_scratchpad_win_ids: HashSet<u64>,
 +    /// Floating windows temporarily parked per workspace: `win_id -> home_ws_id`.
@@ -784,13 +834,38 @@ index 42592d1..70abb1d 100644
      pub mark_to_win_ids: HashMap<String, Vec<u64>>,
  }
  
-@@ -36,6 +113,115 @@ impl State {
+@@ -36,6 +126,140 @@ impl State {
          self.all_windows.iter().find(|w| w.is_focused).map(|w| w.id)
      }
  
 +    pub fn is_win_parked_on_stash(&self, id: u64) -> bool {
 +        self.hidden_scratchpad_win_ids.contains(&id)
 +            || self.parked_float_wins.contains_key(&id)
++    }
++
++    pub fn set_follow_mode(
++        &mut self,
++        id: u64,
++        mode: FollowMode,
++        policy: Option<FollowPolicy>,
++    ) -> Result<String, String> {
++        if self.all_windows.iter().any(|w| w.id == id && is_pip_window(w)) {
++            self.seen_pip_wins.insert(id);
++        }
++        match mode {
++            FollowMode::Off => {
++                self.follow_mode_wins.remove(&id);
++                Ok(format!("Disabled follow mode for window {id}"))
++            }
++            FollowMode::On => {
++                if !self.all_windows.iter().any(|w| w.id == id) {
++                    return Err(format!("No matching window with id {id}."));
++                }
++                let policy = policy.unwrap_or(FollowPolicy::IfInvisible);
++                self.follow_mode_wins.insert(id, policy);
++                Ok(format!("Set follow mode policy of window {id} to {policy}"))
++            }
++        }
 +    }
 +
 +    pub fn stash_targets(
@@ -900,25 +975,71 @@ index 42592d1..70abb1d 100644
      /// Returns whether the currently focused window is a scratchpad window.
      pub fn focused_win_is_scratchpad_window(&self) -> bool {
          self.get_focused_win_id()
-@@ -61,7 +247,7 @@ impl State {
+@@ -59,9 +280,13 @@ impl State {
+     ) -> Result<String, String> {
+         let id = win.id;
  
-         // If it's not floating, then it's no scratchpad window anymore.
+-        // If it's not floating, then it's no scratchpad window anymore.
++        // If it's not floating, then it's no scratchpad window anymore.  A tiled
++        // PiP also stops following; other windows keep their manual policy.
          if !win.is_floating {
 -            self.scratchpad_win_ids.retain(|w| *w != id);
++            if self.seen_pip_wins.remove(&id) {
++                self.follow_mode_wins.remove(&id);
++            }
 +            self.clear_float_tracking(id);
          }
  
          // A window can become focused via a WindowOpenedOrChanged event (which
-@@ -101,7 +287,7 @@ impl State {
+@@ -76,7 +301,10 @@ impl State {
+                 .for_each(|w| w.is_focused = false);
+         }
+ 
+-        if let Some(idx) = self.all_windows.iter().position(|w| w.id == id) {
++        let pip = is_pip_window(&win);
++        let message = if let Some(idx) =
++            self.all_windows.iter().position(|w| w.id == id)
++        {
+             self.all_windows[idx] = win;
+ 
+             // Keep the focus-history ordering correct by moving a newly
+@@ -85,23 +313,31 @@ impl State {
+                 self.move_window_to_back(id);
+             }
+ 
+-            Ok(format!("Updated window {id}."))
++            format!("Updated window {id}.")
+         } else {
+             // Register a new window.  push_back() already puts it where the
+             // most recently focused window belongs.
+             self.all_windows.push_back(win);
+-            Ok(format!(
++            format!(
+                 "Registered window {}. Currently managing {} windows.",
+                 id,
+                 self.all_windows.len()
+-            ))
++            )
++        };
++        if pip
++            && !self.is_win_parked_on_stash(id)
++            && self.seen_pip_wins.insert(id)
++        {
++            self.follow_mode_wins.insert(id, FollowPolicy::IfInvisible);
+         }
++        Ok(message)
+     }
+ 
      pub fn window_closed(&mut self, id: &u64) -> Result<String, String> {
          self.all_windows.retain(|w| w.id != *id);
          self.follow_mode_wins.remove(id);
 -        self.scratchpad_win_ids.retain(|i| i != id);
++        self.seen_pip_wins.remove(id);
 +        self.clear_float_tracking(*id);
          for v in self.mark_to_win_ids.values_mut() {
              v.retain(|i| i != id);
          }
-@@ -111,6 +297,53 @@ impl State {
+@@ -111,6 +350,69 @@ impl State {
          ))
      }
  
@@ -952,7 +1073,12 @@ index 42592d1..70abb1d 100644
 +            .map(|w| w.id)
 +            .collect();
 +
-+        self.follow_mode_wins.retain(|id, _| live_ids.contains(id));
++        self.follow_mode_wins.retain(|id, _| {
++            live_ids.contains(id)
++                && (floating_ids.contains(id)
++                    || !self.seen_pip_wins.contains(id))
++        });
++        self.seen_pip_wins.retain(|id| floating_ids.contains(id));
 +        self.scratchpad_win_ids
 +            .retain(|id| floating_ids.contains(id));
 +        self.hidden_scratchpad_win_ids
@@ -961,6 +1087,17 @@ index 42592d1..70abb1d 100644
 +            .retain(|id, _| floating_ids.contains(id));
 +        for v in self.mark_to_win_ids.values_mut() {
 +            v.retain(|id| live_ids.contains(id));
++        }
++        let new_pips: Vec<u64> = self
++            .all_windows
++            .iter()
++            .filter(|w| is_pip_window(w) && !self.is_win_parked_on_stash(w.id))
++            .map(|w| w.id)
++            .collect();
++        for id in new_pips {
++            if self.seen_pip_wins.insert(id) {
++                self.follow_mode_wins.insert(id, FollowPolicy::IfInvisible);
++            }
 +        }
 +
 +        Ok(format!(
@@ -972,7 +1109,17 @@ index 42592d1..70abb1d 100644
      pub fn window_urgency_changed(
          &mut self,
          id: u64,
-@@ -260,11 +493,14 @@ impl State {
+@@ -214,6 +502,9 @@ impl State {
+         self.follow_mode_wins
+             .iter()
+             .filter(|(id, policy)| {
++                if self.is_win_parked_on_stash(**id) {
++                    return false;
++                }
+                 let win_ws_id = self
+                     .all_windows
+                     .iter()
+@@ -260,11 +551,14 @@ impl State {
  
      pub fn is_bottom_workspace_focused(&self) -> bool {
          if let Some(ws) = self.get_focused_workspace() {
@@ -992,7 +1139,7 @@ index 42592d1..70abb1d 100644
              // It's the bottom workspace if the max index of all workspaces on
              // the same output is this workspace's index + 1 because there is
              // always one empty workspace at the bottom.
-@@ -276,13 +512,13 @@ impl State {
+@@ -276,13 +570,13 @@ impl State {
  
      /// Returns whether the focused workspace is a scratchpad workspace, i.e.,
      /// the bottom-most non-empty workspace of its output which holds nothing
@@ -1011,7 +1158,7 @@ index 42592d1..70abb1d 100644
          // above the bottom-most non-empty one is out of the question.
          if !self.is_bottom_workspace_focused() {
              return false;
-@@ -299,13 +535,11 @@ impl State {
+@@ -299,13 +593,11 @@ impl State {
              .filter(|w| w.workspace_id == Some(ws_id))
              .peekable();
  
@@ -1029,9 +1176,11 @@ index 42592d1..70abb1d 100644
      }
  }
  
-@@ -315,6 +549,328 @@ pub static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
+@@ -314,7 +606,427 @@ pub static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
+         all_windows: VecDeque::new(),
          all_workspaces: Vec::new(),
          follow_mode_wins: HashMap::new(),
++        seen_pip_wins: HashSet::new(),
          scratchpad_win_ids: vec![],
 +        hidden_scratchpad_win_ids: HashSet::new(),
 +        parked_float_wins: HashMap::new(),
@@ -1089,11 +1238,106 @@ index 42592d1..70abb1d 100644
 +            all_windows: VecDeque::new(),
 +            all_workspaces: Vec::new(),
 +            follow_mode_wins: HashMap::new(),
++            seen_pip_wins: HashSet::new(),
 +            scratchpad_win_ids: Vec::new(),
 +            hidden_scratchpad_win_ids: HashSet::new(),
 +            parked_float_wins: HashMap::new(),
 +            mark_to_win_ids: HashMap::new(),
 +        }
++    }
++
++    #[test]
++    fn pip_pins_once_even_if_the_title_arrives_late() {
++        for (app, title, late) in [
++            ("org.mozilla.firefox", "Picture-in-Picture", false),
++            ("app.zen", "화면 속 화면", true),
++        ] {
++            let mut st = empty_state();
++            let mut win = make_window(1, Some(1), true, false);
++            win.app_id = Some(app.into());
++            if late {
++                win.title = None;
++                st.window_opened_or_changed(win.clone()).unwrap();
++                assert!(st.follow_mode_wins.is_empty());
++            }
++            win.title = Some(title.into());
++            st.window_opened_or_changed(win.clone()).unwrap();
++            assert_eq!(
++                st.follow_mode_wins.remove(&1),
++                Some(FollowPolicy::IfInvisible)
++            );
++            win.workspace_id = Some(9);
++            st.window_opened_or_changed(win.clone()).unwrap();
++            assert!(st.follow_mode_wins.is_empty());
++            st.window_closed(&1).unwrap();
++            assert!(st.seen_pip_wins.is_empty());
++            st.window_opened_or_changed(win).unwrap();
++            assert_eq!(st.follow_mode_wins[&1], FollowPolicy::IfInvisible);
++            st.window_closed(&1).unwrap();
++            assert!(st.follow_mode_wins.is_empty());
++        }
++    }
++
++    #[test]
++    fn tiling_a_pip_clears_only_its_own_follow_mode() {
++        let mut pip = make_window(1, Some(1), true, false);
++        pip.app_id = Some("zen".into());
++        pip.title = Some("Picture-in-Picture".into());
++        for bulk_update in [false, true] {
++            let mut st = empty_state();
++            let mut ordinary = make_window(2, Some(1), true, false);
++            st.window_opened_or_changed(pip.clone()).unwrap();
++            st.window_opened_or_changed(ordinary.clone()).unwrap();
++            st.set_follow_mode(2, FollowMode::On, Some(FollowPolicy::Always))
++                .unwrap();
++            assert_eq!(st.follow_mode_wins.len(), 2);
++
++            let mut tiled = pip.clone();
++            tiled.is_floating = false;
++            ordinary.is_floating = false;
++            if bulk_update {
++                st.windows_changed(vec![tiled, ordinary]).unwrap();
++            } else {
++                st.window_opened_or_changed(tiled).unwrap();
++                st.window_opened_or_changed(ordinary).unwrap();
++            }
++            assert_eq!(
++                st.follow_mode_wins,
++                HashMap::from([(2, FollowPolicy::Always)])
++            );
++
++            // Floating it again makes it an ordinary new PiP.
++            st.window_opened_or_changed(pip.clone()).unwrap();
++            assert_eq!(st.follow_mode_wins[&1], FollowPolicy::IfInvisible);
++        }
++    }
++
++    #[test]
++    fn follow_mode_set_targets_an_id_and_off_is_idempotent() {
++        let mut st = empty_state();
++        st.all_windows.push_back(make_window(1, Some(1), true, false));
++        st.set_follow_mode(1, FollowMode::On, None).unwrap();
++        assert_eq!(st.follow_mode_wins[&1], FollowPolicy::IfInvisible);
++        st.set_follow_mode(1, FollowMode::On, Some(FollowPolicy::Always))
++            .unwrap();
++        assert_eq!(st.follow_mode_wins[&1], FollowPolicy::Always);
++        st.set_follow_mode(1, FollowMode::Off, None).unwrap();
++        st.set_follow_mode(1, FollowMode::Off, None).unwrap();
++        st.set_follow_mode(2, FollowMode::Off, None).unwrap();
++        assert!(st.set_follow_mode(2, FollowMode::On, None).is_err());
++        assert!(st.follow_mode_wins.is_empty());
++    }
++
++    #[test]
++    fn follow_mode_leaves_hidden_and_parked_windows_on_the_stash() {
++        let mut st = empty_state();
++        for id in 1..=3 {
++            st.all_windows.push_back(make_window(id, Some(9), true, false));
++            st.follow_mode_wins.insert(id, FollowPolicy::Always);
++        }
++        st.parked_float_wins.insert(1, 2);
++        st.hidden_scratchpad_win_ids.insert(2);
++        assert_eq!(st.follow_mode_wins_to_move(2), vec![3]);
 +    }
 +
 +    #[test]
@@ -1147,6 +1391,7 @@ index 42592d1..70abb1d 100644
 +        st.all_windows.push_back(make_window(5, Some(9), true, false));
 +        st.follow_mode_wins.insert(1, FollowPolicy::Always);
 +        st.follow_mode_wins.insert(3, FollowPolicy::IfInvisible);
++        st.seen_pip_wins = HashSet::from([2, 3]);
 +        st.scratchpad_win_ids = vec![1, 2, 3];
 +        st.hidden_scratchpad_win_ids = HashSet::from([1, 2, 3]);
 +        st.parked_float_wins = HashMap::from([(1, 1), (3, 1), (5, 2)]);
@@ -1176,6 +1421,7 @@ index 42592d1..70abb1d 100644
 +
 +        assert!(!st.follow_mode_wins.contains_key(&3));
 +        assert!(st.follow_mode_wins.contains_key(&1));
++        assert_eq!(st.seen_pip_wins, HashSet::from([2]));
 +        assert_eq!(st.scratchpad_win_ids, vec![2]);
 +        assert_eq!(st.hidden_scratchpad_win_ids, HashSet::from([2]));
 +        assert_eq!(st.parked_float_wins, HashMap::from([(5, 2)]));
