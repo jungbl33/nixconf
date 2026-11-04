@@ -358,6 +358,14 @@ in
 
       window-rule = [
         {
+          # Extend Niri's Firefox default to Zen, which uses the same PiP title.
+          match._props = {
+            app-id = "(firefox|zen)$";
+            title = "^Picture-in-Picture$";
+          };
+          open-floating = true;
+        }
+        {
           match = [ ];
           geometry-corner-radius = 20;
           clip-to-geometry = true;

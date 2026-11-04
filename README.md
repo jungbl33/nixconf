@@ -67,6 +67,14 @@ Tailscale enrollment and account passwords remain per-machine setup, not shared
 credentials. These declarations do not prove a Bluetooth adapter is detected or
 a device has paired successfully on a running host.
 
+### Browser picture-in-picture
+
+Firefox and Zen windows with app IDs ending in `firefox` or `zen` and the title
+`Picture-in-Picture` open as floating windows. This local rule belongs to the
+base workstation configuration and remains enabled independently of optional
+shared application exception data. Verify placement with a newly opened PiP
+window after activation.
+
 ### Shared Niri keyboard workflow
 
 Neumann, Torvalds, Turing, and the optional matrix's Niri sessions share this
