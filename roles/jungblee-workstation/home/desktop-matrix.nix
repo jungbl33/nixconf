@@ -437,8 +437,6 @@ in
             (toString desktopShellAction)
             "session-power"
           ];
-          "Mod+M".focus-monitor-next = [ ];
-          "Mod+Shift+M".move-column-to-monitor-next = [ ];
         };
 
         layer-rule = lib.mkAfter [

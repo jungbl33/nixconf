@@ -387,51 +387,112 @@ in
 
       overview.workspace-shadow.off = [ ];
 
+      # An explicit list replaces the native MRU defaults, including Super+Tab.
+      # Keep recency on Alt; Super+Tab is exclusively the overview.
+      recent-windows.binds = {
+        "Alt+Tab".next-window = [ ];
+        "Alt+Shift+Tab".previous-window = [ ];
+        "Alt+grave".next-window._props.filter = "app-id";
+        "Alt+Shift+grave".previous-window._props.filter = "app-id";
+      };
+
       binds = {
+        "Mod+Return"._props = {
+          repeat = false;
+          hotkey-overlay-title = "Open a new terminal";
+        };
         "Mod+Return".spawn = [
           ghostty
           "+new-window"
         ];
+        "Mod+E"._props = {
+          repeat = false;
+          hotkey-overlay-title = "Open the file manager";
+        };
         "Mod+E".spawn = [
           ghostty
           "-e"
           yazi
         ];
 
+        "Mod+Space"._props = {
+          repeat = false;
+          hotkey-overlay-title = "Toggle the application launcher";
+        };
         "Mod+Space".spawn = [
           noctalia
           "msg"
           "panel-toggle"
           "launcher"
         ];
+        "Mod+S"._props = {
+          repeat = false;
+          hotkey-overlay-title = "Toggle the control center";
+        };
         "Mod+S".spawn = [
           noctalia
           "msg"
           "panel-toggle"
           "control-center"
         ];
+        "Mod+Comma"._props = {
+          repeat = false;
+          hotkey-overlay-title = "Toggle shell settings";
+        };
         "Mod+Comma".spawn = [
           noctalia
           "msg"
           "settings-toggle"
         ];
+        "Mod+Escape"._props = {
+          repeat = false;
+          hotkey-overlay-title = "Lock the session";
+        };
         "Mod+Escape".spawn = [
           noctalia
           "msg"
           "session"
           "lock"
         ];
+        "Mod+Shift+Escape"._props = {
+          repeat = false;
+          hotkey-overlay-title = "Lock and suspend (DMS: power menu)";
+        };
         "Mod+Shift+Escape".spawn = [
           noctalia
           "msg"
           "session"
           "lock-and-suspend"
         ];
-        "Mod+Tab".toggle-overview = [ ];
+        "Mod+Tab" = {
+          _props.repeat = false;
+          toggle-overview = [ ];
+        };
+        "Mod+Shift+Slash" = {
+          _props.repeat = false;
+          show-hotkey-overlay = [ ];
+        };
+        "Mod+Ctrl+Escape" = {
+          _props = {
+            repeat = false;
+            allow-inhibiting = false;
+            hotkey-overlay-title = "Toggle application shortcut inhibition";
+          };
+          toggle-keyboard-shortcuts-inhibit = [ ];
+        };
 
-        Print.screenshot = [ ];
-        "Ctrl+Print".screenshot-screen = [ ];
-        "Alt+Print".screenshot-window = [ ];
+        Print = {
+          _props.repeat = false;
+          screenshot = [ ];
+        };
+        "Ctrl+Print" = {
+          _props.repeat = false;
+          screenshot-screen = [ ];
+        };
+        "Alt+Print" = {
+          _props.repeat = false;
+          screenshot-window = [ ];
+        };
 
         XF86AudioRaiseVolume = {
           _props."allow-when-locked" = true;
@@ -454,6 +515,7 @@ in
           ];
         };
         XF86AudioMute = {
+          _props.repeat = false;
           _props."allow-when-locked" = true;
           spawn = [
             wpctl
@@ -463,6 +525,7 @@ in
           ];
         };
         XF86AudioMicMute = {
+          _props.repeat = false;
           _props."allow-when-locked" = true;
           spawn = [
             wpctl
@@ -488,6 +551,7 @@ in
           ];
         };
         XF86AudioPlay = {
+          _props.repeat = false;
           _props."allow-when-locked" = true;
           spawn = [
             playerctl
@@ -495,6 +559,7 @@ in
           ];
         };
         XF86AudioNext = {
+          _props.repeat = false;
           _props."allow-when-locked" = true;
           spawn = [
             playerctl
@@ -502,6 +567,7 @@ in
           ];
         };
         XF86AudioPrev = {
+          _props.repeat = false;
           _props."allow-when-locked" = true;
           spawn = [
             playerctl
@@ -509,28 +575,123 @@ in
           ];
         };
 
-        "Mod+Q".close-window = [ ];
-        "Mod+F".maximize-column = [ ];
-        "Mod+Shift+F".fullscreen-window = [ ];
-        "Mod+G".switch-focus-between-floating-and-tiling = [ ];
-        "Mod+Shift+G".toggle-window-floating = [ ];
-        "Mod+C".center-column = [ ];
-        "Mod+R".switch-preset-window-width = [ ];
+        "Mod+Q" = {
+          _props.repeat = false;
+          close-window = [ ];
+        };
+        "Mod+F" = {
+          _props.repeat = false;
+          maximize-column = [ ];
+        };
+        "Mod+Shift+F" = {
+          _props.repeat = false;
+          fullscreen-window = [ ];
+        };
+        "Mod+M" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Toggle window maximization";
+          };
+          maximize-window-to-edges = [ ];
+        };
+        "Mod+G" = {
+          _props.repeat = false;
+          switch-focus-between-floating-and-tiling = [ ];
+        };
+        "Mod+Shift+G" = {
+          _props.repeat = false;
+          toggle-window-floating = [ ];
+        };
+        "Mod+T" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Toggle column split / tab display";
+          };
+          toggle-column-tabbed-display = [ ];
+        };
+        "Mod+C".center-window = [ ];
+        "Mod+R" = {
+          _props.repeat = false;
+          switch-preset-window-width = [ ];
+        };
+        "Mod+Shift+R" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Cycle width presets backward";
+          };
+          switch-preset-window-width-back = [ ];
+        };
+        "Mod+Ctrl+R" = {
+          _props.hotkey-overlay-title = "Restore automatic height allocation";
+          reset-window-height = [ ];
+        };
 
+        # H/L: horizontal neighbours; J/K: workspaces; U/I: column members.
+        # Arrows always name the physical monitor direction.
         "Mod+H".focus-column-left = [ ];
         "Mod+L".focus-column-right = [ ];
-        "Mod+K".focus-window-or-workspace-up = [ ];
-        "Mod+J".focus-window-or-workspace-down = [ ];
+        "Mod+J".focus-workspace-down = [ ];
+        "Mod+K".focus-workspace-up = [ ];
+        "Mod+U".focus-window-up = [ ];
+        "Mod+I".focus-window-down = [ ];
+        "Mod+Left".focus-monitor-left = [ ];
+        "Mod+Right".focus-monitor-right = [ ];
+        "Mod+Up".focus-monitor-up = [ ];
+        "Mod+Down".focus-monitor-down = [ ];
 
-        "Mod+Shift+H".consume-or-expel-window-left = [ ];
-        "Mod+Shift+L".consume-or-expel-window-right = [ ];
-        "Mod+Shift+K".move-window-up-or-to-workspace-up = [ ];
-        "Mod+Shift+J".move-window-down-or-to-workspace-down = [ ];
+        # Group membership is separate from position and tab presentation.
+        # These actions have no effect in the floating layout.
+        "Mod+BracketLeft" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Join / detach window toward the left column";
+          };
+          consume-or-expel-window-left = [ ];
+        };
+        "Mod+BracketRight" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Join / detach window toward the right column";
+          };
+          consume-or-expel-window-right = [ ];
+        };
+        "Mod+Shift+H".swap-window-left = [ ];
+        "Mod+Shift+L".swap-window-right = [ ];
 
+        # Ctrl rearranges the native unit: a column horizontally, its member
+        # vertically, or the active floating window's coordinates.
         "Mod+Ctrl+H".move-column-left = [ ];
         "Mod+Ctrl+L".move-column-right = [ ];
+        "Mod+Ctrl+U".move-window-up = [ ];
+        "Mod+Ctrl+I".move-window-down = [ ];
         "Mod+Ctrl+K".move-column-to-workspace-up = [ ];
         "Mod+Ctrl+J".move-column-to-workspace-down = [ ];
+        "Mod+Ctrl+Left".move-column-to-monitor-left = [ ];
+        "Mod+Ctrl+Right".move-column-to-monitor-right = [ ];
+        "Mod+Ctrl+Up".move-column-to-monitor-up = [ ];
+        "Mod+Ctrl+Down".move-column-to-monitor-down = [ ];
+
+        # Shift transfers only the selected window; workspace transfers follow.
+        "Mod+Shift+K".move-window-to-workspace-up = [ ];
+        "Mod+Shift+J".move-window-to-workspace-down = [ ];
+        "Mod+Shift+Left".move-window-to-monitor-left = [ ];
+        "Mod+Shift+Right".move-window-to-monitor-right = [ ];
+        "Mod+Shift+Up".move-window-to-monitor-up = [ ];
+        "Mod+Shift+Down".move-window-to-monitor-down = [ ];
+
+        # Ctrl+Shift moves the workspace itself.
+        "Mod+Ctrl+Shift+K".move-workspace-up = [ ];
+        "Mod+Ctrl+Shift+J".move-workspace-down = [ ];
+        "Mod+Ctrl+Shift+Left".move-workspace-to-monitor-left = [ ];
+        "Mod+Ctrl+Shift+Right".move-workspace-to-monitor-right = [ ];
+        "Mod+Ctrl+Shift+Up".move-workspace-to-monitor-up = [ ];
+        "Mod+Ctrl+Shift+Down".move-workspace-to-monitor-down = [ ];
+
+        # Alt changes dimensions, not position. Use left Alt with kr104.
+        "Mod+Alt+H".set-window-width = "-10%";
+        "Mod+Alt+L".set-window-width = "+10%";
+        "Mod+Alt+K".set-window-height = "-10%";
+        "Mod+Alt+J".set-window-height = "+10%";
 
         "Mod+1".focus-workspace = 1;
         "Mod+2".focus-workspace = 2;
@@ -543,16 +704,38 @@ in
         "Mod+9".focus-workspace = 9;
         "Mod+0".focus-workspace = 10;
 
-        "Mod+Shift+1".move-column-to-workspace = 1;
-        "Mod+Shift+2".move-column-to-workspace = 2;
-        "Mod+Shift+3".move-column-to-workspace = 3;
-        "Mod+Shift+4".move-column-to-workspace = 4;
-        "Mod+Shift+5".move-column-to-workspace = 5;
-        "Mod+Shift+6".move-column-to-workspace = 6;
-        "Mod+Shift+7".move-column-to-workspace = 7;
-        "Mod+Shift+8".move-column-to-workspace = 8;
-        "Mod+Shift+9".move-column-to-workspace = 9;
-        "Mod+Shift+0".move-column-to-workspace = 10;
+        "Mod+Ctrl+1".move-column-to-workspace = 1;
+        "Mod+Ctrl+2".move-column-to-workspace = 2;
+        "Mod+Ctrl+3".move-column-to-workspace = 3;
+        "Mod+Ctrl+4".move-column-to-workspace = 4;
+        "Mod+Ctrl+5".move-column-to-workspace = 5;
+        "Mod+Ctrl+6".move-column-to-workspace = 6;
+        "Mod+Ctrl+7".move-column-to-workspace = 7;
+        "Mod+Ctrl+8".move-column-to-workspace = 8;
+        "Mod+Ctrl+9".move-column-to-workspace = 9;
+        "Mod+Ctrl+0".move-column-to-workspace = 10;
+
+        "Mod+Shift+1".move-window-to-workspace = 1;
+        "Mod+Shift+2".move-window-to-workspace = 2;
+        "Mod+Shift+3".move-window-to-workspace = 3;
+        "Mod+Shift+4".move-window-to-workspace = 4;
+        "Mod+Shift+5".move-window-to-workspace = 5;
+        "Mod+Shift+6".move-window-to-workspace = 6;
+        "Mod+Shift+7".move-window-to-workspace = 7;
+        "Mod+Shift+8".move-window-to-workspace = 8;
+        "Mod+Shift+9".move-window-to-workspace = 9;
+        "Mod+Shift+0".move-window-to-workspace = 10;
+
+        "Mod+Ctrl+Shift+1".move-workspace-to-index = 1;
+        "Mod+Ctrl+Shift+2".move-workspace-to-index = 2;
+        "Mod+Ctrl+Shift+3".move-workspace-to-index = 3;
+        "Mod+Ctrl+Shift+4".move-workspace-to-index = 4;
+        "Mod+Ctrl+Shift+5".move-workspace-to-index = 5;
+        "Mod+Ctrl+Shift+6".move-workspace-to-index = 6;
+        "Mod+Ctrl+Shift+7".move-workspace-to-index = 7;
+        "Mod+Ctrl+Shift+8".move-workspace-to-index = 8;
+        "Mod+Ctrl+Shift+9".move-workspace-to-index = 9;
+        "Mod+Ctrl+Shift+0".move-workspace-to-index = 10;
       };
     };
   };

@@ -71,9 +71,11 @@ column을 조용히 분리한다. 별도 Lua transaction으로 창들을 재조�
   tape 위치가 바뀌지 않게 한다. Click focus는 유지한다.
 - 내장 `eDP-1` 규칙 뒤에 empty-output fallback을 둔다. 이름을 모르는 외부 monitor는
   preferred mode, automatic position과 scale로 활성화한다.
-- `Super+M`은 다음 monitor를 focus한다. `Super+Shift+M`은 Niri에서는 whole column,
-  Hyprland에서는 active window를 다음 monitor로 보내고 따라간다. 지원하지 않는
-  whole-column 의미를 가장하지 않는다.
+- Hyprland의 `Super+M`은 다음 monitor를 focus하고 `Super+Shift+M`은 active
+  window를 다음 monitor로 보내고 따라간다. 지원하지 않는 whole-column 의미를
+  가장하지 않는다. Niri의 초기 동명 binding은 2026-11-04 공통 단축키 개편으로
+  제거했다. 현재 Niri는 `Super+방향키`로 monitor focus,
+  `Super+Ctrl+방향키`로 whole-column 전송을 하며 `Super+M`은 일반 최대화다.
 - 세 손가락 가로 swipe는 Hyprland tape `scroll_move`, 세로 swipe는 relative
   workspace 이동이다. Native one-to-one overview가 아닌 four-finger approximation은
   추가하지 않는다.

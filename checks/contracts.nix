@@ -370,14 +370,15 @@ let
     ) "matrix:home-hyprland-config-type"
     ++ lib.optional (builtins.length desktopMatrixNiriBrowser != 1) "matrix:niri-browser-binding"
     ++ lib.optional (
-      (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+M"."focus-monitor-next" or null)
-      != [ ]
-    ) "matrix:niri-focus-next-monitor"
-    ++ lib.optional (
-      (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+Shift+M"."move-column-to-monitor-next"
+      (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+Right"."focus-monitor-right"
         or null
       ) != [ ]
-    ) "matrix:niri-move-column-next-monitor"
+    ) "matrix:niri-focus-right-monitor"
+    ++ lib.optional (
+      (desktopMatrixHome.wayland.windowManager.niri.settings.binds."Mod+Ctrl+Right"."move-column-to-monitor-right"
+        or null
+      ) != [ ]
+    ) "matrix:niri-move-column-right-monitor"
     ++ lib.optional (
       (desktopMatrixHyprlandSettings.input.follow_mouse or null) != 0
     ) "matrix:hyprland-keyboard-focus"

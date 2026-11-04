@@ -31,7 +31,13 @@ in
 
   home-manager.users.${userName} = {
     home.packages = [ zenPackage ];
-    wayland.windowManager.niri.settings.binds."Mod+B".spawn = [ browserExecutable ];
+    wayland.windowManager.niri.settings.binds."Mod+B" = {
+      _props = {
+        repeat = false;
+        hotkey-overlay-title = "Open Zen Browser";
+      };
+      spawn = [ browserExecutable ];
+    };
 
     xdg.mimeApps = {
       enable = true;

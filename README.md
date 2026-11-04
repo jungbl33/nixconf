@@ -67,6 +67,72 @@ Tailscale enrollment and account passwords remain per-machine setup, not shared
 credentials. These declarations do not prove a Bluetooth adapter is detected or
 a device has paired successfully on a running host.
 
+### Shared Niri keyboard workflow
+
+Neumann, Torvalds, Turing, and the optional matrix's Niri sessions share this
+keymap. `Super` selects, `Ctrl` rearranges the native layout unit, `Shift`
+transfers one window, `Ctrl+Shift` moves a workspace, and `Alt` changes size.
+Workspace focus always uses `J/K`; it never depends on reaching a column edge.
+Use left Alt/Ctrl: the `kr104` layout reserves the right keys for Hangul/Hanja.
+
+All keys in this table include **Super**. `1..9,0` means workspace indices
+1 through 10 on the current monitor, not permanent workspace identities.
+
+| Keys | Action |
+| --- | --- |
+| `H/L` | Focus the left/right column, or floating window in that direction |
+| `J/K` | Focus the workspace below/above |
+| `U/I` | Focus the window above/below; in tabs, select the preceding/following group member |
+| Arrow keys | Focus the monitor in that physical direction |
+| `1..9,0` | Focus the indexed workspace |
+| `Ctrl+H/L` | Reorder the column left/right, or move the floating window horizontally |
+| `Ctrl+U/I` | Reorder the member up/down, or move the floating window vertically |
+| `Ctrl+J/K`, `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
+| `Ctrl+Arrow` | Transfer the whole column, or floating window, to that monitor |
+| `Shift+J/K`, `Shift+1..9,0` | Transfer only the selected window to that workspace and follow |
+| `Shift+Arrow` | Transfer only the selected window to that monitor |
+| `Shift+H/L` | Swap the selected member with the left/right column's active member; tiled/tabbed only |
+| `Ctrl+Shift+J/K`, `Ctrl+Shift+1..9,0` | Reorder the workspace itself |
+| `Ctrl+Shift+Arrow` | Transfer the workspace to that monitor |
+| `Alt+H/L`, `Alt+K/J` | Decrease/increase width, decrease/increase height, in 10% steps |
+| `R`, `Shift+R` | Cycle width presets forward/backward (75%, 50%) |
+| `Ctrl+R` | Restore automatic height allocation; tiled/tabbed only |
+| `[` / `]` | Join the adjacent column if alone, or detach the selected member toward that side |
+| `T` | Toggle the column's vertical split/tab display without changing membership |
+| `G`, `Shift+G` | Switch focus between tiled/floating areas; toggle the selected window's area |
+| `F`, `Shift+F`, `M` | Toggle full column width, fullscreen, or ordinary window maximization |
+| `C` | Center the view on the tiled column, or center the floating window's position |
+| `Tab`, `Space` | Toggle overview or launcher |
+| `Enter`, `E`, `B`, `Q` | Open a terminal, file manager, browser, or close the selected window |
+| `S`, `,` | Toggle control center or shell settings |
+| `Escape`, `Shift+Escape` | Lock, or lock and suspend (matrix DMS: power menu) |
+| `Shift+/` (`?`) | Show native shortcut help |
+| `Ctrl+Escape` | Toggle application shortcut inhibition; this key cannot itself be inhibited |
+
+Recent-use navigation stays on **Alt+Tab / Alt+Shift+Tab**. **Alt+grave /
+Alt+Shift+grave** limits it to the current application's windows. These four
+explicit native MRU bindings replace the defaults, so Super+Shift+Tab no longer
+opens an unrelated recent-window switcher. Print / Ctrl+Print / Alt+Print retain
+region / screen / window capture. Device keys retain volume, brightness, and
+playback control. Launches, closes, toggles, preset cycles, and captures do not
+repeat while held; directional navigation, rearrangement, and size increments do.
+Overview on release of Super alone remains deferred.
+
+A group is a Niri column; browser tabs are a different object. Membership edits
+and tab display do nothing to floating windows. Width is shared by a tiled
+column, while height follows its split/tab allocation and application size
+constraints. Maximizing/fullscreening a member of a split column can separate
+it into another column; leaving that state is not a general layout undo.
+Floating windows temporarily enter tiling for these states and can return on
+exit. Transfers preserve floating membership. Native tools such as the MRU
+switcher, screenshot UI, and launcher retain their own selection/cancel keys.
+
+After activation, exercise both split and tabbed columns, floating windows,
+workspace transfers, and a second monitor. Check Alt-based MRU, Super overview,
+the inhibition escape key in a remote application, and maximization/restoration.
+Generated configuration checks cannot prove keyboard ergonomics or compositor
+behavior in the running session.
+
 ### Torvalds desktop matrix experiment
 
 Torvalds uses Niri + Noctalia. The `desktop-matrix` specialisation is disabled
@@ -124,23 +190,26 @@ movement alone does not change keyboard focus. An empty-output monitor rule
 automatically places an otherwise unknown external display; no dock-specific
 connector name is assumed.
 
-The spatial keymap keeps the useful common workflow but does not fake an
-operation that a compositor cannot perform:
+Niri inherits the shared keymap above. The disabled Hyprland experiment retains
+its earlier native scrolling workflow; spatial shortcuts are not currently
+identical between the two compositors:
 
 | Key | Niri | Hyprland |
 | --- | --- | --- |
 | `Super+H/L` | Focus column | Focus column |
-| `Super+K/J` | Focus window; cross workspace at a column edge | Same, using the scrolling column boundary |
-| `Super+Shift+H/L` | Consume or expel window | Consume or expel window |
-| `Super+Shift+K/J` | Reorder window; move it across workspace at an edge | Same |
+| `Super+K/J` | Focus workspace above/below | Focus window; cross workspace at a scrolling column edge |
+| `Super+U/I` | Focus window above/below | Unbound |
+| `Super+Shift+H/L` | Swap members of adjacent columns | Consume or expel window |
+| `Super+Shift+K/J` | Transfer one window to the workspace above/below and follow | Reorder window; move it across workspace at an edge |
 | `Super+Ctrl+H/L` | Move whole column | Swap whole column |
 | `Super+Ctrl+K/J` | Move whole column across workspace | Deliberately unbound: Hyprland 0.56.2 has no atomic equivalent |
 | `Super+1..0` | Focus workspace | Focus numeric workspace |
-| `Super+Shift+1..0` | Move whole column | Send only the active window, without following |
-| `Super+C`, `Super+R` | Center column; cycle width | Center column; cycle width |
+| `Super+Shift+1..0` | Transfer one window and follow | Send only the active window, without following |
+| `Super+C`, `Super+R` | Center window/view; cycle width | Center column; cycle width |
 | `Super+F`, `Super+Shift+F` | Maximize column; fullscreen window | Maximize active window; fullscreen window |
 | `Super+G`, `Super+Shift+G` | Switch floating/tiled focus; toggle active window | Same |
-| `Super+M`, `Super+Shift+M` | Focus next monitor; move whole column | Focus next monitor; move active window and follow |
+| `Super+M`, `Super+Shift+M` | Ordinary window maximization; unbound | Focus next monitor; move active window and follow |
+| `Super+Arrow`, `Super+Ctrl+Arrow` | Focus the directional monitor; transfer the whole column | Unbound |
 
 Three-finger horizontal swipes move the Hyprland tape and vertical swipes
 change workspaces. No four-finger approximation is installed: use `Super+Tab`
@@ -167,10 +236,11 @@ For a first runtime pass, test one complete workflow in each combination:
    stack, then expel one again.
 3. Cycle width, center, maximize/fullscreen, and switch between floating and
    tiled windows.
-4. Cross a workspace edge with `K/J`, send a window with `Shift+K/J`, and test
-   direct numeric workspace focus/move.
-5. With a dock attached, focus the next monitor and move the expected object
-   with `Super+Shift+M`.
+4. In Niri, focus workspaces directly with `K/J` and members with `U/I`. In
+   Hyprland, cross a column edge with `K/J`. Test each session's documented
+   single-window and numeric workspace transfers.
+5. With a dock attached, test Niri's directional monitor keys. In Hyprland,
+   focus the next monitor with `Super+M` and transfer a window with `Super+Shift+M`.
 6. Exercise both three-finger directions, all three screenshot modes,
    overview, lock, and the session power action.
 
