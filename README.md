@@ -51,6 +51,11 @@ The [design handbook](docs/README.md) defines the decision method, while
 and the evidence that should reopen them. Evaluated configuration and runtime
 observation remain the authority for current mechanical facts.
 
+Keep provisional changes on separate experiment bookmarks and combine selected
+experiments in a local integration merge. See the
+[Jujutsu workflow](docs/development-workflow.md) for editing, updating, and
+protecting that merge from publication.
+
 ### Shared workstation device services
 
 Neumann, Torvalds, and Turing use the same NetworkManager/systemd-resolved,
