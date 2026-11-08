@@ -1288,23 +1288,31 @@ overlay. UI choices including `theme.templates` and lockscreen values may
 therefore override Nix defaults and are not Doctor failures. Reset the relevant
 UI override when adopting the Nix default again.
 
-Niri enables background blur by default for all windows, layer-shell surfaces,
-and their popups through unconditional compositor rules. The policy is shared
-by Neumann, Torvalds, and Turing and uses Niri's native blur strength and xray
-defaults. Tiled windows use 94% opacity when active and 86% otherwise; floating
+Niri enables background blur by default for windows, layer-shell surfaces,
+and their popups. The policy is shared by Neumann, Torvalds, and Turing and uses
+Niri's native blur strength. Ordinary windows retain the efficient xray default.
+Noctalia instead supplies its own shaped blur regions through
+`ext-background-effect`; its bar and dock enable compositor blur by default.
+Its layers and popups use `xray false` so the scene behind the shell remains
+visible. Do not force full-surface blur on Noctalia: its transparent fullscreen
+click shield would cover the workspace, and xray would replace the underlying
+windows with wallpaper. Non-xray blur costs more when content underneath changes;
+check actual performance on Torvalds.
+
+Tiled windows use 94% opacity when active and 86% otherwise; floating
 windows use 96% and 92%. The `is-active` matcher keeps the workspace's selected
 window steady when a launcher takes keyboard focus. Firefox/Zen PiP stays
 floating and fully opaque even while another window is active.
 
-Ghostty and Zed keep compositor opacity at 100% so their text and images stay
-opaque. Ghostty uses 80% background opacity, including explicit TUI cell
-backgrounds. Zed selects the [community-provided transparent variants](https://github.com/noctalia-dev/community-templates/tree/main/zed),
-`Noctalia Dark Transparent` and `Noctalia Light Transparent`; their current base background alpha is
-`B6` (about 71%), while editor, panel and terminal backgrounds expose that base.
-Noctalia continues to own all palette colors and theme updates. Its existing
-Zed template already generates these variants; refresh that template if an old
-cache lacks them. Doctor checks the selected transparent variant's RGB against
-the palette receipt, independently of its alpha.
+Ghostty and Zed keep compositor opacity at 100%. Ghostty uses 80% background
+opacity, including explicit TUI cell backgrounds, while keeping text opaque.
+Zed selects the solid `Noctalia Dark` and `Noctalia Light` variants to preserve
+the palette and distinct editor, panel, and tab backgrounds. The community
+transparent variants remove several of those backgrounds and use roughly 71%
+opacity for the base; they were reverted after a reported color regression. Noctalia still
+owns all palette colors and theme updates; Doctor compares the selected solid
+variant with the palette receipt. The template may continue generating all four
+variants without selecting the transparent ones.
 
 Zen's current community stylesheet explicitly paints opaque browser backgrounds.
 It therefore uses the ordinary Niri window opacity; this change does not add

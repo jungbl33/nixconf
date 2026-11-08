@@ -382,8 +382,8 @@ in
           opacity = 0.96;
         }
         {
-          # These apps make only their backgrounds translucent. Keep text opaque
-          # and avoid multiplying their background alpha by window opacity.
+          # Ghostty controls its own background alpha. Zed stays opaque so its
+          # palette and the distinction between editor and panels remain intact.
           match._props.app-id = "^(com\\.mitchellh\\.ghostty|dev\\.zed\\.Zed)$";
           opacity = 1.0;
         }
@@ -401,8 +401,18 @@ in
 
       layer-rule = [
         {
+          # Noctalia supplies shaped blur regions through ext-background-effect.
+          # Forcing blur also covers its transparent fullscreen click shield.
+          exclude._props.namespace = "^noctalia($|-)";
           background-effect.blur = true;
           popups.background-effect.blur = true;
+        }
+        {
+          match._props.namespace = "^noctalia($|-)";
+          # Blur the actual scene below the shell, without replacing it with
+          # wallpaper. Leave blur unset to preserve the client-supplied regions.
+          background-effect.xray = false;
+          popups.background-effect.xray = false;
         }
         {
           match._props.namespace = "^noctalia-overview.*";

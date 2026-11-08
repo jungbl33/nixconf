@@ -690,8 +690,8 @@
                   )
                   if not (live-theme-projections-match-receipt $projection_receipt $vesktop $zed) { exit 1 }
                   if (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed) { exit 1 }
-                  if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "#112233B6" "#445566B6")) { exit 1 }
-                  if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "#112233B6" "#112233XX")) { exit 1 }
+                  if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | from json | update themes.0.style.background "#445566" | to json)) { exit 1 }
+                  if not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "#112233B6" "#445566B6")) { exit 1 }
                 '
                   if ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/doctor.nu} --host invalid >/dev/null 2>&1; then
                     echo "doctor accepted an invalid host selector" >&2

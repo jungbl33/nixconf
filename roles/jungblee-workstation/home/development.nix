@@ -57,12 +57,12 @@
           font_size = 13;
         };
 
-        # Reuse Noctalia's background-only transparency without overriding its
-        # live palette. Niri leaves this app's text and images fully opaque.
+        # The transparent variants flatten editor/panel backgrounds and mix the
+        # wallpaper into their colors. Preserve the original Noctalia palette.
         theme = {
           mode = "system";
-          dark = "Noctalia Dark Transparent";
-          light = "Noctalia Light Transparent";
+          dark = "Noctalia Dark";
+          light = "Noctalia Light";
         };
       };
     };
