@@ -95,11 +95,11 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | --- | --- |
 | `H/L` | Focus the left/right column, or floating window in that direction |
 | `J/K` | Focus the workspace below/above |
-| `U/I` | Focus the window above/below; in tabs, select the preceding/following group member |
+| `U/I` | Focus the window below/above; in tabs, select the following/preceding group member |
 | Arrow keys | Focus the monitor in that physical direction |
 | `1..9,0` | Focus the indexed workspace |
 | `Ctrl+H/L` | Reorder the column left/right, or move the floating window horizontally |
-| `Ctrl+U/I` | Reorder the member up/down, or move the floating window vertically |
+| `Ctrl+U/I` | Reorder the member down/up, or move the floating window down/up |
 | `Ctrl+J/K`, `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
 | `Ctrl+Arrow` | Transfer the whole column, or floating window, to that monitor |
 | `Shift+J/K`, `Shift+1..9,0` | Transfer only the selected window to that workspace and follow |

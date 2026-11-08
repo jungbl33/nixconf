@@ -640,8 +640,8 @@ in
         "Mod+L".focus-column-right = [ ];
         "Mod+J".focus-workspace-down = [ ];
         "Mod+K".focus-workspace-up = [ ];
-        "Mod+U".focus-window-up = [ ];
-        "Mod+I".focus-window-down = [ ];
+        "Mod+U".focus-window-down = [ ];
+        "Mod+I".focus-window-up = [ ];
         "Mod+Left".focus-monitor-left = [ ];
         "Mod+Right".focus-monitor-right = [ ];
         "Mod+Up".focus-monitor-up = [ ];
@@ -670,8 +670,8 @@ in
         # vertically, or the active floating window's coordinates.
         "Mod+Ctrl+H".move-column-left = [ ];
         "Mod+Ctrl+L".move-column-right = [ ];
-        "Mod+Ctrl+U".move-window-up = [ ];
-        "Mod+Ctrl+I".move-window-down = [ ];
+        "Mod+Ctrl+U".move-window-down = [ ];
+        "Mod+Ctrl+I".move-window-up = [ ];
         "Mod+Ctrl+K".move-column-to-workspace-up = [ ];
         "Mod+Ctrl+J".move-column-to-workspace-down = [ ];
         "Mod+Ctrl+Left".move-column-to-monitor-left = [ ];
