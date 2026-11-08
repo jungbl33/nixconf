@@ -1841,7 +1841,7 @@ in
       ${lib.escapeShellArg "export T3CODE_PORT=39773"} \
       ${lib.escapeShellArg "export XDG_CONFIG_HOME=/home/jungblee/.config"} \
       ${lib.escapeShellArg (lib.makeBinPath [ orion.pkgs.tailscale ])} \
-      ${lib.escapeShellArg (lib.getExe orion.config.system.build.t3OrionSessionDesktop)} \
+      ${lib.escapeShellArg (lib.getExe' orion.config.system.build.t3OrionSessionDesktop "t3code-desktop")} \
       ${lib.escapeShellArg "--password-store=gnome-libsecret"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$runner"; then
         echo "generated T3 runner is missing: $expected" >&2

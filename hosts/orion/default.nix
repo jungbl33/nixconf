@@ -5,7 +5,6 @@
   bbPackage,
   herdrPackage,
   t3CodePackage,
-  t3DesktopElectron,
   homeManagerModule,
 }:
 { pkgs, ... }:
@@ -17,7 +16,7 @@
     (import ./secondbrain-runtime.nix { inherit codexPackage; })
     (import ./activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3-runtime.nix {
-      inherit codexPackage t3CodePackage t3DesktopElectron;
+      inherit codexPackage t3CodePackage;
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix

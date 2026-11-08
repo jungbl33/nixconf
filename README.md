@@ -434,12 +434,9 @@ not cached. For system updates, use cached external package outputs rather than
 adding source-building overrides to bypass a cache miss. Generating local NixOS
 configuration files and wrappers is separate from compiling external packages.
 
-Workstation Ghostty temporarily uses the 1.4.0 package from the exact Nixpkgs
-master revision locked by `nixpkgs-ghostty`. Only the Ghostty application is
-selected from that input; its launchers, service and theme consumers follow
-`programs.ghostty.package`. When the regular `nixos-unstable` input includes
-1.4.0, bind `ghosttyPackage` back to `pkgs.ghostty` in `flake.nix` and remove the
-temporary input. The baseline terminfo selection remains host-local.
+Workstation Ghostty uses the regular `nixos-unstable` package, which now includes
+1.4.0. Its launchers, service and theme consumers follow
+`programs.ghostty.package`; the baseline terminfo selection remains host-local.
 
 Noctalia and its greeter use the workstation Nixpkgs release packages, keeping
 their libc compatible with the system Mesa drivers and using the official NixOS
@@ -522,16 +519,17 @@ Orion runs T3 desktop as the single owner of its existing backend in a standard
 LightDM/Xfce session. The deployed runtime uses the persistent Default profile
 and the [native viewport correction](docs/orion-remote-input.md); an actual remote
 Take control login and agent readback of the same account page have passed.
-The canonical `~/nixconf` checkout now follows this verified runtime. Earlier
-comparison variants remain available through their jj bookmarks and workspaces;
+Earlier comparison variants remain available through their jj bookmarks and workspaces;
 see [the comparison record](docs/orion-gui-variants.md).
 
-The 2026-10-28 input refresh selects T3 0.1.3. Upstream now keeps hidden native
-guests painting during captures, so the frontend rendering patch is removed.
-Only the native remote viewport correction remains, pinned to the actual cached
-backend. Its isolated pointer/text, zoom and resize checks pass. Keep
-`KillMode=mixed`. This package review does not replace the recorded production
-login evidence with an unperformed 0.1.3 deployment test.
+The 2026-11-08 input refresh selects T3 0.1.7. Upstream now measures native CSS
+viewports and publishes size changes, so the remaining backend correction and
+desktop overlay are removed. Orion uses the cached upstream desktop wrapper,
+including its Electron and Codex-only provider PATH. The unmodified backend
+passes isolated pointer/text, zoom and resize checks with Electron 44.9.3.
+Keep `KillMode=mixed`. This review does not deploy 0.1.7 or establish a new
+production login result; remote Take control and session retention still need
+verification after an approved deployment.
 
 `t3code.service` follows `graphical-session.target`, waits for the
 human to unlock the encrypted keyring through SSH, then binds only
@@ -697,7 +695,7 @@ Deploy this change from an external SSH/tmux session: activation may restart
 T3, and persistent timers may immediately begin the bounded history backfill.
 
 The isolated safe-default evidence was recorded against T3 v0.0.33 and is not
-automatically inherited by the currently pinned v0.1.3. Until the fresh-thread
+automatically inherited by the currently pinned v0.1.7. Until the fresh-thread
 permission path is reverified, select **Supervised before the first message of
 every fresh thread**. The service-specific Codex defaults and typed MCP do not
 override a T3 thread's explicit Full-access request. T3 also requires a
@@ -713,7 +711,7 @@ for a colocated Jujutsu working copy.
 
 #### Torvalds desktop client for Orion
 
-Torvalds installs the pinned T3 0.1.3 `desktop` output in Jungblee's Home
+Torvalds installs the same pinned T3 `desktop` output in Jungblee's Home
 Manager packages. Its normal generation and all four desktop-matrix sessions
 inherit the same app once. The upstream desktop application remains cacheable;
 there is no separate T3 source build or new provider selection. This host-only
@@ -746,12 +744,12 @@ After an explicitly approved deployment on Torvalds:
 5. In the remote preview, select Orion's **Default** server tab and use
    **Take control** to enter website credentials and two-factor codes directly
    on the website. Use **Release control** afterward so the agent can read the
-   same tab/profile. The deployed native viewport correction restores the
-   coordinate information remote input needs. Website login is separate from
+   same tab/profile. Native viewport publication supplies the coordinate
+   information remote input needs. Website login is separate from
    T3 Connect and Codex authentication; do not send passwords through chat.
 
 The desktop app is an additional client, not a requirement for server browser
-support. T3 0.1.3's web client also supports environments advertising
+support. T3's web client also supports environments advertising
 `serverBrowser`. A server tab being `available=true` does not prove a client
 has displayed it, and installing this app does not establish that input works.
 The earlier D candidate read the human-authenticated Google account in an
@@ -766,18 +764,18 @@ The [desktop lifecycle correction](docs/orion-desktop-lifecycle.md) is deployed:
 parent-first termination exited successfully within two seconds, systemd reaped
 the remaining helpers, and a new native Default tab read the same signed-in Google
 account after restart without reauthentication. See the pinned upstream
-[remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.3/docs/user/remote-access.md).
+[remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/remote-access.md).
 
 #### Browser and HTML previews
 
-T3 0.1.3 manages a hash-pinned Chrome for Testing headless shell under
+T3 manages a hash-pinned Chrome for Testing headless shell under
 `~/.local/state/t3code/orion/tools/chrome-headless-shell/`. Its first use may
 download the browser; outbound access to `storage.googleapis.com` and writable
 T3 state are prerequisites. `html_preview` and general headless profiles use
 it. The Default candidate uses Orion's native Electron with T3's built-in
 persistent `default` profile. Backend profile registration and native/headless
-selection remain upstream; the deployed remote-input correction supplies the
-native viewport to viewers. An unattached native tab can use a separate
+selection remain upstream; upstream now also supplies the native viewport to
+viewers. An unattached native tab can use a separate
 headless context, so verify the actual runtime and account rather than treating the
 profile name as authentication evidence. The existing `orion-auth` session is
 preserved; adopting Default does not transfer its login automatically.
@@ -789,8 +787,8 @@ so successful publication alone does not verify rendering.
 service-local `NIX_LD` and `NIX_LD_LIBRARY_PATH`, using Orion's stable package
 set and existing host nix-ld loader. A private Fontconfig configuration supplies
 DejaVu, Noto CJK Sans and color emoji. The cached original T3 and browser
-executables stay unchanged; the native desktop uses the scoped overlay described
-above. Electron and its backend inherit only T3's exact libsecret library path.
+executables stay unchanged; Orion uses the upstream desktop output without a
+local overlay. Electron and its backend inherit only T3's exact libsecret library path.
 `T3CODE_SERVER_BROWSER_SANDBOX=1` retains
 Chrome's sandbox under the nonroot service. Do not use `sudo t3 browser setup`,
 patch the downloaded binary, or disable the sandbox to repair NixOS libraries.
@@ -906,9 +904,9 @@ typed state. The V2 activity exporter still excludes scheduled inputs,
 cross-thread handoffs, notifications and other agent-generated messages, and
 deduplicates migrated/snapshot events. Do not add a second foreground capture
 or turn automated activity into user work evidence. See the pinned upstream
-[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.3/docs/user/project-settings.md),
-[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.3/docs/user/remote-access.md),
-and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.3/docs/user/mobile-notifications.md)
+[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/project-settings.md),
+[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/remote-access.md),
+and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/mobile-notifications.md)
 for the app-owned controls.
 
 ### Ritchie Remote Desktop

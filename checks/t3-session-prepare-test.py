@@ -15,11 +15,11 @@ with tempfile.TemporaryDirectory(prefix="orion-session-prepare-") as directory, 
       let f = builtins.getFlake FLAKE;
           p = f.nixosConfigurations.orion.pkgs;
           d = import (f.outPath + "/hosts/orion/t3-desktop.nix") {
-            pkgs = p; lib = p.lib; t3CodePackage = null; t3DesktopElectron = null;
+            pkgs = p; lib = p.lib; t3CodePackage = null;
             t3State = STATE; listenPort = PORT;
           };
       in d.prepare
-    '''.replace("FLAKE", json.dumps("path:" + str(repo))).replace("STATE", json.dumps(str(state))).replace("PORT", str(listener.getsockname()[1]))
+    '''.replace("FLAKE", json.dumps("git+file://" + str(repo))).replace("STATE", json.dumps(str(state))).replace("PORT", str(listener.getsockname()[1]))
     built = subprocess.run(
         ["nix", "build", "--offline", "--impure", "--no-link", "--json", "--expr", expression],
         check=True, capture_output=True, text=True,

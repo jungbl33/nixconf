@@ -112,3 +112,29 @@ Xvfb에서 idle/resize viewport 전달, 100%/125% zoom의 클릭·문자 입력,
 - [0.1.3 capture painting](https://github.com/pingdotgg/t3code/blob/v0.1.3/apps/server/src/preview/DesktopBrowserHost.ts)
 - [0.1.3 capture activity](https://github.com/pingdotgg/t3code/blob/v0.1.3/apps/web/src/components/preview/usePreviewBridge.ts)
 - [0.1.3 viewport](https://github.com/pingdotgg/t3code/blob/v0.1.3/apps/server/src/preview/ServerBrowser.ts)
+
+## 2026-11-08 입력 갱신 검토
+
+T3 0.1.7의 `ServerBrowser`는 native 페이지의 CSS 크기를 isolated world에서 읽고,
+viewer 연결과 resize·페이지 로드·dialog 종료 때 크기를 전달한다. 읽기가 실패하면
+마지막 유효한 크기를 유지하며, 연속 측정도 직렬화한다. 숨은 guest의 capture painting
+경로도 upstream에 남아 있다. 기존 backend 보정과 symlink overlay를 제거하고
+`t3CodePackage.desktop`을 직접 사용한다. Electron 선택과 launcher/provider PATH는
+캐시된 upstream wrapper가 소유한다.
+
+캐시에서 받은 수정 없는 0.1.7 backend와 같은 패키지의 Electron 44.9.3으로
+`checks/t3-native-viewport-test.cjs`를 실행했다. 계정이 없는 별도 프로필과 Xauthority로
+보호한 임시 Xvfb에서 최초 viewport, resize, 100%/125% 확대의 실제 클릭·문자 입력,
+다른 viewer의 제어권 거부, headless 크기 계산이 통과했다. 검사는 T3 backend를
+시작하거나 기존 프로필에 접속하지 않는다. `checks/t3-native-profile-test.mjs`의
+Default/native 선택 6개 검사도 통과했다.
+기존 Nix 설정 정책을 실제 0.1.7 설정 변환 함수에 적용한 네 가지 검사에서도
+Codex만 활성화되고 지정한 실행 경로·home·`--strict-config`가 유지됐다.
+
+운영 T3는 전환하지 않았다. 실제 원격 Take control, 같은 계정 페이지 읽기,
+승인된 재시작 뒤 세션 유지 확인은 적용 후 남은 검증이다. 이전 버전의 운영 증거와
+이번 격리 검사를 0.1.7의 운영 로그인 성공으로 합치지 않는다.
+
+- [0.1.7 viewport와 이벤트 처리](https://github.com/pingdotgg/t3code/blob/v0.1.7/apps/server/src/preview/ServerBrowser.ts)
+- [0.1.7 native viewport upstream 검사](https://github.com/pingdotgg/t3code/blob/v0.1.7/apps/server/src/preview/ServerBrowser.test.ts)
+- [0.1.7 capture painting](https://github.com/pingdotgg/t3code/blob/v0.1.7/apps/desktop/src/preview/DesktopBrowserHost.ts)

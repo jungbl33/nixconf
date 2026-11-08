@@ -1,16 +1,20 @@
 // Run with the pinned Electron, a private T3_NATIVE_TEST_DIR, and no real profile.
-// Exercises compiled T3 viewport publication and the original client coordinate
+// Exercises unmodified upstream viewport publication and client coordinate
 // conversion against an actual native page. It does not test T3 Connect's UI.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createRequire } = require("node:module");
+const { pathToFileURL } = require("node:url");
 const { app, BrowserWindow } = require("electron");
+process.on("uncaughtException", error => { console.error(error); app.exit(1); });
 
 assert.ok(process.env.T3_NATIVE_TEST_DIR, "an isolated user-data directory is required");
 app.setPath("userData", path.join(process.env.T3_NATIVE_TEST_DIR, "profile"));
-const original = fs.readFileSync(process.argv[2], "utf8");
-const corrected = fs.readFileSync(process.argv[3], "utf8");
-const surface = fs.readFileSync(process.argv[4], "utf8");
+const [backendPath, surfacePath] = process.argv.slice(-2);
+const backend = fs.readFileSync(backendPath, "utf8");
+const surface = fs.readFileSync(surfacePath, "utf8");
+const upstreamRequire = createRequire(backendPath);
 
 function declaration(source, name, indent) {
   const start = source.indexOf(`${indent}const ${name} =`);
@@ -19,18 +23,11 @@ function declaration(source, name, indent) {
   assert.ok(end > start, `${name} boundary exists`);
   return source.slice(start, end + indent.length + 3);
 }
-const readMetrics = new Function(
-  declaration(corrected, "readPageMetrics", "") + "\nreturn readPageMetrics;",
-)();
-function publisher(source) {
-  return new Function(
-    "readPageMetrics",
-    declaration(source, "layoutSize", "\t") + "\n" +
-      declaration(source, "broadcastViewport", "\t") + "\nreturn broadcastViewport;",
-  )(readMetrics);
-}
-const before = publisher(original);
-const after = publisher(corrected);
+const measurementStart = backend.indexOf("\tconst readDesktopViewport =");
+const measurementEnd = backend.indexOf("\tconst applyZoom =", measurementStart);
+assert.ok(measurementStart >= 0 && measurementEnd > measurementStart);
+const timeout = /^const DESKTOP_VIEWPORT_READ_TIMEOUT = (.+);$/m.exec(backend);
+assert.ok(timeout, "upstream viewport timeout exists");
 const pointStart = surface.indexOf("  const pagePoint =");
 const bodyStart = surface.indexOf("=> {", pointStart) + 4;
 const bodyEnd = surface.indexOf("\n  };", bodyStart);
@@ -45,7 +42,9 @@ const viewportRef = { current: null };
 const controlRef = { current: { controller: "you" } };
 const at = (x, y) => point({ current: canvas }, viewportRef, { current: true }, controlRef, x, y, false);
 const messages = [];
-const tab = { desktop: {}, page: { viewportSize: () => null }, viewers: new Set([{ push: m => messages.push(m) }]) };
+const tab = { desktop: {}, page: { viewportSize: () => null },
+  desktopViewport: null, desktopViewportRead: Promise.resolve(null), desktopViewportNext: null,
+  viewers: new Set([{ push: m => messages.push(m) }]) };
 
 const waitUntil = async (check) => {
   const deadline = Date.now() + 5000;
@@ -57,9 +56,17 @@ const waitUntil = async (check) => {
 };
 
 app.whenReady().then(async () => {
-  await before(tab);
-  assert.equal(messages.length, 0, "original native path publishes no viewport");
-  assert.equal(at(100, 100), null, "original client drops pointer input without a viewport");
+  const [Effect, Option] = await Promise.all(["effect/Effect", "effect/Option"].map(
+    name => import(pathToFileURL(upstreamRequire.resolve(name)).href),
+  ));
+  const publish = new Function(
+    "runPromise", "promise", "timeoutOption", "map", "getOrNull", "asRecord$1", "DESKTOP_VIEWPORT_READ_TIMEOUT",
+    backend.slice(measurementStart, measurementEnd) + "\n" +
+      declaration(backend, "broadcastViewport", "\t") + "\nreturn broadcastViewport;",
+  )(Effect.runPromise, Effect.promise, Effect.timeoutOption, Effect.map, Option.getOrNull,
+    value => value && typeof value === "object" && !Array.isArray(value) ? value : null,
+    JSON.parse(timeout[1]));
+  assert.equal(at(100, 100), null, "client refuses pointer input before a viewport arrives");
 
   const window = new BrowserWindow({ show: true, width: 900, height: 700, useContentSize: true,
     webPreferences: { sandbox: true } });
@@ -77,23 +84,24 @@ app.whenReady().then(async () => {
     expression, returnByValue: true,
   })).result.value;
 
-  // Execute the actual corrected attachment hook, including Page.enable and
-  // its first awaited viewport publication, without starting another backend.
-  const start = corrected.indexOf('\t\tif (tab.desktop) {\n\t\t\tsession.on("Page.frameResized"');
-  const end = corrected.indexOf("\n\t\tif (!screencastStarted)", start);
+  // Execute upstream's native event registration and viewer publication without
+  // starting a T3 backend or reading any existing browser profile.
+  const start = backend.indexOf('\t\tif (desktop) {\n\t\t\tconst remeasure =');
+  const end = backend.indexOf("\n\t\tconst isMainNavigation =", start);
   assert.ok(start >= 0 && end > start, "native viewer hook exists exactly once");
-  const hook = new Function("tab", "session", "broadcastViewport", "constVoid", "promise", "startScreencast",
-    "return (function* () {\n" + corrected.slice(start, end) + "\n})();");
-  const effect = function* (thunk) { return yield thunk(); };
-  const run = hook(tab, session, after, () => {}, effect, async () => {});
-  let step = run.next();
-  while (!step.done) step = run.next(await step.value);
-  assert.ok(messages.length > 0, "idle native page publishes viewport before screencast");
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  await new AsyncFunction("desktop", "tab", "cdp", "broadcastViewport", "constVoid",
+    backend.slice(start, end))(true, tab, session, publish, () => {});
+  const initial = "\n\t\tbroadcastViewport(tab).catch(constVoid);";
+  assert.equal(backend.split(initial).length - 1, 1, "viewer attachment publishes its initial viewport");
+  new Function("tab", "broadcastViewport", "constVoid", initial)(tab, publish, () => {});
+  await waitUntil(() => messages.length > 0);
+  const baseDpr = await evaluate("devicePixelRatio");
 
   for (const zoom of [1, 1.25]) {
     window.webContents.setZoomFactor(zoom);
-    await waitUntil(async () => (await readMetrics(session)).zoom === zoom);
-    await after(tab);
+    await waitUntil(async () => Math.abs(await evaluate("devicePixelRatio") - baseDpr * zoom) < 0.01);
+    await publish(tab);
     const viewport = messages.at(-1);
     assert.deepEqual({ width: viewport.width, height: viewport.height }, await evaluate("({width:innerWidth,height:innerHeight})"));
     viewportRef.current = viewport;
@@ -111,7 +119,7 @@ app.whenReady().then(async () => {
   }
 
   window.webContents.setZoomFactor(1);
-  await waitUntil(async () => (await readMetrics(session)).zoom === 1);
+  await waitUntil(async () => Math.abs(await evaluate("devicePixelRatio") - baseDpr) < 0.01);
   const previousSize = await evaluate("({width:innerWidth,height:innerHeight})");
   messages.length = 0;
   window.setContentSize(713, 537);
@@ -125,10 +133,10 @@ app.whenReady().then(async () => {
   controlRef.current = { controller: "another-viewer" };
   assert.equal(at(100, 100), null, "client still rejects input without ownership");
   const headless = [];
-  await after({ desktop: null, page: { viewportSize: () => ({ width: 1280, height: 800 }) },
+  await publish({ desktop: null, page: { viewportSize: () => ({ width: 1280, height: 800 }) },
     zoomFactor: 2, viewers: new Set([{ push: m => headless.push(m) }]) });
   assert.deepEqual(headless, [{ _tag: "viewport", width: 640, height: 400 }]);
   window.destroy();
-  console.log("PASS: original null-viewport regression; native idle/resize publication; actual pointer+text at 100%/125%; ownership and headless zoom preserved");
+  console.log(`PASS: unmodified upstream native idle/resize publication; actual pointer+text at 100%/125%; ownership and headless zoom preserved; Electron ${process.versions.electron}`);
   app.exit(0);
 }).catch(error => { console.error(error); app.exit(1); });

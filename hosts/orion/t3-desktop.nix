@@ -2,7 +2,6 @@
   pkgs,
   lib,
   t3CodePackage,
-  t3DesktopElectron,
   t3State,
   listenPort,
 }:
@@ -11,24 +10,9 @@ let
   secret = lib.findFirst (
     p: lib.getName p == "libsecret"
   ) (throw "The cached desktop must declare libsecret.") t3CodePackage.unwrapped.buildInputs;
-  package =
-    assert lib.assertMsg (
-      t3CodePackage.version == "0.1.3"
-    ) "Re-review the pinned T3 native correction before updating.";
-    pkgs.runCommand "t3code-orion-session-${t3CodePackage.version}"
-      {
-        nativeBuildInputs = [ pkgs.makeWrapper ];
-        meta.mainProgram = "t3code-orion-session";
-      }
-      ''
-        ${lib.getExe pkgs.python3} ${./t3-desktop-overlay.py} \
-          ${t3CodePackage.unwrapped.desktop}/libexec/t3code "$out/libexec/t3code"
-        mkdir -p "$out/bin"
-        makeWrapper ${lib.getExe t3DesktopElectron} "$out/bin/t3code-orion-session" \
-          --add-flags "$out/libexec/t3code/apps/desktop" \
-          --prefix PATH : ${lib.escapeShellArg (lib.makeBinPath t3CodePackage.providerPackages)} \
-          --inherit-argv0
-      '';
+  # Upstream 0.1.7 measures native CSS viewports and publishes resize events.
+  # Use its cached desktop wrapper, including its own Electron and provider PATH.
+  package = t3CodePackage.desktop;
   prepare = pkgs.writeShellApplication {
     name = "t3-orion-desktop-prepare";
     runtimeInputs = [

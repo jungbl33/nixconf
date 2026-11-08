@@ -1,7 +1,6 @@
 {
   codexPackage,
   t3CodePackage,
-  t3DesktopElectron,
 }:
 {
   lib,
@@ -24,7 +23,7 @@ let
   t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
 
-  # T3 0.1.1 downloads its hash-pinned Chrome for Testing headless shell.
+  # T3 downloads its hash-pinned Chrome for Testing headless shell.
   # Keep that browser and the cached T3 package intact. Only foreign ELF
   # binaries launched by this service need these libraries; LD_LIBRARY_PATH
   # would also affect Nix-packaged providers and development tools.
@@ -289,7 +288,6 @@ let
       pkgs
       lib
       t3CodePackage
-      t3DesktopElectron
       t3State
       listenPort
       ;
@@ -313,7 +311,7 @@ let
     export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
     export T3CODE_PORT=${toString listenPort}
     export LD_LIBRARY_PATH=${lib.escapeShellArg desktop.libraryPath}
-    exec ${lib.getExe desktop.package} --password-store=gnome-libsecret
+    exec ${lib.getExe' desktop.package "t3code-desktop"} --password-store=gnome-libsecret
   '';
 
   t3Pair = pkgs.writeShellApplication {

@@ -1,17 +1,17 @@
-// Exercise the cached upstream createTab fragment used by the Default candidate.
+// Exercise cached upstream context selection used by the Default profile.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const backend = readFileSync(process.argv[2], "utf8");
-const create = backend.indexOf("\tconst createTab = async (snapshot) => {");
-assert.ok(create >= 0, "pinned createTab must exist");
+const create = backend.indexOf("\tconst setUpTab = async (snapshot, opened) => {");
+assert.ok(create >= 0, "upstream setUpTab must exist");
 const start = backend.indexOf("\t\tconst desktop =", create);
 const end = backend.indexOf("\n\t\tconst page =", start);
 assert.ok(start > create && end > start, "context creation boundaries must exist");
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const contextForTab = new AsyncFunction(
   "snapshot", "adopted", "desktopRenders", "connectDesktop", "contexts",
-  "tabKey", "prepareContext", backend.slice(start, end) + "\nreturn context;",
+  "tabKey", "prepareContext", "opened", "desktopChannel", backend.slice(start, end) + "\nreturn context;",
 );
 
 async function attempt(profile, attached, { adopted = false, connectError = false } = {}) {
@@ -31,7 +31,7 @@ async function attempt(profile, attached, { adopted = false, connectError = fals
         return { page };
       },
       { contextFor: async () => { fallbacks++; return headless; } },
-      () => "fixture-tab", async () => {},
+      () => "fixture-tab", async () => {}, [], { available: false },
     );
   } catch (cause) { error = cause; }
   return { context, error, fallbacks };
