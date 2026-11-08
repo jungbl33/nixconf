@@ -1291,6 +1291,12 @@ UI override when adopting the Nix default again.
 Niri enables background blur by default for windows, layer-shell surfaces,
 and their popups. The policy is shared by Neumann, Torvalds, and Turing and uses
 Niri's native blur strength. Ordinary windows retain the efficient xray default.
+`draw-border-with-background false` keeps the focus ring and border at the window
+edges, including for clients that retain their own decorations. Without this
+rule, Niri can draw a solid rectangle behind a transparent window: the ring color
+then tints its content and hides the wallpaper. `prefer-no-csd` alone does not
+prevent this for every client. See the [Niri transparency FAQ](https://niri-wm.github.io/niri/FAQ.html#why-are-transparent-windows-tinted--why-is-the-borderfocus-ring-showing-up-through-semitransparent-windows).
+
 Noctalia instead supplies its own shaped blur regions through
 `ext-background-effect`; its bar and dock enable compositor blur by default.
 Its layers and popups use `xray false` so the scene behind the shell remains
@@ -1306,13 +1312,14 @@ floating and fully opaque even while another window is active.
 
 Ghostty and Zed keep compositor opacity at 100%. Ghostty uses 80% background
 opacity, including explicit TUI cell backgrounds, while keeping text opaque.
-Zed selects the solid `Noctalia Dark` and `Noctalia Light` variants to preserve
-the palette and distinct editor, panel, and tab backgrounds. The community
-transparent variants remove several of those backgrounds and use roughly 71%
-opacity for the base; they were reverted after a reported color regression. Noctalia still
-owns all palette colors and theme updates; Doctor compares the selected solid
-variant with the palette receipt. The template may continue generating all four
-variants without selecting the transparent ones.
+Zed selects the community-provided `Noctalia Dark Transparent` and
+`Noctalia Light Transparent` variants. Their current base background alpha is
+`B6` (about 71%); editor, panel and terminal backgrounds expose that base, while
+text and syntax colors match the solid variants. Noctalia owns the palette and
+theme updates. Doctor checks the selected transparent variant's RGB against the
+palette receipt, independently of its alpha. These background-opacity settings
+depend on the focus-ring rule above; a valid theme file alone does not prove
+that the compositor shows the wallpaper correctly.
 
 Zen's current community stylesheet explicitly paints opaque browser backgrounds.
 It therefore uses the ordinary Niri window opacity; this change does not add

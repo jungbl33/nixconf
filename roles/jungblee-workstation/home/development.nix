@@ -57,12 +57,12 @@
           font_size = 13;
         };
 
-        # The transparent variants flatten editor/panel backgrounds and mix the
-        # wallpaper into their colors. Preserve the original Noctalia palette.
+        # Reuse Noctalia's background-only transparency and live palette.
+        # Niri leaves the content opaque and draws its focus ring at the edges.
         theme = {
           mode = "system";
-          dark = "Noctalia Dark";
-          light = "Noctalia Light";
+          dark = "Noctalia Dark Transparent";
+          light = "Noctalia Light Transparent";
         };
       };
     };

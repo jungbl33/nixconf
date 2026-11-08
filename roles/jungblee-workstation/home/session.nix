@@ -361,6 +361,9 @@ in
           match = [ ];
           geometry-corner-radius = 20;
           clip-to-geometry = true;
+          # CSD clients can otherwise get a solid focus-ring rectangle behind
+          # their transparent content, hiding the wallpaper and tinting colors.
+          draw-border-with-background = false;
           background-effect.blur = true;
           popups.background-effect.blur = true;
           opacity = 0.86;
@@ -382,8 +385,8 @@ in
           opacity = 0.96;
         }
         {
-          # Ghostty controls its own background alpha. Zed stays opaque so its
-          # palette and the distinction between editor and panels remain intact.
+          # These apps control their background alpha. Keep text opaque and
+          # avoid multiplying their background alpha by window opacity.
           match._props.app-id = "^(com\\.mitchellh\\.ghostty|dev\\.zed\\.Zed)$";
           opacity = 1.0;
         }
