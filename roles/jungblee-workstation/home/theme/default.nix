@@ -372,6 +372,8 @@ in
     # an implicit per-user overlay.
     overlays.enable = false;
     base16Scheme = "${pkgs.base16-schemes}/share/themes/${appearance.colorScheme}.yaml";
+    # Stylix already supplies Ghostty's background-opacity; keep one value.
+    opacity.terminal = 0.80;
 
     fonts = {
       monospace = {

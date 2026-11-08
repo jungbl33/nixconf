@@ -358,27 +358,44 @@ in
 
       window-rule = [
         {
-          # Extend Niri's Firefox default to Zen, which uses the same PiP title.
-          match._props = {
-            app-id = "(firefox|zen)$";
-            title = "^Picture-in-Picture$";
-          };
-          open-floating = true;
-        }
-        {
           match = [ ];
           geometry-corner-radius = 20;
           clip-to-geometry = true;
           background-effect.blur = true;
           popups.background-effect.blur = true;
+          opacity = 0.86;
         }
         {
-          match._props.is-focused = true;
+          # Keep the workspace's active window steady while a launcher has focus.
+          match._props.is-active = true;
+          opacity = 0.94;
+        }
+        {
+          match._props.is-floating = true;
+          opacity = 0.92;
+        }
+        {
+          match._props = {
+            is-active = true;
+            is-floating = true;
+          };
+          opacity = 0.96;
+        }
+        {
+          # These apps make only their backgrounds translucent. Keep text opaque
+          # and avoid multiplying their background alpha by window opacity.
+          match._props.app-id = "^(com\\.mitchellh\\.ghostty|dev\\.zed\\.Zed)$";
           opacity = 1.0;
         }
         {
-          match._props.is-focused = false;
-          opacity = 0.9;
+          # PiP remains readable while another window has focus. Keep this after
+          # the appearance rules so they cannot fade the video.
+          match._props = {
+            app-id = "(firefox|zen)$";
+            title = "^Picture-in-Picture$";
+          };
+          open-floating = true;
+          opacity = 1.0;
         }
       ];
 
@@ -807,6 +824,9 @@ in
       systemd.enable = true;
 
       settings = {
+        # Helix and other TUIs paint explicit cell backgrounds too.
+        background-opacity-cells = true;
+
         # Remote OSC 52 writes are allowed; reads require an explicit prompt.
         # This is the terminal-side half of Orion's Helix clipboard provider.
         clipboard-read = "ask";

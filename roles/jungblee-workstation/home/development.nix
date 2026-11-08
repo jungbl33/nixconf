@@ -57,12 +57,12 @@
           font_size = 13;
         };
 
-        # The stable selector follows system light/dark mode while Noctalia's
-        # community projection hot-reloads both theme documents in place.
+        # Reuse Noctalia's background-only transparency without overriding its
+        # live palette. Niri leaves this app's text and images fully opaque.
         theme = {
           mode = "system";
-          dark = "Noctalia Dark";
-          light = "Noctalia Light";
+          dark = "Noctalia Dark Transparent";
+          light = "Noctalia Light Transparent";
         };
       };
     };

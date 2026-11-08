@@ -876,8 +876,8 @@ let
   enabledThemeConsumerIds = builtins.attrNames (lib.filterAttrs (_: enabled: enabled) themeConsumers);
   expectedZedThemeSelector = {
     mode = "system";
-    dark = "Noctalia Dark";
-    light = "Noctalia Light";
+    dark = "Noctalia Dark Transparent";
+    light = "Noctalia Light Transparent";
   };
   zedThemeSelector = torvaldsHome.programs.zed-editor.userSettings.theme or { };
   normalizeHomeFileTarget =

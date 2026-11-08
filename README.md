@@ -1291,12 +1291,30 @@ UI override when adopting the Nix default again.
 Niri enables background blur by default for all windows, layer-shell surfaces,
 and their popups through unconditional compositor rules. The policy is shared
 by Neumann, Torvalds, and Turing and uses Niri's native blur strength and xray
-defaults. Opacity follows the existing compositor and application settings;
-blur is visible through translucent areas, while opaque content covers it.
+defaults. Tiled windows use 94% opacity when active and 86% otherwise; floating
+windows use 96% and 92%. The `is-active` matcher keeps the workspace's selected
+window steady when a launcher takes keyboard focus. Firefox/Zen PiP stays
+floating and fully opaque even while another window is active.
+
+Ghostty and Zed keep compositor opacity at 100% so their text and images stay
+opaque. Ghostty uses 80% background opacity, including explicit TUI cell
+backgrounds. Zed selects the [community-provided transparent variants](https://github.com/noctalia-dev/community-templates/tree/main/zed),
+`Noctalia Dark Transparent` and `Noctalia Light Transparent`; their current base background alpha is
+`B6` (about 71%), while editor, panel and terminal backgrounds expose that base.
+Noctalia continues to own all palette colors and theme updates. Its existing
+Zed template already generates these variants; refresh that template if an old
+cache lacks them. Doctor checks the selected transparent variant's RGB against
+the palette receipt, independently of its alpha.
+
+Zen's current community stylesheet explicitly paints opaque browser backgrounds.
+It therefore uses the ordinary Niri window opacity; this change does not add
+profile edits or CSS overrides to make websites transparent. Blur is visible
+through translucent areas, while opaque content covers it.
 Compositor-defined blur follows surface geometry, so client-drawn margins or
 irregular shapes can show a blurred rectangle. After activation, verify windows,
-panels, and popups in the actual Niri session; configuration validation alone
-does not prove the rendered effect or GPU cost.
+panels, and popups in the actual Niri session, including a launcher, an unfocused
+PiP, Ghostty with Helix/Yazi, and Zed in both light and dark modes. Configuration
+validation alone does not prove the rendered effect or GPU cost.
 
 Niri starts `apply-noctalia-community-themes` independently and in parallel.
 This best-effort worker owns its small root initialization and cleanup plus the
