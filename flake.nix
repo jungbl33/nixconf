@@ -31,6 +31,11 @@
       url = "github:numtide/llm-agents.nix";
     };
 
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/preview.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs-stable";
+    };
+
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -71,6 +76,7 @@
       nixpkgs,
       agenix,
       llm-agents,
+      rex,
       home-manager,
       nix-index-database,
       nixos-hardware,
@@ -130,6 +136,7 @@
               ;
             homeManagerModule = home-manager.nixosModules.home-manager;
             agenixNixosModule = agenix.nixosModules.default;
+            rexHomeModule = rex.homeManagerModules.default;
           })
         ];
       };

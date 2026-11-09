@@ -446,6 +446,43 @@ the client, remove its shared workstation package and protocol associations,
 and Orion's separate package, protocol associations, and autostart;
 local app data and the provider's account/cloud data need separate user review.
 
+### Rex on Orion (experiment)
+
+`exp/rex` adds the official Rex Linux server to Orion through its upstream
+Home Manager module. The `rex` flake input selects tagged previews and is locked
+to `0.1.0-preview.13`; its binary packaging uses Orion's stable Nixpkgs.
+Update it with `nix flake update rex` on that experiment branch, then refresh
+the personal `megamerge` including both selected experiments.
+
+Rex runs as `jungblee`, using the existing home, login shell, user-manager
+environment and host-owned linger. The module installs its CLI, `xterm-rex`
+terminfo and SSH fallback. It owns one systemd user service and the default
+private Unix socket. No additional account, network listener or Tailscale node
+is configured. Rex remote access uses the existing SSH transport; T3 keeps its
+separate ingress.
+
+After an approved activation, check `systemctl --user status rex`,
+`rex --autostart=false server status`, and `rex --autostart=false ls` on Orion.
+Create terminals through the Rex CLI or connect a supported client. The
+[official SSH forwarding procedure](https://www.superlogical.com/rex/docs/linux/remote-access#ssh-forwarding)
+uses the socket path reported by `rex server status`; keep the forward running
+while the client is connected. Forwarded SSH sockets work for Mac and CLI
+clients, but not for the iPhone client.
+
+As checked on 2026-11-09, the [official testing scope](https://www.superlogical.com/rex/docs/installation)
+includes the Mac client and Linux/FreeBSD servers. The iPhone, Linux and Windows
+GUI clients are not yet part of public testing. A Linux server installation
+alone does not provide those clients. Confirm access to a usable client before
+adding another remote listener.
+
+The upstream module always warns about logout ending sessions; Orion already
+has `users.users.jungblee.linger = true`. Its `keep-old` switch policy preserves
+running terminals across configuration updates. The new binary takes effect
+after an explicitly chosen `systemctl --user restart rex`, which ends existing
+terminals. Package checks do not prove a running service or remote client
+connection. Removing `exp/rex` from the composition removes this configuration;
+review any live terminals and mutable Rex data before activating that removal.
+
 ### Exo on Orion
 
 Orion supplies Exo's host prerequisites but does not package its source. Exo

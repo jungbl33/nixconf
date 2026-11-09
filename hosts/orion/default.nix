@@ -7,6 +7,7 @@
   t3CodePackage,
   homeManagerModule,
   agenixNixosModule,
+  rexHomeModule,
 }:
 { pkgs, ... }:
 {
@@ -93,8 +94,16 @@
     useGlobalPkgs = true;
     useUserPackages = true;
     users.jungblee = {
-      imports = [ ./home.nix ];
+      imports = [
+        ./home.nix
+        rexHomeModule
+      ];
       home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+      services.rex.enable = true;
+      programs.ssh = {
+        enable = true;
+        enableDefaultConfig = false;
+      };
     };
   };
 
