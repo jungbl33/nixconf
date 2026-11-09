@@ -385,9 +385,8 @@ in
           opacity = 0.96;
         }
         {
-          # These apps control their background alpha. Keep text opaque and
-          # avoid multiplying their background alpha by window opacity.
-          match._props.app-id = "^(com\\.mitchellh\\.ghostty|dev\\.zed\\.Zed)$";
+          # Ghostty controls its background alpha; keep its text opaque.
+          match._props.app-id = "^com\\.mitchellh\\.ghostty$";
           opacity = 1.0;
         }
         {

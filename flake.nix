@@ -494,6 +494,7 @@
                   if (obsidian-css-valid ($obsidian + "\n.theme-dark {\n  --interactive-accent: #000000;\n}")) { exit 1 }
                   if not (zed-theme-json-valid $zed) { exit 1 }
                   if (zed-theme-json-valid (open --raw "${zedIncompleteFixture}")) { exit 1 }
+                  if (zed-theme-json-valid ($zed | str replace "#112233B6" "#112233XX")) { exit 1 }
                   if not (resolved-template-text (open --raw "${yaziBraceCommentFixture}")) { exit 1 }
                   if (resolved-template-text (open --raw "${unresolvedTemplateFixture}")) { exit 1 }
 
@@ -690,8 +691,8 @@
                   )
                   if not (live-theme-projections-match-receipt $projection_receipt $vesktop $zed) { exit 1 }
                   if (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed) { exit 1 }
-                  if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "#112233B6" "#445566B6")) { exit 1 }
-                  if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "#112233B6" "#112233XX")) { exit 1 }
+                  if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\"")) { exit 1 }
+                  if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\"")) { exit 1 }
                 '
                   if ${pkgs.nushell}/bin/nu --no-config-file ${./scripts/doctor.nu} --host invalid >/dev/null 2>&1; then
                     echo "doctor accepted an invalid host selector" >&2

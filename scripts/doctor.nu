@@ -1246,7 +1246,7 @@ def live-theme-projections-match-receipt [receipt: any, vesktop_text: string, ze
     false
   } else {
     let mode = ($receipt.mode | into string)
-    let theme_name = if $mode == "dark" { "Noctalia Dark Transparent" } else { "Noctalia Light Transparent" }
+    let theme_name = if $mode == "dark" { "Noctalia Dark" } else { "Noctalia Light" }
     let zed = try { $zed_text | from json } catch { {} }
     let selected = try { $zed.themes | where name == $theme_name } catch { [] }
     let zed_background = if ($selected | length) == 1 {
@@ -1262,8 +1262,8 @@ def live-theme-projections-match-receipt [receipt: any, vesktop_text: string, ze
       (css-variable-value $vesktop_text "--accent-1") == $primary
       and (css-variable-value $vesktop_text "--bg-4") == $surface
       and (css-variable-value $vesktop_text "--text-1") == $on_background
-      # The selected transparent variant adds alpha to the same palette RGB.
-      and ($zed_background =~ '^#[0-9a-f]{8}$')
+      # The selected standard variant keeps an opaque palette background.
+      and ($zed_background =~ '^#[0-9a-f]{6}(?:ff)?$')
       and (($zed_background | str substring 0..6) == $background)
     )
   }
@@ -1993,15 +1993,15 @@ def main [
       let parsed = try { { ok: true, value: (open $zed_settings) } } catch { { ok: false, value: {} } }
       let selector_ok = try {
         ($parsed.value.theme.mode == "system")
-        and ($parsed.value.theme.dark == "Noctalia Dark Transparent")
-        and ($parsed.value.theme.light == "Noctalia Light Transparent")
+        and ($parsed.value.theme.dark == "Noctalia Dark")
+        and ($parsed.value.theme.light == "Noctalia Light")
       } catch {
         false
       }
       if not $parsed.ok {
         observation "Zed theme selector" "FAIL" "the Zed settings document is invalid"
       } else if $selector_ok {
-        observation "Zed theme selector" "PASS" "system mode selects Noctalia Dark and Light Transparent"
+        observation "Zed theme selector" "PASS" "system mode selects standard Noctalia Dark and Light"
       } else {
         observation "Zed theme selector" "FAIL" "mode, dark, or light theme selection differs from policy"
       }

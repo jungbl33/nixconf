@@ -57,13 +57,14 @@
           font_size = 13;
         };
 
-        # Reuse Noctalia's background-only transparency and live palette.
-        # Niri leaves the content opaque and draws its focus ring at the edges.
+        # The standard variants keep editor, sidebar and toolbar surfaces
+        # distinct. Niri supplies the ordinary window translucency.
         theme = {
           mode = "system";
-          dark = "Noctalia Dark Transparent";
-          light = "Noctalia Light Transparent";
+          dark = "Noctalia Dark";
+          light = "Noctalia Light";
         };
+        active_pane_modifiers.border_size = 1.0;
       };
     };
 

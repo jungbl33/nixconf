@@ -1310,18 +1310,20 @@ windows use 96% and 92%. The `is-active` matcher keeps the workspace's selected
 window steady when a launcher takes keyboard focus. Firefox/Zen PiP stays
 floating and fully opaque even while another window is active.
 
-Ghostty and Zed keep compositor opacity at 100%. Ghostty uses 70% background
+Ghostty keeps compositor opacity at 100% and uses 70% background
 opacity, including explicit TUI cell backgrounds, while keeping text opaque.
 Its light Noctalia palette retains a cream tint, mixed with the wallpaper.
 Keep a nonzero background for text contrast; zero opacity is only a diagnostic.
-Zed selects the community-provided `Noctalia Dark Transparent` and
-`Noctalia Light Transparent` variants. Their current base background alpha is
-`B6` (about 71%); editor, panel and terminal backgrounds expose that base, while
-text and syntax colors match the solid variants. Noctalia owns the palette and
-theme updates. Doctor checks the selected transparent variant's RGB against the
-palette receipt, independently of its alpha. These background-opacity settings
-depend on the focus-ring rule above; a valid theme file alone does not prove
-that the compositor shows the wallpaper correctly.
+
+Zed selects the community-provided standard `Noctalia Dark` and `Noctalia Light`
+variants. These retain different editor, sidebar, toolbar and tab backgrounds;
+the Transparent variants erase several of those surfaces and flatten the UI.
+Zed follows the ordinary Niri window opacity above, including its text.
+A one-pixel active pane border uses the
+theme's selected-border color to mark the editing area. Noctalia owns the
+palette and theme updates; Doctor compares the selected standard variant's
+opaque RGB background with the palette receipt. Configuration checks do not
+prove the final contrast or rendered appearance on a particular wallpaper.
 
 Zen's current community stylesheet explicitly paints opaque browser backgrounds.
 It therefore uses the ordinary Niri window opacity; this change does not add
