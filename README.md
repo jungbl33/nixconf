@@ -1310,8 +1310,10 @@ windows use 96% and 92%. The `is-active` matcher keeps the workspace's selected
 window steady when a launcher takes keyboard focus. Firefox/Zen PiP stays
 floating and fully opaque even while another window is active.
 
-Ghostty and Zed keep compositor opacity at 100%. Ghostty uses 80% background
+Ghostty and Zed keep compositor opacity at 100%. Ghostty uses 70% background
 opacity, including explicit TUI cell backgrounds, while keeping text opaque.
+Its light Noctalia palette retains a cream tint, mixed with the wallpaper.
+Keep a nonzero background for text contrast; zero opacity is only a diagnostic.
 Zed selects the community-provided `Noctalia Dark Transparent` and
 `Noctalia Light Transparent` variants. Their current base background alpha is
 `B6` (about 71%); editor, panel and terminal backgrounds expose that base, while
