@@ -1310,10 +1310,16 @@ windows use 96% and 92%. The `is-active` matcher keeps the workspace's selected
 window steady when a launcher takes keyboard focus. Firefox/Zen PiP stays
 floating and fully opaque even while another window is active.
 
-Ghostty keeps compositor opacity at 100% and uses 70% background
-opacity, including explicit TUI cell backgrounds, while keeping text opaque.
-Its light Noctalia palette retains a cream tint, mixed with the wallpaper.
-Keep a nonzero background for text contrast; zero opacity is only a diagnostic.
+Ghostty uses an opaque client background and the ordinary Niri window opacity
+above, including its text. On Torvalds, Ghostty 1.4.0 renders the Dawn background
+white at 70% background opacity; opening the same configuration with
+`ghostty --gtk-single-instance=false --quit-after-last-window-closed=true --background-opacity=1`
+restores its cream color. This workaround retains Noctalia's dynamic palette and
+avoids the affected client alpha path. A [similar upstream report](https://github.com/ghostty-org/ghostty/discussions/10296)
+describes bright translucent backgrounds becoming white. Recheck background-only
+transparency after a Ghostty update before restoring it; the current workaround
+does not keep text fully opaque. The optional matrix's Hyprland session retains
+its existing window opacity rules.
 
 Zed selects the community-provided standard `Noctalia Dark` and `Noctalia Light`
 variants. These retain different editor, sidebar, toolbar and tab backgrounds;

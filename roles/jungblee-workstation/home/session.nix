@@ -385,11 +385,6 @@ in
           opacity = 0.96;
         }
         {
-          # Ghostty controls its background alpha; keep its text opaque.
-          match._props.app-id = "^com\\.mitchellh\\.ghostty$";
-          opacity = 1.0;
-        }
-        {
           # PiP remains readable while another window has focus. Keep this after
           # the appearance rules so they cannot fade the video.
           match._props = {
