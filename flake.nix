@@ -158,7 +158,7 @@
               ;
             homeManagerModule = home-manager.nixosModules.home-manager;
             agenixNixosModule = agenix.nixosModules.default;
-            rexHomeModule = rex.homeManagerModules.default;
+            rexNixosModule = rex.nixosModules.default;
           })
         ];
       };
