@@ -449,39 +449,51 @@ local app data and the provider's account/cloud data need separate user review.
 ### Rex on Orion (experiment)
 
 `exp/rex` adds the official Rex Linux server to Orion through its upstream
-Home Manager module. The `rex` flake input selects tagged previews and is locked
+NixOS module. The `rex` flake input selects tagged previews and is locked
 to `0.1.0-preview.13`; its binary packaging uses Orion's stable Nixpkgs.
 Update it with `nix flake update rex` on that experiment branch, then refresh
 the personal `megamerge` including both selected experiments.
 
-Rex runs as `jungblee`, using the existing home, login shell, user-manager
-environment and host-owned linger. The module installs its CLI, `xterm-rex`
-terminfo and SSH fallback. It owns one systemd user service and the default
-private Unix socket. No additional account, network listener or Tailscale node
-is configured. Rex remote access uses the existing SSH transport; T3 keeps its
-separate ingress.
+The owner already has access to the iPhone beta client. Its remote connection
+uses Orion's existing Tailscale enrollment and HTTPS at:
 
-After an approved activation, check `systemctl --user status rex`,
-`rex --autostart=false server status`, and `rex --autostart=false ls` on Orion.
-Create terminals through the Rex CLI or connect a supported client. The
-[official SSH forwarding procedure](https://www.superlogical.com/rex/docs/linux/remote-access#ssh-forwarding)
-uses the socket path reported by `rex server status`; keep the forward running
-while the client is connected. Forwarded SSH sockets work for Mac and CLI
-clients, but not for the iPhone client.
+```text
+https://orion.tail40b338.ts.net:7297
+```
 
-As checked on 2026-11-09, the [official testing scope](https://www.superlogical.com/rex/docs/installation)
-includes the Mac client and Linux/FreeBSD servers. The iPhone, Linux and Windows
-GUI clients are not yet part of public testing. A Linux server installation
-alone does not provide those clients. Confirm access to a usable client before
-adding another remote listener.
+After an approved activation, turn on Tailscale on the iPhone, sign in as the
+same owner allowed in `services.rex.loginServer.accounts.jungblee.principals`,
+and enter this URL in Rex's remote server address field. The login server
+selects `jungblee` by default. If the tailnet policy restricts Orion to TCP 443,
+extend the existing owner-to-Orion grant to include TCP 7297. Account enrollment
+and tailnet policy remain operator state.
 
-The upstream module always warns about logout ending sessions; Orion already
-has `users.users.jungblee.linger = true`. Its `keep-old` switch policy preserves
-running terminals across configuration updates. The new binary takes effect
-after an explicitly chosen `systemctl --user restart rex`, which ends existing
-terminals. Package checks do not prove a running service or remote client
-connection. Removing `exp/rex` from the composition removes this configuration;
-review any live terminals and mutable Rex data before activating that removal.
+The official login server verifies Tailscale identity, opens a PAM login
+session and starts the terminal server as `jungblee`, with the existing home
+and login shell. Only the exact owner principal is admitted; root, wildcard and
+anonymous account grants are absent. The module installs the CLI, terminfo and
+SSH fallback globally. There is no separate Home Manager Rex service.
+
+The module owns `rex-login-server.service` and `rex-tailscale-serve.service`.
+It maps HTTPS 7297 to a dedicated Unix socket. Keep other Serve mappings
+intact when maintaining this port. Orion's tailnet needs MagicDNS and HTTPS.
+
+Use `systemctl status rex-login-server rex-tailscale-serve` and
+`tailscale serve status` to check the 7297 mapping.
+Connect from the iPhone, verify `id -un` is `jungblee`, the home and Nushell/PATH
+are correct, then close and reopen the app and reattach the same terminal.
+After the account server exists, `rex --autostart=false ls` on Orion should
+show the same sessions; verify this before treating local and phone work as
+one server. SSH agent forwarding is not automatically inherited by an iPhone
+Rex session; Git authentication and the existing signing policy need separate
+confirmation.
+
+The [upstream login-server lifecycle](https://www.superlogical.com/rex/docs/linux/login-server)
+keeps account servers alive when the login controller restarts or upgrades;
+each account server keeps its current binary until its sessions end. Package
+and configuration checks do not prove an actual iPhone connection or PAM login.
+Removing `exp/rex` from the composition removes the controller and its Serve
+mapping; review live terminals and mutable Rex data before activating removal.
 
 ### Exo on Orion
 
