@@ -206,6 +206,7 @@
           lib = nixpkgs.lib;
         })
         // {
+          inspect-contract = import ./checks/inspect.nix { inherit pkgs; };
           package-search = import ./checks/package-search.nix {
             inherit orion pkgs torvalds;
             lib = nixpkgs.lib;

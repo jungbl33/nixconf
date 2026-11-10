@@ -57,6 +57,13 @@ The [design handbook](docs/README.md) defines the decision method, while
 and the evidence that should reopen them. Evaluated configuration and runtime
 observation remain the authority for current mechanical facts.
 
+Use the existing `nix-inspect` TUI with the focused [inspection view](docs/inspection.md)
+to browse one host's merged settings, package names, or actual option definitions:
+
+```sh
+nix-inspect --expr 'import /home/jungblee/nixconf/inspect.nix {}'
+```
+
 Keep provisional changes on separate experiment bookmarks and combine selected
 experiments in a local integration merge. See the
 [Jujutsu workflow](docs/development-workflow.md) for editing, updating, and
