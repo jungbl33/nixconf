@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+launcher=$(realpath -- "${BASH_SOURCE[0]}")
+export NIXCONF_INSPECT_FILE="${launcher%/*}/inspect.nix"
+exec /run/current-system/sw/bin/nix-inspect --expr 'import (builtins.toPath (builtins.getEnv "NIXCONF_INSPECT_FILE")) {}' "$@"

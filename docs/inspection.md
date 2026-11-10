@@ -5,12 +5,14 @@
 `nix-inspect`를 그대로 사용한다.
 
 ```sh
-nix-inspect --expr 'import /home/jungblee/nixconf/inspect.nix {}'
+./inspect
 ```
 
-다른 checkout에서는 import 경로를 바꾼다. `--expr`의 상대 경로는 현재 shell
-디렉터리를 기준으로 하지 않으므로 절대 경로를 사용한다. 실행 중 수정한 선언은
-자동으로 다시 읽지 않는다. 변경 후에는 TUI를 종료하고 다시 연다.
+저장소 루트에서 실행한다. 다른 디렉터리에서는 `/path/to/nixconf/inspect`처럼
+실행 파일의 경로를 지정한다. 실행 파일이 자기 checkout의 `inspect.nix`를 찾아
+현재 NixOS 시스템에 설치된 `nix-inspect`로 연다. checkout 경로나 Nix 표현식을
+직접 입력할 필요는 없다.
+실행 중 수정한 선언은 자동으로 다시 읽지 않는다. 변경 후에는 TUI를 종료하고 다시 연다.
 기본 입력은 이 Git-backed checkout의 추적 파일이다. 새 파일은 jj snapshot 또는
 Git 추적에 포함되어야 하며 `.direnv`, `.jj` 등의 무시된 상태는 복사하지 않는다.
 
@@ -76,7 +78,7 @@ Home metadata를 제공하지 않는 구성에서는 Home 조회가 오류로 �
 env NIX_CONFIG='allow-import-from-derivation = true
 max-jobs = 0
 builders =
-' nix-inspect --expr 'import /home/jungblee/nixconf/inspect.nix {}'
+' ./inspect
 ```
 
 필요한 출력이 캐시에 없으면 조회가 실패할 수 있다. 조회 view는 Nix 평가의 보안

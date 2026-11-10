@@ -61,7 +61,7 @@ Use the existing `nix-inspect` TUI with the focused [inspection view](docs/inspe
 to browse one host's merged settings, package names, or actual option definitions:
 
 ```sh
-nix-inspect --expr 'import /home/jungblee/nixconf/inspect.nix {}'
+./inspect
 ```
 
 Keep provisional changes on separate experiment bookmarks and combine selected
