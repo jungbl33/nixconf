@@ -7,6 +7,8 @@
   # bootstrap projection; the daemon allowlist below is what permits an
   # unprivileged client to use the URLs. Fleet policy still leaves
   # accept-flake-config disabled, so the operator must explicitly opt in.
+  # A new URL/key also needs a reviewed privileged cache-only bootstrap when
+  # the running daemon has not yet activated that host's cache policy.
   nixConfig = {
     extra-substituters = [
       "https://cache.numtide.com"

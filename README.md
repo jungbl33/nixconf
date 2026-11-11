@@ -421,18 +421,35 @@ modules retain the same settings after activation. NixOS also allowlists those
 exact URLs as
 `trusted-substituters`, so an ordinary user can use the approved caches without
 being made a trusted Nix user. Because the fleet policy does not implicitly
-accept flake configuration, the first deployment should use:
+accept flake configuration, normal deployments use:
 
 ```nu
 nh os switch --accept-flake-config
 ```
 
-This is an explicit trust acknowledgement, not a required local package
-bootstrap build once the allowlist is active. On a machine whose current
-generation predates this daemon policy, activating the policy itself is an
-unavoidable bootstrap step; it does not need to build every later external
-package locally. Do not add an unreviewed cache or public key merely because
-an input contains `nixConfig`.
+This accepts the client's flake settings; it does not authorize new URLs or
+keys in an already-running multiuser daemon. `nh` builds as the ordinary user
+before privileged activation, so a new cache in the future system configuration
+cannot authorize that first build. A first local source build is not required.
+
+After reviewing the root flake's cache URLs and exact public keys, an
+administrator can first fetch only the affected package targets from cache:
+
+```sh
+sudo nix build --accept-flake-config --no-link --no-write-lock-file --max-jobs 0 --builders "" .#PACKAGE
+```
+
+Replace `PACKAGE` with the affected package output. Local and remote builds
+are disabled for this command: a cache miss fails rather than compiling. It
+does not activate a system or restart the daemon. The subsequent ordinary
+deployment can use those store paths and persist the declared cache policy.
+Repeat for each new external package target as needed. This is a privileged,
+reviewed first fetch, not blanket trust for ordinary users or arbitrary flakes.
+
+Cache admission and cache availability are separate: the exact pinned output
+must actually exist in the cache, and changing upstream dependency pins can
+lose that match. Do not add an unreviewed cache or public key merely because
+an input contains `nixConfig`. See the [Nix daemon's trust settings](https://nix.dev/manual/nix/2.34/command-ref/conf-file.html#conf-trusted-substituters).
 
 The shared baseline adds only Ghostty's terminfo; NixOS's built-in ncurses
 already supplies tmux and standard terminal entries. Installing every terminal's
