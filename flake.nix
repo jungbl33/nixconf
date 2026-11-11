@@ -4,7 +4,8 @@
   # Client cache hints for this checkout. Jungblee's user capsule grants Nix
   # administrator authority, so nh can use newly declared URLs/keys before
   # activating the next system. Host modules retain them as daemon defaults.
-  # Keep explicit --accept-flake-config rather than accepting all flakes.
+  # Installed hosts accept these automatically; ./install passes acceptance
+  # before a fresh installer's first flake evaluation.
   nixConfig = {
     extra-substituters = [
       "https://cache.numtide.com"

@@ -1185,7 +1185,7 @@ let
   invalidFlakeConfigTrust = extend orion (
     { lib, ... }:
     {
-      nix.settings.accept-flake-config = lib.mkForce true;
+      nix.settings.accept-flake-config = lib.mkForce false;
     }
   );
   invalidSubstituteSignatures = extend orion (
@@ -1352,7 +1352,7 @@ let
 
   assertionResults = [
     (falseAssertion "flake-provided Nix configuration" (nixosAssertions invalidFlakeConfigTrust)
-      "The fleet trust policy must not accept flake-provided Nix configuration without prompting."
+      "The fleet workflow must accept flake-provided Nix configuration without a per-command flag."
     )
     (falseAssertion "substitute signature enforcement" (nixosAssertions invalidSubstituteSignatures)
       "The fleet trust policy must require signatures for substituted paths."

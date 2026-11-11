@@ -15,7 +15,7 @@
   i18n.defaultLocale = "en_US.UTF-8";
 
   nix.settings = {
-    accept-flake-config = false;
+    accept-flake-config = true;
     experimental-features = [
       "nix-command"
       "flakes"
@@ -35,8 +35,8 @@
 
   assertions = [
     {
-      assertion = config.nix.settings.accept-flake-config == false;
-      message = "The fleet trust policy must not accept flake-provided Nix configuration without prompting.";
+      assertion = config.nix.settings.accept-flake-config == true;
+      message = "The fleet workflow must accept flake-provided Nix configuration without a per-command flag.";
     }
     {
       assertion = config.nix.settings.require-sigs == true;

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage="Usage: sudo $0 HOST [nixos-install options...]"
+case "${1-}" in
+  -h|--help) printf '%s\n' "$usage"; exit 0 ;;
+  ""|-*) printf '%s\n' "$usage" >&2; exit 2 ;;
+esac
+
+host=$1
+shift
+launcher=$(realpath -- "${BASH_SOURCE[0]}")
+cd -- "${launcher%/*}"
+
+# The installer's Nix settings take effect before the target system exists.
+exec nixos-install --option accept-flake-config true --flake ".#$host" "$@"

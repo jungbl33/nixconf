@@ -423,27 +423,45 @@ exact URLs as
 also grants the named operator Nix administrator authority through
 `trusted-users`. This lets the operator pass newly declared cache URLs and
 keys to the daemon during the first build, before the next generation is
-activated. Because flake configuration still needs explicit acceptance,
-normal deployments use:
+activated. Hosts also accept flake-provided Nix configuration automatically,
+so normal deployments use:
 
 ```nu
-nh os switch --accept-flake-config
+nh os switch
 ```
 
-After this operator policy is activated once, adding a reviewed cache requires
+After this policy is activated, adding a reviewed cache requires
 its URL and exact key in the root flake's `nixConfig` plus the consuming host's
 permanent settings. The normal command above can use it immediately; no separate
-per-cache sudo fetch, daemon restart, or local bootstrap compilation is needed.
+per-command acceptance flag, per-cache sudo fetch, daemon restart, or local
+bootstrap compilation is needed.
 An older running generation with root-only Nix trust does not gain these rights
 merely from editing the repository; the policy change itself still needs an
 approved system activation.
+
+For a fresh installation, prepare and mount the target filesystems using the
+standard NixOS installation procedure, check the selected host's hardware
+configuration, then run this checkout's installer entrypoint:
+
+```sh
+sudo ./install torvalds
+```
+
+Replace the host as needed; additional `nixos-install` options pass through.
+The entrypoint delegates to stock `nixos-install` and supplies
+`--option accept-flake-config true` before its first flake evaluation. Thus the
+installer can use the root flake's cache URLs and keys before any target system
+settings exist, even with no saved trust choices in the installation medium.
+It does not partition disks or change the live medium's persistent Nix settings.
+Setting `nix.settings` only in the future target could not provide that first
+installer process with cache settings.
 
 This is root-equivalent Nix authority, not a cache-only permission. It applies
 to every process running as `jungblee`, including T3 agents, without a separate
 sudo prompt. The grant names this account only, not `@wheel` or all users.
 `require-sigs = true` remains the configured default, but a trusted operator
-can override restricted Nix settings. Flake configuration is not automatically
-accepted for arbitrary projects.
+can override restricted Nix settings. Automatic acceptance also applies to
+other flakes, so using a flake includes trusting its `nixConfig` settings.
 
 Cache admission and cache availability are separate: the exact pinned output
 must actually exist in the cache, and changing upstream dependency pins can
