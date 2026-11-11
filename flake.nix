@@ -1,14 +1,10 @@
 {
   description = "Explicit NixOS configurations for Orion, Torvalds, Turing, and Neumann";
 
-  # Bootstrap projection for the caches consumed by this flake.  The same
-  # URLs and keys are retained in the evaluated NixOS modules so the running
-  # system keeps using them after activation.  This is only the client-side
-  # bootstrap projection; the daemon allowlist below is what permits an
-  # unprivileged client to use the URLs. Fleet policy still leaves
-  # accept-flake-config disabled, so the operator must explicitly opt in.
-  # A new URL/key also needs a reviewed privileged cache-only bootstrap when
-  # the running daemon has not yet activated that host's cache policy.
+  # Client cache hints for this checkout. Jungblee's user capsule grants Nix
+  # administrator authority, so nh can use newly declared URLs/keys before
+  # activating the next system. Host modules retain them as daemon defaults.
+  # Keep explicit --accept-flake-config rather than accepting all flakes.
   nixConfig = {
     extra-substituters = [
       "https://cache.numtide.com"

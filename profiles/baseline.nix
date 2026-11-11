@@ -20,9 +20,8 @@
       "nix-command"
       "flakes"
     ];
-    # Agent packages come from Numtide's separately pinned graph. Keep the
-    # daemon allowlist here so an unprivileged client may opt into this exact
-    # substituter without becoming a trusted user.
+    # Default agent cache for all clients. The named operator's additional
+    # daemon rights belong to the user capsule; other users need this allowlist.
     extra-substituters = [ "https://cache.numtide.com" ];
     extra-trusted-public-keys = [
       "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="

@@ -419,32 +419,31 @@ input follow Orion's stable nixpkgs. The root flake projects the already
 audited Numtide and Noctalia URLs/keys on the client side; the evaluated host
 modules retain the same settings after activation. NixOS also allowlists those
 exact URLs as
-`trusted-substituters`, so an ordinary user can use the approved caches without
-being made a trusted Nix user. Because the fleet policy does not implicitly
-accept flake configuration, normal deployments use:
+`trusted-substituters` for other untrusted clients. Jungblee's account module
+also grants the named operator Nix administrator authority through
+`trusted-users`. This lets the operator pass newly declared cache URLs and
+keys to the daemon during the first build, before the next generation is
+activated. Because flake configuration still needs explicit acceptance,
+normal deployments use:
 
 ```nu
 nh os switch --accept-flake-config
 ```
 
-This accepts the client's flake settings; it does not authorize new URLs or
-keys in an already-running multiuser daemon. `nh` builds as the ordinary user
-before privileged activation, so a new cache in the future system configuration
-cannot authorize that first build. A first local source build is not required.
+After this operator policy is activated once, adding a reviewed cache requires
+its URL and exact key in the root flake's `nixConfig` plus the consuming host's
+permanent settings. The normal command above can use it immediately; no separate
+per-cache sudo fetch, daemon restart, or local bootstrap compilation is needed.
+An older running generation with root-only Nix trust does not gain these rights
+merely from editing the repository; the policy change itself still needs an
+approved system activation.
 
-After reviewing the root flake's cache URLs and exact public keys, an
-administrator can first fetch only the affected package targets from cache:
-
-```sh
-sudo nix build --accept-flake-config --no-link --no-write-lock-file --max-jobs 0 --builders "" .#PACKAGE
-```
-
-Replace `PACKAGE` with the affected package output. Local and remote builds
-are disabled for this command: a cache miss fails rather than compiling. It
-does not activate a system or restart the daemon. The subsequent ordinary
-deployment can use those store paths and persist the declared cache policy.
-Repeat for each new external package target as needed. This is a privileged,
-reviewed first fetch, not blanket trust for ordinary users or arbitrary flakes.
+This is root-equivalent Nix authority, not a cache-only permission. It applies
+to every process running as `jungblee`, including T3 agents, without a separate
+sudo prompt. The grant names this account only, not `@wheel` or all users.
+`require-sigs = true` remains the configured default, but a trusted operator
+can override restricted Nix settings. Flake configuration is not automatically
+accepted for arbitrary projects.
 
 Cache admission and cache availability are separate: the exact pinned output
 must actually exist in the cache, and changing upstream dependency pins can

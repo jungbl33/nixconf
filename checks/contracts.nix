@@ -1424,6 +1424,15 @@ let
   ];
 in
 {
+  nix-cache-trust = import ./nix-cache-trust.nix {
+    inherit
+      pkgs
+      orion
+      neumann
+      torvalds
+      turing
+      ;
+  };
   editor-nixd-contract = pkgs.runCommand "editor-nixd-contract" { } ''
     ${
       if projectExpressionContract zedNixd == projectExpressionContract helixNixd then
