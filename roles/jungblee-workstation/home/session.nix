@@ -412,12 +412,10 @@ in
           popups.background-effect.xray = false;
         }
         {
-          match._props.namespace = "^noctalia-overview.*";
+          match._props.namespace = "^noctalia-backdrop$";
           place-within-backdrop = true;
         }
       ];
-
-      overview.workspace-shadow.off = [ ];
 
       # An explicit list replaces the native MRU defaults, including Super+Tab.
       # Keep recency on Alt; Super+Tab is exclusively the overview.
@@ -793,6 +791,11 @@ in
       enable = true;
       systemd.enable = false;
       settings = {
+        # Noctalia follows wallpaper and theme changes, tinting with the
+        # current palette's Surface color rather than a fixed light/dark color.
+        backdrop = {
+          enabled = true;
+        };
         shell = {
           launch_apps_as_systemd_services = false;
           polkit_agent = true;
