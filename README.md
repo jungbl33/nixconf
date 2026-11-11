@@ -371,6 +371,13 @@ local commits drop signatures during rewriting, and `jj git push` signs the
 outgoing mutable commits as the publication boundary. Use `jj git push` rather
 than a direct `git push`, which cannot enforce Jujutsu's sign-on-push policy.
 
+For jj 0.47.1 and newer this uses
+`revsets.git-sign-on-push = "~signed() & mine()"`; older jj, including Orion's
+stable package, keeps `git.sign-on-push = true`. Both select unsigned outgoing
+mutable commits authored by this user. `signing.behavior = "drop"` remains in
+effect for local edits. The [upstream migration](https://github.com/jj-vcs/jj/blob/v0.47.1/CHANGELOG.md)
+defines the equivalent revset.
+
 Every graphical workstation declares `ssh orion` as `jungblee@91.200.242.43`
 with agent forwarding.
 There is deliberately no wildcard `IdentityAgent`: a fixed local 1Password path

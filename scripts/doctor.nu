@@ -42,6 +42,29 @@ def command-detail [result: record] {
   | str join ", "
 }
 
+def jj-publication-signing-observation [extra_configs: list<string>] {
+  # Only a built-in default proves support: older jj accepts unknown user keys.
+  # Query outside the repository so this observation cannot snapshot it.
+  let support = (do {
+    cd /tmp
+    ^jj ...$extra_configs config list --include-defaults --include-overridden revsets.git-sign-on-push -T 'if(source == "default", "supported")' | complete
+  })
+  let capability = ($support.stdout | str trim)
+  if ($support.exit_code != 0) or not ($capability in ["" "supported"]) {
+    observation "JJ publication signing" "UNPROVEN" (command-detail $support)
+  } else {
+    let modern = ($capability == "supported")
+    let key = if $modern { "revsets.git-sign-on-push" } else { "git.sign-on-push" }
+    let expected = if $modern { "~signed() & mine()" } else { "true" }
+    let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
+    if ($result.exit_code == 0) and (($result.stdout | str trim) == $expected) {
+      observation "JJ publication signing" "PASS" $"($key)=($expected)"
+    } else {
+      observation "JJ publication signing" "FAIL" (command-detail $result)
+    }
+  }
+}
+
 def parse-json-record [text: string] {
   if ($text | str trim | is-empty) {
     { ok: false, value: {} }
@@ -1459,12 +1482,7 @@ def main [
   let jj_push_check = if not $jj_available {
     observation "JJ publication signing" "UNPROVEN" "jj or repository is unavailable"
   } else {
-    let result = (do { cd /tmp; ^jj ...$jj_extra_configs config get git.sign-on-push | complete })
-    if ($result.exit_code == 0) and (($result.stdout | str trim) == "true") {
-      observation "JJ publication signing" "PASS" "git.sign-on-push=true"
-    } else {
-      observation "JJ publication signing" "FAIL" (command-detail $result)
-    }
+    jj-publication-signing-observation $jj_extra_configs
   }
 
   let user_units_check = if not (command-exists "systemctl") {

@@ -398,6 +398,7 @@
             pkgs.runCommand "nixconf-doctor-syntax"
               {
                 nativeBuildInputs = [
+                  pkgs.jujutsu
                   pkgs.jq
                   pkgs.python3
                 ];
@@ -420,6 +421,14 @@
                     let skip = (observation "skip" "SKIP" "fixture")
                     let fail = (observation "fail" "FAIL" "fixture")
                     let unproven = (observation "unproven" "UNPROVEN" "fixture")
+                    let push_signing = (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed() & mine()\"" "--config" "git.sign-on-push=false"])
+                    if $push_signing.status != "PASS" { exit 1 }
+                    let push_signing_disabled = (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"none()\"" "--config" "git.sign-on-push=true"])
+                    if $push_signing_disabled.status != "FAIL" { exit 1 }
+                    let push_signing_broadened = (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed()\""])
+                    if $push_signing_broadened.status != "FAIL" { exit 1 }
+                    let push_signing_unreadable = (jj-publication-signing-observation ["--config-file" "/nonexistent/nixconf-jj-config"])
+                    if $push_signing_unreadable.status != "UNPROVEN" { exit 1 }
                     if (guarded-runtime-file-state $env.NIXCONF_BROKEN_RUNTIME_LINK).state != "unsafe" { exit 1 }
                     if (guarded-runtime-file-state $env.NIXCONF_MISSING_RUNTIME_PATH).state != "absent" { exit 1 }
                     if (guarded-runtime-file-state "${vesktopFixture}").state != "file" { exit 1 }
