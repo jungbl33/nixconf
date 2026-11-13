@@ -15,6 +15,40 @@ let
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
   turingHome = turing.config.home-manager.users.jungblee;
 
+  workstationClientPackages =
+    home:
+    lib.filter (
+      package:
+      builtins.elem (lib.getName package) [
+        "grok-bot"
+        "moonlight-qt"
+      ]
+      || (lib.getName package == "t3code" && (package.outputName or "out") == "desktop")
+    ) home.home.packages;
+  referenceWorkstationClients = workstationClientPackages torvaldsHome;
+  workstationClientPaths = packages: lib.sort builtins.lessThan (map (p: p.outPath) packages);
+  workstationClientsAgree =
+    lib.sort builtins.lessThan (map lib.getName referenceWorkstationClients) == [
+      "grok-bot"
+      "moonlight-qt"
+      "t3code"
+    ]
+    &&
+      lib.all
+        (
+          home:
+          workstationClientPaths (workstationClientPackages home)
+          == workstationClientPaths referenceWorkstationClients
+          &&
+            (home.xdg.mimeApps.defaultApplications."x-scheme-handler/grokbot" or [ ]) == [ "grok-bot.desktop" ]
+          && (home.xdg.mimeApps.defaultApplications."x-scheme-handler/sand" or [ ]) == [ "grok-bot.desktop" ]
+        )
+        [
+          neumannHome
+          torvaldsHome
+          turingHome
+        ];
+
   desktopMatrixName = "desktop-matrix";
   hasTorvaldsDesktopMatrix = builtins.hasAttr desktopMatrixName torvalds.config.specialisation;
   torvaldsDesktopMatrixEntry =
@@ -1472,6 +1506,16 @@ in
         exit 1
       fi
     done
+    touch "$out"
+  '';
+
+  workstation-clients-contract = pkgs.runCommand "workstation-clients-contract" { } ''
+    ${
+      if workstationClientsAgree then
+        ""
+      else
+        throw "Neumann, Torvalds, and Turing must share one T3 desktop, Grok Bot, and Moonlight client with Grok callbacks."
+    }
     touch "$out"
   '';
 

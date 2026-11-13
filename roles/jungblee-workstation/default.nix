@@ -1,5 +1,6 @@
 {
   ghosttyPackage,
+  grokBotPackage,
   niriHomeModule,
   niriNixosModule,
   noctaliaGreeterModule,
@@ -8,6 +9,7 @@
   noctaliaPackage,
   fcitx5MozcPackage,
   stylixHomeModule,
+  t3CodeDesktopPackage,
   zenPackage,
 }:
 let
@@ -68,6 +70,7 @@ in
   # by an overlay.
   home-manager.useGlobalPkgs = true;
   home-manager.users.${userName} = {
+    _module.args = { inherit grokBotPackage t3CodeDesktopPackage; };
     programs.ghostty.package = ghosttyPackage;
     imports = [
       niriHomeModule

@@ -1,12 +1,10 @@
 {
   codexPackage,
   claudeCodePackage,
-  grokBotPackage,
   hardwareModule,
   homeManagerModule,
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
-  t3CodeDesktopPackage,
 }:
 { pkgs, ... }:
 {
@@ -64,19 +62,6 @@
   home-manager = {
     useUserPackages = true;
     users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
-    users.jungblee.home.packages = [
-      # Game-streaming client for Ritchie; Remmina remains the management client.
-      pkgs.moonlight-qt
-      # Client for Orion; an enabled desktop matrix inherits this app.
-      # Local environment selection remains an app preference, not a service.
-      t3CodeDesktopPackage
-      # Standalone client for the provider-managed Grok Bot cloud computer.
-      grokBotPackage
-    ];
-    users.jungblee.xdg.mimeApps.defaultApplications = {
-      "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
-      "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
-    };
   };
 
   system.stateVersion = "26.05";

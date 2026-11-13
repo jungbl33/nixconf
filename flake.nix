@@ -91,7 +91,7 @@
       grokBotPackage = llmAgentsPackages.grok-bot;
       bbPackage = llmAgentsPackages.bb-app;
       herdrPackage = llmAgentsPackages.herdr;
-      # Orion runs T3 with Codex; Torvalds uses its desktop output to connect.
+      # Orion runs T3 with Codex; workstations use its desktop output to connect.
       # Keep the cached upstream implementation and supported wrappers without
       # pulling disabled providers into their PATH. Activity collection stays
       # outside this package boundary.
@@ -102,6 +102,8 @@
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
       jungbleeWorkstationRole = import ./roles/jungblee-workstation {
+        inherit grokBotPackage;
+        t3CodeDesktopPackage = t3CodePackage.desktop;
         ghosttyPackage = pkgs.ghostty;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
@@ -139,10 +141,8 @@
             inherit
               codexPackage
               claudeCodePackage
-              grokBotPackage
               jungbleeWorkstationRole
               ;
-            t3CodeDesktopPackage = t3CodePackage.desktop;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;

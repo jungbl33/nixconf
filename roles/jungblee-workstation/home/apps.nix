@@ -1,4 +1,9 @@
-{ pkgs, ... }:
+{
+  grokBotPackage,
+  t3CodeDesktopPackage,
+  pkgs,
+  ...
+}:
 {
   programs.obsidian = {
     enable = true;
@@ -52,10 +57,20 @@
   };
 
   home.packages = with pkgs; [
+    # Orion client; Local environment remains the user's app preference.
+    t3CodeDesktopPackage
+    grokBotPackage
+    # Ritchie game-streaming client, alongside the shared Remmina client.
+    moonlight-qt
     mission-center
     protonplus
     resources
     pwvucontrol
     p7zip
   ];
+
+  xdg.mimeApps.defaultApplications = {
+    "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
+    "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
+  };
 }

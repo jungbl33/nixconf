@@ -485,25 +485,24 @@ binary cache. The upstream flake inputs still supply the configuration modules;
 they do not supply the runtime binaries. Initrd `*-modules-shrunk` derivations
 select and copy the required kernel modules rather than recompiling the kernel.
 
-### Grok Bot on Torvalds and Orion
+### Grok Bot on workstations and Orion
 
-Both hosts install the official **Grok Bot desktop client** through the existing
-`numtide/llm-agents.nix` package. This is separate from Grok chat and the Grok
-Build CLI. The locked package is 0.77.0 for Linux x86-64; the official stable
-feed and upstream package report 0.78.1 on 2026-10-29. This addition retains the
-existing input lock and cached package. Update it through the flake inputs.
+Torvalds, Turing, Neumann, and Orion install the official **Grok Bot desktop
+client** through the existing `numtide/llm-agents.nix` package. This is separate from Grok chat and the Grok
+Build CLI. All reuse the same package from the existing input lock; update it
+through the flake inputs.
 
 The upstream Linux package launcher includes `--no-sandbox`. This configuration
 reuses that launcher; it is an explicit limitation of this packaged client.
 Grok Bot's computer is provider-managed. Orion reuses its existing Xfce session
 and standard XDG autostart for this client; it adds no Bot backend or T3 provider.
 
-On Torvalds, bring this checkout to the prepared commit and apply it with the
-existing `nh os switch` workflow. Open **Grok Bot** from the launcher or run
+On a workstation, bring this checkout to the prepared commit and apply it with
+the existing `nh os switch` workflow. Open **Grok Bot** from the launcher or run
 `grok-bot`. Complete the browser sign-in described in the
 [official setup guide](https://docs.x.ai/grok-bot/get-started). The app currently
 uses Cursor authentication; let the account screen show which access or account
-link is required. Both hosts register `grokbot://` and the older `sand://`
+link is required. All four hosts register `grokbot://` and the older `sand://`
 callback with `grok-bot.desktop` so the browser can return to the app. Complete
 passwords, two-factor authentication, plan selection, and payment yourself.
 
@@ -522,7 +521,8 @@ remains in the provider cloud; T3 Default website logins are separate.
 
 Package and configuration checks do not establish a successful GUI launch,
 browser callback, login, or routing. Verify those after activation. To remove
-the client, remove its host package, protocol associations and Orion autostart;
+the client, remove its shared workstation package and protocol associations,
+and Orion's separate package, protocol associations, and autostart;
 local app data and the provider's account/cloud data need separate user review.
 
 ### Exo on Orion
@@ -750,16 +750,16 @@ Jujutsu, hook, and writer gates. Explicitly authorized repository work follows
 the bounded workflow below; it does not establish that T3's Git revert is safe
 for a colocated Jujutsu working copy.
 
-#### Torvalds desktop client for Orion
+#### Workstation desktop clients for Orion
 
-Torvalds installs the same pinned T3 `desktop` output in Jungblee's Home
-Manager packages. Its normal generation and all four desktop-matrix sessions
-inherit the same app once. The upstream desktop application remains cacheable;
-there is no separate T3 source build or new provider selection. This host-only
-choice does not install the app on Neumann or Turing, and adds no login
-autostart, systemd service, or scheduled task.
+Torvalds, Turing, and Neumann install the same pinned T3 `desktop` output through
+Jungblee's shared workstation Home configuration. Torvalds' optional four
+desktop-matrix sessions inherit the same app once. The upstream desktop
+application remains cacheable; there is no separate T3 source build or new
+provider selection. Installation adds no login autostart, systemd service,
+or scheduled task.
 
-After an explicitly approved deployment on Torvalds:
+After an explicitly approved deployment on a workstation:
 
 1. Open **T3 Code (Beta)** from the desktop launcher, or run
    `t3code-desktop` in a terminal. Nix owns app updates; use the pinned package
@@ -769,14 +769,15 @@ After an explicitly approved deployment on Torvalds:
    app launch can start a local backend before you change it. Switching it off
    restarts the app without a local server, agents or terminals; saved
    connections and local history are retained. Nix leaves this mutable app
-   preference to the user. Enable it again only when local Torvalds work is
+   preference to the user. Enable it again only when local workstation work is
    wanted; it is not needed for Orion work.
 3. Sign in to the same **T3 Connect** account already linked to Orion and
    choose the existing **Orion** environment in Connections. Do not run a new
-   `t3 connect` host setup on Torvalds for this purpose. Open the existing
+   `t3 connect` host setup on the workstation for this purpose. Open the existing
    Orion project/thread: providers, Codex authentication, workspaces and active
    agents remain on Orion. No Orion credential files need to be copied to
-   Torvalds, and T3 Connect sign-in is separate from provider authentication.
+   the workstation, and T3 Connect sign-in is separate from provider
+   authentication.
 4. Open that thread's browser panel and select its existing **server** tab.
    Remote server tabs stream from Orion. If a new tab opened on the local
    desktop instead, use **Open in Orion's browser** when that runtime switch
@@ -999,7 +1000,7 @@ Tailscale Funnel.
 
 ### Ritchie game streaming
 
-Torvalds additionally installs the unmodified `moonlight-qt` client. Open
+All three workstations install the unmodified `moonlight-qt` client. Open
 **Moonlight** from Noctalia; there is no Gamescope wrapper or second settings
 file. Pairing keys and quality preferences stay in Moonlight's own mutable
 profile. Neumann's server configuration and the existing RDP setup are unchanged.
@@ -1023,7 +1024,7 @@ One-time Ritchie setup, through the existing RDP connection:
    in tailnet policy too: TCP 47984, 47989, 48010 and UDP 47998, 47999, 48000.
    Keep the management UI local (`origin_web_ui_allowed = pc`); no router
    forwarding, Funnel, or public management port is needed.
-4. In Torvalds' Moonlight, add `ritchie.tail40b338.ts.net` manually and approve
+4. In the workstation's Moonlight, add `ritchie.tail40b338.ts.net` manually and approve
    its pairing PIN in Ritchie's Sunshine UI. Use the **Desktop** entry initially.
    Streaming uses the Windows console desktop, not an independent RDP session;
    resolve any RDP-to-console session transition before testing game capture.
@@ -1033,7 +1034,7 @@ Leave **Optimize mouse for remote desktop instead of games** off for relative
 mouse input. Check hardware decoding and network/frame drops with
 **Ctrl+Alt+Shift+S**. **Ctrl+Alt+Shift+Z** releases input capture and
 **Ctrl+Alt+Shift+Q** disconnects while leaving the host application running.
-Run `tailscale ping ritchie` **on Torvalds** and prefer a direct connection;
+Run `tailscale ping ritchie` **on the streaming workstation** and prefer a direct connection;
 an Orion-to-Ritchie measurement does not establish the gaming client's latency.
 Raise frame rate only after checking both displays, the GPU, and network capacity.
 
