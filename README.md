@@ -10,6 +10,12 @@ is an external tailnet peer rather than a NixOS configuration.
 | `torvalds` | unstable / master | Niri + Noctalia workstation; optional four-session desktop matrix |
 | `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
 
+All four hosts select `pkgs.linuxPackages_latest` from their own pinned Nixpkgs.
+This follows the latest stable kernel series, including future series changes;
+it is not a permanent 7.x pin. Orion keeps its stable NixOS package set. Kernel
+and matching NVIDIA/VirtualBox module changes take effect after an approved
+deployment and reboot.
+
 ## Architecture
 
 The repository uses explicit host manifests, one exact persona role, and

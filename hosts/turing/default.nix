@@ -6,6 +6,7 @@
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
 }:
+{ pkgs, ... }:
 {
   imports = hardwareModules ++ [
     ./hardware-configuration.nix
@@ -31,6 +32,7 @@
     ./power.nix
   ];
 
+  boot.kernelPackages = pkgs.linuxPackages_latest;
   boot.loader = {
     systemd-boot.enable = true;
     efi.canTouchEfiVariables = true;
