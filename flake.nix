@@ -185,6 +185,9 @@
       };
     in
     {
+      # Immediate Turing launch with the same configured package as its Home.
+      packages.${system}.packettracer = turing.pkgs.cisco-packet-tracer_9;
+
       nixosConfigurations = {
         inherit
           neumann

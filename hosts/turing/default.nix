@@ -6,6 +6,7 @@
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
 }:
+{ pkgs, ... }:
 {
   imports = hardwareModules ++ [
     ./hardware-configuration.nix
@@ -52,7 +53,10 @@
 
   home-manager = {
     useUserPackages = true;
-    users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+    users.jungblee.home = {
+      packages = [ pkgs.cisco-packet-tracer_9 ];
+      sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+    };
   };
 
   system.stateVersion = "26.05";

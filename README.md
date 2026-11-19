@@ -485,6 +485,27 @@ binary cache. The upstream flake inputs still supply the configuration modules;
 they do not supply the runtime binaries. Initrd `*-modules-shrunk` derivations
 select and copy the required kernel modules rather than recompiling the kernel.
 
+### Cisco Packet Tracer on Turing
+
+Turing installs `cisco-packet-tracer_9` through Home Manager. The same package
+can run immediately, without a system switch, using `nix run .#packettracer`.
+The current pin is 9.0.1 and requires the official
+`CiscoPacketTracer_901_Ubuntu_64bit.deb` from
+[Cisco NetAcad](https://www.netacad.com/resources/lab-downloads).
+Download it on Turing and register the original file before building or running:
+
+```sh
+nix-store --add-fixed sha256 ~/Downloads/CiscoPacketTracer_901_Ubuntu_64bit.deb
+cd /home/jungblee/nixconf
+nix run .#packettracer
+```
+
+The installer stays outside Git. A renamed or newer installer must match the
+locked package's required filename and hash; do not replace its hash blindly.
+The Nixpkgs wrapper supplies XWayland settings, desktop entries, icons and MIME
+types. Sign in to Cisco normally in the application. Permanent installation
+requires a separately approved NixOS/Home Manager activation.
+
 ### Grok Bot on workstations and Orion
 
 Torvalds, Turing, Neumann, and Orion install the official **Grok Bot desktop
