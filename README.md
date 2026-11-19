@@ -485,28 +485,33 @@ binary cache. The upstream flake inputs still supply the configuration modules;
 they do not supply the runtime binaries. Initrd `*-modules-shrunk` derivations
 select and copy the required kernel modules rather than recompiling the kernel.
 
-### Cisco Packet Tracer on Turing
+### Coursework tools on Turing
 
-Turing installs `cisco-packet-tracer_9` through Home Manager. The same package
-can run immediately, without a system switch, using `nix run .#packettracer`.
-This output uses Turing's configured package set, including its declared
-unfree policy, so no `--impure` flag or environment-variable override is needed.
-The current pin is 9.0.1 and requires the official
+Turing selects `hosts/turing/coursework.nix` for its course applications and
+their required OS access. Removing that one import removes the selection;
+other hosts do not inherit it. Packet Tracer is installed through Home Manager,
+while the native VirtualBox host module supplies its GUI, matching kernel
+modules, device permissions and default host-only network. Jungblee receives
+`vboxusers` membership. Hardening remains enabled and the Extension Pack stays
+disabled, following upstream defaults.
+
+The current Packet Tracer pin is 9.0.1 and requires the official
 `CiscoPacketTracer_901_Ubuntu_64bit.deb` from
 [Cisco NetAcad](https://www.netacad.com/resources/lab-downloads).
-Download it on Turing and register the original file before building or running:
+Download it on Turing and register the original file before applying the configuration:
 
 ```sh
 nix-store --add-fixed sha256 ~/Downloads/CiscoPacketTracer_901_Ubuntu_64bit.deb
-cd /home/jungblee/nixconf
-nix run .#packettracer
 ```
 
 The installer stays outside Git. A renamed or newer installer must match the
 locked package's required filename and hash; do not replace its hash blindly.
 The Nixpkgs wrapper supplies XWayland settings, desktop entries, icons and MIME
-types. Sign in to Cisco normally in the application. Permanent installation
-requires a separately approved NixOS/Home Manager activation.
+types. Sign in to Cisco normally in the application. After an approved system
+activation and reboot, open Packet Tracer and VirtualBox from the application
+launcher. Verify group membership, matching loaded VirtualBox modules and one
+test VM. VM disks and application login state are mutable data, not Nix config.
+Repository evaluation does not prove that a VM has started on Turing.
 
 ### Grok Bot on workstations and Orion
 
