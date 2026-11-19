@@ -516,10 +516,9 @@ local app data and the provider's account/cloud data need separate user review.
 ### Rex on Orion (experiment)
 
 `exp/rex` adds the official Rex Linux server to Orion through its upstream
-NixOS module. The `rex` flake input selects tagged previews and is locked
-to `0.1.0-preview.13`; its binary packaging uses Orion's stable Nixpkgs.
-Update it with `nix flake update rex` on that experiment branch, then refresh
-the personal `megamerge` including both selected experiments.
+NixOS module. The `rex` flake input selects the preview and uses Orion's
+stable Nixpkgs for packaging. Review a Rex update on its topic before
+refreshing the personal composition.
 
 The owner already has access to the iPhone beta client. Its remote connection
 uses Orion's existing Tailscale enrollment and HTTPS at:
