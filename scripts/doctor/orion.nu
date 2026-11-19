@@ -109,6 +109,15 @@ def orion-tailscale-exposure-observations [] {
   [$targets_check $funnel_check]
 }
 
+def orion-rex-observations [] {
+  let server_state = (systemd-unit-state "rex-login-server.service")
+  let serve_state = (systemd-unit-state "rex-tailscale-serve.service")
+  [
+    (service-state-observation "Rex login server" $server_state ["running"])
+    (service-state-observation "Rex Tailscale Serve" $serve_state ["exited" "running"])
+  ]
+}
+
 def parse-process-row [line: string] {
   let parsed = ($line | parse --regex '^\s*(?<pid>\d+)\s+(?<ppid>\d+)\s+(?<command>.*)$')
   if ($parsed | is-empty) {
@@ -604,5 +613,6 @@ def orion-observations [
     ++ $t3_checks
     ++ [$secondbrain_timers_check]
     ++ (orion-tailscale-exposure-observations)
+    ++ (orion-rex-observations)
   )
 }
