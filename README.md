@@ -1555,6 +1555,10 @@ nh os test    # activate without changing the boot default
 nh os switch  # persist an accepted configuration
 ```
 
+The [periodic input review](docs/input-updates.md) evaluates a separate candidate
+lock every three days and reports an adoption recommendation. It does not deploy
+or advance the accepted bookmarks automatically.
+
 Use only the stage needed. Update inputs in a separate change so cache misses
 and failures keep one cause:
 

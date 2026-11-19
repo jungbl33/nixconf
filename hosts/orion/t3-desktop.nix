@@ -10,7 +10,7 @@ let
   secret = lib.findFirst (
     p: lib.getName p == "libsecret"
   ) (throw "The cached desktop must declare libsecret.") t3CodePackage.unwrapped.buildInputs;
-  # Upstream 0.1.7 measures native CSS viewports and publishes resize events.
+  # Upstream measures native CSS viewports and publishes resize events.
   # Use its cached desktop wrapper, including its own Electron and provider PATH.
   package = t3CodePackage.desktop;
   prepare = pkgs.writeShellApplication {

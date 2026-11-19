@@ -23,10 +23,9 @@ let
   t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
 
-  # T3 downloads its hash-pinned Chrome for Testing headless shell.
-  # Keep that browser and the cached T3 package intact. Only foreign ELF
-  # binaries launched by this service need these libraries; LD_LIBRARY_PATH
-  # would also affect Nix-packaged providers and development tools.
+  # The cached package supplies a Nix headless shell. Retain foreign ELF
+  # support for other downloaded tools without altering that package.
+  # A global LD_LIBRARY_PATH would also affect Nix-packaged providers.
   browserLibraryPath = lib.makeLibraryPath (
     with pkgs;
     [
