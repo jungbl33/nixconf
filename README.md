@@ -489,6 +489,8 @@ select and copy the required kernel modules rather than recompiling the kernel.
 
 Turing installs `cisco-packet-tracer_9` through Home Manager. The same package
 can run immediately, without a system switch, using `nix run .#packettracer`.
+This output uses Turing's configured package set, including its declared
+unfree policy, so no `--impure` flag or environment-variable override is needed.
 The current pin is 9.0.1 and requires the official
 `CiscoPacketTracer_901_Ubuntu_64bit.deb` from
 [Cisco NetAcad](https://www.netacad.com/resources/lab-downloads).
