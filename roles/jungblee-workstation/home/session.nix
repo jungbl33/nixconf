@@ -829,11 +829,17 @@ in
       };
     };
 
+    # Ghostty starts Nushell directly so its native SSH integration is injected.
+    # Nushell must load the Home environment without the Bash login trampoline.
+    nushell.loadSessionVariables = true;
     ghostty = {
       enable = true;
       systemd.enable = true;
 
       settings = {
+        command = lib.getExe pkgs.nushell;
+        shell-integration-features = "ssh-env,ssh-terminfo";
+
         # Helix and other TUIs paint explicit cell backgrounds too.
         background-opacity-cells = true;
 

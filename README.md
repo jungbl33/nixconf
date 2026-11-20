@@ -485,6 +485,16 @@ Workstation Ghostty uses the regular `nixos-unstable` package, which now include
 1.4.0. Its launchers, service and theme consumers follow
 `programs.ghostty.package`; the baseline terminfo selection remains host-local.
 
+Ghostty starts Nushell directly so its upstream integration can wrap interactive
+SSH with `ssh-env,ssh-terminfo`, including connections to unmanaged hosts. Nushell
+loads Home Manager's session environment itself; SSH's Bash-to-Nushell login
+path stays in place. Ghostty installs missing remote terminfo when possible and
+falls back to `xterm-256color` if it cannot. Forwarded color/terminal metadata
+still requires the remote SSH server to accept those variables. Scripts, Git,
+SCP and other programs that invoke SSH directly do not use this shell wrapper.
+Home Manager now owns the workstations' Nushell `env.nu`; migrate any existing
+manual environment customizations into `programs.nushell.extraEnv` before activation.
+
 Noctalia and its greeter use the workstation Nixpkgs release packages, keeping
 their libc compatible with the system Mesa drivers and using the official NixOS
 binary cache. The upstream flake inputs still supply the configuration modules;
