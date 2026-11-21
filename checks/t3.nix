@@ -26,7 +26,7 @@ in
         if map lib.getName orionT3CodePackage.providerPackages == [ "codex" ] then
           ""
         else
-          throw "The Orion T3 package wrapper must expose only the pinned Codex provider."
+          throw "The Orion T3 package wrapper must add only the pinned Codex executable to PATH."
       }
 
       unit=${lib.escapeShellArg (toString t3CodeUnit)}
@@ -260,6 +260,9 @@ in
         and .providerInstances.codex.config.homePath == "/home/jungblee/.local/state/codex/t3-orion"
         and .providerInstances.codex.config.shadowHomePath == ""
         and .providerInstances.codex.config.launchArgs == "--strict-config"
+        and .providerInstances.antigravity.driver == "antigravity"
+        and .providerInstances.antigravity.enabled == true
+        and (.providerInstances.antigravity.config.binaryPath | startswith("/nix/store/"))
         and .providerInstances.claudeAgent.driver == "claudeAgent"
         and .providerInstances.claudeAgent.enabled == false
       ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
@@ -273,6 +276,7 @@ in
         "providers": { "codex": { "enabled": false } },
         "providerInstances": {
           "codex": { "driver": "codex", "displayName": "Codex", "enabled": false, "config": { "enabled": false } },
+          "antigravity": { "driver": "antigravity", "displayName": "Antigravity", "enabled": false, "config": { "enabled": false } },
           "rogue": { "driver": "opencode", "enabled": true, "config": {} }
         }
       }
@@ -284,6 +288,9 @@ in
         and .providerInstances.codex.displayName == "Codex"
         and .providerInstances.codex.enabled == true
         and (.providerInstances.codex.config | has("enabled") | not)
+        and .providerInstances.antigravity.displayName == "Antigravity"
+        and .providerInstances.antigravity.enabled == true
+        and (.providerInstances.antigravity.config | has("enabled") | not)
         and (.providerInstances | has("rogue") | not)
       ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
 

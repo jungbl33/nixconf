@@ -1,5 +1,6 @@
 {
   codexPackage,
+  antigravityPackage,
   t3CodePackage,
   agenixNixosModule,
   keyringEnrollment ? null,
@@ -127,8 +128,9 @@ let
   };
 
   # T3 keeps provider settings in mutable state under .providerInstances.
-  # Reconcile only the policy keys owned here, remove retired top-level
-  # .providers keys, and preserve unrelated presentation preferences.
+  # Keep the existing Antigravity instance ID and sign-in choices while
+  # enforcing the two pinned executables, removing retired top-level .providers
+  # keys, and preserving unrelated presentation preferences.
   t3SettingsPolicy = pkgs.writeShellApplication {
     name = "t3-orion-prepare-runtime";
     runtimeInputs = [
@@ -159,6 +161,7 @@ let
         --arg codex_home ${lib.escapeShellArg codexHome} \
         --arg codex_model ${lib.escapeShellArg codexModel} \
         --arg codex_reasoning_effort ${lib.escapeShellArg codexReasoningEffort} \
+        --arg agy ${lib.escapeShellArg (lib.getExe antigravityPackage)} \
         '((. // {}) | del(.providers)) * {
           enableProviderUpdateChecks: false,
           textGenerationModelSelection: {
@@ -179,6 +182,12 @@ let
                 | .shadowHomePath = ""
                 | .launchArgs = "--strict-config"
               )
+          ),
+          antigravity: (
+            ((.providerInstances.antigravity | select(.driver == "antigravity")) // {})
+            | .driver = "antigravity"
+            | .enabled = true
+            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $agy)
           ),
           claudeAgent: (
             ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})

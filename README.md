@@ -479,7 +479,7 @@ there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
 Orion's T3 desktop owns the backend and native browser in its LightDM/Xfce
 session. It uses the persistent Default profile, encrypted login keyring, and
-the Codex provider. Use T3 Connect for normal access and SSH for administration
+the Codex and Antigravity providers. Use T3 Connect for normal access and SSH for administration
 and recovery. See the [Orion T3 runbook](docs/t3-operations.md) for setup and
 recovery.
 

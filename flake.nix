@@ -129,6 +129,7 @@
               t3CodePackage
               ;
             homeManagerModule = home-manager.nixosModules.home-manager;
+            antigravityPackage = llmAgentsPackages.antigravity-cli;
             agenixNixosModule = agenix.nixosModules.default;
           })
         ];
