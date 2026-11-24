@@ -27,7 +27,7 @@ Helix·Zed의 `desktop.nix`는 `imports = [ ./base.nix ];`로 기본 구성을 �
 양쪽에서 사용된다. Desktop 설정이 GUI 패키지와 환경별 연결을 추가한다.
 
 일반 모듈은 Home Manager의 표준 `config`, `lib`, `pkgs`를 사용한다. Appearance·외부
-Zen·T3 Desktop·Grok Bot·선택 실험의 Niri 규칙은 persona의 제한된 Home 인자로 전달된다. 같은 파일 이름의
+Zen·T3 Desktop·Grok Bot은 persona의 제한된 Home 인자로 전달된다. 같은 파일 이름의
 공통화나 일괄 variant 생성, 전역 입력 주입, 자동 discovery는 하지 않는다.
 
 이 배치는 앱 구현을 찾는 비용을 줄이고, 적용 대상은 manifest에서 확인하는 탐색을
@@ -35,6 +35,5 @@ Zen·T3 Desktop·Grok Bot·선택 실험의 Niri 규칙은 persona의 제한된 
 구성하는 browser-vault·1Password는 role에, Orion의 서비스·데이터 소유권은 host에 남긴다.
 단순 설치 선택은 해당 manifest에 직접 적는다.
 
-선언의 변경 국소성과 평가 결과의 가독성은 별개다. 범위별 조회 도구는 이번 변경에
-포함하지 않는다. 이 파일 이동은 사용자 설정·로그인 프로필·서비스 상태를 이동하거나
-활성화하지 않는다.
+선언 파일에서 설정의 책임을 찾고, [구성 조회](../docs/inspection.md)에서 합쳐진 설정을 확인한다.
+사용자 설정·로그인 프로필·서비스 상태는 기존 경로를 사용한다.

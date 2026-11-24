@@ -6,7 +6,7 @@
 현재 인증 구조를 유지한다. 표준 LightDM/Xfce 세션에서 T3 desktop 하나가 서버와
 native 브라우저를 소유하고, 사람과 agent는 Orion의 영속 Default를 공유한다.
 이번 수정은 systemd의 종료 순서 한 곳이며 새 supervisor나 브라우저 패치를
-추가하지 않는다. 기본 작업공간은 `~/nixconf`이고 이전 GUI 후보는 jj에 보존한다.
+추가하지 않는다. 기본 작업공간은 `~/nixconf`다.
 
 ## 원인과 수정
 

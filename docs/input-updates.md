@@ -1,12 +1,7 @@
 # Input update reviews
 
-Every three days, the T3 task in the existing Nixconf conversation checks a
-candidate input lock and reports whether to adopt it. The task does not advance
-bookmarks, edit the accepted lock, push, or activate a system. Apply selected
-updates through the [megamerge workflow](development-workflow.md) for use
-across personal environments. Promote updates that are ready for the shared
-configuration into `main`. Keep experiment-specific input changes with the
-experiment that uses them.
+Review input updates against the committed configuration. Use a candidate lock
+to evaluate and compare the changes before adopting it.
 
 ## Make and evaluate a candidate
 
@@ -15,8 +10,8 @@ revision first. Preserve other work. On the installed Nix 2.34.9, a candidate
 can be generated outside the tracked source tree:
 
 ```sh
-repo=/home/jungblee/nixconf
-review_dir=$(mktemp -d "$repo/.direnv/input-review.XXXXXXXX")
+repo=$PWD
+review_dir=$(mktemp -d)
 nix flake update --flake "$repo" --output-lock-file "$review_dir/flake.lock"
 nix eval --json --reference-lock-file "$review_dir/flake.lock" \
   --no-write-lock-file "$repo#nixosConfigurations.orion.config.system.nixos.version"
@@ -40,10 +35,8 @@ Evaluate all four hosts, including NixOS and Home Manager assertions and
 warnings. Check the selected package versions, generated configuration, and
 only the existing lightweight fixtures affected by the update. Pay particular
 attention to Orion's T3 native browser, public Connect build settings,
-Codex-only provider policy, libsecret/keyring API, and activity-export schema;
-and the workstations' Niri/Noctalia/theme interfaces. If the composition includes
-Turing's coursework topic, check the matching VirtualBox kernel modules and
-the Cisco installer requirement.
+Codex-only provider policy, libsecret/keyring API, and activity-export schema.
+Check the workstations' Niri, Noctalia, and theme interfaces as well.
 
 Query the configured binary caches for exact selected store paths with Nix.
 Distinguish cached upstream implementations, local wrapper/configuration
@@ -54,7 +47,4 @@ the closure cost; cache metadata and evaluation do not prove runtime success.
 Report changed input and application versions, material fixes/security changes,
 per-host risks, failed checks, cache gaps, and a clear recommendation to adopt or
 hold. Identify checks still needing deployment, a real GUI/account, a VM, or a
-reboot. Do not change `stateVersion`, enroll secrets, change providers, access
-account credentials, operate services/timers, deploy, or push during a periodic
-review. The review is technical automation; it must not create SecondBrain task
-state or bypass the activity collector's generated-message exclusion.
+reboot. Keep review work separate from applying the chosen configuration.

@@ -64,17 +64,11 @@ to browse one host's merged settings, package names, or actual option definition
 ./inspect
 ```
 
-Keep provisional changes on separate experiment bookmarks and combine selected
-experiments in a local integration merge. See the
-[Jujutsu workflow](docs/development-workflow.md) for editing, updating, and
-publishing that personal composition.
-
 ### Feature-local configuration
 
 The shared layout keeps configuration choices in the host and Home manifests
 and collects implementation details by feature. See
-[ADR 0020](docs/adr/0020-trial-feature-local-configuration.md) for the decision
-and the [file review](docs/code-locality-review.md) for the original experiment.
+[ADR 0020](docs/adr/0020-trial-feature-local-configuration.md) for the reasoning behind this layout.
 
 Start with the manifest for the scope you want to change:
 
@@ -549,12 +543,6 @@ binary cache. The upstream flake inputs still supply the configuration modules;
 they do not supply the runtime binaries. Initrd `*-modules-shrunk` derivations
 select and copy the required kernel modules rather than recompiling the kernel.
 
-### Coursework tools on Turing
-
-Select `exp/turing-coursework` in `megamerge` to enable Turing's coursework
-environment. The topic includes the Packet Tracer and VirtualBox setup and the
-container tools used in class.
-
 ### Grok Bot on workstations and Orion
 
 Torvalds, Turing, Neumann, and Orion install the official **Grok Bot desktop
@@ -627,11 +615,7 @@ there is no second Exo systemd service or Tailscale/Funnel ingress here.
 ### T3 Code on Orion
 
 Orion runs T3 desktop as the single owner of its existing backend in a standard
-LightDM/Xfce session. The deployed runtime uses the persistent Default profile
-and the [native viewport correction](docs/orion-remote-input.md); an actual remote
-Take control login and agent readback of the same account page have passed.
-Earlier comparison variants remain available through their jj bookmarks and workspaces;
-see [the comparison record](docs/orion-gui-variants.md).
+LightDM/Xfce session. The deployed runtime uses the persistent Default profile.
 
 The 2026-11-08 input refresh selects T3 0.1.7. Upstream now measures native CSS
 viewports and publishes size changes, so the remaining backend correction and
@@ -645,9 +629,20 @@ verification after an approved deployment.
 `t3code.service` follows `graphical-session.target`, waits for the
 human to unlock the encrypted keyring through SSH, then binds only
 `127.0.0.1:39773`. It retains the dedicated non-Git `Conversation` Project.
-See [the session/browser setup](docs/orion-session-browser.md) for keyring
-bootstrap and [the Default profile record](docs/orion-default-browser.md) for
-the profile transition and validation limits.
+Prepare the persistent login keyring in the Orion graphical session. To
+unlock an existing login keyring when T3 is waiting, connect by SSH as
+the desktop user and enter the password at the local prompt:
+
+```bash
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+IFS= read -r -s -p 'Login keyring password: ' orion_keyring_password
+printf '\n'
+if test -n "$orion_keyring_password"; then
+  printf '%s' "$orion_keyring_password" | gnome-keyring-daemon --replace --unlock
+fi
+unset orion_keyring_password
+```
+
 BB and Herdr remain package-only tools without a declared daemon or listener.
 
 The T3 service uses the exact Nix Codex executable and a separate
@@ -864,14 +859,9 @@ The desktop app is an additional client, not a requirement for server browser
 support. T3's web client also supports environments advertising
 `serverBrowser`. A server tab being `available=true` does not prove a client
 has displayed it, and installing this app does not establish that input works.
-The earlier D candidate read the human-authenticated Google account in an
-`orion-auth` native tab and a second tab with that profile. The deployed E
-candidate has also read the intended Google account in a native Default tab.
-The deployed [native viewport correction](docs/orion-remote-input.md) passed
-isolated native pointer/text tests and an actual remote login: the user took
-control, completed Google sign-in and released control, then the agent read the
-intended account in the same Default tab. A provider-console login alone was
-not used as proof of remote input.
+Confirm that the user can take and release control and that the agent can read
+the intended account in the same native Default tab.
+
 The [desktop lifecycle correction](docs/orion-desktop-lifecycle.md) is deployed:
 parent-first termination exited successfully within two seconds, systemd reaped
 the remaining helpers, and a new native Default tab read the same signed-in Google
@@ -884,14 +874,13 @@ T3 manages a hash-pinned Chrome for Testing headless shell under
 `~/.local/state/t3code/orion/tools/chrome-headless-shell/`. Its first use may
 download the browser; outbound access to `storage.googleapis.com` and writable
 T3 state are prerequisites. `html_preview` and general headless profiles use
-it. The Default candidate uses Orion's native Electron with T3's built-in
+it. Orion's native Electron uses T3's built-in
 persistent `default` profile. Backend profile registration and native/headless
 selection remain upstream; upstream now also supplies the native viewport to
 viewers. An unattached native tab can use a separate
 headless context, so verify the actual runtime and account rather than treating the
 profile name as authentication evidence. The existing `orion-auth` session is
 preserved; adopting Default does not transfer its login automatically.
-See the [Default candidate and remaining checks](docs/orion-default-browser.md).
 `html_render` can publish an HTML answer even when the browser fails,
 so successful publication alone does not verify rendering.
 
@@ -1597,9 +1586,8 @@ nh os test    # activate without changing the boot default
 nh os switch  # persist an accepted configuration
 ```
 
-The [periodic input review](docs/input-updates.md) evaluates a separate candidate
-lock every three days and reports an adoption recommendation. It does not deploy
-or advance the accepted bookmarks automatically.
+Use the [input review procedure](docs/input-updates.md) to evaluate a separate
+candidate lock before adopting an update.
 
 Use only the stage needed. Update inputs in a separate change so cache misses
 and failures keep one cause:
