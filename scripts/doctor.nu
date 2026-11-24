@@ -1327,6 +1327,46 @@ def explicit-sync-path [argv: list<string>] {
   }
 }
 
+def t3-native-process-valid [executable: string, argv: list<string>] {
+  # Electron may publish its process title as one NUL-delimited argument.
+  # The declared store paths and option contain no spaces, so only that form
+  # needs splitting; ordinary argv keeps its original argument boundaries.
+  let arguments = if ($argv | length) == 1 {
+    $argv | first | split row " " | where { |argument| $argument | is-not-empty }
+  } else {
+    $argv
+  }
+  try {
+    let app_paths = ($arguments | skip 1 | where { |argument|
+      $argument =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3code-[^/]+-desktop/libexec/t3code/apps/desktop$'
+    })
+    (
+      ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-electron(?:-unwrapped)?-[^/]+/libexec/electron/electron$')
+      and (($arguments | length) == 3)
+      and (($arguments | first) == $executable)
+      and (($app_paths | length) == 1)
+      and ("--password-store=gnome-libsecret" in ($arguments | skip 1))
+    )
+  } catch {
+    false
+  }
+}
+
+def t3-runner-process-valid [executable: string, argv: list<string>] {
+  # The runner remains MainPID while its child waits for keyring readiness.
+  # This shape proves only that Electron has not replaced the runner yet.
+  try {
+    (
+      ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-bash(?:-interactive)?-[^/]+/bin/bash$')
+      and (($argv | length) == 2)
+      and (($argv | first) == $executable)
+      and (($argv | get 1) =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3-orion$')
+    )
+  } catch {
+    false
+  }
+}
+
 def main [
   --host: string = "auto" # auto, neumann, orion, torvalds, or turing
 ] {
@@ -2603,18 +2643,6 @@ def main [
       and ($t3_sub == "running")
       and ($t3_pid > 0)
     )
-    let t3_service_check = if $t3_show.exit_code != 0 {
-      observation "T3 Code user service" "UNPROVEN" "the user service state is unobservable"
-    } else if $t3_load != "loaded" {
-      observation "T3 Code user service" "FAIL" "the declared user service is not loaded"
-    } else if ($t3_active == "failed") or ($t3_result == "failed") {
-      observation "T3 Code user service" "FAIL" "the user service reports a failed result"
-    } else if $t3_running {
-      observation "T3 Code user service" "PASS" "the user service is active/running with one MainPID"
-    } else {
-      observation "T3 Code user service" "FAIL" $"the user service is ($t3_active)/($t3_sub), not active/running"
-    }
-
     let t3_cmdline = if $t3_running {
       let cmdline_path = $"/proc/($t3_pid)/cmdline"
       let executable = (^readlink -f $"/proc/($t3_pid)/exe" | complete)
@@ -2638,40 +2666,35 @@ def main [
     } else {
       { observable: false, executable: "", argv: [] }
     }
-    let t3_expected_tail = [
-      "--log-level"
-      "warn"
-      "start"
-      "--mode"
-      "web"
-      "--host"
-      "127.0.0.1"
-      "--port"
-      "39773"
-      "--base-dir"
-      $t3_state
-      "--no-browser"
-      $t3_workspace
-    ]
-    let t3_argv_ok = try {
-      (
-        (($t3_cmdline.argv | length) == 15)
-        and (($t3_cmdline.argv | get 0) == $t3_cmdline.executable)
-        and (($t3_cmdline.argv | get 0) =~ '^/nix/store/[^/]+-nodejs(?:-slim)?-24[^/]*/bin/node$')
-        and (($t3_cmdline.argv | get 1) =~ '^/nix/store/[^/]+-t3code-[^/]+/libexec/t3code/apps/server/dist/bin\.mjs$')
-        and (($t3_cmdline.argv | skip 2) == $t3_expected_tail)
-      )
-    } catch {
-      false
+    let t3_argv_ok = (t3-native-process-valid $t3_cmdline.executable $t3_cmdline.argv)
+    let t3_waiting = (
+      $t3_running
+      and $t3_cmdline.observable
+      and (t3-runner-process-valid $t3_cmdline.executable $t3_cmdline.argv)
+    )
+    let t3_service_check = if $t3_show.exit_code != 0 {
+      observation "T3 Code user service" "UNPROVEN" "the user service state is unobservable"
+    } else if $t3_load != "loaded" {
+      observation "T3 Code user service" "FAIL" "the declared user service is not loaded"
+    } else if ($t3_active == "failed") or ($t3_result == "failed") {
+      observation "T3 Code user service" "FAIL" "the user service reports a failed result"
+    } else if $t3_waiting {
+      observation "T3 Code user service" "UNPROVEN" "the service runner is active but has not reached Electron; keyring unlock or desktop startup is pending"
+    } else if $t3_running {
+      observation "T3 Code user service" "PASS" "the user service is active/running with one MainPID; process and listener readiness are checked separately"
+    } else {
+      observation "T3 Code user service" "FAIL" $"the user service is ($t3_active)/($t3_sub), not active/running"
     }
     let t3_process_check = if not $t3_running {
       observation "T3 Code process contract" "UNPROVEN" "the service is not running"
     } else if not $t3_cmdline.observable {
       observation "T3 Code process contract" "UNPROVEN" "MainPID argv or executable is unreadable"
+    } else if $t3_waiting {
+      observation "T3 Code process contract" "UNPROVEN" "the declared runner is waiting for keyring readiness or desktop startup"
     } else if $t3_argv_ok {
-      observation "T3 Code process contract" "PASS" "the public pinned T3 wrapper resolved to a pinned Node/server process with the exact loopback start argv"
+      observation "T3 Code process contract" "PASS" "MainPID is pinned Electron with the cached T3 desktop, gnome-libsecret and no extra sandbox-disabling arguments"
     } else {
-      observation "T3 Code process contract" "FAIL" "MainPID executable or argv differs from the declared pinned T3 loopback contract"
+      observation "T3 Code process contract" "FAIL" "MainPID executable or argv differs from the native T3 desktop contract"
     }
 
     let t3_roots = [
@@ -2733,6 +2756,10 @@ def main [
       or (($t3_socket.stderr | str trim | is-not-empty) and ($t3_listener_lines | is-empty))
     ) {
       observation "T3 Code loopback listener" "UNPROVEN" (command-detail $t3_socket)
+    } else if $t3_waiting and ($t3_listener_lines | is-empty) {
+      observation "T3 Code loopback listener" "UNPROVEN" "the runner has not reached Electron and port 39773 is not ready"
+    } else if $t3_waiting {
+      observation "T3 Code loopback listener" "FAIL" "port 39773 is occupied while the declared service is still in its startup runner"
     } else if (($t3_listener_lines | length) == 1) and (($t3_loopback_lines | length) == 1) {
       observation "T3 Code loopback listener" "PASS" "port 39773 listens only on 127.0.0.1"
     } else {

@@ -200,6 +200,26 @@ pkgs.runCommand "nixconf-doctor-syntax"
         if ($process.pid != 385713) or ($process.ppid != 1035) or ($process.command != "node ob sync --continuous") { exit 1 }
         let invalid_processes = (["not a process row"] | each { |line| parse-process-row $line } | compact)
         if not ($invalid_processes | is-empty) { exit 1 }
+        let electron = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-electron-unwrapped-44.9.3/libexec/electron/electron"
+        let desktop = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-t3code-0.1.7-desktop/libexec/t3code/apps/desktop"
+        let native_argv = [$electron "--password-store=gnome-libsecret" $desktop]
+        if not (t3-native-process-valid $electron $native_argv) { exit 1 }
+        if not (t3-native-process-valid $electron [($native_argv | str join " ")]) { exit 1 }
+        let invalid_native_processes = [
+          { executable: "/tmp/electron", argv: ["/tmp/electron" "--password-store=gnome-libsecret" $desktop] }
+          { executable: $electron, argv: [$electron "--password-store=basic" $desktop] }
+          { executable: $electron, argv: [$electron $desktop] }
+          { executable: $electron, argv: [$electron "--password-store=gnome-libsecret" "/tmp/apps/desktop"] }
+          { executable: $electron, argv: ($native_argv ++ ["--no-sandbox"]) }
+          { executable: $electron, argv: ["node" "bin.mjs" "--mode" "web"] }
+          { executable: $electron, argv: [] }
+        ]
+        if ($invalid_native_processes | any { |process| t3-native-process-valid $process.executable $process.argv }) { exit 1 }
+        let bash = "/nix/store/cccccccccccccccccccccccccccccccc-bash-5.3p9/bin/bash"
+        let runner = "/nix/store/dddddddddddddddddddddddddddddddd-t3-orion"
+        if not (t3-runner-process-valid $bash [$bash $runner]) { exit 1 }
+        if (t3-runner-process-valid $bash [$bash "/tmp/t3-orion"]) { exit 1 }
+        if (t3-runner-process-valid $electron $native_argv) { exit 1 }
         let pass = (observation "pass" "PASS" "fixture")
         let skip = (observation "skip" "SKIP" "fixture")
         let fail = (observation "fail" "FAIL" "fixture")

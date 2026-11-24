@@ -471,6 +471,17 @@ in
     touch "$out"
   '';
 
+  t3-native-profile-contract = pkgs.runCommand "t3-native-profile-contract" { } ''
+    dist=${orionT3CodePackage.unwrapped}/libexec/t3code/apps/server/dist
+    set -- "$dist"/binCli-*.mjs
+    if [ "$#" -ne 1 ] || ! test -f "$1"; then
+      echo "expected one CLI bundle in $dist" >&2
+      exit 1
+    fi
+    ${lib.getExe pkgs.nodejs_24} ${./t3-native-profile-test.mjs} "$1"
+    touch "$out"
+  '';
+
   t3-activity-tests = pkgs.runCommand "t3-activity-tests" { } ''
     export PYTHONDONTWRITEBYTECODE=1
     export T3_ACTIVITY_BRIDGE=${../hosts/orion/activity-capture/t3-activity-bridge.py}
