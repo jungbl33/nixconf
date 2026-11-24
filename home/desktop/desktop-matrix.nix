@@ -1,12 +1,12 @@
 {
   applyCommunityThemes,
-  zenPackage,
 }:
 {
   config,
   lib,
   osConfig,
   pkgs,
+  zenPackage,
   ...
 }:
 let
@@ -129,7 +129,6 @@ let
       (toString desktopShellAction)
       action
     ];
-  command = arguments: lib.escapeShellArgs arguments;
   toLua = lib.generators.toLua { };
 
   hyprlandExtraConfig = ''
@@ -209,25 +208,31 @@ let
       hl.exec_cmd(${toLua (toString startSelectedDesktopShell)})
       hl.exec_cmd(${toLua (toString maintainSelectedDesktopShell)})
       hl.exec_cmd(${
-        toLua (command [
-          onePassword
-          "--silent"
-        ])
+        toLua (
+          lib.escapeShellArgs [
+            onePassword
+            "--silent"
+          ]
+        )
       })
     end)
 
     hl.bind(mainMod .. " + RETURN", hl.dsp.exec_cmd(${
-      toLua (command [
-        ghostty
-        "+new-window"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          ghostty
+          "+new-window"
+        ]
+      )
     }))
     hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(${
-      toLua (command [
-        ghostty
-        "-e"
-        yazi
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          ghostty
+          "-e"
+          yazi
+        ]
+      )
     }))
     hl.bind(mainMod .. " + B", hl.dsp.exec_cmd(${toLua browser}))
 
@@ -275,91 +280,115 @@ let
     end
 
     hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd(${
-      toLua (command [
-        wpctl
-        "set-volume"
-        "@DEFAULT_AUDIO_SINK@"
-        "5%+"
-        "--limit"
-        "1.0"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          wpctl
+          "set-volume"
+          "@DEFAULT_AUDIO_SINK@"
+          "5%+"
+          "--limit"
+          "1.0"
+        ]
+      )
     }), { locked = true, repeating = true })
     hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd(${
-      toLua (command [
-        wpctl
-        "set-volume"
-        "@DEFAULT_AUDIO_SINK@"
-        "5%-"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          wpctl
+          "set-volume"
+          "@DEFAULT_AUDIO_SINK@"
+          "5%-"
+        ]
+      )
     }), { locked = true, repeating = true })
     hl.bind("XF86AudioMute", hl.dsp.exec_cmd(${
-      toLua (command [
-        wpctl
-        "set-mute"
-        "@DEFAULT_AUDIO_SINK@"
-        "toggle"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          wpctl
+          "set-mute"
+          "@DEFAULT_AUDIO_SINK@"
+          "toggle"
+        ]
+      )
     }), { locked = true })
     hl.bind("XF86AudioMicMute", hl.dsp.exec_cmd(${
-      toLua (command [
-        wpctl
-        "set-mute"
-        "@DEFAULT_AUDIO_SOURCE@"
-        "toggle"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          wpctl
+          "set-mute"
+          "@DEFAULT_AUDIO_SOURCE@"
+          "toggle"
+        ]
+      )
     }), { locked = true })
     hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(${
-      toLua (command [
-        brightnessctl
-        "set"
-        "5%+"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          brightnessctl
+          "set"
+          "5%+"
+        ]
+      )
     }), { locked = true, repeating = true })
     hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd(${
-      toLua (command [
-        brightnessctl
-        "set"
-        "5%-"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          brightnessctl
+          "set"
+          "5%-"
+        ]
+      )
     }), { locked = true, repeating = true })
     hl.bind("XF86AudioPlay", hl.dsp.exec_cmd(${
-      toLua (command [
-        playerctl
-        "play-pause"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          playerctl
+          "play-pause"
+        ]
+      )
     }), { locked = true })
     hl.bind("XF86AudioNext", hl.dsp.exec_cmd(${
-      toLua (command [
-        playerctl
-        "next"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          playerctl
+          "next"
+        ]
+      )
     }), { locked = true })
     hl.bind("XF86AudioPrev", hl.dsp.exec_cmd(${
-      toLua (command [
-        playerctl
-        "previous"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          playerctl
+          "previous"
+        ]
+      )
     }), { locked = true })
 
     hl.bind("Print", hl.dsp.exec_cmd(${
-      toLua (command [
-        dms
-        "screenshot"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          dms
+          "screenshot"
+        ]
+      )
     }))
     hl.bind("CTRL + Print", hl.dsp.exec_cmd(${
-      toLua (command [
-        dms
-        "screenshot"
-        "full"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          dms
+          "screenshot"
+          "full"
+        ]
+      )
     }))
     hl.bind("ALT + Print", hl.dsp.exec_cmd(${
-      toLua (command [
-        dms
-        "screenshot"
-        "window"
-      ])
+      toLua (
+        lib.escapeShellArgs [
+          dms
+          "screenshot"
+          "window"
+        ]
+      )
     }))
 
     hl.window_rule({

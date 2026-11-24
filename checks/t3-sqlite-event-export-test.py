@@ -43,6 +43,7 @@ EXPORTER_PATH = Path(
         Path(__file__).resolve().parents[1]
         / "hosts"
         / "orion"
+        / "activity-capture"
         / "t3-sqlite-event-export.py",
     )
 )

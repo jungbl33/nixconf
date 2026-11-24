@@ -69,6 +69,47 @@ experiments in a local integration merge. See the
 [Jujutsu workflow](docs/development-workflow.md) for editing, updating, and
 publishing that personal composition.
 
+### Feature-local configuration
+
+The shared layout keeps configuration choices in the host and Home manifests
+and collects implementation details by feature. See
+[ADR 0020](docs/adr/0020-trial-feature-local-configuration.md) for the decision
+and the [file review](docs/code-locality-review.md) for the original experiment.
+
+Start with the manifest for the scope you want to change:
+
+| Question | Starting point |
+| --- | --- |
+| Which capabilities does a machine select? | `hosts/<name>/default.nix` |
+| Which interactive tools are shared by all machines? | `home/common.nix` |
+| Which desktop applications and integrations are selected? | `home/workstation.nix` |
+| Where are Ghostty's settings, service and theme connection? | `home/apps/ghostty.nix` |
+| Where are local Zed and remote language settings? | `home/apps/zed/desktop.nix` and `home/apps/zed/base.nix` |
+| Where are compositor behavior and shell startup? | `home/desktop/niri.nix` and `noctalia.nix` |
+| Where are Orion's persistent capabilities? | `hosts/orion/t3/`, `activity-capture/`, `secondbrain/`, and `grok-bot.nix` |
+| Where are package sources and validation selected? | `flake.nix` and `checks/default.nix` |
+
+App modules keep their package selection, settings and integration together.
+Small installation-only choices remain directly visible in the manifests.
+The shared and graphical selections are `home/common.nix` and
+`home/workstation.nix`; app implementations live in `home/apps/`, and compositor
+and shell integration in `home/desktop/`. The account and persona keep their
+selection authority. See the [Home layout](home/README.md) for the base/desktop
+entry contracts and this change's navigation tradeoff.
+Common palette generation, toolkit endpoints and shared language policy each
+retain their own authority. File order is not an execution schedule; existing
+module merge order, service dependencies and template indices remain significant.
+
+Use Nix's evaluated lists when you need the complete installation set, including
+packages added by `programs.*.enable`:
+
+```sh
+nix eval --json .#nixosConfigurations.torvalds.config.home-manager.users.jungblee.home.packages --apply 'packages: map (p: p.name) packages'
+nix eval --json .#nixosConfigurations.torvalds.config.environment.systemPackages --apply 'packages: map (p: p.name) packages'
+```
+
+These are declared package lists, not evidence of activation on a running host.
+
 ### Shared workstation device services
 
 Neumann, Torvalds, and Turing use the same NetworkManager/systemd-resolved,

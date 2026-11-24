@@ -1,6 +1,7 @@
-{ appearance }:
-{ pkgs, ... }:
+{ appearance, pkgs, ... }:
 {
+  imports = [ ./base.nix ];
+
   # clangd is a local capability of Jungblee's workstation role, used by both
   # Zed and CLI workflows. Python and Nix backends live in the shared editor
   # capsule because they also execute inside Zed Remote on Orion.
@@ -66,13 +67,6 @@
         };
         active_pane_modifiers.border_size = 1.0;
       };
-    };
-
-    # Clipboard transport is a graphical-host integration, not general Helix
-    # behavior. Space-y/p/P already use this provider in Helix's default map.
-    helix = {
-      extraPackages = [ pkgs.wl-clipboard ];
-      settings.editor."clipboard-provider" = "wayland";
     };
   };
 }

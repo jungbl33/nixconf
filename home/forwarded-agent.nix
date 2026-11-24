@@ -15,7 +15,7 @@ in
     fi
   '';
 
-  # Establish the forwarded socket before shell.nix replaces the login shell
+  # Establish the forwarded socket before nushell.nix replaces the login shell
   # with Nushell. The explicit order is the private contract between them.
   programs.bash.initExtra = lib.mkOrder 400 ''
     # A local graphical agent must remain untouched. Remote shells follow the

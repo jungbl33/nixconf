@@ -1,13 +1,9 @@
 {
-  ghosttyPackage,
   grokBotPackage,
   niriHomeModule,
   niriNixosModule,
   noctaliaGreeterModule,
-  noctaliaGreeterPackage,
   noctaliaHomeModule,
-  noctaliaPackage,
-  fcitx5MozcPackage,
   stylixHomeModule,
   t3CodeDesktopPackage,
   zenPackage,
@@ -15,8 +11,8 @@
 let
   userName = "jungblee";
 
-  # Share semantic appearance values inside this exact persona role while its
-  # concrete consumers resolve packages at the composition boundary.
+  # Share only semantic appearance values inside this exact persona role.
+  # Each consumer selects ordinary packages from its host package set.
   appearance = {
     colorScheme = "gruvbox-light";
     cursor = {
@@ -41,9 +37,9 @@ in
     niriNixosModule
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit userName zenPackage; })
-    (import ./system.nix {
-      inherit appearance noctaliaGreeterPackage fcitx5MozcPackage;
-    })
+    ./system.nix
+    (import ./greeter.nix { cursor = appearance.cursor; })
+    ./input-method.nix
     (import ./onepassword.nix { inherit userName; })
   ];
 
@@ -70,19 +66,21 @@ in
   # by an overlay.
   home-manager.useGlobalPkgs = true;
   home-manager.users.${userName} = {
-    _module.args = { inherit grokBotPackage t3CodeDesktopPackage; };
-    programs.ghostty.package = ghosttyPackage;
+    # Scope these actual dependencies to this persona's Home modules. Imports
+    # remain static; they never depend on module arguments during resolution.
+    _module.args = {
+      inherit
+        appearance
+        grokBotPackage
+        t3CodeDesktopPackage
+        zenPackage
+        ;
+    };
     imports = [
       niriHomeModule
       stylixHomeModule
       noctaliaHomeModule
-      (import ./home {
-        inherit
-          appearance
-          noctaliaPackage
-          zenPackage
-          ;
-      })
+      ../../home/workstation.nix
     ];
   };
 }

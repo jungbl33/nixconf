@@ -1,10 +1,13 @@
 { pkgs, ... }:
 {
   imports = [
-    ./editor.nix
+    ./language-tools.nix
+    ./apps/helix/base.nix
+    ./apps/zed/base.nix
     ./forwarded-agent.nix
-    ./shell.nix
-    ./vcs.nix
+    ./apps/nushell.nix
+    ./apps/tmux.nix
+    ./apps/vcs.nix
   ];
 
   # Identity, deployment history, and host paths belong to the concrete user
@@ -19,6 +22,20 @@
   };
 
   programs = {
+    starship = {
+      enable = true;
+      enableBashIntegration = false;
+      enableNushellIntegration = true;
+      settings = { };
+      presets = [ ];
+    };
+
+    yazi = {
+      enable = true;
+      shellWrapperName = "y";
+      enableNushellIntegration = true;
+    };
+
     bat.enable = true;
     btop.enable = true;
     fastfetch = {

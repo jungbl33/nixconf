@@ -14,7 +14,6 @@ let
   torvaldsPackageNames = packageNames torvaldsHome;
   orionSystemPackageNames = map packageName orion.config.environment.systemPackages;
   torvaldsSystemPackageNames = map packageName torvalds.config.environment.systemPackages;
-  hasPackage = name: names: builtins.elem name names;
   hasPackagePrefix = prefix: names: lib.any (name: lib.hasPrefix prefix name) names;
 
   results = [
@@ -40,10 +39,10 @@ let
       assertion =
         hasPackagePrefix "nix-index-with-full-db" torvaldsPackageNames
         && hasPackagePrefix "comma-with-db" torvaldsPackageNames
-        && !hasPackage "nix-index" torvaldsPackageNames
-        && !hasPackage "comma" torvaldsPackageNames
-        && !hasPackage "nix-index" torvaldsSystemPackageNames
-        && !hasPackage "comma" torvaldsSystemPackageNames;
+        && !builtins.elem "nix-index" torvaldsPackageNames
+        && !builtins.elem "comma" torvaldsPackageNames
+        && !builtins.elem "nix-index" torvaldsSystemPackageNames
+        && !builtins.elem "comma" torvaldsSystemPackageNames;
     }
     {
       label = "Orion package-search exclusion";
@@ -52,10 +51,10 @@ let
         && !(orionHome.home.sessionVariables ? COMMA_CACHING)
         && !hasPackagePrefix "nix-index-with-" orionPackageNames
         && !hasPackagePrefix "comma-with-db" orionPackageNames
-        && !hasPackage "nix-index" orionPackageNames
-        && !hasPackage "comma" orionPackageNames
-        && !hasPackage "nix-index" orionSystemPackageNames
-        && !hasPackage "comma" orionSystemPackageNames;
+        && !builtins.elem "nix-index" orionPackageNames
+        && !builtins.elem "comma" orionPackageNames
+        && !builtins.elem "nix-index" orionSystemPackageNames
+        && !builtins.elem "comma" orionSystemPackageNames;
     }
   ];
   failed = map (result: result.label) (builtins.filter (result: !result.assertion) results);

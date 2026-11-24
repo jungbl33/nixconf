@@ -101,7 +101,7 @@ pinned T3 client/backend overlay를 직접 조합한다. native attach 실패 �
 
 작은 overlay 빌드와 격리된 native stream/control/세션 유지 증거가 있다.
 생산 서비스 전환, 실제 Google 인증과 Torvalds OFF에서의 종단 성공은 미검증이다.
-상세 증거와 제한은 [기존 runbook](orion-native-browser.md)에 남겨 둔다.
+후속 전환 기록과 제한은 [GUI 세션 기록](orion-session-browser.md)에서 확인한다.
 
 ### B: Xfce + XRDP
 

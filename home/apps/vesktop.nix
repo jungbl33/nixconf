@@ -1,15 +1,4 @@
 {
-  grokBotPackage,
-  t3CodeDesktopPackage,
-  pkgs,
-  ...
-}:
-{
-  programs.obsidian = {
-    enable = true;
-    cli.enable = true;
-  };
-
   programs.vesktop = {
     enable = true;
     settings = {
@@ -56,21 +45,7 @@
     };
   };
 
-  home.packages = with pkgs; [
-    # Orion client; Local environment remains the user's app preference.
-    t3CodeDesktopPackage
-    grokBotPackage
-    # Ritchie game-streaming client, alongside the shared Remmina client.
-    moonlight-qt
-    mission-center
-    protonplus
-    resources
-    pwvucontrol
-    p7zip
-  ];
-
-  xdg.mimeApps.defaultApplications = {
-    "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
-    "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
-  };
+  programs.vesktop.vencord.settings.enabledThemes = [ "noctalia.theme.css" ];
+  # The community theme owns typography as well as colors.
+  stylix.targets.vesktop.enable = false;
 }

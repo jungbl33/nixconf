@@ -20,7 +20,7 @@ deprecated다. 현재 pinned nixpkgs의 FreeRDP 3.30.0은 SDL3와 Wayland를 함
 
 ## 결정
 
-`roles/jungblee-workstation/home/remote-access.nix`가 `ritchie-rdp` 실행 파일과
+`home/desktop/remote-access.nix`가 `ritchie-rdp` 실행 파일과
 Noctalia에서 검색 가능한 desktop entry를 함께 제공한다. 따라서 Torvalds와 Turing은
 동일한 client contract를 받는다.
 

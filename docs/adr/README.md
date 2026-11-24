@@ -21,6 +21,8 @@
 18. [Torvalds desktop matrix의 boot specialisation 격리](0018-isolate-torvalds-desktop-matrix-in-a-boot-specialisation.md)
 19. [Hyprland native scrolling으로 독립적인 matrix workflow 구성](0019-approximate-niri-ux-with-hyprland-native-scrolling.md)
 
+20. [기능별 Nix 구성 배치](0020-trial-feature-local-configuration.md)
+
 ## Superseded
 
 4. [Orion의 tmux 기반 Obsidian Sync 수명 주기](0004-run-obsidian-sync-manually-in-tmux.md) — ADR 0008이 대체

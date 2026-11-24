@@ -1,4 +1,3 @@
-{ ... }:
 {
   # Trusted editor extensions may ship ordinary dynamically linked Linux
   # binaries. Expose NixOS's compatibility loader host-wide so local editors

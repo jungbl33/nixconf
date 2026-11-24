@@ -15,7 +15,7 @@
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
     (import ./secondbrain/secondbrain-runtime.nix { inherit codexPackage; })
-    (import ./activity-capture-runtime.nix { inherit codexPackage; })
+    (import ./activity-capture/activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3/t3-runtime.nix {
       inherit codexPackage t3CodePackage;
     })
