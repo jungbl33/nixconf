@@ -89,6 +89,12 @@ Land a change in `main` when all three conditions hold.
   entry point, and require relevant runtime evidence for behavior such as
   boot, login, or service recovery.
 
+Each commit on `main` must leave a complete, independently usable
+configuration. Verify every commit on its own tree, including intermediate
+commits in a topic being adopted. Fix known regressions before landing. If
+a series only works as a unit, combine its steps into one commit or make
+each intermediate state valid first.
+
 Choose the smallest independently useful change. Resolve ordering by actual
 dependencies, with recurring conflicts as a reason to prioritize ready shared
 work. Promote finished commits in sequence. Rebase the remaining selected
