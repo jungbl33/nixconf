@@ -37,6 +37,8 @@
     efi.canTouchEfiVariables = true;
   };
 
+  services.bootvine.enable = true;
+
   # The GX701GX has an Intel iGPU and an NVIDIA Turing dGPU. These IDs come
   # from the existing GX701GX configuration and are intentionally host-local.
   hardware.nvidia.prime = {

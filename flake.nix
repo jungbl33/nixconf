@@ -196,6 +196,8 @@
           ;
       };
 
+      packages.${system}.bootvine = pkgs.bootvine;
+
       checks.${system} =
         (import ./checks {
           inherit

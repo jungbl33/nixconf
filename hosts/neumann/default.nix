@@ -44,6 +44,7 @@
   };
 
   services.xserver.videoDrivers = [ "nvidia" ];
+  services.bootvine.enable = true;
   hardware = {
     graphics.enable32Bit = true;
     nvidia = {

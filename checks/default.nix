@@ -48,6 +48,15 @@
   lib = pkgs.lib;
 })
 // {
+  bootvine-contract = import ./bootvine.nix {
+    inherit
+      pkgs
+      orion
+      neumann
+      torvalds
+      turing
+      ;
+  };
   nix-cache-trust = import ./nix-cache-trust.nix {
     inherit
       pkgs

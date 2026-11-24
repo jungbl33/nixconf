@@ -207,6 +207,11 @@ the inhibition escape key in a remote application, and maximization/restoration.
 Generated configuration checks cannot prove keyboard ergonomics or compositor
 behavior in the running session.
 
+### Boot and shutdown display
+
+Torvalds, Turing, and Neumann use the [Bootvine display](docs/bootvine.md)
+to show systemd jobs during boot and shutdown.
+
 ### Torvalds desktop matrix experiment
 
 Torvalds uses Niri + Noctalia. The `desktop-matrix` specialisation is disabled
