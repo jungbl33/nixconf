@@ -41,7 +41,7 @@ expiry라 자동 갱신되지 않는다. 따라서 단순히 고정 tailnet URL�
 
 ### Orion ingress ownership
 
-`hosts/orion/t3-tailscale-ingress.nix`가 T3 process와 분리된 system/network result를
+`hosts/orion/t3/t3-tailscale-ingress.nix`가 T3 process와 분리된 system/network result를
 소유한다. 이는 ADR 0009의 private ingress seam을 채우되 T3 provider에 네트워크
 정책 변경 권한을 주지 않는다.
 

@@ -743,7 +743,7 @@ let
     package: lib.getName package == "orion-t3-tailnet-onboard"
   ) null orion.config.environment.systemPackages;
   t3TailnetBrokerTestSource = pkgs.writeText "t3-tailnet-launch.py" (
-    builtins.readFile ../hosts/orion/t3-tailnet-launch.py
+    builtins.readFile ../hosts/orion/t3/t3-tailnet-launch.py
   );
   t3TailnetLaunchTestSource = pkgs.writeText "t3-tailnet-launch-test.py" (
     builtins.readFile ./t3-tailnet-launch-test.py

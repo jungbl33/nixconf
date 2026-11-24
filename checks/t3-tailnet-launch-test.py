@@ -28,6 +28,7 @@ BROKER_PATH = Path(
         Path(__file__).resolve().parents[1]
         / "hosts"
         / "orion"
+        / "t3"
         / "t3-tailnet-launch.py",
     )
 )

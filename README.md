@@ -869,7 +869,7 @@ See the [Default candidate and remaining checks](docs/orion-default-browser.md).
 `html_render` can publish an HTML answer even when the browser fails,
 so successful publication alone does not verify rendering.
 
-`hosts/orion/t3-runtime.nix` supplies the browser's libraries through a
+`hosts/orion/t3/t3-runtime.nix` supplies the browser's libraries through a
 service-local `NIX_LD` and `NIX_LD_LIBRARY_PATH`, using Orion's stable package
 set and existing host nix-ld loader. A private Fontconfig configuration supplies
 DejaVu, Noto CJK Sans and color emoji. The cached original T3 and browser
@@ -920,7 +920,7 @@ evaluation or a standalone browser version check cannot establish that result.
    service's Git, jj, gh, Nix, Bash, Python, direnv and mise; language versions,
    compilers, dependency installation and build/test commands belong in each
    repository's dev shell or mise configuration. Run, for example,
-   `nix develop --command nixfmt --check hosts/orion/t3-runtime.nix` in this
+   `nix develop --command nixfmt --check hosts/orion/t3/t3-runtime.nix` in this
    repository, or `mise exec -- <project-command>` in a mise project. Reviewed
    direnv projects can use `direnv exec . <project-command>` after explicit
    trust. A setup script's exported variables do not persist into later agent

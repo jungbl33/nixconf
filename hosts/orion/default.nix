@@ -15,14 +15,14 @@
     ./desktop-session.nix
     (import ./secondbrain-runtime.nix { inherit codexPackage; })
     (import ./activity-capture-runtime.nix { inherit codexPackage; })
-    (import ./t3-runtime.nix {
+    (import ./t3/t3-runtime.nix {
       inherit codexPackage t3CodePackage;
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
-    (import ./t3-tailscale-ingress.nix {
+    (import ./t3/t3-tailscale-ingress.nix {
       inherit t3CodePackage;
     })
     (import ../../users/jungblee {
@@ -110,7 +110,6 @@
           "x-scheme-handler/https" = [ "google-chrome.desktop" ];
           "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
           "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
-          "x-scheme-handler/t3code" = [ "com.t3tools.T3Code.desktop" ];
         };
       };
       # Reuse LightDM/Xfce's session startup; routing stays an app preference.

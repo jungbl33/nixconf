@@ -197,7 +197,7 @@ receipt가 없다는 것이 정상이며 T3 thread lifecycle을 semantic lifecyc
 ### 3. production runtime은 Orion host-local 결과로 둔다
 
 Conversation conformance gate가 닫힌 뒤 첫 Nix 수직 결과는
-`hosts/orion/t3-runtime.nix` 같은 Orion host-local capsule 하나가 소유한다.
+`hosts/orion/t3/t3-runtime.nix` 같은 Orion host-local capsule 하나가 소유한다.
 재사용 소비자가 없는 agent registry나 범용 AI feature DSL은 만들지 않는다.
 그 capsule은 다음을 함께 제공한다.
 

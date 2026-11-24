@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix="orion-session-prepare-") as directory, 
     expression = '''
       let f = builtins.getFlake FLAKE;
           p = f.nixosConfigurations.orion.pkgs;
-          d = import (f.outPath + "/hosts/orion/t3-desktop.nix") {
+          d = import (f.outPath + "/hosts/orion/t3/t3-desktop.nix") {
             pkgs = p; lib = p.lib; t3CodePackage = null;
             t3State = STATE; listenPort = PORT;
           };

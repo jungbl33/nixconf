@@ -362,6 +362,11 @@ in
         t3Pair
       ];
 
+      xdg.mimeApps = {
+        enable = true;
+        defaultApplications."x-scheme-handler/t3code" = [ "com.t3tools.T3Code.desktop" ];
+      };
+
       xdg.configFile."systemd/user/t3code.service.d/connect.conf".source = ./t3-connect.conf;
 
       systemd.user.tmpfiles.rules = [

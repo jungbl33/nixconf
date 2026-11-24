@@ -30,7 +30,7 @@ exception이다.
 
 ### Orion host-local user service
 
-`hosts/orion/t3-runtime.nix`가 T3 package, mutable directory, Codex projection,
+`hosts/orion/t3/t3-runtime.nix`가 T3 package, mutable directory, Codex projection,
 provider policy와 `jungblee` Home Manager user service를 한 수직 결과로 소유한다.
 User manager는 boot와 SSH logout 뒤에도 유지되며 T3 process failure를 재시작한다.
 
