@@ -26,27 +26,34 @@ let
       label = "Torvalds Nushell-only nix-direnv integration";
       assertion = direnvContract torvaldsHome;
     }
-    {
-      label = "fail-closed project environment";
-      assertion =
-        builtins.readFile ../.envrc == ''
-          nix_direnv_disallow_fallback
-          use flake
-        '';
-    }
-    {
-      label = "direnv cache exclusion";
-      assertion = builtins.elem ".direnv/" (lib.splitString "\n" (builtins.readFile ../.gitignore));
-    }
   ];
   failed = map (result: result.label) (builtins.filter (result: !result.assertion) results);
 in
-pkgs.runCommand "project-shell-contract" { } ''
+pkgs.runCommand "project-shell-contract" { nativeBuildInputs = [ pkgs.gitMinimal ]; } ''
   ${
     if failed == [ ] then
       ""
     else
       throw "Project-shell contracts failed: ${lib.concatStringsSep ", " failed}"
   }
+  fallback_disabled=0
+  used_flake=0
+  nix_direnv_disallow_fallback() { fallback_disabled=1; }
+  use() {
+    if [[ "$fallback_disabled" != 1 || "$#" -eq 0 || "$#" -gt 2 || "$1" != flake || "''${2-.}" != . ]]; then
+      echo ".envrc must disable fallback before loading the repository flake" >&2
+      return 1
+    fi
+    used_flake=1
+  }
+  source ${../.envrc}
+  test "$used_flake" = 1
+
+  cp ${../.gitignore} .gitignore
+  git init --quiet
+  if ! git -c core.excludesFile=/dev/null check-ignore --quiet -- .direnv/cache; then
+    echo ".direnv cache must be ignored" >&2
+    exit 1
+  fi
   touch "$out"
 ''

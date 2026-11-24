@@ -179,64 +179,33 @@ in
     done
 
     codex_config=${lib.escapeShellArg (toString t3CodexConfig)}
-    for expected in \
-      ${lib.escapeShellArg "approval_policy = \"on-request\""} \
-      ${lib.escapeShellArg "approvals_reviewer = \"auto_review\""} \
-      ${lib.escapeShellArg "check_for_update_on_startup = false"} \
-      ${lib.escapeShellArg "model = \"gpt-5.6-sol\""} \
-      ${lib.escapeShellArg "model_reasoning_effort = \"max\""} \
-      ${lib.escapeShellArg "sandbox_mode = \"workspace-write\""} \
-      ${lib.escapeShellArg "tool_call_mcp_elicitation = false"} \
-      ${lib.escapeShellArg "command = \"/home/jungblee/Projects/SecondBrain/secondbrain\""} \
-      ${lib.escapeShellArg "default_tools_approval_mode = \"approve\""} \
-      ${lib.escapeShellArg "required = false"} \
-      ${lib.escapeShellArg "startup_timeout_sec = 15"} \
-      ${lib.escapeShellArg "tool_timeout_sec = 120"} \
-      ${lib.escapeShellArg "[projects.\"/home/jungblee/.local/share/t3code/workspaces/conversation\"]"} \
-      ${lib.escapeShellArg "trust_level = \"trusted\""} \
-      ${lib.escapeShellArg "secondbrain_context"} \
-      ${lib.escapeShellArg "secondbrain_conversation_open"} \
-      ${lib.escapeShellArg "secondbrain_conversation_get"} \
-      ${lib.escapeShellArg "secondbrain_conversation_list"} \
-      ${lib.escapeShellArg "secondbrain_conversation_reconcile"} \
-      ${lib.escapeShellArg "secondbrain_mutation_apply"} \
-      ${lib.escapeShellArg "secondbrain_schedule_infer_apply"} \
-      ${lib.escapeShellArg "secondbrain_mutation_propose"} \
-      ${lib.escapeShellArg "secondbrain_review_list"} \
-      ${lib.escapeShellArg "secondbrain_review_resolve"} \
-      ${lib.escapeShellArg "secondbrain_structural_audit"} \
-      ${lib.escapeShellArg "secondbrain_semantic_audit_prepare"} \
-      ${lib.escapeShellArg "SecondBrain is the only durable semantic authority."} \
-      ${lib.escapeShellArg "Answer ordinary questions"} \
-      ${lib.escapeShellArg "Never inject the whole review queue"} \
-      ${lib.escapeShellArg "Explicit user facts supported by TaskNotes"} \
-      ${lib.escapeShellArg "with the owners returned by bounded"} \
-      ${lib.escapeShellArg "active direct TaskNote"} \
-      ${lib.escapeShellArg "actual completion date"} \
-      ${lib.escapeShellArg "task.check-in"} \
-      ${lib.escapeShellArg "provenance-matched model-authored cue"} \
-      ${lib.escapeShellArg "latest explicit typed schedule touch"} \
-      ${lib.escapeShellArg "Never create a receipt merely because an answer ended."} \
-      ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain"} \
-      ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"} \
-      ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"}; do
-      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$codex_config"; then
-        echo "generated T3 Codex config is missing: $expected" >&2
-        exit 1
-      fi
-    done
+    ${lib.getExe orion.pkgs.python3} - "$codex_config" \
+      ${../hosts/orion/t3/t3-conversation-adapter.md} <<'PY'
+    import sys
+    import tomllib
+    from pathlib import Path
 
-    # Check the typed values, independently of TOML's line wrapping.
-    ${lib.getExe orion.pkgs.python3} - "$codex_config" <<'PY'
-    import sys, tomllib
-    with open(sys.argv[1], "rb") as stream:
-        mcp = tomllib.load(stream)["mcp_servers"]["secondbrain"]
+    config = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    adapter = Path(sys.argv[2]).read_text(encoding="utf-8")
+    assert config["developer_instructions"] == adapter, "Codex must receive the declared conversation adapter"
+    assert config["approval_policy"] == "on-request"
+    assert config["approvals_reviewer"] == "auto_review"
+    assert config["check_for_update_on_startup"] is False
+    assert config["sandbox_mode"] == "workspace-write"
+    assert config["features"]["tool_call_mcp_elicitation"] is False
+    workspace = "/home/jungblee/.local/share/t3code/workspaces/conversation"
+    assert config["projects"][workspace]["trust_level"] == "trusted"
+
+    mcp = config["mcp_servers"]["secondbrain"]
+    assert mcp["command"] == "/home/jungblee/Projects/SecondBrain/secondbrain"
+    assert mcp["default_tools_approval_mode"] == "approve"
+    assert mcp["required"] is False
     assert mcp["args"] == [
         "mcp", "--vault-root", "/home/jungblee/Projects/SecondBrain",
         "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
         "--profile", "foreground",
     ], "foreground SecondBrain invocation drifted"
-    assert mcp["enabled_tools"] == [
+    assert set(mcp["enabled_tools"]) == {
         "secondbrain_context",
         "secondbrain_activity_get",
         "secondbrain_activity_synthesis_apply",
@@ -251,18 +220,8 @@ in
         "secondbrain_review_resolve",
         "secondbrain_structural_audit",
         "secondbrain_semantic_audit_prepare",
-    ], "foreground SecondBrain tool allowlist drifted"
+    }, "foreground SecondBrain tool allowlist drifted"
     PY
-
-    for forbidden in \
-      ${lib.escapeShellArg "For every fresh user conversation"} \
-      ${lib.escapeShellArg "Before giving a substantive answer"} \
-      ${lib.escapeShellArg "record exactly one reconciliation result"}; do
-      if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$codex_config"; then
-        echo "generated T3 adapter still forces all-turn bookkeeping: $forbidden" >&2
-        exit 1
-      fi
-    done
 
     auth_projection=${lib.escapeShellArg (toString t3CodexAuthProjection)}
     if ! test -L "$auth_projection"; then

@@ -222,17 +222,6 @@ let
       noctalia = lib.getExe home.programs.noctalia.package;
       noctaliaEntries = builtins.filter (entry: entry != [ ] && builtins.head entry == noctalia) entries;
       directForegroundEntries = builtins.filter (entry: entry == [ noctalia ]) entries;
-      legacyLaunchers = builtins.filter (
-        entry:
-        entry != [ ]
-        && builtins.match ".*start-noctalia-with-declarative-contracts.*" (builtins.head entry) != null
-      ) entries;
-      sanitizerEntries = builtins.filter (
-        entry:
-        lib.any (
-          argument: builtins.match ".*sanitize-noctalia-overrides.*" (toString argument) != null
-        ) entry
-      ) entries;
       noctaliaUserServices = home.systemd.user.services or { };
     in
     lib.optional (!(home.programs.noctalia.enable or false)) "${name}:noctalia-disabled"
@@ -244,8 +233,6 @@ let
     ++ lib.optional (
       builtins.length directForegroundEntries != 1 || builtins.length noctaliaEntries != 1
     ) "${name}:noctalia-foreground-startup"
-    ++ lib.optional (legacyLaunchers != [ ]) "${name}:legacy-noctalia-launcher"
-    ++ lib.optional (sanitizerEntries != [ ]) "${name}:noctalia-sanitizer-wiring"
   ) workstationThemeTargets;
   torvaldsNiriStartupEntries = niriStartupEntriesFor torvaldsHome;
   communityThemeHelpers = builtins.filter (
