@@ -12,8 +12,9 @@
   imports = [
     ./hardware.nix
     ./memory.nix
+    (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
-    (import ./secondbrain-runtime.nix { inherit codexPackage; })
+    (import ./secondbrain/secondbrain-runtime.nix { inherit codexPackage; })
     (import ./activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3/t3-runtime.nix {
       inherit codexPackage t3CodePackage;
@@ -96,27 +97,6 @@
     users.jungblee = {
       imports = [ ./home.nix ];
       home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
-      home.packages = [
-        grokBotPackage
-        pkgs.google-chrome
-      ];
-
-      # Grok Bot signs in through an external browser on this same desktop.
-      xdg.mimeApps = {
-        enable = true;
-        defaultApplications = {
-          "text/html" = [ "google-chrome.desktop" ];
-          "x-scheme-handler/http" = [ "google-chrome.desktop" ];
-          "x-scheme-handler/https" = [ "google-chrome.desktop" ];
-          "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];
-          "x-scheme-handler/sand" = [ "grok-bot.desktop" ];
-        };
-      };
-      # Reuse LightDM/Xfce's session startup; routing stays an app preference.
-      xdg.autostart = {
-        enable = true;
-        entries = [ "${grokBotPackage}/share/applications/grok-bot.desktop" ];
-      };
     };
   };
 
