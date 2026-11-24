@@ -1577,7 +1577,12 @@ distributed filesystems can behave poorly.
 ## Change workflow
 
 A Jujutsu working change is the experiment boundary. Routine configuration
-work never updates inputs implicitly.
+work never updates inputs implicitly. Each commit on `main` must leave a
+usable configuration. Before merging, combine temporary trial steps into the
+finished change and use the commit message to explain its lasting purpose.
+Keep documentation focused on current behavior and the reasons and procedures
+needed to use, maintain, or recover it. Record rollout and verification results
+in the change history.
 
 ```nu
 nix fmt -- path/to/file.nix

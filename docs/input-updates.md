@@ -6,8 +6,8 @@ to evaluate and compare the changes before adopting it.
 ## Make and evaluate a candidate
 
 Read the repository instructions and inspect `jj status` and the intended
-revision first. Preserve other work. On the installed Nix 2.34.9, a candidate
-can be generated outside the tracked source tree:
+revision first. Preserve other work. Generate a candidate outside the tracked
+source tree:
 
 ```sh
 repo=$PWD
@@ -48,3 +48,8 @@ Report changed input and application versions, material fixes/security changes,
 per-host risks, failed checks, cache gaps, and a clear recommendation to adopt or
 hold. Identify checks still needing deployment, a real GUI/account, a VM, or a
 reboot. Keep review work separate from applying the chosen configuration.
+
+When adopting an update, review the affected documentation, examples, and
+checks in the same change. Keep current behavior, operational constraints, and
+recovery procedures. Remove superseded steps and one-time status or verification
+reports. Read exact versions and store paths from the selected flake.
