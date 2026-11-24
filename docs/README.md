@@ -35,3 +35,4 @@
 - [Bootvine 부트·종료 화면](bootvine.md) — 워크스테이션 부팅/종료 콘솔 설정과 확인
 - [구성 조회 (`./inspect`)](inspection.md) — `nix-inspect`로 평가된 호스트 구성을 탐색하는 방법
 - [입력 갱신 절차](input-updates.md) — 별도 후보 lock으로 flake input을 검토하고 반영하는 절차
+- [개인 개발 워크플로우](development-workflow.md) — `main`과 `megamerge` 토픽 운영 규칙
