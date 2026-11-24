@@ -48,6 +48,7 @@
   lib = pkgs.lib;
 })
 // {
+  t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
   bootvine-contract = import ./bootvine.nix {
     inherit
       pkgs

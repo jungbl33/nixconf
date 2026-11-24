@@ -110,15 +110,14 @@ def system-service-state [unit: string] {
         --property=Result \
       | complete
     )
-    let properties = if $result.exit_code == 0 {
-      $result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
-    } else {
-      []
-    }
+    let properties = ($result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$')
+    let load = try { $properties | where key == "LoadState" | first | get value } catch { "" }
     {
-      observable: ($result.exit_code == 0)
+      # A missing retired unit can still report LoadState=not-found alongside
+      # a nonzero exit; retain that explicit absence as an observable result.
+      observable: (($result.exit_code == 0) or ($load == "not-found"))
       detail: (command-detail $result)
-      load: (try { $properties | where key == "LoadState" | first | get value } catch { "" })
+      load: $load
       active: (try { $properties | where key == "ActiveState" | first | get value } catch { "" })
       sub: (try { $properties | where key == "SubState" | first | get value } catch { "" })
       service_result: (try { $properties | where key == "Result" | first | get value } catch { "" })
@@ -187,20 +186,6 @@ def tailscale-observations [target_host: string] {
   } else {
     ""
   }
-  let self_capabilities = if $parsed_status.ok {
-    try { $parsed_status.value.Self.Capabilities | each { |capability| $capability | into string } } catch { [] }
-  } else {
-    []
-  }
-  let self_cap_map_keys = if $parsed_status.ok {
-    try { $parsed_status.value.Self.CapMap | columns } catch { [] }
-  } else {
-    []
-  }
-  let https_enabled = (
-    ($self_capabilities | any { |capability| $capability == "https" })
-    or ("https" in $self_cap_map_keys)
-  )
   let self_check = if not $parsed_status.ok {
     observation "Tailscale self hostname" "UNPROVEN" "tailscale status JSON is unavailable"
   } else if $backend_state != "Running" {
@@ -218,42 +203,54 @@ def tailscale-observations [target_host: string] {
     checks: [$daemon_check $backend_check $self_check]
     backend_state: $backend_state
     enrolled: ($parsed_status.ok and ($backend_state == "Running"))
-    https_enabled: $https_enabled
   }
 }
 
-def orion-serve-config-empty [config: any] {
-  let tcp_entries = try { $config.TCP | transpose port handler } catch { [] }
-  let web_entries = try { $config.Web | transpose host server } catch { [] }
-  (($tcp_entries | is-empty) and ($web_entries | is-empty))
-}
-
-def orion-serve-config-valid [config: any] {
-  let tcp_entries = try { $config.TCP | transpose port handler } catch { [] }
-  let web_entries = try { $config.Web | transpose host server } catch { [] }
-  let foreground_entries = try { $config.Foreground | transpose session config } catch { [] }
-  let tcp_443 = ($tcp_entries | where port == "443")
-  let orion_web = ($web_entries | where { |entry| $entry.host =~ '^orion\..+:443$' })
-  if (($tcp_443 | length) != 1) or (($orion_web | length) != 1) or not ($foreground_entries | is-empty) {
-    false
-  } else {
-    let https_enabled = try { ($tcp_443 | first).handler.HTTPS == true } catch { false }
-    let handlers = try {
-      ($orion_web | first).server.Handlers | transpose path handler
-    } catch {
-      []
+def t3-serve-targets-absent [config: any] {
+  # Inspect destinations rather than reserving a hostname, path or HTTPS port:
+  # other applications may continue to own Serve, including port 443 and Rex.
+  try {
+    let web = ($config.Web? | default {})
+    let tcp = ($config.TCP? | default {})
+    let foreground = ($config.Foreground? | default {})
+    if not ([$config $web $tcp $foreground] | all { |value|
+      ($value | describe) | str starts-with "record"
+    }) {
+      false
+    } else {
+      let tcp_ok = ($tcp | transpose port handler | all { |entry|
+        let forward = ($entry.handler.TCPForward? | default "")
+        (
+          (($entry.handler | describe) | str starts-with "record")
+          and (($forward | describe) == "string")
+          and ($forward !~ '^(?:127\.0\.0\.1|localhost|\[::1\]):39773$')
+        )
+      })
+      let web_ok = ($web | transpose host server | all { |entry|
+        let handlers = ($entry.server.Handlers? | default {})
+        (
+          (($entry.server | describe) | str starts-with "record")
+          and (($handlers | describe) | str starts-with "record")
+          and ($handlers | transpose path handler | all { |route|
+            let proxy = ($route.handler.Proxy? | default "")
+            let file = ($route.handler.Path? | default "")
+            (
+              (($route.handler | describe) | str starts-with "record")
+              and (($proxy | describe) == "string")
+              and (($file | describe) == "string")
+              and ($proxy !~ '^https?://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
+              and (($proxy | str trim --right --char '/') != "unix:/run/t3code-tailnet-launch/launch.sock")
+              and ($file !~ '^/nix/store/[^/]+-orion-t3-launch\.html(?:/|$)')
+            )
+          })
+        )
+      })
+      $tcp_ok and $web_ok and ($foreground | transpose session config | all { |entry|
+        t3-serve-targets-absent $entry.config
+      })
     }
-    let root_handlers = ($handlers | where path == "/")
-    let launch_handlers = ($handlers | where path == "/launch")
-    let root_proxy = try { ($root_handlers | first).handler.Proxy | str trim --right --char '/' } catch { "" }
-    let launch_proxy = try { ($launch_handlers | first).handler.Proxy | str trim --right --char '/' } catch { "" }
-    (
-      $https_enabled
-      and (($root_handlers | length) == 1)
-      and (($launch_handlers | length) == 1)
-      and ($root_proxy == "http://127.0.0.1:39773")
-      and ($launch_proxy == "unix:/run/t3code-tailnet-launch/launch.sock")
-    )
+  } catch {
+    false
   }
 }
 
@@ -266,57 +263,52 @@ def tailscale-funnel-disabled [config: any] {
   )
 }
 
-def orion-tailnet-observations [tailscale: record] {
-  let launch_state = (system-service-state "t3code-tailnet-launch.service")
-  let launch_check = (
-    service-state-observation "T3 tailnet launch broker" $launch_state ["running"]
-  )
-  let serve_state = (system-service-state "t3code-tailscale-serve.service")
-  let serve_status = if (external-command-exists "tailscale") and $tailscale.enrolled {
+def retired-t3-service-observation [name: string, state: record] {
+  if not $state.observable {
+    observation $name "UNPROVEN" $state.detail
+  } else if ($state.active == "inactive") or (($state.load == "not-found") and ($state.active == "")) {
+    observation $name "PASS" "the retired T3 ingress service is absent or inactive"
+  } else {
+    observation $name "FAIL" $"the retired T3 ingress service is ($state.active)/($state.sub)"
+  }
+}
+
+def orion-t3-ingress-retirement-observations [] {
+  let unit_checks = [
+    { name: "Retired T3 launch broker", unit: "t3code-tailnet-launch.service" }
+    { name: "Retired T3 Serve service", unit: "t3code-tailscale-serve.service" }
+  ] | each { |retired|
+    retired-t3-service-observation $retired.name (system-service-state $retired.unit)
+  }
+  # Persistent Serve state can outlive its unit. Read it without enrollment or
+  # HTTPS-consent prerequisites; neither is required for T3 Connect.
+  let serve_status = if (external-command-exists "tailscale") {
     ^tailscale serve status --json | complete
   } else {
-    { exit_code: 127, stdout: "", stderr: "an enrolled Tailscale backend is unavailable" }
+    { exit_code: 127, stdout: "", stderr: "tailscale is unavailable" }
   }
-  let parsed_serve = (parse-tailscale-serve-config $serve_status.stdout)
-  let config_empty = $parsed_serve.ok and (orion-serve-config-empty $parsed_serve.value)
-  let serve_unit_check = if not $serve_state.observable {
-    observation "T3 Tailscale Serve unit" "UNPROVEN" $serve_state.detail
-  } else if $serve_state.load != "loaded" {
-    observation "T3 Tailscale Serve unit" "FAIL" "the declared system unit is not loaded"
-  } else if not $tailscale.enrolled {
-    observation "T3 Tailscale Serve unit" "UNPROVEN" "waiting for external Tailscale enrollment"
-  } else if not $tailscale.https_enabled {
-    observation "T3 Tailscale Serve unit" "UNPROVEN" "external MagicDNS/HTTPS consent is not established"
+  let parsed_serve = if $serve_status.exit_code == 0 {
+    parse-tailscale-serve-config $serve_status.stdout
   } else {
-    service-state-observation "T3 Tailscale Serve unit" $serve_state ["exited" "running"]
+    { ok: false, value: {} }
   }
-  let mapping_check = if not $tailscale.enrolled {
-    observation "T3 Tailscale Serve mappings" "UNPROVEN" "external Tailscale enrollment is not established"
-  } else if not $tailscale.https_enabled {
-    observation "T3 Tailscale Serve mappings" "UNPROVEN" "external MagicDNS/HTTPS consent is not established"
+  let targets_check = if $serve_status.exit_code != 0 {
+    observation "Retired T3 Serve targets" "UNPROVEN" "persistent Serve state is unobservable; T3 Connect does not require tailnet enrollment or HTTPS consent"
   } else if not $parsed_serve.ok {
-    if $serve_status.exit_code == 0 {
-      observation "T3 Tailscale Serve mappings" "FAIL" "tailscale serve status returned malformed JSON"
-    } else {
-      observation "T3 Tailscale Serve mappings" "UNPROVEN" (command-detail $serve_status)
-    }
-  } else if $config_empty {
-    observation "T3 Tailscale Serve mappings" "FAIL" "HTTPS is enabled but the declared Serve handlers are absent"
-  } else if (orion-serve-config-valid $parsed_serve.value) {
-    observation "T3 Tailscale Serve mappings" "PASS" "HTTPS :443 maps / to 127.0.0.1:39773 and /launch to the private broker Unix socket"
+    observation "Retired T3 Serve targets" "FAIL" "tailscale serve status returned malformed JSON"
+  } else if (t3-serve-targets-absent $parsed_serve.value) {
+    observation "Retired T3 Serve targets" "PASS" "no Serve target points to T3, its retired broker or its old launch page"
   } else {
-    observation "T3 Tailscale Serve mappings" "FAIL" "a required Orion handler is missing or changed, or foreground Serve state is active"
+    observation "Retired T3 Serve targets" "FAIL" "persistent Serve state still targets retired T3 ingress, or its destination shape is unreadable"
   }
-  let funnel_check = if not $tailscale.enrolled {
-    observation "Tailscale Funnel absence" "UNPROVEN" "external Tailscale enrollment is not established"
-  } else if not $parsed_serve.ok {
+  let funnel_check = if not $parsed_serve.ok {
     observation "Tailscale Funnel absence" "UNPROVEN" "the Serve configuration is unavailable"
   } else if (tailscale-funnel-disabled $parsed_serve.value) {
     observation "Tailscale Funnel absence" "PASS" "no enabled AllowFunnel entry is present"
   } else {
     observation "Tailscale Funnel absence" "FAIL" "one or more AllowFunnel entries are enabled"
   }
-  [$launch_check $serve_unit_check $mapping_check $funnel_check]
+  $unit_checks ++ [$targets_check $funnel_check]
 }
 
 def command-exists [name: string] {
@@ -2790,7 +2782,7 @@ def main [
       $t3_process_check
       $t3_state_roots_check
       $t3_listener_check
-    ] ++ (orion-tailnet-observations $tailscale)
+    ] ++ (orion-t3-ingress-retirement-observations)
   }
 
   let skipped_host = if $target_host == "orion" { "graphical workstation" } else { "Orion" }

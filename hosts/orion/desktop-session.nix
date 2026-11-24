@@ -24,7 +24,8 @@
       user = "jungblee";
     };
   };
-  # Autologin creates the GUI; the user unlocks the encrypted keyring via SSH.
+  # Autologin creates the GUI. T3 owns readiness and its explicitly enrolled
+  # agenix bootstrap; unregistered hosts still require human unlock.
   services.gnome.gcr-ssh-agent.enable = false;
   fonts.packages = with pkgs; [
     noto-fonts-cjk-sans

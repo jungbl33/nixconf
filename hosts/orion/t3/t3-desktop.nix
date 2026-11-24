@@ -4,14 +4,23 @@
   t3CodePackage,
   t3State,
   listenPort,
+  keyringPasswordFile ? null,
 }:
 let
   # Only libsecret from T3's cached closure; no host libc/glib injection.
   secret = lib.findFirst (
     p: lib.getName p == "libsecret"
   ) (throw "The cached desktop must declare libsecret.") t3CodePackage.unwrapped.buildInputs;
+  python = pkgs.python3.withPackages (packages: [ packages.pygobject3 ]);
+  unlockKeyring = pkgs.writeShellApplication {
+    name = "t3-orion-unlock-keyring";
+    text = ''
+      exec ${lib.getExe python} ${./unlock-keyring.py} "$@"
+    '';
+  };
 in
 {
+  inherit unlockKeyring;
   libraryPath = "${secret.out}/lib";
 
   # Upstream measures native CSS viewports and publishes resize events.
@@ -59,33 +68,39 @@ in
       pkgs.coreutils
       pkgs.glib.bin
     ];
-    text = ''
-      test -n "''${DISPLAY:-}"
-      echo 'Waiting for an unlocked persistent default keyring; unlock the login keyring through SSH.'
-      while true; do
-        # Address the current unique owner: observing readiness must never
-        # auto-start a second daemon while the human initializes/unlocks it.
-        owner="$(gdbus call --session --timeout 5 --dest org.freedesktop.DBus \
-          --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner \
-          org.freedesktop.secrets 2>/dev/null | cut -d "'" -f 2 || true)"
-        alias=""
-        if test -n "$owner"; then
-          alias="$(gdbus call --session --timeout 5 --dest "$owner" \
-            --object-path /org/freedesktop/secrets \
-            --method org.freedesktop.Secret.Service.ReadAlias default 2>/dev/null || true)"
-        fi
-        collection="$(printf '%s' "$alias" | cut -d "'" -f 2)"
-        case "$collection" in
-          /org/freedesktop/secrets/collection/session) ;;
-          /org/freedesktop/secrets/collection/*)
-            locked="$(gdbus call --session --timeout 5 --dest "$owner" \
-              --object-path "$collection" --method org.freedesktop.DBus.Properties.Get \
-              org.freedesktop.Secret.Collection Locked 2>/dev/null || true)"
-            if test "$locked" = '(<false>,)'; then break; fi
-            ;;
-        esac
-        sleep 2
-      done
-    '';
+    text =
+      if keyringPasswordFile != null then
+        ''
+          exec ${lib.getExe unlockKeyring} ${lib.escapeShellArg keyringPasswordFile}
+        ''
+      else
+        ''
+          test -n "''${DISPLAY:-}"
+          echo 'Waiting for an unlocked persistent default keyring; unlock the login keyring through SSH.'
+          while true; do
+            # Address the current unique owner: observing readiness must never
+            # auto-start a second daemon while the human initializes/unlocks it.
+            owner="$(gdbus call --session --timeout 5 --dest org.freedesktop.DBus \
+              --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner \
+              org.freedesktop.secrets 2>/dev/null | cut -d "'" -f 2 || true)"
+            alias=""
+            if test -n "$owner"; then
+              alias="$(gdbus call --session --timeout 5 --dest "$owner" \
+                --object-path /org/freedesktop/secrets \
+                --method org.freedesktop.Secret.Service.ReadAlias default 2>/dev/null || true)"
+            fi
+            collection="$(printf '%s' "$alias" | cut -d "'" -f 2)"
+            case "$collection" in
+              /org/freedesktop/secrets/collection/session) ;;
+              /org/freedesktop/secrets/collection/*)
+                locked="$(gdbus call --session --timeout 5 --dest "$owner" \
+                  --object-path "$collection" --method org.freedesktop.DBus.Properties.Get \
+                  org.freedesktop.Secret.Collection Locked 2>/dev/null || true)"
+                if test "$locked" = '(<false>,)'; then break; fi
+                ;;
+            esac
+            sleep 2
+          done
+        '';
   };
 }

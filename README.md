@@ -632,36 +632,11 @@ there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
 ### T3 Code on Orion
 
-Orion runs T3 desktop as the single owner of its existing backend in a standard
-LightDM/Xfce session. The deployed runtime uses the persistent Default profile.
-
-The 2026-11-08 input refresh selects T3 0.1.7. Upstream now measures native CSS
-viewports and publishes size changes, so the remaining backend correction and
-desktop overlay are removed. Orion uses the cached upstream desktop wrapper,
-including its Electron and Codex-only provider PATH. The unmodified backend
-passes isolated pointer/text, zoom and resize checks with Electron 44.9.3.
-Keep `KillMode=mixed`. This review does not deploy 0.1.7 or establish a new
-production login result; remote Take control and session retention still need
-verification after an approved deployment.
-
-`t3code.service` follows `graphical-session.target`, waits for the
-human to unlock the encrypted keyring through SSH, then binds only
-`127.0.0.1:39773`. It retains the dedicated non-Git `Conversation` Project.
-Prepare the persistent login keyring in the Orion graphical session. To
-unlock an existing login keyring when T3 is waiting, connect by SSH as
-the desktop user and enter the password at the local prompt:
-
-```bash
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-IFS= read -r -s -p 'Login keyring password: ' orion_keyring_password
-printf '\n'
-if test -n "$orion_keyring_password"; then
-  printf '%s' "$orion_keyring_password" | gnome-keyring-daemon --replace --unlock
-fi
-unset orion_keyring_password
-```
-
-BB and Herdr remain package-only tools without a declared daemon or listener.
+Orion's T3 desktop owns the backend and native browser in its LightDM/Xfce
+session. It uses the persistent Default profile, encrypted login keyring, and
+the Codex provider. Use T3 Connect for normal access and SSH for administration
+and recovery. See the [Orion T3 runbook](docs/t3-operations.md) for setup and
+recovery.
 
 The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
@@ -749,50 +724,8 @@ The workstation routing setting permits exit-node use without advertising an
 exit node or enabling IP forwarding on those machines. See the
 [Tailscale exit-node guide](https://tailscale.com/docs/features/exit-nodes).
 
-Orion privately exposes T3 through Tailscale Serve. T3 itself remains bound to
-`127.0.0.1:39773`; the launch broker is reachable only through its user-owned
-`/run/t3code-tailnet-launch/launch.sock` Unix socket. No T3 TCP port is opened
-in the public firewall, and Tailscale Funnel is not used. After enrolling
-Orion, complete the one-time MagicDNS/HTTPS consent and install both Serve
-handlers with:
-
-```nu
-sudo orion-t3-tailnet-onboard
-```
-
-The command prints the active `https://orion.<tailnet>.ts.net` URL. Open its
-`/launch` path on the phone and add that page to the home screen. `/launch`
-checks the current Tailscale owner identity and the existing T3 browser cookie.
-If the 30-day browser session has expired, it transparently creates a 60-second,
-one-use pairing grant and returns to T3. The short grant is therefore never a
-monthly manual step or a long-lived bookmark.
-
-HTTPS certificate issuance publishes the Orion machine name and randomized
-tailnet DNS suffix in Certificate Transparency. After enrollment, disable key
-expiry for the always-on Orion node in the Tailscale Machines page; keep normal
-expiry for the phone and laptops. For T3, tailnet access policy should grant only
-the owner identity access to Orion TCP 443. Existing broad grants must also be
-removed or narrowed because grants are additive.
-
-Check the result on Orion with `tailscale status`, `tailscale serve status`,
-`systemctl status t3code-tailnet-launch`, and
-`systemctl status t3code-tailscale-serve`. The first end-to-end test must come
-from the phone or another tailnet device; a local Orion request has no remote
-Tailscale user identity header.
-
-Key-only SSH forwarding remains the recovery path. On a client that has the
-`orion` SSH alias, keep this tunnel open and use `t3-orion-pair` on Orion if the
-tailnet or Serve control-plane state is unavailable:
-
-```nu
-^ssh -NT -o ExitOnForwardFailure=yes \
-  -L 127.0.0.1:39773:127.0.0.1:39773 orion
-```
-
-Inspect the T3 process with `systemctl --user status t3code` and
-`journalctl --user -u t3code` on Orion. Do not run T3's `service install`,
-updater, built-in Tailscale switch, or `npx ...@latest`; Nix owns the process,
-network ingress, and package version as separate results.
+Tailscale provides private networking independently of Orion's T3 Connect and
+SSH access.
 
 Inspect background maintenance with
 `systemctl --user status secondbrain-maintenance.timer` and
@@ -801,53 +734,33 @@ Inspect background maintenance with
 typed `no-op` or `needs-review` receipt readback (an already-final
 `reconciled` receipt is accepted only on retry).
 
-After the activity-ledger rollout is explicitly deployed, inspect transport
-capture with `systemctl --user status t3-activity-export
+Inspect transport capture with `systemctl --user status t3-activity-export
 secondbrain-activity-capture.path secondbrain-activity-capture.timer` and
 `journalctl --user -u t3-activity-export -u secondbrain-activity-capture`.
-The exporter reads the live WAL database query-only and keeps the stock cached
-T3 package; a source backlog or compatibility failure blocks secretary synthesis
-without blocking the drain of an already-private spool. Inspect the readable
-weekly projection with
-`systemctl --user status secondbrain-weekly-secretary.timer` and
-`journalctl --user -u secondbrain-weekly-secretary`. The 21:30 KST calendar
-entry plus up to 45 minutes of jitter is a soft maintenance wake-up, not a
-TaskNotes promise or work-time record. Architecture and failure boundaries are
-recorded in [ADR 0014](docs/adr/0014-capture-t3-activity-before-weekly-secretary-synthesis.md)
+The exporter reads the live WAL database query-only. A source backlog or
+compatibility failure blocks secretary synthesis while the private spool can
+continue to drain. The secretary timer is a maintenance wake-up. TaskNotes
+owns study progress, work time, and schedules. See
+[ADR 0014](docs/adr/0014-capture-t3-activity-before-weekly-secretary-synthesis.md)
 and [ADR 0015](docs/adr/0015-preserve-t3-cache-with-a-read-only-event-sidecar.md).
-Deploy this change from an external SSH/tmux session: activation may restart
-T3, and persistent timers may immediately begin the bounded history backfill.
 
-The isolated safe-default evidence was recorded against T3 v0.0.33 and is not
-automatically inherited by the currently pinned v0.1.7. Until the fresh-thread
-permission path is reverified, select **Supervised before the first message of
-every fresh thread**. The service-specific Codex defaults and typed MCP do not
-override a T3 thread's explicit Full-access request. T3 also requires a
-documented Codex compatibility feature switch for MCP elicitation transport,
-and the current conversation lifecycle instruction is best-effort rather than a
-pre-provider transaction. These bounded costs and their removal triggers are
-recorded in [ADR 0010](docs/adr/0010-activate-the-orion-t3-loopback-rollout.md).
-Repository checkpoint/revert safety and the canonical raw SecondBrain Project retain the separate
-[ADR 0009](docs/adr/0009-separate-t3-conversation-runtime-from-repository-work.md)
-Jujutsu, hook, and writer gates. Explicitly authorized repository work follows
-the bounded workflow below; it does not establish that T3's Git revert is safe
-for a colocated Jujutsu working copy.
+Use an external SSH session for maintenance that can restart T3. Select
+**Supervised** before the first message of a fresh thread when approval
+boundaries matter. The service-specific Codex defaults and typed MCP do not
+override a thread's explicit Full-access request. Repository checkpoint and
+revert ownership follows [ADR 0009](docs/adr/0009-separate-t3-conversation-runtime-from-repository-work.md).
+Use the repository's Jujutsu commands for history changes in colocated
+working copies.
 
 #### Workstation desktop clients for Orion
 
-Torvalds, Turing, and Neumann install the same pinned T3 `desktop` output through
-Jungblee's shared workstation Home configuration. Torvalds' optional four
-desktop-matrix sessions inherit the same app once. The upstream desktop
-application remains cacheable; there is no separate T3 source build or new
-provider selection. Installation adds no login autostart, systemd service,
-or scheduled task.
-
-After an explicitly approved deployment on a workstation:
+Torvalds, Turing, and Neumann install the same pinned T3 desktop output.
+Use the app as a client when doing work on Orion.
 
 1. Open **T3 Code (Beta)** from the desktop launcher, or run
    `t3code-desktop` in a terminal. Nix owns app updates; use the pinned package
    rather than the app's updater or a separate installer.
-2. For use as an Orion client, open **Settings → Connections** and switch off
+2. For use as an Orion client, open **Settings → Environments** and switch off
    **Local environment**. Upstream defaults this switch to **on**, so the first
    app launch can start a local backend before you change it. Switching it off
    restarts the app without a local server, agents or terminals; saved
@@ -855,7 +768,7 @@ After an explicitly approved deployment on a workstation:
    preference to the user. Enable it again only when local workstation work is
    wanted; it is not needed for Orion work.
 3. Sign in to the same **T3 Connect** account already linked to Orion and
-   choose the existing **Orion** environment in Connections. Do not run a new
+   choose the existing **Orion** environment in Environments. Do not run a new
    `t3 connect` host setup on the workstation for this purpose. Open the existing
    Orion project/thread: providers, Codex authentication, workspaces and active
    agents remain on Orion. No Orion credential files need to be copied to
@@ -873,18 +786,9 @@ After an explicitly approved deployment on a workstation:
    information remote input needs. Website login is separate from
    T3 Connect and Codex authentication; do not send passwords through chat.
 
-The desktop app is an additional client, not a requirement for server browser
-support. T3's web client also supports environments advertising
-`serverBrowser`. A server tab being `available=true` does not prove a client
-has displayed it, and installing this app does not establish that input works.
-Confirm that the user can take and release control and that the agent can read
-the intended account in the same native Default tab.
-
-The [desktop lifecycle correction](docs/orion-desktop-lifecycle.md) is deployed:
-parent-first termination exited successfully within two seconds, systemd reaped
-the remaining helpers, and a new native Default tab read the same signed-in Google
-account after restart without reauthentication. See the pinned upstream
-[remote browser and desktop-only-client guide](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/remote-access.md).
+The web client also supports environments advertising `serverBrowser`.
+Select the Orion environment, then verify that the server tab is visible and
+that its remote controls reach the page before signing in.
 
 #### Browser and HTML previews
 
@@ -912,12 +816,9 @@ local overlay. Electron and its backend inherit only T3's exact libsecret librar
 Chrome's sandbox under the nonroot service. Do not use `sudo t3 browser setup`,
 patch the downloaded binary, or disable the sandbox to repair NixOS libraries.
 
-After an approved deployment, check `preview_status`, then `preview_open` with
-`profileId="default"` and
-`preview_snapshot` on a disposable page. Preview a small HTML document with
-Korean text and emoji through `html_preview` before publishing with
-`html_render`. These tool calls must succeed in the restarted service; Nix
-evaluation or a standalone browser version check cannot establish that result.
+When troubleshooting previews, check the runtime in `preview_status` and
+open a disposable page. For HTML previews, include the text and emoji that
+must render, then check the preview before publishing it.
 
 #### Repository projects, implementation and review
 
@@ -993,14 +894,10 @@ delivery is the default; use `bindToCurrentThread=false` only when each run
 should start a new conversation. Deleting the destination thread deletes its
 bound schedules. Report the returned next run or webhook URL after creation.
 
-T3 Connect's public application identifiers are already declared in
-`t3-connect.conf`; login, environment linking and preferences remain mutable
-app state. Inspect the same instance with
-`t3 connect status --base-dir ~/.local/state/t3code/orion`. In this deployment,
-use **Settings → Connections** to link/enable it; do not install another T3
-background service. Its managed tunnel needs outbound connectivity (including
-Cloudflare port 7844), not a public inbound T3 port. Tailscale `/launch` and SSH
-remain independent access paths.
+T3 Connect uses the pinned upstream build with public Connect identifiers
+compiled into the client and server. Orion supplies cloudflared from Nix.
+Accounts and environment links are managed in the app. Orion's controls are
+**Settings → Sharing & access**. Clients choose **Settings → Environments**.
 
 A public webhook URL requires the T3 Connect managed tunnel. Configure request
 filters and replay keys in the task, and receive signing secrets through
@@ -1008,14 +905,10 @@ filters and replay keys in the task, and receive signing secrets through
 untrusted text. No webhook, schedule, or external subscription is provisioned
 by this Nix configuration.
 
-For completion/approval/input alerts on the phone, enable **Publish agent
-activity** under the environment's **Settings → Connections** and **Device
-Notifications** in the mobile app, sign in
-to the same T3 Connect account, and allow OS notifications. Tailscale access
-alone does not deliver background push. The 2026-10-22 read-only inspection
-found Connect authenticated, linked and reachable, but
-`publishAgentActivity=false`; mobile delivery remains unverified until that
-preference is enabled and an actual notification is received.
+For phone alerts, sign into the same T3 Connect account, enable **Publish
+agent activity** under the environment's **Settings → Sharing & access**,
+then enable **Device Notifications** and allow OS notifications in the
+mobile app.
 
 T3 run/thread/PR/scheduler state describes execution in the app. Actual task
 completion, study progress, schedules and time entries remain SecondBrain's
@@ -1687,8 +1580,9 @@ same graphical checks, skips fingerprint and laptop power checks, and leaves
 its first real activation as deployment evidence. Orion adds the
 forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
 user-manager linger, the user service and its sole explicit continuous-sync
-process. It also observes the launch broker, Serve unit, exact `/` and `/launch`
-proxy mappings, and absence of enabled Funnel entries. Missing external
+process. It also distinguishes the native T3 owner from its waiting runner, verifies
+that the retired T3 ingress units are inactive and no T3 Serve targets remain,
+while preserving independent Tailscale/Funnel observations. Missing external
 Tailscale enrollment or one-time MagicDNS/HTTPS consent remains `UNPROVEN`;
 runtime drift after those prerequisites is a failure. Remote replication
 freshness remains `UNPROVEN` because the provider has no stable last-success

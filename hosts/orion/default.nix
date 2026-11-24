@@ -6,6 +6,7 @@
   herdrPackage,
   t3CodePackage,
   homeManagerModule,
+  agenixNixosModule,
 }:
 { pkgs, ... }:
 {
@@ -17,15 +18,12 @@
     (import ./secondbrain/secondbrain-runtime.nix { inherit codexPackage; })
     (import ./activity-capture/activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3/t3-runtime.nix {
-      inherit codexPackage t3CodePackage;
+      inherit codexPackage t3CodePackage agenixNixosModule;
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
-    (import ./t3/t3-tailscale-ingress.nix {
-      inherit t3CodePackage;
-    })
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";

@@ -145,5 +145,7 @@ and release control so the agent can read the same account page. A local
 provider-console login alone does not prove that remote input works. Verify
 session retention after an approved browser restart when testing persistence.
 Orion's runtime identity establishes where the browser runs; powering off
-Torvalds is not a required test. The encrypted login keyring is unlocked by
-the human via SSH after reboot.
+Torvalds is not a required test. An explicitly enrolled agenix bootstrap can
+unlock the existing encrypted login keyring at startup. Unregistered hosts
+require human unlock through SSH after reboot. Never read or expose the
+bootstrap password, initialize another keyring, or switch profiles on failure.

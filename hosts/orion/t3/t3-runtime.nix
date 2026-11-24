@@ -1,8 +1,11 @@
 {
   codexPackage,
   t3CodePackage,
+  agenixNixosModule,
+  keyringEnrollment ? null,
 }:
 {
+  config,
   lib,
   pkgs,
   ...
@@ -290,6 +293,8 @@ let
       t3State
       listenPort
       ;
+    keyringPasswordFile =
+      if keyringEnrollment == null then null else config.age.secrets.t3-login-keyring.path;
   };
 
   t3Runner = pkgs.writeShellScript "t3-orion" ''
@@ -306,9 +311,10 @@ let
     export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
     export T3CODE_SERVER_BROWSER_SANDBOX=1
 
-    ${lib.getExe desktop.waitForKeyring}
+    ${lib.getExe desktop.waitForKeyring} || exit 78
     export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
     export T3CODE_PORT=${toString listenPort}
+    export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg (lib.getExe pkgs.cloudflared)}
     export LD_LIBRARY_PATH=${lib.escapeShellArg desktop.libraryPath}
     exec ${lib.getExe' desktop.package "t3code-desktop"} --password-store=gnome-libsecret
   '';
@@ -319,15 +325,49 @@ let
       umask 0077
       exec ${lib.escapeShellArg t3Executable} \
         --log-level warn \
-        pair \
+        auth pairing create \
         --base-dir ${lib.escapeShellArg t3State} \
-        --ttl 15m
+        --ttl 15m "$@"
     '';
   };
 in
 {
+  imports = [ agenixNixosModule ];
+
+  # Only the existing keyring's bootstrap password is provisioned here.
+  # T3 keeps ownership of its changing tokens, cookies and database.
+  age.secrets = lib.optionalAttrs (keyringEnrollment != null) {
+    t3-login-keyring = {
+      file = keyringEnrollment.file;
+      owner = userName;
+      group = config.users.users.${userName}.group;
+      mode = "0400";
+    };
+  };
+
+  # Connect uses an outbound tunnel; SSH forwards this loopback endpoint.
+  # Neither access path needs a direct network listener or firewall opening.
+  assertions = [
+    {
+      assertion =
+        keyringEnrollment == null || builtins.any (lib.hasPrefix "age1") keyringEnrollment.recipients;
+      message = "Orion's automatic keyring unlock requires an independent administrator age recovery recipient.";
+    }
+    {
+      assertion = builtins.all (
+        scope:
+        !(builtins.elem listenPort (scope.allowedTCPPorts or [ ]))
+        && !(builtins.any (range: range.from <= listenPort && listenPort <= range.to) (
+          scope.allowedTCPPortRanges or [ ]
+        ))
+      ) ([ config.networking.firewall ] ++ builtins.attrValues config.networking.firewall.interfaces);
+      message = "Orion's T3 port must remain closed; Connect and SSH use its loopback backend.";
+    }
+  ];
+
   # Small review/build targets; none activates the graphical session or T3.
   system.build.t3OrionSessionDesktop = desktop.package;
+  system.build.t3OrionKeyringUnlock = desktop.unlockKeyring;
   system.build.t3OrionSession = pkgs.linkFarm "t3-orion-session-preparation" [
     {
       name = "desktop";
@@ -360,14 +400,13 @@ in
       home.packages = [
         t3CodePackage
         t3Pair
+        desktop.unlockKeyring
       ];
 
       xdg.mimeApps = {
         enable = true;
         defaultApplications."x-scheme-handler/t3code" = [ "com.t3tools.T3Code.desktop" ];
       };
-
-      xdg.configFile."systemd/user/t3code.service.d/connect.conf".source = ./t3-connect.conf;
 
       systemd.user.tmpfiles.rules = [
         "d ${t3State} 0700 - - -"
@@ -399,6 +438,8 @@ in
           WorkingDirectory = conversationWorkspace;
           Restart = "always";
           RestartSec = 5;
+          # Invalid bootstrap credentials require repair, not repeated attempts.
+          RestartPreventExitStatus = [ 78 ];
           TimeoutStopSec = 45;
           # Let Electron finish its asynchronous shutdown before signalling its
           # helpers. Killing the zygotes with the main process makes Chromium

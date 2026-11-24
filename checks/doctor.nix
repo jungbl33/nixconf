@@ -257,20 +257,34 @@ pkgs.runCommand "nixconf-doctor-syntax"
         if (explicit-sync-path ["ob" "sync" "--path" "/vault" "--continuous"]) != "/vault" { exit 1 }
         if (explicit-sync-path ["node" "cli.js" "sync" "--path=/vault" "--continuous"]) != "/vault" { exit 1 }
         let orion_serve = {
-          TCP: {"443": {HTTPS: true}}
-          Web: {"orion.example.ts.net:443": {Handlers: {
-            "/": {Proxy: "http://127.0.0.1:39773"}
-            "/launch": {Proxy: "unix:/run/t3code-tailnet-launch/launch.sock"}
+          TCP: {"7297": {HTTPS: true}}
+          Web: {"orion.example.ts.net:7297": {Handlers: {
+            "/": {Proxy: "unix:/run/rex/serve.sock"}
           }}}
         }
-        if not (orion-serve-config-valid $orion_serve) { exit 1 }
+        if not (t3-serve-targets-absent {}) { exit 1 }
+        if not (t3-serve-targets-absent $orion_serve) { exit 1 }
+        let old_broker = {Web: {"orion.example.ts.net:443": {Handlers: {
+          "/launch": {Proxy: "unix:/run/t3code-tailnet-launch/launch.sock"}
+        }}}}
+        if (t3-serve-targets-absent $old_broker) { exit 1 }
+        let old_root = {Web: {"orion.example.ts.net:443": {Handlers: {
+          "/": {Proxy: "http://127.0.0.1:39773"}
+        }}}}
+        if (t3-serve-targets-absent $old_root) { exit 1 }
+        let old_static = {Web: {"orion.example.ts.net:443": {Handlers: {
+          "/launch": {Path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-orion-t3-launch.html"}
+        }}}}
+        if (t3-serve-targets-absent $old_static) { exit 1 }
+        if (t3-serve-targets-absent {Foreground: {fixture: $old_root}}) { exit 1 }
+        if (retired-t3-service-observation "fixture" {observable: true, load: "not-found", active: "inactive", sub: "dead"}).status != "PASS" { exit 1 }
+        if (retired-t3-service-observation "fixture" {observable: true, load: "loaded", active: "active", sub: "running"}).status != "FAIL" { exit 1 }
         if not (tailscale-funnel-disabled $orion_serve) { exit 1 }
         let top_level_funnel = ($orion_serve | upsert AllowFunnel {"orion.example.ts.net:443": true})
         if (tailscale-funnel-disabled $top_level_funnel) { exit 1 }
         let foreground_funnel = ($orion_serve | upsert Foreground {
           "session-1": {AllowFunnel: {"orion.example.ts.net:443": true}}
         })
-        if (orion-serve-config-valid $foreground_funnel) { exit 1 }
         if (tailscale-funnel-disabled $foreground_funnel) { exit 1 }
         let absent = [{ exists: false, ok: false }]
         let uninitialized = (rendered-projection-observation "theme" false $absent)

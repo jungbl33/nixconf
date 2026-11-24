@@ -1,6 +1,6 @@
 # ADR 0011: Orion T3에 owner 전용 tailnet ingress를 채택한다
 
-- 상태: Accepted
+- 상태: Superseded by [ADR 0021](0021-use-connect-and-ssh-for-orion-t3.md)
 - 날짜: 2026-08-25
 - 선행 결정: [ADR 0009](0009-separate-t3-conversation-runtime-from-repository-work.md), [ADR 0010](0010-activate-the-orion-t3-loopback-rollout.md)
 - 대체 범위: ADR 0010의 SSH-forward-only 원격 접근 결정

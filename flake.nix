@@ -21,6 +21,11 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05";
 
+    agenix = {
+      url = "github:ryantm/agenix";
+      inputs.nixpkgs.follows = "nixpkgs-stable";
+    };
+
     llm-agents = {
       # Keep Numtide's pinned nixpkgs graph. Its packages are tested against
       # nixpkgs-unstable; Orion's stable nixpkgs must not be followed here.
@@ -70,6 +75,7 @@
     {
       nixpkgs,
       nixpkgs-stable,
+      agenix,
       llm-agents,
       home-manager,
       home-manager-stable,
@@ -92,9 +98,7 @@
       bbPackage = llmAgentsPackages.bb-app;
       herdrPackage = llmAgentsPackages.herdr;
       # Orion runs T3 with Codex; workstations use its desktop output to connect.
-      # Keep the cached upstream implementation and supported wrappers without
-      # pulling disabled providers into their PATH. Activity collection stays
-      # outside this package boundary.
+      # Reuse upstream's Connect-enabled build and cached implementation.
       t3CodePackage = llmAgentsPackages.t3code.override {
         providerPackages = [ codexPackage ];
       };
@@ -132,6 +136,7 @@
               t3CodePackage
               ;
             homeManagerModule = home-manager-stable.nixosModules.home-manager;
+            agenixNixosModule = agenix.nixosModules.default;
           })
         ];
       };
@@ -196,7 +201,10 @@
           ;
       };
 
-      packages.${system}.bootvine = pkgs.bootvine;
+      packages.${system} = {
+        agenix = agenix.packages.${system}.default;
+        bootvine = pkgs.bootvine;
+      };
 
       checks.${system} =
         (import ./checks {
