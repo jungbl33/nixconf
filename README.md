@@ -128,6 +128,19 @@ base workstation configuration and remains enabled independently of optional
 shared application exception data. Verify placement with a newly opened PiP
 window after activation.
 
+### Niri floating windows
+
+Niri imports the released [COSMIC floating exceptions](https://github.com/pop-os/cosmic-comp/blob/master/data/tiling-exceptions.ron)
+from the pinned Nixpkgs source. These rules affect placement only. Includes are
+applied in order, so a later local rule can set `open-floating false` to tile
+a matching app. Firefox and Zen picture-in-picture use the rules above.
+
+An input update can change the imported matches. Inspect the generated KDL with
+`nix build --no-link --print-out-paths .#checks.x86_64-linux.niri-window-rules`.
+The build validates the generated rules with Niri and bundles the source data.
+Check window placement in the compositor when a change affects a used app.
+Niri and COSMIC can match missing window attributes differently.
+
 ### Shared Niri keyboard workflow
 
 Neumann, Torvalds, Turing, and the optional matrix's Niri sessions share this

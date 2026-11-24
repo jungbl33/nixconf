@@ -2,6 +2,7 @@
   grokBotPackage,
   niriHomeModule,
   niriNixosModule,
+  niriWindowRules,
   noctaliaGreeterModule,
   noctaliaHomeModule,
   stylixHomeModule,
@@ -72,6 +73,7 @@ in
       inherit
         appearance
         grokBotPackage
+        niriWindowRules
         t3CodeDesktopPackage
         zenPackage
         ;

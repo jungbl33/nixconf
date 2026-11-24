@@ -1,5 +1,6 @@
 {
   appearance,
+  niriWindowRules,
   config,
   lib,
   pkgs,
@@ -25,10 +26,13 @@ in
       };
 
       # The palette file is rendered after startup and remains watched.
-      include = {
-        _args = [ "noctalia.kdl" ];
-        _props.optional = true;
-      };
+      include = [
+        { _args = [ "${niriWindowRules}/rules.kdl" ]; }
+        {
+          _args = [ "noctalia.kdl" ];
+          _props.optional = true;
+        }
+      ];
 
       environment = {
         STARSHIP_CONFIG = config.programs.starship.configPath;
