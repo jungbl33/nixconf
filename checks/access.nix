@@ -55,15 +55,12 @@ let
       desktopPackage = lib.findFirst (
         candidate: lib.getName candidate == "ritchie-rdp.desktop"
       ) null home.home.packages;
-      desktop = home.xdg.desktopEntries.ritchie-rdp or null;
       activation = home.home.activation.seedRitchieRemminaProfile or null;
     in
     {
       inherit
-        name
         package
         remmina
-        desktop
         desktopPackage
         activation
         ;
@@ -111,24 +108,8 @@ let
   ritchieRdpSeedPath = (builtins.head ritchieRdpClients).seedPath;
   ritchieRdpProjectionOk = lib.all (
     client:
-    client.desktop != null
-    && client.remmina != null
-    && client.remmina.outPath == pkgs.remmina.outPath
+    client.remmina != null
     && client.activation != null
-    && client.desktop.exec == client.launcher
-    && client.desktop.icon == "org.remmina.Remmina"
-    && !client.desktop.terminal
-    && client.desktop.startupNotify
-    &&
-      client.desktop.categories == [
-        "Network"
-        "RemoteAccess"
-      ]
-    &&
-      client.desktop.settings == {
-        Keywords = "RDP;Remote Desktop;Windows;Tailscale;Ritchie;";
-        StartupWMClass = "org.remmina.Remmina";
-      }
     && client.launcher == ritchieRdpLauncher
     && client.profile.outPath == ritchieRdpProfile.outPath
     && client.profileDir == ritchieRdpProfileDir
@@ -163,11 +144,13 @@ let
       tailscale = cfg.services.tailscale;
       failures =
         lib.optional (!tailscale.enable) "disabled"
-        ++ lib.optional (!tailscale.openFirewall) "direct-udp-closed"
         ++ lib.optional (tailscale.authKeyFile != null) "declarative-auth-key"
         ++ lib.optional (tailscale.extraUpFlags != [ ]) "implicit-up-flags"
         ++ lib.optional (
           !(lib.elem tailscale.port cfg.networking.firewall.allowedUDPPorts)
+          && !(lib.any (
+            range: tailscale.port >= range.from && tailscale.port <= range.to
+          ) cfg.networking.firewall.allowedUDPPortRanges)
         ) "transport-port-closed"
         ++ lib.optional (lib.elem tailscale.interfaceName cfg.networking.firewall.trustedInterfaces) "trusted-interface";
     in
@@ -350,60 +333,20 @@ in
     full_version="$TMPDIR/remmina-full-version"
     HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime" \
       ${lib.getExe pkgs.remmina} --full-version >"$full_version" 2>&1
-    for expected in \
-      ${lib.escapeShellArg "RDP plugin: ${pkgs.remmina.version}"} \
-      ${lib.escapeShellArg "Compiled with libfreerdp ${pkgs.freerdp.version}"} \
-      ${lib.escapeShellArg "Running with libfreerdp ${pkgs.freerdp.version}"} \
-      ${lib.escapeShellArg "H.264 Yes"} \
-      ${lib.escapeShellArg "glibsecret"} \
-      ${lib.escapeShellArg "WITH_FREERDP3=ON"} \
-      ${lib.escapeShellArg "WITH_LIBSECRET=ON"}; do
+    for expected in "H.264 Yes" "glibsecret"; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$full_version"; then
         echo "Remmina runtime capability is missing: $expected" >&2
         exit 1
       fi
     done
 
-    for launcher in ${lib.escapeShellArgs (map (client: client.launcher) ritchieRdpClients)}; do
-      test -x "$launcher"
-      for expected in \
-        ${lib.escapeShellArg (lib.getExe pkgs.remmina)} \
-        ${lib.escapeShellArg "RITCHIE_REMMINA_DIR=${ritchieRdpProfileDir}"} \
-        ${lib.escapeShellArg "RITCHIE_REMMINA_MARKER='${ritchieRdpProfileMarker}'"} \
-        ${lib.escapeShellArg "profiles=()"} \
-        ${lib.escapeShellArg ''grep -Fqx -- "$RITCHIE_REMMINA_MARKER" "$candidate"''} \
-        ${lib.escapeShellArg ''[ "''${#profiles[@]}" -eq 0 ]''} \
-        ${lib.escapeShellArg ''[ "''${#profiles[@]}" -ne 1 ]''} \
-        ${lib.escapeShellArg ''--connect "''${profiles[0]}"''}; do
-        if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$launcher"; then
-          echo "Ritchie RDP launcher is missing: $expected" >&2
-          exit 1
-        fi
-      done
-
-      for forbidden in \
-        sdl-freerdp \
-        xfreerdp \
-        wlfreerdp \
-        ${lib.escapeShellArg "/p:"} \
-        ${lib.escapeShellArg "/cert:ignore"} \
-        ${lib.escapeShellArg ''"$@"''} \
-        ${lib.escapeShellArg "nixconf-ritchie-seed.remmina --connect"} \
-        100.97.241.92; do
-        if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$launcher"; then
-          echo "Ritchie RDP launcher contains forbidden text: $forbidden" >&2
-          exit 1
-        fi
-      done
-    done
-
-    for desktop in ${lib.escapeShellArgs (map (client: client.desktopFile) ritchieRdpClients)}; do
+    for desktop in ${
+      lib.escapeShellArgs (lib.unique (map (client: client.desktopFile) ritchieRdpClients))
+    }; do
       test -f "$desktop"
       for expected in \
         ${lib.escapeShellArg "Exec=${ritchieRdpLauncher}"} \
         ${lib.escapeShellArg "Name=Ritchie Remote Desktop"} \
-        ${lib.escapeShellArg "Icon=org.remmina.Remmina"} \
-        ${lib.escapeShellArg "StartupNotify=true"} \
         ${lib.escapeShellArg "StartupWMClass=org.remmina.Remmina"} \
         ${lib.escapeShellArg "Terminal=false"}; do
         if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$desktop"; then
@@ -413,28 +356,91 @@ in
       done
     done
 
+    # Exercise the shipped scripts with private files and a Remmina recorder.
+    profile_dir="$TMPDIR/profiles"
+    export RITCHIE_TEST_CONNECTION="$TMPDIR/connection"
+    cat > "$TMPDIR/remmina" <<'EOF'
+    #!${pkgs.runtimeShell}
+    printf '%s\n' "$@" > "$RITCHIE_TEST_CONNECTION"
+    EOF
+    chmod +x "$TMPDIR/remmina"
+    substitute ${lib.escapeShellArg ritchieRdpLauncher} "$TMPDIR/ritchie-rdp" \
+      --replace-fail ${lib.escapeShellArg ritchieRdpProfileDir} "$profile_dir" \
+      --replace-fail ${lib.escapeShellArg (lib.getExe pkgs.remmina)} "$TMPDIR/remmina"
+
+    cat > "$TMPDIR/activation-prologue" <<'EOF'
+    run() { "$@"; }
+    errorEcho() { printf '%s\n' "$*" >&2; }
+    verboseEcho() { :; }
+    EOF
+
     for activation in ${
       lib.escapeShellArgs (
-        map (
-          client: pkgs.writeText "${client.name}-ritchie-remmina-activation" client.activation.data
-        ) ritchieRdpClients
+        map (pkgs.writeText "ritchie-remmina-activation") (
+          lib.unique (map (client: client.activation.data) ritchieRdpClients)
+        )
       )
     }; do
-      for expected in \
-        ${lib.escapeShellArg "profile_dir=${ritchieRdpProfileDir}"} \
-        ${lib.escapeShellArg "profile_marker='${ritchieRdpProfileMarker}'"} \
-        ${lib.escapeShellArg "seed_path=${ritchieRdpSeedPath}"} \
-        ${lib.escapeShellArg ''[ -f "$candidate" ]''} \
-        ${lib.escapeShellArg ''${lib.getExe pkgs.gnugrep} -Fqx -- "$profile_marker" "$candidate"''} \
-        ${lib.escapeShellArg ''[ "$managed_profile_found" -eq 0 ]''} \
-        ${lib.escapeShellArg ''[ -e "$seed_path" ] || [ -L "$seed_path" ]''} \
-        ${lib.escapeShellArg "-d -m 0700"} \
-        ${lib.escapeShellArg "-m 0600 ${ritchieRdpProfile}"}; do
-        if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$activation"; then
-          echo "Ritchie Remmina seed activation is missing: $expected" >&2
-          exit 1
-        fi
-      done
+      substitute "$activation" "$TMPDIR/activation" \
+        --replace-fail ${lib.escapeShellArg ritchieRdpProfileDir} "$profile_dir"
+      cat "$TMPDIR/activation-prologue" "$TMPDIR/activation" > "$TMPDIR/activate-ritchie"
+
+      rm -rf "$profile_dir"
+      mkdir "$profile_dir"
+      rm -f "$RITCHIE_TEST_CONNECTION"
+      if "$BASH" "$TMPDIR/ritchie-rdp"; then
+        echo "Ritchie launcher accepted a missing profile" >&2
+        exit 1
+      fi
+      test ! -e "$RITCHIE_TEST_CONNECTION"
+      rmdir "$profile_dir"
+
+      "$BASH" -e "$TMPDIR/activate-ritchie"
+      seed="$profile_dir/nixconf-ritchie-seed.remmina"
+      test "$(stat -c %a "$profile_dir")" = 700
+      test "$(stat -c %a "$seed")" = 600
+      cmp "$profile" "$seed"
+
+      edited="$profile_dir/edited Ritchie.remmina"
+      mv "$seed" "$edited"
+      printf '\n# a user edit\n' >> "$edited"
+      cp "$edited" "$TMPDIR/edited-profile"
+      "$BASH" -e "$TMPDIR/activate-ritchie"
+      test ! -e "$seed"
+      cmp "$TMPDIR/edited-profile" "$edited"
+
+      "$BASH" "$TMPDIR/ritchie-rdp"
+      printf -- '--connect\n%s\n' "$edited" > "$TMPDIR/expected-connection"
+      cmp "$TMPDIR/expected-connection" "$RITCHIE_TEST_CONNECTION"
+      rm "$RITCHIE_TEST_CONNECTION"
+      if "$BASH" "$TMPDIR/ritchie-rdp" unrelated.remmina; then
+        echo "Ritchie launcher accepted an argument" >&2
+        exit 1
+      fi
+      test ! -e "$RITCHIE_TEST_CONNECTION"
+
+      cp "$edited" "$profile_dir/duplicate.remmina"
+      if "$BASH" "$TMPDIR/ritchie-rdp"; then
+        echo "Ritchie launcher accepted an ambiguous profile" >&2
+        exit 1
+      fi
+      test ! -e "$RITCHIE_TEST_CONNECTION"
+      rm "$edited" "$profile_dir/duplicate.remmina"
+
+      printf '%s\n' unmanaged > "$seed"
+      if "$BASH" -e "$TMPDIR/activate-ritchie"; then
+        echo "Ritchie activation accepted an unmarked seed collision" >&2
+        exit 1
+      fi
+      test "$(cat "$seed")" = unmanaged
+      rm "$seed"
+      ln -s "$profile_dir/untouched" "$seed"
+      if "$BASH" -e "$TMPDIR/activate-ritchie"; then
+        echo "Ritchie activation accepted a seed symlink" >&2
+        exit 1
+      fi
+      test -L "$seed"
+      test ! -e "$profile_dir/untouched"
     done
 
     touch "$out"

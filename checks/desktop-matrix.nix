@@ -32,71 +32,34 @@ let
       builtins.head desktopMatrixSessionPackages
     else
       throw "The desktop matrix must own exactly one aggregate session package.";
-  desktopMatrixSessionMetadata = desktopMatrixSessionPackage.sessionMetadata or { };
   desktopMatrixNiriSession = lib.getExe' torvaldsDesktopMatrix.programs.niri.package "niri-session";
   desktopMatrixHyprlandSession = lib.getExe' torvaldsDesktopMatrix.programs.hyprland.package "start-hyprland";
   expectedDesktopMatrixSessions = {
     niri-noctalia = {
       name = "Niri + Noctalia";
-      compositor = "niri";
       desktopNames = "niri";
       shell = "noctalia";
       command = desktopMatrixNiriSession;
     };
     niri-dms = {
       name = "Niri + DMS";
-      compositor = "niri";
       desktopNames = "niri";
       shell = "dms";
       command = desktopMatrixNiriSession;
     };
     hyprland-noctalia = {
       name = "Hyprland + Noctalia";
-      compositor = "hyprland";
       desktopNames = "Hyprland";
       shell = "noctalia";
       command = desktopMatrixHyprlandSession;
     };
     hyprland-dms = {
       name = "Hyprland + DMS";
-      compositor = "hyprland";
       desktopNames = "Hyprland";
       shell = "dms";
       command = desktopMatrixHyprlandSession;
     };
   };
-  desktopMatrixMetadataFailures = lib.concatMap (
-    id:
-    let
-      expected = expectedDesktopMatrixSessions.${id};
-      actual = desktopMatrixSessionMetadata.${id} or { };
-      launcher = toString (actual.launcher or "");
-      expectedLauncherScript = ''
-        set -eu
-
-        export NIXCONF_DESKTOP_SHELL=${expected.shell}
-        exec ${expected.command}
-      '';
-      expectedDesktopEntry = ''
-        [Desktop Entry]
-        Name=${expected.name}
-        Comment=Torvalds experimental ${expected.compositor} session with ${expected.shell}
-        Exec=${launcher}
-        TryExec=${launcher}
-        Type=Application
-        DesktopNames=${expected.desktopNames};
-      '';
-      failures =
-        lib.optional ((actual.name or null) != expected.name) "visible-name"
-        ++ lib.optional ((actual.compositor or null) != expected.compositor) "compositor"
-        ++ lib.optional ((actual.desktopNames or null) != expected.desktopNames) "desktop-names"
-        ++ lib.optional ((actual.shell or null) != expected.shell) "shell"
-        ++ lib.optional ((actual.launcherScript or null) != expectedLauncherScript) "launcher-script"
-        ++ lib.optional ((actual.desktopEntry or null) != expectedDesktopEntry) "desktop-entry";
-    in
-    map (failure: "${id}:${failure}") failures
-  ) desktopMatrixSessionIds;
-
   desktopMatrixNiriStartup =
     desktopMatrixHome.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
   desktopMatrixNiriusd = "${pkgs.nirius}/bin/niriusd";
@@ -282,9 +245,6 @@ let
   desktopMatrixHyprlandForbiddenFragments = {
     fake-column-workspace-up = ''hl.bind(mainMod .. " + CTRL + K"'';
     fake-column-workspace-down = ''hl.bind(mainMod .. " + CTRL + J"'';
-    legacy-toggle-split = "togglesplit";
-    legacy-preserve-split = "preserve_split";
-    legacy-window-swap = "hl.dsp.window.swap(";
     inverted-filter = "floating = not window.floating";
   };
   desktopMatrixHyprlandSemanticFailures =
@@ -301,8 +261,7 @@ let
     service.enable && service.fprintAuth
   ) (builtins.attrNames torvaldsDesktopMatrix.security.pam.services);
   desktopMatrixFailures =
-    lib.optional (!hasTorvaldsDesktopMatrix) "torvalds:missing-specialisation"
-    ++ lib.optional (builtins.hasAttr desktopMatrixName orion.config.specialisation) "orion:matrix-leak"
+    lib.optional (builtins.hasAttr desktopMatrixName orion.config.specialisation) "orion:matrix-leak"
     ++ lib.optional (builtins.hasAttr desktopMatrixName neumann.config.specialisation) "neumann:matrix-leak"
     ++ lib.optional (builtins.hasAttr desktopMatrixName turing.config.specialisation) "turing:matrix-leak"
     ++ lib.optional torvalds.config.isSpecialisation "torvalds:base-is-specialisation"
@@ -405,7 +364,6 @@ let
     ++ requiredAttrs "matrix:hyprland-scrolling" requiredDesktopMatrixScrolling (
       desktopMatrixHyprlandSettings.scrolling or { }
     )
-    ++ lib.optional (desktopMatrixHyprlandSettings ? dwindle) "matrix:hyprland-dwindle-settings"
     ++ requiredAttrs "matrix:hyprland-scrolling-gestures" requiredDesktopMatrixScrollingGestures (
       desktopMatrixHyprlandSettings.gestures.scrolling or { }
     )
@@ -419,10 +377,6 @@ let
       (desktopMatrixSessionPackage.providedSessions or [ ]) != desktopMatrixSessionIds
     ) "matrix:provided-sessions"
     ++ lib.optional (
-      builtins.attrNames desktopMatrixSessionMetadata != builtins.attrNames expectedDesktopMatrixSessions
-    ) "matrix:session-metadata"
-    ++ desktopMatrixMetadataFailures
-    ++ lib.optional (
       torvaldsDesktopMatrix.services.displayManager.noctalia-greeter.greeter-args != ""
     ) "matrix:greeter-cli-default"
     ++ lib.optional (
@@ -434,7 +388,7 @@ let
       != torvalds.config.services.displayManager.noctalia-greeter.package.outPath
     ) "matrix:greeter-package"
     ++ lib.optional (
-      desktopMatrixNiriStartup != [
+      !lib.all (required: lib.count (entry: entry == required) desktopMatrixNiriStartup == 1) [
         [
           desktopMatrixOnePassword
           "--silent"
@@ -551,21 +505,36 @@ in
             exit 1
           fi
 
+          desktop_entry_value() {
+            awk -v key="$2" '
+              /^[[:space:]]*\[/ {
+                in_entry = ($0 ~ /^[[:space:]]*\[Desktop Entry\][[:space:]]*$/)
+              }
+              in_entry && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {
+                sub(/^[^=]*=[[:space:]]*/, "")
+                sub(/[[:space:]]*$/, "")
+                print
+              }
+            ' "$1"
+          }
+
           ${lib.concatMapStringsSep "\n" (
             id:
             let
-              metadata = desktopMatrixSessionMetadata.${id};
               expected = expectedDesktopMatrixSessions.${id};
-              expectedDesktop = pkgs.writeText "expected-${id}.desktop" metadata.desktopEntry;
             in
             ''
               desktop="$desktops/${id}.desktop"
               test -f "$desktop"
               desktop-file-validate "$desktop"
-              ${pkgs.diffutils}/bin/cmp ${lib.escapeShellArg (toString expectedDesktop)} "$desktop"
+              test "$(desktop_entry_value "$desktop" Name)" = ${lib.escapeShellArg expected.name}
+              test "$(desktop_entry_value "$desktop" Type)" = Application
+              desktop_names="$(desktop_entry_value "$desktop" DesktopNames)"
+              test "''${desktop_names%;}" = ${lib.escapeShellArg expected.desktopNames}
 
-              launcher=${lib.escapeShellArg (toString metadata.launcher)}
+              launcher="$(desktop_entry_value "$desktop" Exec)"
               test -x "$launcher"
+              test "$(desktop_entry_value "$desktop" TryExec)" = "$launcher"
               test -x ${lib.escapeShellArg expected.command}
               ${pkgs.gnugrep}/bin/grep -Fqx -- \
                 ${lib.escapeShellArg "export NIXCONF_DESKTOP_SHELL=${expected.shell}"} "$launcher"

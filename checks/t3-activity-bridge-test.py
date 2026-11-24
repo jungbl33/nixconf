@@ -108,10 +108,6 @@ def utterances(payload: JsonObject) -> list[JsonObject]:
     return [as_object(item) for item in as_list(payload["utterances"])]
 
 
-def load_object(path: Path) -> JsonObject:
-    return as_object(cast(object, json.loads(path.read_text(encoding="utf-8"))))
-
-
 def message_event(
     sequence: int,
     event_id: str,
@@ -367,26 +363,23 @@ class ActivityBridgeTests(unittest.TestCase):
                 _ = first.drain_once()
 
             self.assertEqual(list(inbox.glob("*.json")), [])
-            saved = load_object(state)
             self.assertEqual(state.stat().st_mode & 0o777, 0o600)
             self.assertEqual(
                 state.with_name(state.name + ".lock").stat().st_mode & 0o777,
                 0o600,
             )
-            self.assertEqual(saved["last_sequence"], 7)
-            ready = as_list(saved["ready"])
-            self.assertEqual(len(ready), 1)
-            self.assertEqual(saved["pending"], {})
+            inspection = first.inspect_once()
+            self.assertEqual(inspection.ready_count, 1)
+            self.assertEqual(inspection.pending_exchanges, 0)
             self.assertEqual(
-                saved["source_manifest"],
-                {
-                    "future-conversation-surface:event:event-user": {
-                        "event_id": "future-conversation-surface:event:event-user",
-                        "occurred_at": "2026-08-30T00:01:00+09:00",
-                    }
-                },
+                inspection.source_events,
+                [{
+                    "event_id": "future-conversation-surface:event:event-user",
+                    "occurred_at": "2026-08-30T00:01:00+09:00",
+                }],
             )
-            payload = as_object(ready[0])
+            self.assertEqual(len(attempts), 1)
+            payload = attempts[0]
             payload_utterances = utterances(payload)
             self.assertEqual(
                 payload["event_id"],
@@ -418,9 +411,9 @@ class ActivityBridgeTests(unittest.TestCase):
             report = second.drain_once()
             self.assertEqual(report.captured_exchanges, 1)
             self.assertEqual(captured, [payload])
-            saved = load_object(state)
-            self.assertEqual(saved["ready"], [])
-            self.assertEqual(saved["source_manifest"], {})
+            inspection = second.inspect_once()
+            self.assertEqual(inspection.ready_count, 0)
+            self.assertEqual(inspection.source_events, [])
 
             # An exporter replay after the successful capture advances nothing,
             # calls nothing, and is still safe to clean from the raw inbox.

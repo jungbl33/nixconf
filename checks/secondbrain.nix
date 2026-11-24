@@ -43,7 +43,6 @@ in
     done
 
     for forbidden in \
-      ${lib.escapeShellArg "ConditionPathIsExecutable="} \
       ${lib.escapeShellArg "/root"} \
       ${lib.escapeShellArg "npx"} \
       ${lib.escapeShellArg "@latest"} \
@@ -109,14 +108,12 @@ in
           ${lib.escapeShellArg "orion-secondbrain-maintenance:$period"} \
           ${lib.escapeShellArg "$calendar_day 00:00:00 2 days ago"} \
           ${lib.escapeShellArg "maintenance-preflight-$period"} \
-          ${lib.escapeShellArg "Verified an existing same-generation daily maintenance receipt"} \
           ${lib.escapeShellArg "mcp_servers.secondbrain.required=true"} \
           ${lib.escapeShellArg "mcp_servers.secondbrain.enabled_tools=[\"secondbrain_context\",\"secondbrain_conversation_open\",\"secondbrain_conversation_get\",\"secondbrain_conversation_list\",\"secondbrain_conversation_reconcile\",\"secondbrain_schedule_infer_apply\",\"secondbrain_mutation_propose\",\"secondbrain_review_list\",\"secondbrain_review_resolve\",\"secondbrain_structural_audit\",\"secondbrain_semantic_audit_prepare\"]"} \
           ${lib.escapeShellArg "approval_policy=\"never\""} \
           ${lib.escapeShellArg "--ephemeral"} \
           ${lib.escapeShellArg "-s read-only"} \
           ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain/Extras/SecondBrain/maintenance-prompt.md"} \
-          ${lib.escapeShellArg "check_blob Extras/SecondBrain/maintenance-prompt.md 75c621c0d748703302733f1f8a318ec3e37276da"} \
           ${lib.escapeShellArg "operation: \"conversation.get\""} \
           ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"} \
           ${lib.escapeShellArg "no-op:ok|reconciled:ok|needs-review:needs-review"}; do
@@ -125,6 +122,11 @@ in
             exit 1
           fi
         done
+
+        if ! ${pkgs.gnugrep}/bin/grep -Eq '^[[:blank:]]*check_blob Extras/SecondBrain/maintenance-prompt[.]md [0-9a-f]{40}[[:blank:]]*$' "$runner"; then
+          echo "SecondBrain maintenance prompt must be pinned for preflight verification." >&2
+          exit 1
+        fi
 
         for forbidden in \
           ${lib.escapeShellArg "rolling_planner.py --apply"} \

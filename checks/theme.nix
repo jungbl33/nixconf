@@ -334,9 +334,15 @@ let
   failedThemeContracts =
     map (entry: entry.label) (builtins.filter (entry: !entry.assertion) themeContractResults)
     ++ workstationNoctaliaStartupFailures;
-  expectedGtkRoot = ''
-    @import url("noctalia.css");
-  '';
+  gtkRootImportsPalette =
+    text:
+    let
+      trivia = ''([[:space:]]|/\*([^*]|\*+[^*/])*\*+/)'';
+      quotedPalette = ''("noctalia\.css"|'noctalia\.css')'';
+      palette = ''(${quotedPalette}|url\([[:space:]]*(${quotedPalette}|noctalia\.css)[[:space:]]*\))'';
+    in
+    builtins.isString text
+    && builtins.match "${trivia}*@import${trivia}+${palette}${trivia}*;${trivia}*" text != null;
   desktopThemeFailures = lib.concatMap (
     target:
     let
@@ -380,10 +386,35 @@ let
         version: settings:
         let
           fonts = settings.Fonts or { };
-          suffix = if version == 5 then "50,0,0,0,0,0" else "400,0,0,0,0,0,0,0,0,0,100,1";
+          fontMatches =
+            family: font:
+            let
+              fields = lib.splitString "," (lib.removePrefix "\"" (lib.removeSuffix "\"" font));
+              count = builtins.length fields;
+              # QFont interprets a short description's weight on the legacy scale.
+              normalWeight = if version == 6 && count >= 16 then "400" else "50";
+            in
+            builtins.isString font
+            && count >= 10
+            && count <= (if version == 5 then 11 else 17)
+            && builtins.head fields == family
+            && builtins.match ''12(\.0+)?'' (builtins.elemAt fields 1) != null
+            && builtins.match "(-[0-9]+|0)" (builtins.elemAt fields 2) != null
+            && builtins.elemAt fields 4 == normalWeight
+            && builtins.elemAt fields 5 == "0"
+            && (
+              !(builtins.elem count [
+                11
+                17
+              ])
+              || builtins.elem (builtins.elemAt fields (count - 1)) [
+                ""
+                "Regular"
+              ]
+            );
         in
-        (fonts.fixed or null) == ''"Sarasa Term J,12,-1,5,${suffix}"''
-        && (fonts.general or null) == ''"Sarasa Gothic J,12,-1,5,${suffix}"'';
+        fontMatches "Sarasa Term J" (fonts.fixed or "")
+        && fontMatches "Sarasa Gothic J" (fonts.general or "");
       failures =
         lib.optional (
           !(home.gtk.enable && !home.gtk.gtk2.enable && home.gtk.gtk3.enable && home.gtk.gtk4.enable)
@@ -415,7 +446,7 @@ let
         ++ lib.optional (!hasExactPackage pkgs.adw-gtk3 home.home.packages) "adw-gtk3-package"
         ++ lib.optional (!hasExactPackage pkgs.glib home.home.packages) "gsettings-package"
         ++ lib.optional (
-          !((gtk3Root.text or null) == expectedGtkRoot && (gtk4Root.text or null) == expectedGtkRoot)
+          !(gtkRootImportsPalette (gtk3Root.text or "") && gtkRootImportsPalette (gtk4Root.text or ""))
         ) "gtk-root-css"
         ++ lib.optional (
           !(
@@ -550,23 +581,16 @@ in
     verify_runtime_helper ${lib.escapeShellArg communityThemeHelper} "community-theme-helper"
     verify_runtime_helper ${lib.escapeShellArg applyReceiptTemplate.post_hook} "theme-receipt-hook"
 
-    verify_receipt_hook() {
-      candidate="$1"
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg (toString communityCacheInspector)} "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- '--frontier' "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg applyReceiptStagedPath} "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg applyReceiptFinalPath} "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg themeBootstrapStatusPath} "$candidate" || return 1
-      ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg ''${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$publish" "$final"''} "$candidate" || return 1
-    }
-    verify_receipt_hook ${lib.escapeShellArg applyReceiptTemplate.post_hook}
-
-    cp ${lib.escapeShellArg applyReceiptTemplate.post_hook} broken-receipt-hook
-    ${pkgs.gnused}/bin/sed -i '/--frontier/d' broken-receipt-hook
-    if verify_receipt_hook broken-receipt-hook; then
-      echo "receipt hook fixture accepted a missing cache frontier" >&2
-      exit 1
-    fi
+    receipt_hook=${lib.escapeShellArg applyReceiptTemplate.post_hook}
+    for expected in \
+      ${lib.escapeShellArg (toString communityCacheInspector)} \
+      --frontier \
+      ${lib.escapeShellArg applyReceiptStagedPath} \
+      ${lib.escapeShellArg applyReceiptFinalPath} \
+      ${lib.escapeShellArg themeBootstrapStatusPath} \
+      ${lib.escapeShellArg ''${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$publish" "$final"''}; do
+      ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$receipt_hook"
+    done
 
     touch "$out"
   '';

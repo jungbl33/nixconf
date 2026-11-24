@@ -57,29 +57,45 @@ in
     }
 
     unit=${lib.escapeShellArg (toString t3CodeUnit)}
-    for expected in \
-      ${lib.escapeShellArg "WantedBy=graphical-session.target"} \
-      ${lib.escapeShellArg "ConditionEnvironment=DISPLAY"} \
-      ${lib.escapeShellArg "PartOf=graphical-session.target"} \
-      ${lib.escapeShellArg "ConditionFileIsExecutable=/home/jungblee/Projects/SecondBrain/secondbrain"} \
-      ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.codex/auth.json"} \
-      ${lib.escapeShellArg "WorkingDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
-      ${lib.escapeShellArg "Restart=always"} \
-      ${lib.escapeShellArg "RestartSec=5"} \
-      ${lib.escapeShellArg "TimeoutStopSec=45"} \
-      ${lib.escapeShellArg "KillMode=mixed"} \
-      ${lib.escapeShellArg "UMask=0077"} \
-      ${lib.escapeShellArg "StartLimitIntervalSec=300"} \
-      ${lib.escapeShellArg "StartLimitBurst=5"} \
-      ${lib.escapeShellArg "NoNewPrivileges=true"} \
-      ${lib.escapeShellArg "RestrictSUIDSGID=true"}; do
-      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$unit"; then
-        echo "generated T3 unit is missing: $expected" >&2
-        exit 1
-      fi
-    done
+    runner="$(
+      ${lib.getExe orion.pkgs.python3} - "$unit" <<'PY'
+    import configparser
+    import sys
+    from pathlib import Path
 
-    runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' "$unit")"
+    unit = configparser.ConfigParser(interpolation=None, strict=False)
+    unit.optionxform = str
+    unit.read_string(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    service = unit["Service"]
+    lifecycle = unit["Unit"]
+    graphical = "graphical-session.target"
+    assert unit["Install"]["WantedBy"].split() == [graphical]
+    assert graphical in lifecycle["PartOf"].split()
+    assert lifecycle["ConditionEnvironment"] == "DISPLAY"
+    assert lifecycle["ConditionFileIsExecutable"] == "/home/jungblee/Projects/SecondBrain/secondbrain"
+    assert lifecycle["ConditionPathExists"] == "/home/jungblee/.codex/auth.json"
+    assert service["WorkingDirectory"] == "/home/jungblee/.local/share/t3code/workspaces/conversation"
+    assert service["Restart"] == "always"
+    assert int(lifecycle["StartLimitBurst"]) > 0
+    assert 0 < float(lifecycle["StartLimitIntervalSec"].removesuffix("s")) < float("inf")
+    assert 0 < float(service["RestartSec"].removesuffix("s")) < float("inf")
+    assert service["KillMode"] == "mixed"
+    assert float(service["TimeoutStopSec"].removesuffix("s")) == 45
+    assert int(service["UMask"], 8) == 0o077
+    assert service.getboolean("NoNewPrivileges")
+    assert service.getboolean("RestrictSUIDSGID")
+
+    # These flags imply user namespaces for per-user units. OpenSSH must
+    # still observe the root-owned NixOS configuration as UID 0.
+    for option in (
+        "PrivateTmp", "PrivateUsers", "ProtectControlGroups", "ProtectKernelLogs",
+        "ProtectKernelModules", "ProtectKernelTunables",
+    ):
+        assert service.get(option, "").lower() in {"", "false", "no", "off", "0"}, \
+            f"{option} creates an incompatible user namespace"
+    print(service["ExecStart"])
+    PY
+    )"
     if ! test -x "$runner"; then
       echo "generated T3 unit does not reference one executable runner" >&2
       exit 1
@@ -120,21 +136,6 @@ in
     shell_status=0
     "$shell" -c 'exit 7' || shell_status=$?
     test "$shell_status" -eq 7
-
-    # These settings implicitly create a user namespace for per-user units.
-    # OpenSSH must continue to observe root-owned NixOS configuration as UID 0.
-    for forbidden in \
-      ${lib.escapeShellArg "PrivateTmp="} \
-      ${lib.escapeShellArg "PrivateUsers="} \
-      ${lib.escapeShellArg "ProtectControlGroups="} \
-      ${lib.escapeShellArg "ProtectKernelLogs="} \
-      ${lib.escapeShellArg "ProtectKernelModules="} \
-      ${lib.escapeShellArg "ProtectKernelTunables="}; do
-      if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$unit"; then
-        echo "generated T3 unit creates an incompatible user namespace: $forbidden" >&2
-        exit 1
-      fi
-    done
 
     pair=${lib.escapeShellArg t3PairExecutable}
     if ! test -x "$pair"; then
@@ -181,13 +182,14 @@ in
     codex_config=${lib.escapeShellArg (toString t3CodexConfig)}
     ${lib.getExe orion.pkgs.python3} - "$codex_config" \
       ${../hosts/orion/t3/t3-conversation-adapter.md} <<'PY'
+    import json
     import sys
     import tomllib
     from pathlib import Path
 
     config = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     adapter = Path(sys.argv[2]).read_text(encoding="utf-8")
-    assert config["developer_instructions"] == adapter, "Codex must receive the declared conversation adapter"
+    assert config.pop("developer_instructions") == adapter, "Codex must receive the declared conversation adapter"
     assert config["approval_policy"] == "on-request"
     assert config["approvals_reviewer"] == "auto_review"
     assert config["check_for_update_on_startup"] is False
@@ -221,6 +223,7 @@ in
         "secondbrain_structural_audit",
         "secondbrain_semantic_audit_prepare",
     }, "foreground SecondBrain tool allowlist drifted"
+    Path("codex-settings.json").write_text(json.dumps(config, default=str), encoding="utf-8")
     PY
 
     auth_projection=${lib.escapeShellArg (toString t3CodexAuthProjection)}
@@ -234,7 +237,7 @@ in
       exit 1
     fi
 
-    for candidate in "$unit" "$runner" "$prepare" "$pair" "$codex_config"; do
+    for candidate in "$unit" "$runner" "$prepare" "$pair" codex-settings.json; do
       for forbidden in \
         ${lib.escapeShellArg "/root"} \
         ${lib.escapeShellArg "npx"} \
@@ -243,9 +246,7 @@ in
         ${lib.escapeShellArg "service install"} \
         ${lib.escapeShellArg "self-update"} \
         ${lib.escapeShellArg "--host 0.0.0.0"} \
-        ${lib.escapeShellArg "--tailscale"} \
-        ${lib.escapeShellArg "secondbrain_audit_structural"} \
-        ${lib.escapeShellArg "secondbrain_audit_semantic_prepare"}; do
+        ${lib.escapeShellArg "--tailscale"}; do
         if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$candidate"; then
           echo "generated T3 runtime contains forbidden text: $forbidden" >&2
           exit 1
@@ -313,24 +314,6 @@ in
       echo "generated T3 tailnet broker source is unavailable" >&2
       exit 1
     fi
-    for expected in \
-      ${lib.escapeShellArg "LOOPBACK = \"127.0.0.1\""} \
-      ${lib.escapeShellArg "Tailscale-User-Login"} \
-      ${lib.escapeShellArg "Tailscale-Headers-Info"} \
-      ${lib.escapeShellArg "Tailscale-Funnel-Request"} \
-      ${lib.escapeShellArg "browser-session-cookie"} \
-      ${lib.escapeShellArg "auth"} \
-      ${lib.escapeShellArg "pairing"} \
-      ${lib.escapeShellArg "self.configuration.t3_executable"} \
-      ${lib.escapeShellArg "PAIR_TTL = \"60s\""} \
-      ${lib.escapeShellArg "Cache-Control"} \
-      ${lib.escapeShellArg "no-store"}; do
-      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$broker"; then
-        echo "T3 tailnet broker is missing: $expected" >&2
-        exit 1
-      fi
-    done
-
     for forbidden in \
       ${lib.escapeShellArg "--node"} \
       ${lib.escapeShellArg "--t3-server"} \

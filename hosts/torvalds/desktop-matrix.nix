@@ -63,13 +63,9 @@ let
         DesktopNames=${definition.desktopNames};
       '';
     in
-    definition
-    // {
-      inherit
-        desktopEntry
-        launcher
-        launcherScript
-        ;
+    {
+      inherit (definition) id;
+      inherit desktopEntry;
     }
   ) sessionDefinitions;
 
@@ -78,25 +74,7 @@ let
   desktopMatrixSessions =
     pkgs.runCommand "torvalds-desktop-matrix-sessions"
       {
-        passthru = {
-          providedSessions = sessionIds;
-          sessionMetadata = builtins.listToAttrs (
-            map (session: {
-              name = session.id;
-              value = {
-                inherit (session)
-                  compositor
-                  desktopEntry
-                  desktopNames
-                  launcher
-                  launcherScript
-                  name
-                  shell
-                  ;
-              };
-            }) sessions
-          );
-        };
+        passthru.providedSessions = sessionIds;
       }
       ''
         install -d "$out/share/wayland-sessions"

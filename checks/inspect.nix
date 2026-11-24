@@ -70,23 +70,17 @@ let
   packages = view.hosts.test.packages.system;
 in
 assert
-  builtins.attrNames view == [
-    "hosts"
-    "nixosConfigurations"
-  ];
-assert
   builtins.attrNames view.hosts == [
     "system-only"
     "test"
     "unselected"
   ];
-assert
-  builtins.attrNames view.hosts.unselected == [
-    "home"
-    "options"
-    "packages"
-    "system"
-  ];
+assert builtins.all (name: builtins.hasAttr name view.hosts.unselected) [
+  "home"
+  "options"
+  "packages"
+  "system"
+];
 assert view.hosts.system-only.system.networking.hostName == "system-only";
 assert view.nixosConfigurations.test.config.networking.hostName == "fixture";
 assert view.hosts.test.home.programs.helix.enable;

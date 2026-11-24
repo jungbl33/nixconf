@@ -80,7 +80,7 @@ class FakeRuntime:
 
 @contextlib.contextmanager
 def running_server(runtime: FakeRuntime):
-    server = BROKER.LaunchServer((BROKER.LOOPBACK, 0), runtime)
+    server = BROKER.LaunchServer(("127.0.0.1", 0), runtime)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -350,13 +350,14 @@ class RuntimeContractTests(unittest.TestCase):
             def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler API
                 self.server.observed_path = self.path
                 self.server.observed_cookie = self.headers.get("Cookie")
+                self.server.observed_host = self.headers.get("Host")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
-        server = http.server.HTTPServer((BROKER.LOOPBACK, 0), SessionHandler)
+        server = http.server.HTTPServer(("127.0.0.1", 0), SessionHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -366,6 +367,8 @@ class RuntimeContractTests(unittest.TestCase):
             self.assertTrue(runtime.session_is_valid("t3_session=contract-test"))
             self.assertEqual(server.observed_path, "/api/auth/session")
             self.assertEqual(server.observed_cookie, "t3_session=contract-test")
+            host_port = server.server_address[1]
+            self.assertIn(server.observed_host, (f"127.0.0.1:{host_port}", f"localhost:{host_port}"))
         finally:
             server.shutdown()
             server.server_close()
@@ -496,7 +499,7 @@ class PairingValidationTests(unittest.TestCase):
                 "--base-dir",
                 "/var/lib/t3",
                 "--ttl",
-                BROKER.PAIR_TTL,
+                "60s",
                 "--label",
                 BROKER.PAIR_LABEL,
                 "--base-url",

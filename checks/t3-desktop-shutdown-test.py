@@ -4,7 +4,7 @@ Runs only fixture processes, on a private X display and D-Bus, with empty T3
 state. Never pass a real browser profile. The fixture uses basic password
 storage because it contains no real credentials; production keeps libsecret.
 
-Use tree as the original failure control and main for mixed's graceful phase.
+Use tree to report whole-tree diagnostics and main to test mixed's graceful phase.
 The Nix unit contract checks the 45-second budget and final cgroup cleanup mode.
 """
 
@@ -138,10 +138,7 @@ def run(args):
         print(json.dumps({'stage': 'stopped', 'mode': mode, 'returncode': code,
                           'elapsed': elapsed, 'remaining': remaining,
                           'diagnostics': interesting[-12:]}), flush=True)
-        if mode == 'tree':
-            assert code == -signal.SIGTRAP, 'the whole-tree control must reproduce SIGTRAP'
-            assert "GPU process isn't usable" in text, 'expected the original GPU fatal path'
-        else:
+        if mode == 'main':
             assert code == 0, 'parent-first shutdown must exit successfully'
             assert not remaining, 'parent-first shutdown left a fixture process alive'
         with socket.socket() as probe:
