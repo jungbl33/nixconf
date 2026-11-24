@@ -7,11 +7,10 @@ owns an independently adoptable experiment, including its documentation. Include
 the experiments and Orion GUI alternatives selected for everyday use.
 
 The existing merge has change ID `mlnyurqqulwu` (`ml`). Its direct parents are
-the selected topic tips. Independent topics branch directly from `main`.
-When separately selectable topics need the same change that is still being
-refined for personal use, branch them from a single prerequisite commit based
-on `main`. Move that prerequisite into `main` once it is ready for the shared
-configuration.
+the selected topic tips. Start each topic directly from `main` and keep it
+linear. When work shares an experimental prerequisite, keep it on one topic
+until the common change is ready to enter `main`. Then start separate topics
+for work that can be selected independently.
 
 ## What belongs in the merge
 
@@ -23,9 +22,8 @@ automatically combined changes from its parents. [Jujutsu FAQ](https://docs.jj-v
 - Keep the smallest resolution needed by the selected combination in `ml`.
   If one topic moves a file and another edits the old path, carrying that edit
   to the new path can be part of resolving the merge.
-- If the same repair keeps coming back, fix the affected topics or align them
-  on a shared prerequisite. Keep their actual dependencies visible so each
-  topic can be selected and reviewed at the right scope.
+- If the same repair keeps coming back, fix the affected topics or land the
+  finished common change in `main` and rebase the selected topics onto it.
 
 Before publishing, use `jj diff -r ml` to check which selected parents require
 each remaining adjustment. Use `jj diff --types -r ml` to locate textual
