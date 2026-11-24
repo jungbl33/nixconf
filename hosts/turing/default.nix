@@ -11,7 +11,6 @@
   imports = hardwareModules ++ [
     ./hardware-configuration.nix
     ./input.nix
-    ./coursework.nix
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/tailscale-client.nix

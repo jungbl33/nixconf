@@ -551,31 +551,9 @@ select and copy the required kernel modules rather than recompiling the kernel.
 
 ### Coursework tools on Turing
 
-Turing selects `hosts/turing/coursework.nix` for its course applications and
-their required OS access. Removing that one import removes the selection;
-other hosts do not inherit it. Packet Tracer is installed through Home Manager,
-while the native VirtualBox host module supplies its GUI, matching kernel
-modules, device permissions and default host-only network. Jungblee receives
-`vboxusers` membership. Hardening remains enabled and the Extension Pack stays
-disabled, following upstream defaults.
-
-The current Packet Tracer pin is 9.0.1 and requires the official
-`CiscoPacketTracer_901_Ubuntu_64bit.deb` from
-[Cisco NetAcad](https://www.netacad.com/resources/lab-downloads).
-Download it on Turing and register the original file before applying the configuration:
-
-```sh
-nix-store --add-fixed sha256 ~/Downloads/CiscoPacketTracer_901_Ubuntu_64bit.deb
-```
-
-The installer stays outside Git. A renamed or newer installer must match the
-locked package's required filename and hash; do not replace its hash blindly.
-The Nixpkgs wrapper supplies XWayland settings, desktop entries, icons and MIME
-types. Sign in to Cisco normally in the application. After an approved system
-activation and reboot, open Packet Tracer and VirtualBox from the application
-launcher. Verify group membership, matching loaded VirtualBox modules and one
-test VM. VM disks and application login state are mutable data, not Nix config.
-Repository evaluation does not prove that a VM has started on Turing.
+Select `exp/turing-coursework` in `megamerge` to enable Turing's coursework
+environment. The topic includes the Packet Tracer and VirtualBox setup and the
+container tools used in class.
 
 ### Grok Bot on workstations and Orion
 
