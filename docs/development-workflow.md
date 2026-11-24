@@ -6,9 +6,27 @@ polished and suitable for the shared configuration. Each `exp/<name>` bookmark
 owns an independently adoptable experiment, including its documentation. Include
 the experiments and Orion GUI alternatives selected for everyday use.
 
-The existing merge has change ID `mlnyurqqulwu` (`ml`). It combines the selected
-work on top of the shared base. Its own changes are the resolutions needed to
-combine those parents.
+The existing merge has change ID `mlnyurqqulwu` (`ml`). Its direct parents are
+the selected topic tips on top of the shared base.
+
+## What belongs in the merge
+
+Aim for an `(empty)` merge in routine use. An empty merge already contains the
+automatically combined changes from its parents. [Jujutsu FAQ](https://docs.jj-vcs.dev/latest/faq/#why-are-most-merge-commits-marked-as-empty)
+
+- Put changes that make sense on their own in the owning topic. For example,
+  a Rex version bump belongs on `exp/rex`.
+- Keep the smallest resolution needed by the selected combination in `ml`.
+  If one topic moves a file and another edits the old path, carrying that edit
+  to the new path can be part of resolving the merge.
+- If the same repair keeps coming back, fix the affected topics or align them
+  on a shared prerequisite. Keep their actual dependencies visible so each
+  topic can be selected and reviewed at the right scope.
+
+Before publishing, use `jj diff -r ml` to check which selected parents require
+each remaining adjustment. Use `jj diff --types -r ml` to locate textual
+conflicts. A clean path can still need an adjustment when the parents interact.
+Use the diff and the parent graph to justify structural changes.
 
 ## Finish a change
 
@@ -55,10 +73,9 @@ and service declaration stay in the Orion manifest. These are integration
 resolutions, not adoption of either trial into the locality branch.
 
 `exp/t3-operations` is the independent Orion runtime/access trial. Add it as
-another parent when selecting this trial for personal use. Its broker removal,
-Doctor changes and packaging fix belong to that experiment, never to the merge.
-See [the runbook](t3-operations.md). Keep the merge free of feature changes and
-the working copy as its empty child. Applying this trial requires separate approval.
+another parent when selecting this trial for personal use. It owns the broker
+removal, Doctor changes and packaging fix. See [the runbook](t3-operations.md).
+Applying this trial requires separate approval.
 
 ## Publish the personal composition
 
