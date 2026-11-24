@@ -970,7 +970,7 @@ class ActivityBridge:
             _require_private_file_details(os.fstat(lock_descriptor), "bridge state lock")
             fcntl.flock(lock_descriptor, fcntl.LOCK_EX)
             return lock_descriptor, _load_state(self.state_path)
-        except Exception:
+        except BaseException:
             os.close(lock_descriptor)
             raise
 

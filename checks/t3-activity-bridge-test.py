@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, cast
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 
@@ -193,6 +195,25 @@ def lifecycle_event(
 
 
 class ActivityBridgeTests(unittest.TestCase):
+    def test_interrupted_state_load_releases_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state.json"
+            bridge = BRIDGE.ActivityBridge(
+                inbox=root / "inbox",
+                state_path=state,
+                capture=lambda _payload: None,
+                clock=lambda: dt.datetime.now(KST),
+            )
+
+            with mock.patch.object(
+                BRIDGE_MODULE, "_load_state", side_effect=KeyboardInterrupt
+            ), self.assertRaises(KeyboardInterrupt):
+                _ = bridge.inspect_once()
+
+            with state.with_name("state.json.lock").open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_plain_user_statement_stays_neutral(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
