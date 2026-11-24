@@ -7,7 +7,11 @@ owns an independently adoptable experiment, including its documentation. Include
 the experiments and Orion GUI alternatives selected for everyday use.
 
 The existing merge has change ID `mlnyurqqulwu` (`ml`). Its direct parents are
-the selected topic tips on top of the shared base.
+the selected topic tips. Independent topics branch directly from `main`.
+When separately selectable topics need the same change that is still being
+refined for personal use, branch them from a single prerequisite commit based
+on `main`. Move that prerequisite into `main` once it is ready for the shared
+configuration.
 
 ## What belongs in the merge
 
