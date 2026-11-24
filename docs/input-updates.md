@@ -2,9 +2,11 @@
 
 Every three days, the T3 task in the existing Nixconf conversation checks a
 candidate input lock and reports whether to adopt it. The task does not advance
-bookmarks, edit the accepted lock, push, or activate a system. An accepted update
-belongs on `main`; experiment-only input changes belong on their experiment
-bookmarks, followed by a refresh of `megamerge`.
+bookmarks, edit the accepted lock, push, or activate a system. Apply selected
+updates through the [megamerge workflow](development-workflow.md) for use
+across personal environments. Promote updates that are ready for the shared
+configuration into `main`. Keep experiment-specific input changes with the
+experiment that uses them.
 
 ## Make and evaluate a candidate
 
