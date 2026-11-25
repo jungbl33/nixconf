@@ -38,9 +38,6 @@ in
         STARSHIP_CONFIG = config.programs.starship.configPath;
         NIXOS_OZONE_WL = "1";
         QT_QPA_PLATFORM = "wayland";
-        QT_IM_MODULE = "";
-        QT_IM_MODULES = "wayland;fcitx";
-        XMODIFIERS = "@im=fcitx";
       };
 
       output = {

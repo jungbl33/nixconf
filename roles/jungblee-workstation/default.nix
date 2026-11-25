@@ -40,7 +40,7 @@ in
     (import ./browser-vault.nix { inherit userName zenPackage; })
     ./system.nix
     (import ./greeter.nix { cursor = appearance.cursor; })
-    ./input-method.nix
+    (import ./input-method.nix { inherit userName; })
     (import ./onepassword.nix { inherit userName; })
   ];
 
