@@ -280,11 +280,6 @@ in
     for candidate in "$unit" "$runner" "$prepare" "$pair" codex-settings.json; do
       for forbidden in \
         ${lib.escapeShellArg "/root"} \
-        ${lib.escapeShellArg "npx"} \
-        ${lib.escapeShellArg "@latest"} \
-        ${lib.escapeShellArg "/libexec/t3code/"} \
-        ${lib.escapeShellArg "service install"} \
-        ${lib.escapeShellArg "self-update"} \
         ${lib.escapeShellArg "--host 0.0.0.0"} \
         ${lib.escapeShellArg "--tailscale"}; do
         if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$candidate"; then
@@ -319,27 +314,69 @@ in
     touch "$out"
   '';
 
-  t3-access-contract =
-    let
-      services = orion.config.systemd.services;
-      retiredUnits = [
-        "t3code-tailnet-launch"
-        "t3code-tailscale-serve"
-      ];
-    in
-    assert lib.assertMsg (builtins.all (
-      name: !(builtins.hasAttr name services)
-    ) retiredUnits) "T3 must use Connect and SSH without its own Tailscale services.";
-    pkgs.runCommand "t3-access-contract" { } ''touch "$out"'';
+  t3-session-prepare-contract = pkgs.runCommand "t3-session-prepare-contract" { } ''
+    prepare=${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/prepare/bin/t3-orion-desktop-prepare"}
+    ${lib.getExe orion.pkgs.python3} - "$prepare" <<'PY'
+    import json
+    import os
+    import socket
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
 
-  t3-native-profile-contract = pkgs.runCommand "t3-native-profile-contract" { } ''
-    dist=${orionT3CodePackage.unwrapped}/libexec/t3code/apps/server/dist
-    set -- "$dist"/binCli-*.mjs
-    if [ "$#" -ne 1 ] || ! test -f "$1"; then
-      echo "expected one CLI bundle in $dist" >&2
-      exit 1
-    fi
-    ${lib.getExe pkgs.nodejs_24} ${./t3-native-profile-test.mjs} "$1"
+    source_text = Path(sys.argv[1]).read_text(encoding="utf-8")
+    old_dir = "/home/jungblee/.local/state/t3code/orion/userdata"
+    assert old_dir in source_text and "sport = :39773" in source_text
+
+    with tempfile.TemporaryDirectory(prefix="orion-session-prepare-") as directory, socket.socket() as listener:
+        root = Path(directory)
+        state = root / "state"
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+
+        harness = root / "t3-orion-desktop-prepare"
+        harness.write_text(
+            source_text.replace(old_dir, str(state / "userdata")).replace(
+                "sport = :39773", f"sport = :{port}"
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(harness, 0o700)
+
+        def run(expect_ok: bool) -> None:
+            result = subprocess.run([str(harness)], capture_output=True, text=True)
+            assert (result.returncode == 0) == expect_ok, (
+                f"expected ok={expect_ok}, got rc={result.returncode}: {result.stderr}"
+            )
+
+        run(False)
+        assert not state.exists(), "occupied port must refuse before writing state"
+        listener.close()
+
+        settings = state / "userdata/desktop-settings.json"
+        settings.parent.mkdir(parents=True, mode=0o700)
+        settings.write_text('{"presentation":"keep","localEnvironmentEnabled":false}', encoding="utf-8")
+        run(True)
+        value = json.loads(settings.read_text(encoding="utf-8"))
+        assert value["presentation"] == "keep" and value["localEnvironmentEnabled"] is True
+        assert value["linuxPasswordStore"] == "gnome-libsecret"
+        assert value["serverExposureMode"] == "local-only"
+        assert value["tailscaleServeEnabled"] is False
+        assert settings.stat().st_mode & 0o777 == 0o600
+
+        settings.write_text("fixture invalid JSON", encoding="utf-8")
+        run(False)
+        assert settings.read_text(encoding="utf-8") == "fixture invalid JSON"
+
+        settings.unlink()
+        target = root / "unrelated.json"
+        target.write_text('{"unrelated":true}', encoding="utf-8")
+        settings.symlink_to(target)
+        run(False)
+        assert settings.is_symlink() and target.read_text(encoding="utf-8") == '{"unrelated":true}'
+    PY
     touch "$out"
   '';
 

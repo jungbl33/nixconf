@@ -191,21 +191,41 @@ def lifecycle_event(
 
 
 class ActivityBridgeTests(unittest.TestCase):
-    def test_interrupted_state_load_releases_lock(self) -> None:
+    def test_interrupted_run_releases_lock(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
             state = root / "state.json"
+            state.write_text("not-json", encoding="utf-8")
+            os.chmod(state, 0o600)
+
             bridge = BRIDGE.ActivityBridge(
-                inbox=root / "inbox",
+                inbox=inbox,
                 state_path=state,
                 capture=lambda _payload: None,
                 clock=lambda: dt.datetime.now(KST),
             )
 
-            with mock.patch.object(
-                BRIDGE_MODULE, "_load_state", side_effect=KeyboardInterrupt
-            ), self.assertRaises(KeyboardInterrupt):
+            with self.assertRaises(BRIDGE.BridgeDataError):
                 _ = bridge.inspect_once()
+
+            with state.with_name("state.json.lock").open("rb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            state.unlink()
+
+            def interrupt_clock() -> dt.datetime:
+                raise KeyboardInterrupt
+
+            interrupted_bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=lambda _payload: None,
+                clock=interrupt_clock,
+            )
+            with self.assertRaises(KeyboardInterrupt):
+                _ = interrupted_bridge.drain_once()
 
             with state.with_name("state.json.lock").open("rb") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

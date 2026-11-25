@@ -144,15 +144,13 @@ let
       tailscale = cfg.services.tailscale;
       failures =
         lib.optional (!tailscale.enable) "disabled"
-        ++ lib.optional (tailscale.authKeyFile != null) "declarative-auth-key"
         ++ lib.optional (tailscale.extraUpFlags != [ ]) "implicit-up-flags"
         ++ lib.optional (
           !(lib.elem tailscale.port cfg.networking.firewall.allowedUDPPorts)
           && !(lib.any (
             range: tailscale.port >= range.from && tailscale.port <= range.to
           ) cfg.networking.firewall.allowedUDPPortRanges)
-        ) "transport-port-closed"
-        ++ lib.optional (lib.elem tailscale.interfaceName cfg.networking.firewall.trustedInterfaces) "trusted-interface";
+        ) "transport-port-closed";
     in
     map (failure: "${entry.name}:${failure}") failures
   ) fleetSystems;

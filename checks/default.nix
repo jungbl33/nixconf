@@ -78,9 +78,7 @@
   };
   doctor-syntax = import ./doctor.nix { inherit pkgs; };
   formatting = pkgs.runCommand "nixconf-formatting" { } ''
-    while IFS= read -r -d "" file; do
-      ${pkgs.nixfmt}/bin/nixfmt --check "$file"
-    done < <(${pkgs.findutils}/bin/find ${../.} -type f -name '*.nix' -print0)
+    ${pkgs.findutils}/bin/find ${../.} -type f -name '*.nix' -exec ${pkgs.nixfmt}/bin/nixfmt --check {} +
     touch "$out"
   '';
   orion = orion.config.system.build.toplevel;

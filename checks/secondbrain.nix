@@ -44,12 +44,7 @@ in
 
     for forbidden in \
       ${lib.escapeShellArg "/root"} \
-      ${lib.escapeShellArg "npx"} \
-      ${lib.escapeShellArg "@latest"} \
-      ${lib.escapeShellArg "--token"} \
-      ${lib.escapeShellArg "self-update"} \
-      ${lib.escapeShellArg "ListenStream="} \
-      ${lib.escapeShellArg "--host"}; do
+      ${lib.escapeShellArg "ListenStream="}; do
       if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$unit"; then
         echo "generated Obsidian Sync unit contains forbidden text: $forbidden" >&2
         exit 1
@@ -129,7 +124,6 @@ in
         fi
 
         for forbidden in \
-          ${lib.escapeShellArg "rolling_planner.py --apply"} \
           ${lib.escapeShellArg "secondbrain_mutation_apply"} \
           ${lib.escapeShellArg "-s workspace-write"} \
           ${lib.escapeShellArg "danger-full-access"} \

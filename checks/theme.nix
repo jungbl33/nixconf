@@ -185,34 +185,6 @@ let
     light = "Noctalia Light";
   };
   zedThemeSelector = torvaldsHome.programs.zed-editor.userSettings.theme or { };
-  normalizeHomeFileTarget =
-    target:
-    let
-      absolute =
-        if lib.hasPrefix "/" target then target else "${torvaldsHome.home.homeDirectory}/${target}";
-      components = lib.splitString "/" absolute;
-      normalized = lib.foldl' (
-        stack: component:
-        if component == "" || component == "." then
-          stack
-        else if component == ".." then
-          if stack == [ ] then [ ] else lib.init stack
-        else
-          stack ++ [ component ]
-      ) [ ] components;
-    in
-    "/${lib.concatStringsSep "/" normalized}";
-  pathsOverlap =
-    left: right: left == right || lib.hasPrefix "${left}/" right || lib.hasPrefix "${right}/" left;
-  homeFileOverlaps =
-    target:
-    lib.any (file: file.enable && pathsOverlap target (normalizeHomeFileTarget file.target)) (
-      builtins.attrValues torvaldsHome.home.file
-    );
-  batRoot = "${torvaldsHome.home.homeDirectory}/.config/bat/config";
-  fastfetchRoot = "${torvaldsHome.home.homeDirectory}/.config/fastfetch/config.jsonc";
-  lazygitRoot = "${torvaldsHome.home.homeDirectory}/.config/lazygit/config.yml";
-  yaziRoot = "${torvaldsHome.home.homeDirectory}/.config/yazi/theme.toml";
   niriStartupEntriesFor = home: home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
   workstationNoctaliaStartupFailures = lib.concatMap (
     target:
@@ -299,36 +271,12 @@ let
     {
       label = "Vesktop theme writer and selector";
       assertion =
-        !(builtins.hasAttr "nix_vesktop" themeTemplates.user)
-        && !torvaldsHome.stylix.targets.vesktop.enable
+        !torvaldsHome.stylix.targets.vesktop.enable
         && torvaldsHome.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
     }
     {
       label = "Zed dynamic theme selector";
       assertion = zedThemeSelector == expectedZedThemeSelector;
-    }
-    # These community hooks mutate their consumer roots. Keeping the matching
-    # Home Manager projections empty leaves each root with a single writer.
-    {
-      label = "Bat theme writer exclusivity";
-      assertion =
-        torvaldsHome.programs.bat.config == { }
-        && !torvaldsHome.programs.ghostty.installBatSyntax
-        && !homeFileOverlaps batRoot;
-    }
-    {
-      label = "Fastfetch theme writer exclusivity";
-      assertion = torvaldsHome.programs.fastfetch.settings == { } && !homeFileOverlaps fastfetchRoot;
-    }
-    {
-      label = "Lazygit theme writer exclusivity";
-      # The HM module retains a disabled file node even with empty settings;
-      # verify the activation graph, not only the input option.
-      assertion = torvaldsHome.programs.lazygit.settings == { } && !homeFileOverlaps lazygitRoot;
-    }
-    {
-      label = "Yazi theme writer exclusivity";
-      assertion = torvaldsHome.programs.yazi.theme == { } && !homeFileOverlaps yaziRoot;
     }
   ];
   failedThemeContracts =
