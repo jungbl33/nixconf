@@ -1308,25 +1308,18 @@ The formatter processes one Nix file at a time. Use `nix fmt -- flake.nix` for
 an individual file; the formatting check in `nix flake check` walks the whole
 repository safely.
 
-All hosts integrate direnv with Nushell and nix-direnv so entering this
-repository can realize the existing default dev shell. Approval remains
-explicit after a clone or `.envrc` change:
+All hosts integrate direnv with Nushell and nix-direnv for project repositories
+that ship an `.envrc` (explicit `direnv allow` required after a clone or
+`.envrc` change). The weekly `nh clean` uses `--no-direnv` to preserve project
+GC roots between visits; retired checkouts release their cached paths once
+their `.direnv` directory is removed.
 
-```nu
-direnv allow
-```
-
-The checked-in `.envrc` disables nix-direnv's last-known-good fallback before
-calling `use flake`: a broken current dev shell is an error, not a silently
-successful older environment. On a cache refresh, nix-direnv also runs
-`nix flake archive` to retain the whole flake input graph, including system
-inputs unrelated to the dev shell. A cold cache can therefore download those
-sources as well as the development tools; it does not build all host systems.
-The weekly `nh clean` uses `--no-direnv` to preserve project GC roots and avoid
-collecting these caches between visits. New input revisions and manually
-removed caches still require fresh downloads. Retired checkouts retain their
-cached environment until their `.direnv` directory is removed; normal GC can
-then reclaim paths that have no other roots.
+`nixconf` itself intentionally does not check in an `.envrc`. `nix-direnv`'s
+`use flake` runs `nix flake archive` on cache refresh, which downloads every
+input in this multi-host `flake.lock` even though `devShells.default` only
+provides `nixd`, `nixfmt`, and `nushell` (all already installed in every host's
+shared user environment). Run `nix develop` explicitly when you want the
+flake's unstable dev shell.
 
 Jujutsu uses Watchman as its filesystem-monitor backend on all hosts. The
 backend lets `jj` ask for changed paths instead of rescanning a large working

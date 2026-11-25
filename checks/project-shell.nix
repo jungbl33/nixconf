@@ -36,19 +36,6 @@ pkgs.runCommand "project-shell-contract" { nativeBuildInputs = [ pkgs.gitMinimal
     else
       throw "Project-shell contracts failed: ${lib.concatStringsSep ", " failed}"
   }
-  fallback_disabled=0
-  used_flake=0
-  nix_direnv_disallow_fallback() { fallback_disabled=1; }
-  use() {
-    if [[ "$fallback_disabled" != 1 || "$#" -eq 0 || "$#" -gt 2 || "$1" != flake || "''${2-.}" != . ]]; then
-      echo ".envrc must disable fallback before loading the repository flake" >&2
-      return 1
-    fi
-    used_flake=1
-  }
-  source ${../.envrc}
-  test "$used_flake" = 1
-
   cp ${../.gitignore} .gitignore
   git init --quiet
   if ! git -c core.excludesFile=/dev/null check-ignore --quiet -- .direnv/cache; then
