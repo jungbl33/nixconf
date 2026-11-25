@@ -18,8 +18,6 @@ end = [
     "media",
     "tray",
     "divider",
-    "audio_visualizer",
-    "divider",
     "group:g3",
     "divider",
     "network",
@@ -109,9 +107,6 @@ community_palette = "Cream Autumn"
 mode = "light"
 source = "builtin"
 wallpaper_scheme = "vibrant"
-
-[widget.audio_visualizer]
-enabled = false
 
 [widget.battery]
 display_mode = "graphic"

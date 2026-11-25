@@ -59,6 +59,7 @@ in
       };
 
       prefer-no-csd = true;
+      hotkey-overlay.skip-at-startup = [ ];
 
       layout = {
         default-column-width.proportion = 0.75;

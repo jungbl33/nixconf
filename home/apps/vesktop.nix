@@ -14,7 +14,6 @@
     # These client mods deliberately retain deleted messages and expose
     # normally hidden metadata. Keep this account/privacy policy explicit.
     vencord.settings = {
-      disableMinSize = true;
       plugins = {
         MessageLogger = {
           enabled = true;

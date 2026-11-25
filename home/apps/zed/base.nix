@@ -37,6 +37,7 @@ in
           ];
           formatter.language_server.name = "ruff";
           format_on_save = "on";
+          code_actions_on_format."source.organizeImports.ruff" = true;
         };
       };
 

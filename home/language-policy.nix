@@ -10,10 +10,12 @@ in
     # Keep these explicit instead of relying only on the selected ruleset:
     # function parameters must be annotated and unknown parameter/return
     # types must not be silently accepted.
-    diagnosticSeverityOverrides.reportImplicitOverride = "none";
-    reportMissingParameterType = "error";
-    reportUnknownParameterType = "error";
-    reportReturnType = "error";
+    diagnosticSeverityOverrides = {
+      reportImplicitOverride = "none";
+      reportMissingParameterType = "error";
+      reportUnknownParameterType = "error";
+      reportReturnType = "error";
+    };
     typeCheckingMode = "all";
   };
   ruffSettings = {
@@ -32,7 +34,6 @@ in
       extendSelect = [
         "ANN"
         "A"
-        "A005"
         "B007"
         "B011"
         "B904"

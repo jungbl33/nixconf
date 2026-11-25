@@ -33,7 +33,7 @@
       bind r source-file ~/.config/tmux/tmux.conf \; display-message 'tmux config reloaded'
 
       # Keep the status line useful without taking ownership of the terminal
-      # palette managed by Noctalia on Torvalds.
+      # palette managed by Noctalia on graphical workstations.
       set -g status-style 'fg=colour7,bg=colour0'
       set -g status-left '#[bold] #S '
       set -g status-right ' %Y-%m-%d %H:%M '
