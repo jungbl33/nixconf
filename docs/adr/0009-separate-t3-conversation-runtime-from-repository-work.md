@@ -5,7 +5,10 @@
 - 선행 결정: [ADR 0007](0007-adopt-t3-as-the-target-orchestrator-behind-an-activation-gate.md)
 - 후속 결정: [ADR 0010](0010-activate-the-orion-t3-loopback-rollout.md)은
   완전 gate가 닫히기 전 operator-only loopback 제한 운영을 bounded exception으로
-  활성화한다.
+  활성화한다. 이후 종료 안정화(`KillMode=mixed`)는
+  [Orion T3 종료와 로그인 유지](../orion-desktop-lifecycle.md)에, 일간 maintenance의
+  model-authored `scheduled` 재조정·rollover 규칙은 `hosts/orion/secondbrain/`과
+  루트 README에 반영했다.
 
 ## 맥락
 

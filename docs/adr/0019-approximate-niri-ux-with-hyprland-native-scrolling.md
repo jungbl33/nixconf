@@ -1,11 +1,17 @@
 # ADR 0019: Hyprland native scrolling으로 독립적인 matrix workflow를 구성한다
 
-- 상태: Accepted
+- 상태: Retired (2026-11-25)
 - 날짜: 2026-09-03
 - 보완 결정:
   [ADR 0018](0018-isolate-torvalds-desktop-matrix-in-a-boot-specialisation.md)
 - 관련 결정:
   [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md)
+
+## 2026-11-25 퇴역
+
+[ADR 0018](0018-isolate-torvalds-desktop-matrix-in-a-boot-specialisation.md)의
+`desktop-matrix` 실험 퇴역과 함께 Hyprland 실험 모듈을 저장소에서 제거했다.
+아래 내용은 퇴역 전 설계 기록으로 보존한다.
 
 ## 맥락
 
@@ -95,7 +101,7 @@ column을 조용히 분리한다. 별도 Lua transaction으로 창들을 재조�
   독립적으로 사용할 수 있다. 추가 plugin, daemon, 재시작 protocol은 없다.
 - Numeric workspace 1에서 `r-1`은 clamp된다. Niri의
   `empty-workspace-above-first`와 dynamic workspace identity는 재현하지 않는다.
-- Niri는 `Ctrl+K/J`, `Shift+1..0`, `Shift+M`으로 whole column을 옮길 수 있지만,
+- Niri는 `Ctrl+J/K`, `Ctrl+1..9,0`, `Ctrl+방향키`로 whole column을 옮길 수 있지만,
   Hyprland는 각각 unbound 또는 active-window 이동이다. 이 차이는 누락이 아니라
   compositor가 보장하는 최소 단위의 차이다.
 - Empty-output monitor fallback은 처음 보는 dock에서도 안전한 출발점이지만 정확한

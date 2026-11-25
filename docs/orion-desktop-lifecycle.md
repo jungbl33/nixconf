@@ -2,6 +2,10 @@
 
 상태: 2026-10-24 운영 적용 완료. 실제 T3가 코드 0으로 정상 종료했고,
 재시작한 native Default에서 재인증 없이 같은 Google 계정 읽기를 확인했다.
+현재 `KillMode=mixed`와 `TimeoutStopSec=45`는 `hosts/orion/t3/t3-desktop.nix`에
+그대로 유지된다. 아래 2026-10-24 기록에 나오는 launch broker는 이후
+[ADR 0021](adr/0021-use-connect-and-ssh-for-orion-t3.md)(Connect + SSH)로
+퇴역했고, 당시 격리 재현 스크립트는 수정 안정화 뒤 정리했다.
 
 현재 인증 구조를 유지한다. 표준 LightDM/Xfce 세션에서 T3 desktop 하나가 서버와
 native 브라우저를 소유하고, 사람과 agent는 Orion의 영속 Default를 공유한다.
@@ -39,10 +43,10 @@ private Xvfb와 private D-Bus에서 실행했다. 운영 로그인이나 브라�
 - 본체에만 SIGTERM: 코드 0, 약 0.5–1초, 남은 fixture 자식 0, backend 포트 닫힘.
 - 생성 unit 검사: `KillMode=mixed`, `TimeoutStopSec=45`, 기존 hardening 유지.
 
-회귀 실행기는 [checks/t3-desktop-shutdown-test.py](../checks/t3-desktop-shutdown-test.py)다.
-`tree`는 원래 실패의 대조군이고 `main`은 mixed의 정상 종료 단계를 검사한다.
+당시 사용한 격리 회귀 실행기(`t3-desktop-shutdown-test.py`, 2026-11-25 정리)는
+`tree`를 원래 실패의 대조군으로, `main`을 mixed의 정상 종료 단계로 검사했다.
 두 모드에 같은 evaluated Electron, desktop 디렉터리, Xvfb, xauth, dbus-daemon을
-`--electron`, `--desktop`, `--xvfb`, `--xauth`, `--dbus-daemon`으로 전달한다.
+`--electron`, `--desktop`, `--xvfb`, `--xauth`, `--dbus-daemon`으로 전달했다.
 운영 서비스의 실제 systemd stop 결과와 로그인 유지는 별도 검증이다.
 
 2026-10-25에 T3 0.1.2 / Electron 44.7.2로 같은 격리 검사를 다시 실행했다.

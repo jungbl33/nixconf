@@ -121,4 +121,6 @@ Ritchie에 대해 확인한다. Multi-monitor는 별도 opt-in runtime test다.
 - KRDC의 multi-monitor, clipboard와 credential integration이 Remmina와 동등해지고
   workstation stack을 단순화한다.
 - Hardware-accelerated high-frame-rate remote display가 요구되어 RDP 자체가 부적합해진다.
+  (2026-11 보완: 고프레임 게임·영상 스트리밍 용도로 워크스테이션에 `moonlight-qt` +
+  Ritchie Sunshine 경로를 별도로 추가했고, 일반 데스크톱 RDP 경로는 계속 Remmina가 담당한다.)
 - Tailscale identity-aware RDP proxy나 Windows RDP authentication model이 바뀐다.

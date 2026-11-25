@@ -1,19 +1,18 @@
 # ADR 0018: Torvalds desktop matrix를 boot specialisation으로 격리한다
 
-- 상태: Accepted
+- 상태: Retired (2026-11-25)
 - 날짜: 2026-09-02
 - 관련 결정:
   [ADR 0001](0001-use-explicit-jungblee-workstation-role.md),
   [ADR 0016](0016-separate-toolkit-structure-from-noctalia-palette.md),
   [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md)
 
-## 2026-10-28 운영 선택
+## 2026-11-25 퇴역
 
-사용하지 않는 매트릭스는 기본 import에서 제외한다. NixOS는 부팅에 선택하지 않은
-specialisation도 정상 시스템과 함께 빌드하므로, 이 제외로 불필요한 Hyprland와 DMS
-빌드를 막는다. 선언은 `hosts/torvalds/desktop-matrix-specialisation.nix`에 보존하며
-다시 import하면 이 ADR의 네 조합과 전체 matrix contract를 복구한다. 비활성 상태의
-contract는 정상 Niri/Noctalia 구성만 검사하며 matrix package를 요구하지 않는다.
+Torvalds는 Niri + Noctalia 단독 구성을 유지하기로 결정하고, 비활성 상태였던
+`desktop-matrix` specialisation과 관련 Home/check 모듈을 저장소에서 제거했다.
+향후 다른 compositor/shell 비교가 다시 필요해지면 당시 핀 기준으로 새 실험을
+구성한다. 아래 내용은 퇴역 전 설계 기록으로 보존한다.
 
 ## 맥락
 

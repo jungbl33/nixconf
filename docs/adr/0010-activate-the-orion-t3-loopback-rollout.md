@@ -3,6 +3,13 @@
 - 상태: Accepted
 - 날짜: 2026-08-24
 - 선행 결정: [ADR 0009](0009-separate-t3-conversation-runtime-from-repository-work.md)
+- 현행 정합성 (2026-11-25): 본문의 초기 v0.0.33/CLI 기록 중 원격 접속과 desktop
+  소유권은 [ADR 0021](0021-use-connect-and-ssh-for-orion-t3.md)이 대체했다. 현재
+  `t3code.service`는 LightDM/Xfce의 `graphical-session.target`에서 `t3code-desktop`을
+  `KillMode=mixed`로 실행하고, `settings.json`은 `.providerInstances` 스키마와 기본 모델
+  `gpt-6.2-sol`(`high`)을 사용하며, SecondBrain MCP는 14개 typed tool을 노출한다.
+  Loopback-only listener(`127.0.0.1:39773`), mode `0700` 상태 경로 분리, conversation
+  workspace, 일간 maintenance 경계는 그대로 유지된다.
 
 ## 맥락
 

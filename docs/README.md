@@ -26,3 +26,12 @@
 
 - [Architecture Decision Records](adr/README.md) — 현재 채택된 프로젝트 결정
 - [비규범 참고 자료](reference/README.md) — 현재 문서군과 독립적으로 작성된 snapshot
+
+## 운영 가이드와 실행 메모
+
+- [Orion T3 운영 절차](t3-operations.md) — T3 Connect, SSH 복구, 키링 해제와 재시작 절차
+- [Orion T3 종료와 로그인 유지](orion-desktop-lifecycle.md) — `KillMode=mixed` 전환 원인과 적용 기록
+- [Orion Grok Bot 준비 메모](orion-grok-bot.md) — Orion Grok Bot 설치 구성과 적용 후 확인 항목
+- [Bootvine 부트·종료 화면](bootvine.md) — 워크스테이션 부팅/종료 콘솔 설정과 확인
+- [구성 조회 (`./inspect`)](inspection.md) — `nix-inspect`로 평가된 호스트 구성을 탐색하는 방법
+- [입력 갱신 절차](input-updates.md) — 별도 후보 lock으로 flake input을 검토하고 반영하는 절차

@@ -7,7 +7,7 @@ is an external tailnet peer rather than a NixOS configuration.
 | --- | --- | --- |
 | `orion` | 26.05 / 26.05 | Headless remote server |
 | `neumann` | unstable / master | Intel/NVIDIA Niri + Noctalia desktop |
-| `torvalds` | unstable / master | Niri + Noctalia workstation; optional four-session desktop matrix |
+| `torvalds` | unstable / master | Niri + Noctalia workstation |
 | `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
 
 All four hosts select `pkgs.linuxPackages_latest` from their own pinned Nixpkgs.
@@ -36,9 +36,6 @@ concrete host capabilities:
   1Password signer, and Orion access without exposing their private assembly.
 - `hosts/torvalds/fingerprint.nix` owns the host's biometric authority. It uses
   the role's Noctalia lockscreen but remains a separate Torvalds selection.
-- `hosts/torvalds/desktop-matrix.nix` is an opt-in boot specialisation for
-  comparing Niri/Hyprland with Noctalia/DMS. It cannot change Neumann, Turing,
-  or Torvalds' ordinary Niri + Noctalia recovery generation.
 - `profiles/workstation/{gaming,package-search}.nix` are the shared
   unstable-workstation policies selected by Neumann, Torvalds, and Turing.
   Torvalds' and Turing's `memory.nix` and `power.nix` modules remain host-local
@@ -143,7 +140,7 @@ Niri and COSMIC can match missing window attributes differently.
 
 ### Shared Niri keyboard workflow
 
-Neumann, Torvalds, Turing, and the optional matrix's Niri sessions share this
+Neumann, Torvalds, and Turing share this
 keymap. `Super` selects, `Ctrl` rearranges the native layout unit, `Shift`
 transfers one window, `Ctrl+Shift` moves a workspace, and `Alt` changes size.
 Workspace focus always uses `J/K`; it never depends on reaching a column edge.
@@ -179,7 +176,7 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | `Tab`, `Space` | Toggle overview or launcher |
 | `Enter`, `E`, `B`, `Q` | Open a terminal, file manager, browser, or close the selected window |
 | `S`, `,` | Toggle control center or shell settings |
-| `Escape`, `Shift+Escape` | Lock, or lock and suspend (matrix DMS: power menu) |
+| `Escape`, `Shift+Escape` | Lock, or lock and suspend |
 | `Shift+/` (`?`) | Show native shortcut help |
 | `Ctrl+Escape` | Toggle application shortcut inhibition; this key cannot itself be inhibited |
 
@@ -211,117 +208,6 @@ behavior in the running session.
 
 Torvalds, Turing, and Neumann use the [Bootvine display](docs/bootvine.md)
 to show systemd jobs during boot and shutdown.
-
-### Torvalds desktop matrix experiment
-
-Torvalds uses Niri + Noctalia. The `desktop-matrix` specialisation is disabled
-by default: NixOS builds every declared specialisation during a normal system
-update even when it is never selected at boot, adding Hyprland and DMS to that
-build.
-
-To resume the experiment, uncomment `./desktop-matrix-specialisation.nix` in
-`hosts/torvalds/default.nix`'s imports. This restores the separate boot entry and
-its build dependencies. After an explicitly approved activation, reboot into
-that specialisation and choose one of these sessions in Noctalia Greeter:
-
-| Greeter session | Compositor | Desktop shell |
-| --- | --- | --- |
-| `Niri + Noctalia` | Niri | Noctalia |
-| `Niri + DMS` | Niri | DankMaterialShell |
-| `Hyprland + Noctalia` | Hyprland | Noctalia |
-| `Hyprland + DMS` | Hyprland | DankMaterialShell |
-
-The matrix does not force a Greeter default. Greeter can retain a previous
-matrix choice, but its filesystem session order is not a contract and an
-ordinary-generation login records the non-matrix `niri` choice. When no valid
-matrix choice is shown, explicitly select `Niri + Noctalia` as the conservative
-baseline. To leave the experiment or recover from a failed matrix login, reboot
-into the ordinary Torvalds generation instead of the `desktop-matrix` entry.
-
-Each launcher selects exactly one shell and then starts its compositor; the
-compositor directly owns that shell. Noctalia and DMS user services, automatic
-restart, UWSM session duplicates, and the Steam Gamescope session are excluded
-from the matrix. `niriusd` runs only under Niri. The Noctalia community-theme
-worker runs separately only for Noctalia and cannot block shell liveness.
-
-Noctalia remains the sole global application-palette writer. DMS dynamic
-application theming and Matugen are disabled, so DMS reuses the last Noctalia
-projection while retaining its own mutable shell UI state. DMS/swaylock remains
-password-only; Torvalds fingerprint authority is still limited to Noctalia and
-Polkit.
-
-The matrix uses these daily entry points in all four sessions:
-
-| Key | Action |
-| --- | --- |
-| `Super+Enter` | Open a new Ghostty window |
-| `Super+E` | Open Yazi in Ghostty |
-| `Super+B` | Open Zen Browser |
-| `Super+Space`, `Super+S`, `Super+,` | Open the selected shell's launcher, control center, and settings |
-| `Super+Escape` | Lock through the selected shell |
-| `Super+Shift+Escape` | Noctalia: ordered lock and suspend; DMS: open its power menu |
-| `Super+Tab` | Niri: native overview; Hyprland: Noctalia window switcher or DMS Hypr overview |
-| `Print`, `Ctrl+Print`, `Alt+Print` | Region, screen, and active-window screenshot |
-
-Hyprland uses its native `scrolling` layout rather than `dwindle`. New windows
-join a right-growing tape at 75% width, `Super+R` cycles 50% and 75%, and mouse
-movement alone does not change keyboard focus. An empty-output monitor rule
-automatically places an otherwise unknown external display; no dock-specific
-connector name is assumed.
-
-Niri inherits the shared keymap above. The disabled Hyprland experiment retains
-its earlier native scrolling workflow; spatial shortcuts are not currently
-identical between the two compositors:
-
-| Key | Niri | Hyprland |
-| --- | --- | --- |
-| `Super+H/L` | Focus column | Focus column |
-| `Super+K/J` | Focus workspace above/below | Focus window; cross workspace at a scrolling column edge |
-| `Super+U/I` | Focus window above/below | Unbound |
-| `Super+Shift+H/L` | Swap members of adjacent columns | Consume or expel window |
-| `Super+Shift+K/J` | Transfer one window to the workspace above/below and follow | Reorder window; move it across workspace at an edge |
-| `Super+Ctrl+H/L` | Move whole column | Swap whole column |
-| `Super+Ctrl+K/J` | Move whole column across workspace | Deliberately unbound: Hyprland 0.56.2 has no atomic equivalent |
-| `Super+1..0` | Focus workspace | Focus numeric workspace |
-| `Super+Shift+1..0` | Transfer one window and follow | Send only the active window, without following |
-| `Super+C`, `Super+R` | Center window/view; cycle width | Center column; cycle width |
-| `Super+F`, `Super+Shift+F` | Maximize column; fullscreen window | Maximize active window; fullscreen window |
-| `Super+G`, `Super+Shift+G` | Switch floating/tiled focus; toggle active window | Same |
-| `Super+M`, `Super+Shift+M` | Ordinary window maximization; unbound | Focus next monitor; move active window and follow |
-| `Super+Arrow`, `Super+Ctrl+Arrow` | Focus the directional monitor; transfer the whole column | Unbound |
-
-Three-finger horizontal swipes move the Hyprland tape and vertical swipes
-change workspaces. No four-finger approximation is installed: use `Super+Tab`
-for the overview available in that session. At numeric workspace 1,
-`Super+K` and `Super+Shift+K` remain clamped instead of reproducing Niri's
-dynamic empty workspace above the first.
-
-When the matrix is disabled, its contract checks the ordinary Niri/Noctalia
-configuration without matrix package dependencies. When enabled, it verifies
-specialisation isolation, the exact four session
-launchers, single-shell startup, Hyprland scrolling semantics, portal routing,
-theme ownership, and the PAM boundary. It does not prove activation, boot-menu
-behavior, Greeter login, compositor compatibility, lock/suspend, screen
-sharing, visual parity, or long-running stability. Test those once per
-combination after activation. If Greeter exposes additional sessions, inspect
-unmanaged locations such as `/usr/local/share/wayland-sessions`; Nix cannot
-remove out-of-band entries.
-
-For a first runtime pass, test one complete workflow in each combination:
-
-1. Open Ghostty, Yazi, and Zen; open each shell panel; confirm only the selected
-   shell is running.
-2. Create three windows, consume two into one column, traverse and reorder the
-   stack, then expel one again.
-3. Cycle width, center, maximize/fullscreen, and switch between floating and
-   tiled windows.
-4. In Niri, focus workspaces directly with `K/J` and members with `U/I`. In
-   Hyprland, cross a column edge with `K/J`. Test each session's documented
-   single-window and numeric workspace transfers.
-5. With a dock attached, test Niri's directional monitor keys. In Hyprland,
-   focus the next monitor with `Super+M` and transfer a window with `Super+Shift+M`.
-6. Exercise both three-finger directions, all three screenshot modes,
-   overview, lock, and the session power action.
 
 ### Neumann migration boundary
 
@@ -466,16 +352,6 @@ mv ~/.ssh/config ~/.ssh/config.pre-nixconf
 ```
 
 ## Applications and command-line tools
-
-The 2026-10-28 refresh queries every flake input. Ten direct inputs advance;
-stable Home Manager and Zen were already current, and Ghostty's explicit master
-pin stays fixed. Unstable's Mozc 3.35.6354
-contains the [Qt UI fix](https://github.com/google/mozc/issues/1594), so the
-stable-package fallback is removed. Zen 1.23.4b's hash matches its
-[official release asset](https://github.com/zen-browser/desktop/releases/tag/1.23.4b),
-so the old archive-hash override is removed too. The optional desktop matrix
-uses the renamed `dux-shell` package/module; its `dms` CLI and session names stay
-the same.
 
 Codex and Claude Code are user capabilities on every host. Their packages,
 along with Orion's T3 Code, BB, and Herdr packages, come from the separately pinned
@@ -691,48 +567,11 @@ The unattended path never invokes `rolling_planner.py --apply` or materializes
 a separate session task. The timer cadence remains daily rather than attempting
 to act as an exact-time notification service.
 
-All four NixOS hosts explicitly enable the Tailscale client. After the first
-switch on each host, enroll it once into the same tailnet account already used
-by the phone:
-
-```nu
-sudo tailscale up --qr
-```
-
-Scan the QR code with the phone and complete the same identity-provider login.
-The node identity is then retained under `/var/lib/tailscale`; no auth key is
-stored in this repository and normal boots do not require another login.
-
-Orion also advertises an exit node for optional internet access through its
-Japanese connection. After applying its configuration, approve **Use as exit
-node** under Orion's **Edit route settings** in the Tailscale admin console.
-If the tailnet uses a restricted access policy, allow only the intended owner
-to reach `autogroup:internet`; permission to reach Orion itself is not enough.
-
-On the phone, select **Exit Node → Orion** when needed and **None** to stop.
-On a NixOS client with this configuration applied:
-
-```nu
-sudo tailscale set --exit-node orion
-sudo tailscale set --exit-node ""
-```
-
-The commands enable and disable the VPN respectively; run only the one needed.
-No client selects an exit node automatically. While enabled, public internet
-traffic uses Orion's connection; turning it off preserves normal tailnet access.
-The workstation routing setting permits exit-node use without advertising an
-exit node or enabling IP forwarding on those machines. See the
-[Tailscale exit-node guide](https://tailscale.com/docs/features/exit-nodes).
-
-Tailscale provides private networking independently of Orion's T3 Connect and
-SSH access.
-
 Inspect background maintenance with
 `systemctl --user status secondbrain-maintenance.timer` and
 `journalctl --user -u secondbrain-maintenance`. A manual one-shot is
 `systemctl --user start secondbrain-maintenance.service`; success requires a
-typed `no-op` or `needs-review` receipt readback (an already-final
-`reconciled` receipt is accepted only on retry).
+typed `no-op`, `needs-review`, or `reconciled` receipt readback.
 
 Inspect transport capture with `systemctl --user status t3-activity-export
 secondbrain-activity-capture.path secondbrain-activity-capture.timer` and
@@ -921,6 +760,44 @@ or turn automated activity into user work evidence. See the pinned upstream
 and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/mobile-notifications.md)
 for the app-owned controls.
 
+### Tailscale and Orion exit node
+
+All four NixOS hosts explicitly enable the Tailscale client. After the first
+switch on each host, enroll it once into the same tailnet account already used
+by the phone:
+
+```nu
+sudo tailscale up --qr
+```
+
+Scan the QR code with the phone and complete the same identity-provider login.
+The node identity is then retained under `/var/lib/tailscale`; no auth key is
+stored in this repository and normal boots do not require another login.
+
+Orion also advertises an exit node for optional internet access through its
+Japanese connection. After applying its configuration, approve **Use as exit
+node** under Orion's **Edit route settings** in the Tailscale admin console.
+If the tailnet uses a restricted access policy, allow only the intended owner
+to reach `autogroup:internet`; permission to reach Orion itself is not enough.
+
+On the phone, select **Exit Node → Orion** when needed and **None** to stop.
+On a NixOS client with this configuration applied:
+
+```nu
+sudo tailscale set --exit-node orion
+sudo tailscale set --exit-node ""
+```
+
+The commands enable and disable the VPN respectively; run only the one needed.
+No client selects an exit node automatically. While enabled, public internet
+traffic uses Orion's connection; turning it off preserves normal tailnet access.
+The workstation routing setting permits exit-node use without advertising an
+exit node or enabling IP forwarding on those machines. See the
+[Tailscale exit-node guide](https://tailscale.com/docs/features/exit-nodes).
+
+Tailscale provides private networking independently of Orion's T3 Connect and
+SSH access.
+
 ### Ritchie Remote Desktop
 
 Neumann, Torvalds, and Turing install the declarative `ritchie-rdp` launcher. Search for
@@ -931,8 +808,8 @@ session:
 ritchie-rdp
 ```
 
-The launcher opens a dedicated profile in the pinned Remmina 1.4.43 graphical
-frontend. Remmina uses libfreerdp 3.30.0 directly as its RDP backend, with
+The launcher opens a dedicated profile in the pinned Remmina graphical
+frontend. Remmina uses libfreerdp 3 directly as its RDP backend, with
 H.264, NLA, dynamic resolution, automatic reconnect, remote audio, clipboard,
 and RDP-UDP transport available. It connects through the Tailscale MagicDNS
 name `ritchie` as the local Windows account `RITCHIE\User`; no fixed tailnet IP
@@ -1031,13 +908,6 @@ sandboxes a binary, and Nix packages remain the preferred source for stable
 language tooling. The bounded exception and its removal triggers are recorded
 in [ADR 0002](docs/adr/0002-enable-host-wide-nix-ld-compatibility.md).
 
-The common baseline does not accept flake-provided Nix configuration without
-explicit confirmation, and it requires signatures for substituted paths. A
-feature that needs another binary cache must therefore declare its URL and
-exact public key at the same ownership boundary; the configuration does not
-grant blanket trust to nix-community or automatically trust arbitrary flake
-`nixConfig` values.
-
 Neumann, Torvalds, and Turing use the locked nix-index-database Home Manager module for
 `nix-locate`, Nushell command-not-found suggestions, and comma. The database is
 generated from nixos-unstable, so Orion's 26.05 package universe intentionally
@@ -1057,6 +927,8 @@ latency for avoiding an old executable merely because garbage collection has
 not removed it yet. Plain `comma` and `nix-index` packages are not installed in
 parallel with the database-provided wrappers.
 
+### Obsidian Sync on Orion
+
 Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
 an already-running GUI application. Nix instead provides Node.js and places
 `~/.local/bin` on `PATH`; it does not declaratively install Obsidian Headless.
@@ -1074,11 +946,7 @@ and local vault. `sync-setup` prompts for the end-to-end encryption password
 when it is not supplied; do not put that password in this repository or shell
 history.
 
-Orion now owns the continuous-sync lifecycle as a `jungblee` systemd user
-service. Before the first switch from the former tmux lifecycle, stop the old
-`ob sync` pane with `Ctrl-C` and verify that no continuous process remains; the
-declarative unit does not kill or adopt an independently started writer.
-After switching, use:
+Orion owns the continuous-sync lifecycle as a `jungblee` systemd user service:
 
 ```nu
 systemctl --user status obsidian-sync.service
@@ -1099,10 +967,10 @@ systemctl --user reset-failed obsidian-sync.service
 systemctl --user restart obsidian-sync.service
 ```
 
-`ob sync-status` currently exposes vault configuration, not a stable last
-successful transfer timestamp or replication lag. Therefore an active process
-is lifecycle evidence, not proof that the remote replica is current; the doctor
-reports replication freshness as `UNPROVEN`. It observes linger, the loaded
+`ob sync-status` exposes vault configuration, not a stable last successful
+transfer timestamp or replication lag. Therefore an active process is lifecycle
+evidence, not proof that the remote replica is current; the doctor notes that
+limit in `Obsidian vault status`. It observes linger, the loaded
 unit, its main PID, one exact continuous process and mutable prerequisites, but
 never installs the npm package, logs in, starts, or restarts the service. The
 current lifecycle and recovery boundary are recorded in
@@ -1330,8 +1198,7 @@ restores its cream color. This workaround retains Noctalia's dynamic palette and
 avoids the affected client alpha path. A [similar upstream report](https://github.com/ghostty-org/ghostty/discussions/10296)
 describes bright translucent backgrounds becoming white. Recheck background-only
 transparency after a Ghostty update before restoring it; the current workaround
-does not keep text fully opaque. The optional matrix's Hyprland session retains
-its existing window opacity rules.
+does not keep text fully opaque.
 
 Zed selects the community-provided standard `Noctalia Dark` and `Noctalia Light`
 variants. These retain different editor, sidebar, toolbar and tab backgrounds;
@@ -1374,8 +1241,7 @@ jj config get signing.behavior
 ```
 
 The expected path is inside Noctalia's state directory and Jujutsu should report
-`drop`. An old `~/.config/starship.toml.bak` is only migration history; inspect
-and remove it manually when it is no longer useful.
+`drop`.
 
 There is no launch-time enforcement boundary for GUI settings. The separate
 90-second first-fetch worker remains a temporary compatibility mechanism and can
@@ -1580,15 +1446,15 @@ same graphical checks, skips fingerprint and laptop power checks, and leaves
 its first real activation as deployment evidence. Orion adds the
 forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
 user-manager linger, the user service and its sole explicit continuous-sync
-process. It also distinguishes the native T3 owner from its waiting runner, verifies
-that the retired T3 ingress units are inactive and no T3 Serve targets remain,
-while preserving independent Tailscale/Funnel observations. Missing external
-Tailscale enrollment or one-time MagicDNS/HTTPS consent remains `UNPROVEN`;
-runtime drift after those prerequisites is a failure. Remote replication
-freshness remains `UNPROVEN` because the provider has no stable last-success
-contract. These are boundary observations, not proof of complete end-to-end
-health. The canonical checkout path is `~/nixconf`, matching `NH_FLAKE` on all
-hosts.
+process. It also distinguishes the native T3 owner from its waiting runner,
+checks T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
+and ensures no Tailscale Serve target forwards to loopback port 39773 and
+Tailscale Funnel remains disabled. Missing external Tailscale enrollment
+remains `UNPROVEN`; runtime drift after those prerequisites is a failure.
+`Obsidian vault status` notes that the provider exposes no stable last-success
+or replication-lag contract. These are boundary observations, not proof of
+complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
+`NH_FLAKE` on all hosts.
 
 The doctor never applies templates, enrolls a fingerprint or Tailscale node,
 changes Serve/Funnel state, performs HTTPS consent, logs into Obsidian, starts a

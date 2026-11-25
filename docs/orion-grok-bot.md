@@ -1,7 +1,6 @@
 # Grok Bot: Orion의 연결 사용 준비
 
-상태: 2026-10-29 저장소 구성. 앱 실행·로그인·라우팅의 실제 성공은 아직 검증하지 않았다.
-기존 Torvalds 변경 `orpzrzps` / `6290cbb8` 위에 추가하며, 배포 승인을 포함하지 않는다.
+상태: 2026-10-29 저장소 구성. 앱 실행·로그인·라우팅의 실제 성공은 런타임에서 별도로 확인한다.
 
 ## 준비한 구성
 
@@ -73,7 +72,7 @@ T3 Default와 Chrome, Grok Bot cloud의 website 로그인은 서로 다른 세�
   자동화 제한도 그대로 적용된다. [private network 문서](https://docs.x.ai/grok-bot/private-networks)의
   Enterprise Team Setup은 별도 경로이며 이번 구성에 포함하지 않는다.
 
-## 적용 후 검증 계획 — 모두 pending
+## 적용 후 검증 항목
 
 | 확인 | 성공 조건 |
 | --- | --- |
