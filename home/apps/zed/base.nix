@@ -42,7 +42,7 @@ in
 
       lsp = {
         # Zed serializes this as one literal dotted JSON key. Helix uses a
-        # nested form in helix.nix, so only the semantic value is shared.
+        # nested form in home/apps/helix/base.nix, so only the semantic value is shared.
         basedpyright.settings."basedpyright.analysis" = basedpyrightAnalysis;
         ruff.initialization_options.settings = ruffSettings;
 

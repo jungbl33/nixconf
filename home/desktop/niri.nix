@@ -224,7 +224,7 @@ in
         ];
         "Mod+Shift+Escape"._props = {
           repeat = false;
-          hotkey-overlay-title = "Lock and suspend (DMS: power menu)";
+          hotkey-overlay-title = "Lock and suspend";
         };
         "Mod+Shift+Escape".spawn = [
           noctalia

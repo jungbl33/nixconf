@@ -48,13 +48,6 @@ let
       fi
     fi
 
-    vesktop_theme=${lib.escapeShellArg "${config.xdg.configHome}/vesktop/themes/noctalia.theme.css"}
-    legacy_vesktop_marker='@description Palette projection owned by Noctalia and selected by Home Manager.'
-    if [ -f "$vesktop_theme" ] && [ ! -L "$vesktop_theme" ] \
-      && ${lib.getExe' pkgs.gnugrep "grep"} -Fq -- "$legacy_vesktop_marker" "$vesktop_theme"; then
-      ${lib.getExe' pkgs.coreutils "rm"} -f -- "$vesktop_theme"
-    fi
-
     fastfetch_config=${lib.escapeShellArg "${config.xdg.configHome}/fastfetch/config.jsonc"}
     if [ -L "$fastfetch_config" ] || { [ -e "$fastfetch_config" ] && [ ! -f "$fastfetch_config" ]; }; then
       echo "Fastfetch config is not a mutable regular file; only its community hook may be degraded" >&2
@@ -273,7 +266,6 @@ in
 {
   imports = [
     ./theme
-    (import ./desktop-matrix.nix { inherit applyCommunityThemes; })
   ];
 
   programs.noctalia = {

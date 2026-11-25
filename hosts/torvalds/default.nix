@@ -34,9 +34,6 @@
       inherit nixIndexDatabaseHomeModule;
     })
     ./power.nix
-    # Opt in only while comparing desktops; each specialisation is also built
-    # during a normal system update.
-    # ./desktop-matrix-specialisation.nix
   ];
 
   boot.kernelPackages = pkgs.linuxPackages_latest;

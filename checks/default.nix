@@ -28,16 +28,6 @@
   inherit orion pkgs torvalds;
   lib = pkgs.lib;
 })
-// (import ./desktop-matrix.nix {
-  inherit
-    neumann
-    orion
-    pkgs
-    torvalds
-    turing
-    ;
-  lib = pkgs.lib;
-})
 // (import ./theme.nix {
   inherit
     neumann
