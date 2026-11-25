@@ -6,7 +6,7 @@
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
 }:
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 {
   imports = [
     hardwareModule
@@ -62,7 +62,17 @@
   # File ownership conflicts fail activation and are migrated explicitly.
   home-manager = {
     useUserPackages = true;
-    users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+    users.jungblee = {
+      home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+      programs.noctalia.settings.idle = {
+        behavior_order = lib.mkAfter [ "lock-and-suspend" ];
+        behavior.lock-and-suspend = {
+          enabled = true;
+          timeout = 900;
+          action = "lock_and_suspend";
+        };
+      };
+    };
   };
 
   system.stateVersion = "26.05";

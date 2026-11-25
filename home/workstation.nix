@@ -36,6 +36,7 @@
           resources
           pwvucontrol
           p7zip
+          wl-clipboard
         ];
 
         xdg.mimeApps.defaultApplications = {

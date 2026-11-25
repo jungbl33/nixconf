@@ -35,6 +35,11 @@ in
         # Noctalia releases its logind delay inhibitor after ext-session-lock.
         lock_before_suspend = true;
       };
+      wallpaper = {
+        directory = "${config.home.homeDirectory}/Pictures/Wallpapers";
+        directory_dark = "${config.home.homeDirectory}/Pictures/Wallpapers/dark";
+        directory_light = "${config.home.homeDirectory}/Pictures/Wallpapers/light";
+      };
       idle = {
         pre_action_fade_seconds = 2.0;
         behavior_order = [

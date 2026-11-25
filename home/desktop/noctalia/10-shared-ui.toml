@@ -30,7 +30,7 @@ end = [
 ]
 margin_ends = 40
 scale = 0.9
-start = ["control-center", "launcher", "workspaces", "taskbar"]
+start = ["control-center", "launcher", "wallpaper", "workspaces", "taskbar"]
 
 [[bar.default.capsule_group]]
 accordion = false
@@ -81,10 +81,10 @@ action = "launcher"
 
 [keybinds]
 cancel = ["Escape"]
-down = ["Ctrl+j"]
-left = ["Ctrl+h"]
-right = ["Ctrl+l"]
-up = ["Ctrl+k"]
+down = ["Ctrl+j", "Down"]
+left = ["Ctrl+h", "Left"]
+right = ["Ctrl+l", "Right"]
+up = ["Ctrl+k", "Up"]
 validate = ["Return"]
 
 [location]
@@ -123,6 +123,7 @@ glyph = "snowflake"
 
 [widget.cpu]
 scale = 0.9
+show_label = false
 show_value = false
 
 [widget.divider]
@@ -140,6 +141,7 @@ show_label = false
 
 [widget.ram]
 scale = 0.9
+show_label = false
 show_value = false
 
 [widget.spacer_2]
