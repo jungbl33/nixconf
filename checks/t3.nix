@@ -144,25 +144,78 @@ in
       echo "generated T3 unit does not reference its executable policy reconciler" >&2
       exit 1
     fi
-    for expected in \
-      ${lib.escapeShellArg "enableProviderUpdateChecks: false"} \
-      ${lib.escapeShellArg ".providerInstances = {}"} \
-      ${lib.escapeShellArg "launchArgs: \"--strict-config\""} \
-      ${lib.escapeShellArg "claudeAgent: ((.providers.claudeAgent // {}) * { enabled: false })"} \
-      ${lib.escapeShellArg "cursor: ((.providers.cursor // {}) * { enabled: false })"} \
-      ${lib.escapeShellArg "grok: ((.providers.grok // {}) * { enabled: false })"} \
-      ${lib.escapeShellArg "opencode: ((.providers.opencode // {}) * { enabled: false })"} \
+
+    # Exercise the generated policy reconciler against temporary state and a
+    # stubbed t3 CLI instead of grepping jq source syntax.
+    mkdir -p prepare-test/state/userdata prepare-test/bin
+    cat > prepare-test/bin/t3-stub <<'SH'
+    #!/bin/sh
+    printf '%s\n' "$@" >> "$T3_STUB_LOG"
+    if [ -n "''${T3_STUB_EXISTS:-}" ]; then
+      printf "An active project already exists for '/home/jungblee/.local/share/t3code/workspaces/conversation'.\n" >&2
+      exit 1
+    fi
+    SH
+    chmod +x prepare-test/bin/t3-stub
+    ${lib.getExe orion.pkgs.python3} - "$prepare" \
+      ${lib.escapeShellArg "/home/jungblee/.local/state/t3code/orion/userdata"} \
+      "$PWD/prepare-test/state/userdata" \
       ${lib.escapeShellArg t3CodeExecutable} \
-      ${lib.escapeShellArg "project add"} \
-      ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
-      ${lib.escapeShellArg "--title Conversation"} \
-      ${lib.escapeShellArg "/home/jungblee/.local/share/t3code/workspaces/conversation"} \
-      ${lib.escapeShellArg "An active project already exists for"}; do
-      if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$prepare"; then
-        echo "generated T3 policy reconciler is missing: $expected" >&2
-        exit 1
-      fi
-    done
+      "$PWD/prepare-test/bin/t3-stub" \
+      "$PWD/prepare-test/prepare-harness" <<'PY'
+    import os
+    import sys
+    from pathlib import Path
+
+    src, old_dir, new_dir, old_t3, new_t3, out = sys.argv[1:]
+    text = Path(src).read_text(encoding="utf-8")
+    assert old_dir in text and old_t3 in text, "prepare script paths drifted"
+    Path(out).write_text(
+        text.replace(old_dir, new_dir).replace(old_t3, new_t3),
+        encoding="utf-8",
+    )
+    os.chmod(out, 0o700)
+    PY
+
+    T3_STUB_LOG="$PWD/prepare-test/t3.log" "$PWD/prepare-test/prepare-harness"
+    test "$(stat -c '%a' "$PWD/prepare-test/state/userdata/settings.json")" = "600"
+    ${lib.getExe pkgs.jq} -e '
+      .enableProviderUpdateChecks == false
+      and (has("providers") | not)
+      and .textGenerationModelSelection.instanceId == "codex"
+      and .textGenerationModelSelection.model == "gpt-6.2-sol"
+      and .providerInstances.codex.driver == "codex"
+      and .providerInstances.codex.enabled == true
+      and (.providerInstances.codex.config.binaryPath | startswith("/nix/store/"))
+      and .providerInstances.codex.config.homePath == "/home/jungblee/.local/state/codex/t3-orion"
+      and .providerInstances.codex.config.shadowHomePath == ""
+      and .providerInstances.codex.config.launchArgs == "--strict-config"
+      and .providerInstances.claudeAgent.driver == "claudeAgent"
+      and .providerInstances.claudeAgent.enabled == false
+    ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
+    ${pkgs.gnugrep}/bin/grep -Fqx -- "project" "$PWD/prepare-test/t3.log"
+    ${pkgs.gnugrep}/bin/grep -Fqx -- "add" "$PWD/prepare-test/t3.log"
+    ${pkgs.gnugrep}/bin/grep -Fqx -- "Conversation" "$PWD/prepare-test/t3.log"
+
+    cat > "$PWD/prepare-test/state/userdata/settings.json" <<'JSON'
+    {
+      "projectSettingsFolded": true,
+      "providers": { "codex": { "enabled": false } },
+      "providerInstances": {
+        "codex": { "driver": "codex", "displayName": "Codex", "enabled": false, "config": { "enabled": false } },
+        "rogue": { "driver": "opencode", "enabled": true, "config": {} }
+      }
+    }
+    JSON
+    T3_STUB_LOG="$PWD/prepare-test/t3.log" T3_STUB_EXISTS=1 "$PWD/prepare-test/prepare-harness"
+    ${lib.getExe pkgs.jq} -e '
+      .projectSettingsFolded == true
+      and (has("providers") | not)
+      and .providerInstances.codex.displayName == "Codex"
+      and .providerInstances.codex.enabled == true
+      and (.providerInstances.codex.config | has("enabled") | not)
+      and (.providerInstances | has("rogue") | not)
+    ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
 
     codex_config=${lib.escapeShellArg (toString t3CodexConfig)}
     ${lib.getExe orion.pkgs.python3} - "$codex_config" \
@@ -178,6 +231,8 @@ in
     assert config["approval_policy"] == "on-request"
     assert config["approvals_reviewer"] == "auto_review"
     assert config["check_for_update_on_startup"] is False
+    assert config["model"] == "gpt-6.2-sol"
+    assert config["model_reasoning_effort"] == "high"
     assert config["sandbox_mode"] == "workspace-write"
     assert config["features"]["tool_call_mcp_elicitation"] is False
     workspace = "/home/jungblee/.local/share/t3code/workspaces/conversation"

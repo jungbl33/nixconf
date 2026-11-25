@@ -2,19 +2,22 @@
 { lib, pkgs, ... }:
 
 let
-  userName = "jungblee";
-  homeDirectory = "/home/${userName}";
-  vaultPath = "${homeDirectory}/Projects/SecondBrain";
-  secondbrainExecutable = "${vaultPath}/secondbrain";
-  secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
-  maintenancePrompt = "${vaultPath}/Extras/SecondBrain/maintenance-prompt.md";
+  orionContract = import ./contract.nix { inherit lib; };
+  inherit (orionContract)
+    userName
+    homeDirectory
+    vaultPath
+    secondbrainExecutable
+    secondbrainState
+    maintenancePrompt
+    conversationWorkspace
+    codexHome
+    ;
   # Bump this only when the durable maintenance workflow changes.  The
   # revision is part of the daily receipt identity so an accepted rollout can
   # be exercised once on the deployment day without replaying an older
   # generation's final receipt.
   maintenanceContract = "owner-soft-schedule-v3";
-  conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
-  codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
   codexConfig = "${codexHome}/config.toml";
   codexAuth = "${codexHome}/auth.json";
   obExecutable = "${homeDirectory}/.local/bin/ob";
@@ -74,25 +77,9 @@ let
       test -f ${lib.escapeShellArg maintenancePrompt}
       test ! -L ${lib.escapeShellArg maintenancePrompt}
 
-      check_blob() {
-        relative_path="$1"
-        expected="$2"
-        absolute_path=${lib.escapeShellArg vaultPath}/"$relative_path"
-        test -f "$absolute_path"
-        test ! -L "$absolute_path"
-        test "$(git hash-object "$absolute_path")" = "$expected"
-      }
+      ${orionContract.checkBlobHelper}
       check_provider() {
-        check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
-        check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
-        check_blob Extras/SecondBrain/activity.py 1ac81ed843de961121083ad30479fd2f1070775c
-        check_blob Extras/SecondBrain/cli.py 64b6afd1c23065297017a4cb43c24f5c8cc2ec68
-        check_blob Extras/SecondBrain/core.py 5136a54c103e447b02ab05a4d9c23fe141c14681
-        check_blob Extras/SecondBrain/mcp.py 0ae8bd572b3e572a69fef90099d8e604655becd6
-        check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
-        check_blob Extras/TaskNotes/evidence.py 994207ddf7308a2f8222dad5bad36af71fc32136
-        check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f
-        check_blob Extras/SecondBrain/maintenance-prompt.md 75c621c0d748703302733f1f8a318ec3e37276da
+        ${orionContract.mkCheckBlobLines orionContract.maintenanceBlobs}
       }
       check_provider
 
@@ -248,7 +235,7 @@ in
           StartLimitBurst = 2;
         };
 
-        Service = {
+        Service = orionContract.userServiceHardening // {
           Type = "oneshot";
           ExecStart = lib.getExe maintenanceRunner;
           WorkingDirectory = conversationWorkspace;
@@ -257,15 +244,6 @@ in
           TimeoutStartSec = "20min";
           KillMode = "control-group";
           UMask = "0077";
-
-          LockPersonality = true;
-          NoNewPrivileges = true;
-          PrivateTmp = true;
-          ProtectControlGroups = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectKernelTunables = true;
-          RestrictSUIDSGID = true;
         };
       };
     };

@@ -12,16 +12,19 @@
 }:
 
 let
-  userName = "jungblee";
-  homeDirectory = "/home/${userName}";
-  vaultPath = "${homeDirectory}/Projects/SecondBrain";
-  tasknotesSkill = "${vaultPath}/.agents/skills/tasknotes";
-  secondbrainExecutable = "${vaultPath}/secondbrain";
-  secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
-  t3State = "${homeDirectory}/.local/state/t3code/orion";
-  codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
-  conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
-  codexAuth = "${homeDirectory}/.codex/auth.json";
+  orionContract = import ../secondbrain/contract.nix { inherit lib; };
+  inherit (orionContract)
+    userName
+    homeDirectory
+    vaultPath
+    tasknotesSkill
+    secondbrainExecutable
+    secondbrainState
+    t3State
+    codexHome
+    conversationWorkspace
+    codexAuth
+    ;
   stableSshAgentSocket = "${homeDirectory}/.ssh/auth_sock";
   t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
@@ -93,8 +96,8 @@ let
     approvals_reviewer = "auto_review";
     check_for_update_on_startup = false;
     developer_instructions = builtins.readFile ./t3-conversation-adapter.md;
-    model = "gpt-5.6-sol";
-    model_reasoning_effort = "max";
+    model = "gpt-6.2-sol";
+    model_reasoning_effort = "high";
     sandbox_mode = "workspace-write";
 
     features.tool_call_mcp_elicitation = false;
@@ -120,9 +123,9 @@ let
     };
   };
 
-  # T3 keeps provider settings in mutable state. Reconcile only the policy
-  # keys owned here, clear explicit instances
-  # that would override them, and preserve unrelated presentation preferences.
+  # T3 keeps provider settings in mutable state under .providerInstances.
+  # Reconcile only the policy keys owned here, remove retired top-level
+  # .providers keys, and preserve unrelated presentation preferences.
   t3SettingsPolicy = pkgs.writeShellApplication {
     name = "t3-orion-prepare-runtime";
     runtimeInputs = [
@@ -150,27 +153,34 @@ let
       jq \
         --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
         --arg codex_home ${lib.escapeShellArg codexHome} \
-        '((. // {}) * {
+        '((. // {}) | del(.providers)) * {
           enableProviderUpdateChecks: false,
-          providers: {
-            codex: ((.providers.codex // {}) * {
-              enabled: true,
-              binaryPath: $codex,
-              homePath: $codex_home,
-              shadowHomePath: "",
-              launchArgs: "--strict-config"
-            }),
-            claudeAgent: ((.providers.claudeAgent // {}) * { enabled: false }),
-            cursor: ((.providers.cursor // {}) * { enabled: false }),
-            grok: ((.providers.grok // {}) * { enabled: false }),
-            opencode: ((.providers.opencode // {}) * { enabled: false })
-          },
           textGenerationModelSelection: {
             instanceId: "codex",
-            model: "gpt-5.6-sol",
-            options: [{ id: "reasoningEffort", value: "max" }]
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "high" }]
           }
-        }) | .providerInstances = {}' "''${input[@]}" >"$temporary"
+        } | .providerInstances = {
+          codex: (
+            ((.providerInstances.codex | select(.driver == "codex")) // {})
+            | .driver = "codex"
+            | .enabled = true
+            | .config |= (
+                (. // {})
+                | del(.enabled)
+                | .binaryPath = $codex
+                | .homePath = $codex_home
+                | .shadowHomePath = ""
+                | .launchArgs = "--strict-config"
+              )
+          ),
+          claudeAgent: (
+            ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
+            | .driver = "claudeAgent"
+            | .enabled = false
+            | .config |= (. // {})
+          )
+        }' "''${input[@]}" >"$temporary"
 
       chmod 0600 "$temporary"
       mv -f "$temporary" "$settings_file"
@@ -253,35 +263,15 @@ let
       test -s ${lib.escapeShellArg codexAuth}
       test "$(stat -c '%U:%a' ${lib.escapeShellArg codexAuth})" = ${lib.escapeShellArg "${userName}:600"}
       jq -e 'type == "object"' ${lib.escapeShellArg codexAuth} >/dev/null
-      # Codex 0.151 validates strict config on App Server startup and exits
+      # Codex validates strict config on App Server startup and exits
       # cleanly on stdin EOF without creating a conversation or making an API call.
       HOME=${lib.escapeShellArg homeDirectory} \
         CODEX_HOME=${lib.escapeShellArg codexHome} \
         ${lib.getExe codexPackage} --strict-config app-server --listen stdio:// \
         </dev/null >/dev/null
 
-      check_blob() {
-        local relative_path="$1"
-        local expected="$2"
-        local absolute_path=${lib.escapeShellArg vaultPath}/"$relative_path"
-
-        test -f "$absolute_path"
-        test ! -L "$absolute_path"
-        test "$(git hash-object "$absolute_path")" = "$expected"
-      }
-
-      check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
-      check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
-      check_blob Extras/SecondBrain/activity.py 1ac81ed843de961121083ad30479fd2f1070775c
-      check_blob Extras/SecondBrain/cli.py 64b6afd1c23065297017a4cb43c24f5c8cc2ec68
-      check_blob Extras/SecondBrain/core.py 5136a54c103e447b02ab05a4d9c23fe141c14681
-      check_blob Extras/SecondBrain/mcp.py 0ae8bd572b3e572a69fef90099d8e604655becd6
-      check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
-      check_blob Extras/TaskNotes/evidence.py 994207ddf7308a2f8222dad5bad36af71fc32136
-      check_blob .agents/skills/secondbrain-vault-lint/scripts/audit_vault.py 1549549cae292dd239a899227d834247ed5e7e4f
-      check_blob .agents/skills/tasknotes/SKILL.md 9d65cdb3cc19428ddafe39a3e8e3a98bebebbef5
-      check_blob .agents/skills/tasknotes/agents/openai.yaml c68d785baf93280ffcb0f9200342e775e4bb5e20
-      check_blob .optmem/memo 8e862c571afdb6fb98e481f30af19e0a21ea5435
+      ${orionContract.checkBlobHelper}
+      ${orionContract.mkCheckBlobLines orionContract.t3Blobs}
     '';
   };
 

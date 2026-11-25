@@ -1,3 +1,4 @@
 .direnv/
+.ruff_cache/
 /result
 __pycache__/

@@ -2,16 +2,19 @@
 { lib, pkgs, ... }:
 
 let
-  userName = "jungblee";
-  homeDirectory = "/home/${userName}";
-  vaultPath = "${homeDirectory}/Projects/SecondBrain";
-  secondbrainExecutable = "${vaultPath}/secondbrain";
-  secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
-  conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
-  codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
+  orionContract = import ../secondbrain/contract.nix { inherit lib; };
+  inherit (orionContract)
+    userName
+    homeDirectory
+    vaultPath
+    secondbrainExecutable
+    secondbrainState
+    conversationWorkspace
+    codexHome
+    t3State
+    ;
   codexConfig = "${codexHome}/config.toml";
   codexAuth = "${codexHome}/auth.json";
-  t3State = "${homeDirectory}/.local/state/t3code/orion";
   t3Database = "${t3State}/userdata/statev2.sqlite";
 
   # This tree is a private, retryable transport boundary. It is not semantic
@@ -78,23 +81,8 @@ let
       test -d ${lib.escapeShellArg vaultPath}
       test -x ${lib.escapeShellArg secondbrainExecutable}
 
-      check_blob() {
-        local relative_path="$1"
-        local expected="$2"
-        local absolute_path=${lib.escapeShellArg vaultPath}/"$relative_path"
-        test -f "$absolute_path"
-        test ! -L "$absolute_path"
-        test "$(git hash-object "$absolute_path")" = "$expected"
-      }
-
-      check_blob secondbrain 2989d2d47084e5c61b455bae193540be0a7b1810
-      check_blob Extras/SecondBrain/__init__.py 9a8ca1c62ae1e61faab49ed9c00ef061277c91f9
-      check_blob Extras/SecondBrain/activity.py 1ac81ed843de961121083ad30479fd2f1070775c
-      check_blob Extras/SecondBrain/cli.py 64b6afd1c23065297017a4cb43c24f5c8cc2ec68
-      check_blob Extras/SecondBrain/core.py 5136a54c103e447b02ab05a4d9c23fe141c14681
-      check_blob Extras/SecondBrain/mcp.py 0ae8bd572b3e572a69fef90099d8e604655becd6
-      check_blob Extras/SecondBrain/memory.py af16a4f3ce8a7c91bec49a37b5af7c1568192466
-      check_blob Extras/TaskNotes/evidence.py 994207ddf7308a2f8222dad5bad36af71fc32136
+      ${orionContract.checkBlobHelper}
+      ${orionContract.mkCheckBlobLines orionContract.coreBlobs}
     '';
   };
 
@@ -597,7 +585,7 @@ in
           StartLimitBurst = 10;
         };
 
-        Service = {
+        Service = orionContract.userServiceHardening // {
           Type = "oneshot";
           ExecStart = lib.getExe activityExporter;
           TimeoutStartSec = "1min";
@@ -605,15 +593,6 @@ in
           UMask = "0077";
           Nice = 10;
           IOSchedulingClass = "idle";
-
-          LockPersonality = true;
-          NoNewPrivileges = true;
-          PrivateTmp = true;
-          ProtectControlGroups = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectKernelTunables = true;
-          RestrictSUIDSGID = true;
         };
       };
 
@@ -634,7 +613,7 @@ in
           StartLimitBurst = 30;
         };
 
-        Service = {
+        Service = orionContract.userServiceHardening // {
           Type = "oneshot";
           ExecCondition = lib.getExe activityWorkPending;
           ExecStart = lib.getExe activityCaptureRunner;
@@ -642,15 +621,6 @@ in
           TimeoutStartSec = "5min";
           KillMode = "control-group";
           UMask = "0077";
-
-          LockPersonality = true;
-          NoNewPrivileges = true;
-          PrivateTmp = true;
-          ProtectControlGroups = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectKernelTunables = true;
-          RestrictSUIDSGID = true;
         };
       };
 
@@ -659,7 +629,7 @@ in
           Description = "Synthesize human-readable weekly activity briefing and diary";
         };
 
-        Service = {
+        Service = orionContract.userServiceHardening // {
           Type = "oneshot";
           # Start the real bounded units through systemd so path/timer races
           # coalesce. A failed prerequisite fails this service and its normal
@@ -675,15 +645,6 @@ in
           TimeoutStartSec = "20min";
           KillMode = "control-group";
           UMask = "0077";
-
-          LockPersonality = true;
-          NoNewPrivileges = true;
-          PrivateTmp = true;
-          ProtectControlGroups = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectKernelTunables = true;
-          RestrictSUIDSGID = true;
         };
       };
     };

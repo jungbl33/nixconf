@@ -64,7 +64,7 @@ in
   };
   waitForKeyring = pkgs.writeShellApplication {
     name = "t3-orion-wait-for-keyring";
-    runtimeInputs = [
+    runtimeInputs = lib.optionals (keyringPasswordFile == null) [
       pkgs.coreutils
       pkgs.glib.bin
     ];

@@ -922,10 +922,7 @@ class ActivityBridge:
         message_ids = current_pending["assistant_message_ids"]
         if message_id not in message_ids:
             message_ids.append(message_id)
-        if streaming:
-            accumulated = current_pending["assistant_text"]
-            current_pending["assistant_text"] = (accumulated + text)[:MAX_EXCERPT]
-        elif text:
+        if streaming or text:
             accumulated = current_pending["assistant_text"]
             current_pending["assistant_text"] = (accumulated + text)[:MAX_EXCERPT]
 
