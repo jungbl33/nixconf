@@ -202,6 +202,7 @@ pkgs.runCommand "nixconf-doctor-syntax"
         let desktop = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-t3code-0.1.7-desktop/libexec/t3code/apps/desktop"
         let native_argv = [$electron "--password-store=gnome-libsecret" $desktop]
         if not (t3-native-process-valid $electron $native_argv) { exit 1 }
+        if not (t3-native-process-valid $electron ($native_argv ++ ["--enable-features=UseOzonePlatform"])) { exit 1 }
         if not (t3-native-process-valid $electron [($native_argv | str join " ")]) { exit 1 }
         let invalid_native_processes = [
           { executable: "/tmp/electron", argv: ["/tmp/electron" "--password-store=gnome-libsecret" $desktop] }
@@ -262,23 +263,13 @@ pkgs.runCommand "nixconf-doctor-syntax"
             "/": {Proxy: "unix:/run/rex/serve.sock"}
           }}}
         }
-        if not (t3-serve-targets-absent {}) { exit 1 }
-        if not (t3-serve-targets-absent $orion_serve) { exit 1 }
-        let old_broker = {Web: {"orion.example.ts.net:443": {Handlers: {
-          "/launch": {Proxy: "unix:/run/t3code-tailnet-launch/launch.sock"}
-        }}}}
-        if (t3-serve-targets-absent $old_broker) { exit 1 }
+        if not (t3-port-absent-from-serve {}) { exit 1 }
+        if not (t3-port-absent-from-serve $orion_serve) { exit 1 }
         let old_root = {Web: {"orion.example.ts.net:443": {Handlers: {
           "/": {Proxy: "http://127.0.0.1:39773"}
         }}}}
-        if (t3-serve-targets-absent $old_root) { exit 1 }
-        let old_static = {Web: {"orion.example.ts.net:443": {Handlers: {
-          "/launch": {Path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-orion-t3-launch.html"}
-        }}}}
-        if (t3-serve-targets-absent $old_static) { exit 1 }
-        if (t3-serve-targets-absent {Foreground: {fixture: $old_root}}) { exit 1 }
-        if (retired-t3-service-observation "fixture" {observable: true, load: "not-found", active: "inactive", sub: "dead"}).status != "PASS" { exit 1 }
-        if (retired-t3-service-observation "fixture" {observable: true, load: "loaded", active: "active", sub: "running"}).status != "FAIL" { exit 1 }
+        if (t3-port-absent-from-serve $old_root) { exit 1 }
+        if (t3-port-absent-from-serve {Foreground: {fixture: $old_root}}) { exit 1 }
         if not (tailscale-funnel-disabled $orion_serve) { exit 1 }
         let top_level_funnel = ($orion_serve | upsert AllowFunnel {"orion.example.ts.net:443": true})
         if (tailscale-funnel-disabled $top_level_funnel) { exit 1 }

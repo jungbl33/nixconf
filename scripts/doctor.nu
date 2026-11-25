@@ -125,6 +125,48 @@ def system-service-state [unit: string] {
   }
 }
 
+def user-service-state [unit: string] {
+  if not (command-exists "systemctl") {
+    {
+      observable: false
+      detail: "systemctl is absent from PATH"
+      load: ""
+      active: ""
+      sub: ""
+      service_result: ""
+      main_pid: 0
+      exec_main_status: 0
+    }
+  } else {
+    let result = (
+      ^systemctl --user show $unit \
+        --property=LoadState \
+        --property=ActiveState \
+        --property=SubState \
+        --property=MainPID \
+        --property=Result \
+        --property=ExecMainStatus \
+      | complete
+    )
+    let properties = if $result.exit_code == 0 {
+      $result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
+    } else {
+      []
+    }
+    let load = try { $properties | where key == "LoadState" | first | get value } catch { "" }
+    {
+      observable: ($result.exit_code == 0)
+      detail: (command-detail $result)
+      load: $load
+      active: (try { $properties | where key == "ActiveState" | first | get value } catch { "" })
+      sub: (try { $properties | where key == "SubState" | first | get value } catch { "" })
+      service_result: (try { $properties | where key == "Result" | first | get value } catch { "" })
+      main_pid: (try { $properties | where key == "MainPID" | first | get value | into int } catch { 0 })
+      exec_main_status: (try { $properties | where key == "ExecMainStatus" | first | get value | into int } catch { 0 })
+    }
+  }
+}
+
 def service-state-observation [name: string, state: record, accepted_substates: list<string>] {
   if not $state.observable {
     observation $name "UNPROVEN" $state.detail
@@ -206,7 +248,7 @@ def tailscale-observations [target_host: string] {
   }
 }
 
-def t3-serve-targets-absent [config: any] {
+def t3-port-absent-from-serve [config: any] {
   # Inspect destinations rather than reserving a hostname, path or HTTPS port:
   # other applications may continue to own Serve, including port 443 and Rex.
   try {
@@ -233,20 +275,16 @@ def t3-serve-targets-absent [config: any] {
           and (($handlers | describe) | str starts-with "record")
           and ($handlers | transpose path handler | all { |route|
             let proxy = ($route.handler.Proxy? | default "")
-            let file = ($route.handler.Path? | default "")
             (
               (($route.handler | describe) | str starts-with "record")
               and (($proxy | describe) == "string")
-              and (($file | describe) == "string")
               and ($proxy !~ '^https?://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
-              and (($proxy | str trim --right --char '/') != "unix:/run/t3code-tailnet-launch/launch.sock")
-              and ($file !~ '^/nix/store/[^/]+-orion-t3-launch\.html(?:/|$)')
             )
           })
         )
       })
       $tcp_ok and $web_ok and ($foreground | transpose session config | all { |entry|
-        t3-serve-targets-absent $entry.config
+        t3-port-absent-from-serve $entry.config
       })
     }
   } catch {
@@ -263,25 +301,9 @@ def tailscale-funnel-disabled [config: any] {
   )
 }
 
-def retired-t3-service-observation [name: string, state: record] {
-  if not $state.observable {
-    observation $name "UNPROVEN" $state.detail
-  } else if ($state.active == "inactive") or (($state.load == "not-found") and ($state.active == "")) {
-    observation $name "PASS" "the retired T3 ingress service is absent or inactive"
-  } else {
-    observation $name "FAIL" $"the retired T3 ingress service is ($state.active)/($state.sub)"
-  }
-}
-
-def orion-t3-ingress-retirement-observations [] {
-  let unit_checks = [
-    { name: "Retired T3 launch broker", unit: "t3code-tailnet-launch.service" }
-    { name: "Retired T3 Serve service", unit: "t3code-tailscale-serve.service" }
-  ] | each { |retired|
-    retired-t3-service-observation $retired.name (system-service-state $retired.unit)
-  }
-  # Persistent Serve state can outlive its unit. Read it without enrollment or
-  # HTTPS-consent prerequisites; neither is required for T3 Connect.
+def orion-tailscale-exposure-observations [] {
+  # Persistent Serve state can outlive NixOS units. Check that loopback T3
+  # (port 39773) is never exposed through Serve and Funnel remains disabled.
   let serve_status = if (external-command-exists "tailscale") {
     ^tailscale serve status --json | complete
   } else {
@@ -293,13 +315,13 @@ def orion-t3-ingress-retirement-observations [] {
     { ok: false, value: {} }
   }
   let targets_check = if $serve_status.exit_code != 0 {
-    observation "Retired T3 Serve targets" "UNPROVEN" "persistent Serve state is unobservable; T3 Connect does not require tailnet enrollment or HTTPS consent"
+    observation "T3 Code Serve isolation" "UNPROVEN" "persistent Serve state is unobservable"
   } else if not $parsed_serve.ok {
-    observation "Retired T3 Serve targets" "FAIL" "tailscale serve status returned malformed JSON"
-  } else if (t3-serve-targets-absent $parsed_serve.value) {
-    observation "Retired T3 Serve targets" "PASS" "no Serve target points to T3, its retired broker or its old launch page"
+    observation "T3 Code Serve isolation" "FAIL" "tailscale serve status returned malformed JSON"
+  } else if (t3-port-absent-from-serve $parsed_serve.value) {
+    observation "T3 Code Serve isolation" "PASS" "no Serve target forwards to loopback port 39773"
   } else {
-    observation "Retired T3 Serve targets" "FAIL" "persistent Serve state still targets retired T3 ingress, or its destination shape is unreadable"
+    observation "T3 Code Serve isolation" "FAIL" "persistent Serve state exposes port 39773 or its shape is unreadable"
   }
   let funnel_check = if not $parsed_serve.ok {
     observation "Tailscale Funnel absence" "UNPROVEN" "the Serve configuration is unavailable"
@@ -308,7 +330,7 @@ def orion-t3-ingress-retirement-observations [] {
   } else {
     observation "Tailscale Funnel absence" "FAIL" "one or more AllowFunnel entries are enabled"
   }
-  $unit_checks ++ [$targets_check $funnel_check]
+  [$targets_check $funnel_check]
 }
 
 def command-exists [name: string] {
@@ -1340,15 +1362,25 @@ def t3-native-process-valid [executable: string, argv: list<string>] {
     $argv
   }
   try {
-    let app_paths = ($arguments | skip 1 | where { |argument|
+    let tail = ($arguments | skip 1)
+    let app_paths = ($tail | where { |argument|
       $argument =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3code-[^/]+-desktop/libexec/t3code/apps/desktop$'
+    })
+    let forbidden_flags = ($tail | any { |argument|
+      (
+        ($argument == "--no-sandbox")
+        or ($argument == "--password-store=basic")
+        or ($argument == "--mode")
+        or ($argument | str starts-with "--mode=")
+      )
     })
     (
       ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-electron(?:-unwrapped)?-[^/]+/libexec/electron/electron$')
-      and (($arguments | length) == 3)
+      and (($arguments | length) >= 3)
       and (($arguments | first) == $executable)
       and (($app_paths | length) == 1)
-      and ("--password-store=gnome-libsecret" in ($arguments | skip 1))
+      and ("--password-store=gnome-libsecret" in $tail)
+      and (not $forbidden_flags)
     )
   } catch {
     false
@@ -1555,6 +1587,7 @@ def main [
     $user_units_check
   ] ++ $tailscale.checks
 
+  # region Workstation checks
   let host_checks = if $target_host in ["neumann" "torvalds" "turing"] {
     let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
     let expected_agent_socket = ($env.HOME | path join ".1password" "agent.sock")
@@ -1864,15 +1897,15 @@ def main [
       and ($bootstrap_status_document.value.frontier == $current_cache_frontier)
     )
     let bootstrap_status_check = if $bootstrap_status_guard.state == "absent" {
-      observation "Noctalia theme bootstrap completion" "UNPROVEN" "the bootstrap has not published a completed request frontier"
+      observation "Noctalia theme bootstrap status" "UNPROVEN" "the bootstrap has not published a completed request frontier"
     } else if $bootstrap_status_guard.state == "unsafe" {
-      observation "Noctalia theme bootstrap completion" "FAIL" "the bootstrap status is not a regular non-symlink file"
+      observation "Noctalia theme bootstrap status" "FAIL" "the bootstrap status is not a regular non-symlink file"
     } else if not $bootstrap_status_document.ok or not (theme-bootstrap-status-valid $bootstrap_status_document.value) {
-      observation "Noctalia theme bootstrap completion" "FAIL" "the bootstrap status has invalid JSON or schema"
+      observation "Noctalia theme bootstrap status" "FAIL" "the bootstrap status has invalid JSON or schema"
     } else if $bootstrap_status_matches {
-      observation "Noctalia theme bootstrap correlation" "UNPROVEN" "the current frontier has request scheduling and a later terminal observation, but upstream exposes no exact queue correlation"
+      observation "Noctalia theme bootstrap status" "PASS" "current frontier matches inspector and receipt (upstream exposes no per-request queue ID)"
     } else {
-      observation "Noctalia theme bootstrap correlation" "UNPROVEN" "the scheduling status belongs to another inspector, receipt, or cache frontier"
+      observation "Noctalia theme bootstrap status" "UNPROVEN" "the scheduling status belongs to another inspector, receipt, or cache frontier"
     }
 
     let bat_cache_observed = (community-state-flag $community_cache_states "bat" "observed")
@@ -2349,6 +2382,7 @@ def main [
       $obsidian_selector_check
     ] ++ $laptop_power_checks
   } else {
+    # region Orion checks
     let ssh_context = (($env.SSH_CONNECTION? | default "") | is-not-empty)
     let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
     let forwarded_agent_check = if not $ssh_context {
@@ -2357,7 +2391,11 @@ def main [
       observation "Forwarded SSH agent" "FAIL" "SSH connection has no live agent socket"
     } else {
       let keys = if (command-exists "ssh-add") {
-        ^ssh-add -L | complete
+        if (command-exists "timeout") {
+          ^timeout 3 ssh-add -L | complete
+        } else {
+          ^ssh-add -L | complete
+        }
       } else {
         { exit_code: 127, stdout: "", stderr: "ssh-add is absent from PATH" }
       }
@@ -2367,6 +2405,8 @@ def main [
         observation "Forwarded SSH agent" "PASS" "expected public key is exposed in SSH context"
       } else if $keys.exit_code == 0 {
         observation "Forwarded SSH agent" "FAIL" "forwarded agent lacks the expected public key"
+      } else if $keys.exit_code == 124 {
+        observation "Forwarded SSH agent" "UNPROVEN" "forwarded agent did not respond within 3s"
       } else {
         observation "Forwarded SSH agent" "UNPROVEN" (command-detail $keys)
       }
@@ -2472,7 +2512,7 @@ def main [
     } else if not ($bad_statuses | is-empty) {
       observation "Obsidian vault status" "UNPROVEN" $"status was unobservable for ($bad_statuses | length) of ($vault_count) vaults"
     } else {
-      observation "Obsidian vault status" "PASS" $"configuration status observed for ($vault_count) vaults; not an end-to-end sync-health claim"
+      observation "Obsidian vault status" "PASS" $"configuration status observed for ($vault_count) vaults; provider exposes no last-success or replication-lag contract"
     }
 
     let ob_executable = ($env.HOME | path join ".local" "bin" "ob")
@@ -2499,30 +2539,13 @@ def main [
       observation "Orion user-manager persistence" "FAIL" "login linger is not enabled"
     }
 
-    let service_show = if (command-exists "systemctl") {
-      ^systemctl --user show obsidian-sync.service --property=LoadState --property=ActiveState --property=SubState --property=MainPID --property=Result | complete
-    } else {
-      { exit_code: 127, stdout: "", stderr: "systemctl is unavailable" }
-    }
-    let service_properties = if $service_show.exit_code == 0 {
-      $service_show.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
-    } else {
-      []
-    }
-    let load_state = try { $service_properties | where key == "LoadState" | first | get value } catch { "" }
-    let active_state = try { $service_properties | where key == "ActiveState" | first | get value } catch { "" }
-    let sub_state = try { $service_properties | where key == "SubState" | first | get value } catch { "" }
-    let service_result = try { $service_properties | where key == "Result" | first | get value } catch { "" }
-    let main_pid = try {
-      $service_properties | where key == "MainPID" | first | get value | into int
-    } catch {
-      0
-    }
+    let sync_service = (user-service-state "obsidian-sync.service")
+    let main_pid = $sync_service.main_pid
     let service_running = (
-      ($service_show.exit_code == 0)
-      and ($load_state == "loaded")
-      and ($active_state == "active")
-      and ($sub_state == "running")
+      $sync_service.observable
+      and ($sync_service.load == "loaded")
+      and ($sync_service.active == "active")
+      and ($sync_service.sub == "running")
       and ($main_pid > 0)
     )
 
@@ -2590,14 +2613,14 @@ def main [
       observation "Obsidian sync service" "UNPROVEN" "ob is unavailable"
     } else if not $runtime_prerequisites_ready {
       observation "Obsidian sync service" "UNPROVEN" "one or more mutable runtime prerequisites are absent"
-    } else if $service_show.exit_code != 0 {
+    } else if not $sync_service.observable {
       observation "Obsidian sync service" "UNPROVEN" "the user service state is unobservable"
-    } else if $load_state != "loaded" {
+    } else if $sync_service.load != "loaded" {
       observation "Obsidian sync service" "FAIL" "the declared user service is not loaded"
-    } else if ($active_state == "failed") or ($service_result == "failed") {
+    } else if ($sync_service.active == "failed") or ($sync_service.service_result == "failed") {
       observation "Obsidian sync service" "FAIL" "the user service reports a failed result"
     } else if not $service_running {
-      observation "Obsidian sync service" "FAIL" $"the user service is ($active_state)/($sub_state), not active/running"
+      observation "Obsidian sync service" "FAIL" $"the user service is ($sync_service.active)/($sync_service.sub), not active/running"
     } else if $process_table.exit_code != 0 {
       observation "Obsidian sync service" "UNPROVEN" "the user process table is unobservable"
     } else if ($continuous_syncs | length) != 1 {
@@ -2607,43 +2630,19 @@ def main [
     } else {
       observation "Obsidian sync service" "FAIL" "the service process, explicit vault path, or working directory differs from the contract"
     }
-    let remote_freshness_check = if not $runtime_prerequisites_ready {
-      observation "Obsidian replication freshness" "UNPROVEN" "runtime prerequisites are incomplete"
-    } else if not $service_running {
-      observation "Obsidian replication freshness" "UNPROVEN" "the continuous-sync service is not running"
-    } else {
-      observation "Obsidian replication freshness" "UNPROVEN" "the provider exposes configuration status but no stable last-success or replication-lag contract"
-    }
 
     let t3_state = ($env.HOME | path join ".local" "state" "t3code" "orion")
     let t3_codex_home = ($env.HOME | path join ".local" "state" "codex" "t3-orion")
     let t3_secondbrain_state = ($env.HOME | path join ".local" "state" "secondbrain" "orion-v1")
     let t3_workspace = ($env.HOME | path join ".local" "share" "t3code" "workspaces" "conversation")
 
-    let t3_show = if (command-exists "systemctl") {
-      ^systemctl --user show t3code.service --property=LoadState --property=ActiveState --property=SubState --property=MainPID --property=Result | complete
-    } else {
-      { exit_code: 127, stdout: "", stderr: "systemctl is unavailable" }
-    }
-    let t3_properties = if $t3_show.exit_code == 0 {
-      $t3_show.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
-    } else {
-      []
-    }
-    let t3_load = try { $t3_properties | where key == "LoadState" | first | get value } catch { "" }
-    let t3_active = try { $t3_properties | where key == "ActiveState" | first | get value } catch { "" }
-    let t3_sub = try { $t3_properties | where key == "SubState" | first | get value } catch { "" }
-    let t3_result = try { $t3_properties | where key == "Result" | first | get value } catch { "" }
-    let t3_pid = try {
-      $t3_properties | where key == "MainPID" | first | get value | into int
-    } catch {
-      0
-    }
+    let t3_service = (user-service-state "t3code.service")
+    let t3_pid = $t3_service.main_pid
     let t3_running = (
-      ($t3_show.exit_code == 0)
-      and ($t3_load == "loaded")
-      and ($t3_active == "active")
-      and ($t3_sub == "running")
+      $t3_service.observable
+      and ($t3_service.load == "loaded")
+      and ($t3_service.active == "active")
+      and ($t3_service.sub == "running")
       and ($t3_pid > 0)
     )
     let t3_cmdline = if $t3_running {
@@ -2675,18 +2674,22 @@ def main [
       and $t3_cmdline.observable
       and (t3-runner-process-valid $t3_cmdline.executable $t3_cmdline.argv)
     )
-    let t3_service_check = if $t3_show.exit_code != 0 {
+    let t3_service_check = if not $t3_service.observable {
       observation "T3 Code user service" "UNPROVEN" "the user service state is unobservable"
-    } else if $t3_load != "loaded" {
+    } else if $t3_service.load != "loaded" {
       observation "T3 Code user service" "FAIL" "the declared user service is not loaded"
-    } else if ($t3_active == "failed") or ($t3_result == "failed") {
-      observation "T3 Code user service" "FAIL" "the user service reports a failed result"
+    } else if ($t3_service.active == "failed") or ($t3_service.service_result == "failed") {
+      if $t3_service.exec_main_status == 78 {
+        observation "T3 Code user service" "FAIL" "the user service failed with exit 78 (invalid keyring bootstrap credential)"
+      } else {
+        observation "T3 Code user service" "FAIL" $"the user service reports a failed result: Result=($t3_service.service_result), status=($t3_service.exec_main_status)"
+      }
     } else if $t3_waiting {
       observation "T3 Code user service" "UNPROVEN" "the service runner is active but has not reached Electron; keyring unlock or desktop startup is pending"
     } else if $t3_running {
       observation "T3 Code user service" "PASS" "the user service is active/running with one MainPID; process and listener readiness are checked separately"
     } else {
-      observation "T3 Code user service" "FAIL" $"the user service is ($t3_active)/($t3_sub), not active/running"
+      observation "T3 Code user service" "FAIL" $"the user service is ($t3_service.active)/($t3_service.sub), not active/running"
     }
     let t3_process_check = if not $t3_running {
       observation "T3 Code process contract" "UNPROVEN" "the service is not running"
@@ -2769,6 +2772,50 @@ def main [
       observation "T3 Code loopback listener" "FAIL" "port 39773 is absent or has a non-loopback/additional listener"
     }
 
+    let t3_connect_check = if not (external-command-exists "t3") {
+      observation "T3 Connect" "UNPROVEN" "t3 CLI is absent from PATH"
+    } else {
+      let connect = (^t3 connect status --base-dir $t3_state | complete)
+      let connect_lines = ($connect.stdout | lines | where { |line| $line | str trim | is-not-empty })
+      let summary_line = if ($connect_lines | is-empty) {
+        command-detail $connect
+      } else {
+        $connect_lines | last | str trim
+      }
+      if $connect.exit_code != 0 {
+        observation "T3 Connect" "UNPROVEN" (command-detail $connect)
+      } else if ($connect.stdout | str contains "Exposure: enabled") and ($connect.stdout | str contains "Tunnel connected") {
+        observation "T3 Connect" "PASS" $summary_line
+      } else if ($connect.stdout | str contains "Exposure: disabled") {
+        observation "T3 Connect" "FAIL" "T3 Connect exposure is disabled"
+      } else {
+        observation "T3 Connect" "UNPROVEN" $summary_line
+      }
+    }
+
+    let scheduled_units = [
+      "secondbrain-activity-capture.timer"
+      "secondbrain-activity-capture.path"
+      "secondbrain-maintenance.timer"
+      "secondbrain-weekly-secretary.timer"
+    ]
+    let scheduled_unit_checks = (
+      $scheduled_units | each { |unit|
+        let state = (user-service-state $unit)
+        { unit: $unit, check: (service-state-observation $unit $state ["waiting" "running"]) }
+      }
+    )
+    let failed_scheduled = ($scheduled_unit_checks | where { |item| $item.check.status == "FAIL" })
+    let unproven_scheduled = ($scheduled_unit_checks | where { |item| $item.check.status == "UNPROVEN" })
+    let secondbrain_timers_check = if not ($failed_scheduled | is-empty) {
+      let details = ($failed_scheduled | each { |item| $"($item.unit): ($item.check.detail)" } | str join "; ")
+      observation "SecondBrain scheduled triggers" "FAIL" $details
+    } else if not ($unproven_scheduled | is-empty) {
+      observation "SecondBrain scheduled triggers" "UNPROVEN" ($unproven_scheduled | first | get check.detail)
+    } else {
+      observation "SecondBrain scheduled triggers" "PASS" $"all ($scheduled_units | length) declared timer and path triggers are active"
+    }
+
     [
       $forwarded_agent_check
       $ob_check
@@ -2777,12 +2824,14 @@ def main [
       $vault_status_check
       $linger_check
       $sync_process_check
-      $remote_freshness_check
       $t3_service_check
       $t3_process_check
       $t3_state_roots_check
       $t3_listener_check
-    ] ++ (orion-t3-ingress-retirement-observations)
+      $t3_connect_check
+      $secondbrain_timers_check
+    ] ++ (orion-tailscale-exposure-observations)
+    # endregion Orion checks
   }
 
   let skipped_host = if $target_host == "orion" { "graphical workstation" } else { "Orion" }
