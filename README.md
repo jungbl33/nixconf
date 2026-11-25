@@ -76,9 +76,10 @@ Start with the manifest for the scope you want to change:
 | Which desktop applications and integrations are selected? | `home/workstation.nix` |
 | Where are Ghostty's settings, service and theme connection? | `home/apps/ghostty.nix` |
 | Where are local Zed and remote language settings? | `home/apps/zed/desktop.nix` and `home/apps/zed/base.nix` |
-| Where are compositor behavior and shell startup? | `home/desktop/niri.nix` and `noctalia.nix` |
+| Where are compositor behavior, shell startup, and theme bootstrap? | `home/desktop/niri.nix`, `noctalia.nix`, and `theme/` |
+| Where are OS + Niri vertical policies (browser, 1Password, input method)? | `roles/jungblee-workstation/{browser-vault,onepassword,input-method}.nix` |
 | Where are Orion's persistent capabilities? | `hosts/orion/t3/`, `activity-capture/`, `secondbrain/`, and `grok-bot.nix` |
-| Where are package sources and validation selected? | `flake.nix` and `checks/default.nix` |
+| Where are package sources, validation, and host diagnostics? | `flake.nix`, `checks/default.nix`, and `scripts/doctor.nu` (`scripts/doctor/`) |
 
 App modules keep their package selection, settings and integration together.
 Small installation-only choices remain directly visible in the manifests.
@@ -1382,11 +1383,23 @@ canonical file, then abandon or refine the JJ change.
 
 - Repeat selection facts in host manifests; hide their implementation and
   invariants in the narrowest concrete capability.
+- Apply DRY to values that must change together, not to things that merely look
+  identical today. Unify shared internal protocols inside one subsystem
+  (`hosts/orion/secondbrain/contract.nix`, `home/desktop/theme/protocol.nix`),
+  but keep independent host manifests, hardware policies, and lifecycles
+  separate even when their current values match.
+- Weigh the cost of removing friction before refactoring. Keep small explicit
+  duplication when removing it would only reverse a coupling direction, hide
+  priority overrides (`lib.mkForce`), force folder symmetry on tiny files, or
+  rebuild multi-hop argument-forwarding chains.
 - Prefer valid-by-construction composition over defensive assertions. Assertions
   are reserved for relationships between independently owned values, especially
   security and recovery boundaries.
 - Personal applications and behavior belong to Home Manager. System services,
-  hardware support, global trust, and recovery tools belong to NixOS.
+  hardware support, global trust, and recovery tools belong to NixOS. When a
+  capability spans OS policy and Niri session bindings or environment (browser
+  allowlist, 1Password agent, input method), pair both halves in one vertical
+  role module.
 - Nix may own a generated policy or template while a runtime theme provider owns
   its mutable projection. For a shared mutable file such as Zed settings,
   ownership is instead disjoint by semantic key and effective time: Nix
@@ -1398,7 +1411,10 @@ canonical file, then abandon or refine the JJ change.
   ownership boundary, or costly irreversibility may justify an earlier boundary
   when its prevented failure and review trigger are recorded.
 - Declare proven invariants while preserving a direct mutable surface for cheap
-  experiments; promote repeated choices into the narrowest stable owner.
+  experiments; promote repeated choices into the narrowest stable owner. Retire
+  dormant experiments, one-time migration shims, and superseded checks instead
+  of leaving commented-out imports in place, and record the retirement in the
+  owning ADR.
 - Treat evaluated Nix and runtime observation as current facts, the
   [handbook](docs/README.md) as method, and [ADRs](docs/adr/README.md) as accepted
   project decisions. Repair drift instead of letting one surface silently
@@ -1419,7 +1435,9 @@ compares the Zed and Helix nixd project expressions, verifies the derived Orion
 access contract, and exercises invalid compositions against their owning
 assertions.
 
-The doctor accepts `auto`, `neumann`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
+The doctor entrypoint (`scripts/doctor.nu`) delegates to domain modules under
+`scripts/doctor/{common,theme,workstation,orion}.nu`. It accepts `auto`,
+`neumann`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
 the observed short hostname and fails when it is unknown. An explicit selector
 is allowed in a recovery or container context with an unknown hostname, but a
 known host mismatches and an invalid selector fail immediately. Results are `PASS`,

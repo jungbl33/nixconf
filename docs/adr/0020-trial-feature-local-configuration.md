@@ -62,6 +62,30 @@ Orion의 서비스·데이터 수명도 host-local로 유지한다. 작은 설�
 선언 구조의 역할과 평가된 최종 결과의 가독성은 별개다. 파일 배치는
 [Home 안내](../../home/README.md)에서, 합쳐진 설정은 [구성 조회](../inspection.md)에서 확인한다.
 
+## 2026-11-25: 공동 변경 기준과 실용적 경계 보완
+
+기능별 배치를 실제 운영과 리팩터링에 적용하면서 다음 기준을 명시적으로 굳혔다.
+
+- **DRY는 우연한 유사성이 아니라 공동 변경(co-change)을 따른다.** 워크스테이션 3대의
+  호스트 manifest, 호스트별 `power.nix`·`memory.nix`, 워크스테이션과 Orion의 Grok Bot은
+  현재 값이 비슷하더라도 변경 축이 독립적이므로 합치지 않는다. 반면 하나가 바뀌면 다른
+  쪽도 반드시 함께 움직여야 하는 내부 프로토콜·경로·해시는 해당 서브시스템 안의 단일
+  계약 모듈(`hosts/orion/secondbrain/contract.nix`, `home/desktop/theme/protocol.nix`)로
+  모은다.
+- **수직 OS + Niri 경계는 role에서 완결한다.** `browser-vault.nix`·`onepassword.nix`와
+  같은 방식으로 `roles/jungblee-workstation/input-method.nix`가 `fcitx5` OS 선언과 Niri
+  IM 환경변수를 함께 소유한다.
+- **마찰 제거 자체보다 트레이드오프와 실용성을 먼저 따진다.** 결합 방향만 뒤집히는
+  이동(`ghostty.nix`↔`onepassword.nix`의 2줄), 변경 빈도가 극히 낮은 값(`appearance`의
+  이름/패키지 분리), 다단 인자 전달 체인을 되살리는 `_module.args` 제거, 작은 파일에
+  폴더 대칭을 강제하는 분해(`btop.nix`), 새 `lib.mkForce` 우선순위를 들이는 조기
+  추상화(`starship`)는 의도적으로 하지 않는다.
+- **진단과 개발 진입점도 같은 실용성 기준을 따른다.** `scripts/doctor.nu`는 얇은
+  진입점으로 두고 `scripts/doctor/{common,theme,workstation,orion}.nu`로 분리했다. 루트
+  `.envrc`는 `nix-direnv`의 `use flake`가 멀티 호스트 `flake.lock` 전체 입력을
+  `nix flake archive`로 다운로드하는 비용이 커서 제거하고, 필요할 때만 `nix develop`을
+  직접 사용한다.
+
 ## 보존·검증
 
 변경 전후 네 호스트의 패키지, 앱 설정, 생성 파일, 서비스·타이머, Niri 구성을

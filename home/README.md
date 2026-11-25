@@ -13,9 +13,9 @@
 | Ghostty의 패키지·설정·세션·테마 연결 | `apps/ghostty.nix` |
 | Zed 공통 언어 설정 / 로컬 GUI | `apps/zed/base.nix` / `desktop.nix` |
 | Helix 공통 편집 설정 / 그래픽 연결 | `apps/helix/base.nix` / `desktop.nix` |
-| Niri의 창 규칙·단축키 | `desktop/niri.nix` |
-| Noctalia shell·lockscreen·worker | `desktop/noctalia.nix` |
-| 공통 theme 생성·receipt·검증 | `desktop/theme/` |
+| Niri의 창 규칙·단축키·키보드 배치 | `desktop/niri.nix` |
+| Noctalia shell·lockscreen·startup 순서 | `desktop/noctalia.nix` |
+| 공통 theme 프로토콜·bootstrap worker·receipt·검증 | `desktop/theme/` (`protocol.nix`, `default.nix`) |
 | GTK·Qt endpoint / 공통 모양·폰트 | `desktop/toolkits.nix` / `appearance.nix` |
 | 공통 언어 검사 / 설치 도구 | `language-policy.nix` / `language-tools.nix` |
 | 프롬프트 문법 | `prompt-policy.nix` |
@@ -31,9 +31,16 @@ Zen·T3 Desktop·Grok Bot은 persona의 제한된 Home 인자로 전달된다. �
 공통화나 일괄 variant 생성, 전역 입력 주입, 자동 discovery는 하지 않는다.
 
 이 배치는 앱 구현을 찾는 비용을 줄이고, 적용 대상은 manifest에서 확인하는 탐색을
-남긴다. 선택·범위·외부 계약을 제공하는 전달 계층은 유효하다. NixOS/Home 보안을 함께
-구성하는 browser-vault·1Password는 role에, Orion의 서비스·데이터 소유권은 host에 남긴다.
-단순 설치 선택은 해당 manifest에 직접 적는다.
+남긴다. 선택·범위·외부 계약을 제공하는 전달 계층은 유효하다. NixOS 정책과 Niri
+세션 바인딩·환경을 함께 소유하는 `browser-vault`·`onepassword`·`input-method`는
+role에, Orion의 서비스·데이터 소유권은 host에 남긴다. 단순 설치 선택은 해당
+manifest에 직접 적는다.
+
+모양 맞추기를 위해 작은 단일 파일(예: `apps/btop.nix`)을 `base`/`desktop` 폴더로
+쪼개지 않으며, `ghostty.nix`의 1Password 환경변수처럼 옮겨 봐야 결합 방향만 뒤집히는
+2줄 중복이나 변경 빈도가 극히 낮은 값(`appearance` 이름과 패키지 분리)은 억지로
+추상화하지 않는다. 대신 반드시 함께 변해야 하는 내부 프로토콜(예: `desktop/theme/protocol.nix`)만
+한 소유자로 모은다.
 
 선언 파일에서 설정의 책임을 찾고, [구성 조회](../docs/inspection.md)에서 합쳐진 설정을 확인한다.
 사용자 설정·로그인 프로필·서비스 상태는 기존 경로를 사용한다.

@@ -7,6 +7,15 @@
   [ADR 0005](0005-use-reviewed-noctalia-community-theme-inventory.md),
   [ADR 0016](0016-separate-toolkit-structure-from-noctalia-palette.md)
 
+## 2026-11-25 현행 반영
+
+- 본문에 언급된 Torvalds `desktop-matrix`([ADR 0018](0018-isolate-torvalds-desktop-matrix-in-a-boot-specialisation.md))와
+  일회성 legacy Vesktop cleanup은 퇴역·제거했다.
+- `apply-noctalia-community-themes` 워커와 receipt·bootstrap 상태 경로·해시·jq 스키마
+  검증은 `home/desktop/theme/protocol.nix`가 단일 소유하고, `home/desktop/noctalia.nix`는
+  셸 설정과 Niri `spawn-at-startup` 순서만 소유한다. 워커와 Noctalia 프로세스의
+  liveness 분리 원칙은 그대로 유지한다.
+
 ## 맥락
 
 ADR 0006의 startup launcher는 Noctalia를 실행하기 전에 mutable
