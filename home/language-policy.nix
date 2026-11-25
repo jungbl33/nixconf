@@ -2,25 +2,30 @@ let
   pythonLineLength = 79;
 in
 {
-  # This is the personal fallback for loose Python files. A project's
-  # pyproject.toml remains authoritative for its actual checking contract.
-  basedpyrightAnalysis = {
-    autoImportCompletions = true;
+  # Personal fallback for loose Python files. A project's pyproject.toml
+  # remains authoritative for its checking contract (`[tool.ty]` and `[tool.ruff]`).
+  # Division of labor:
+  # - ty owns type safety, unresolved/possibly-missing checks, unawaited
+  #   coroutines, ignore-comment validity, completions, and Python folding.
+  # - Ruff owns annotation presence (ANN), docstrings (D), lint/security/
+  #   complexity rules, formatting, and import organization.
+  tySettings = {
     diagnosticMode = "workspace";
-    # Keep these explicit instead of relying only on the selected ruleset:
-    # function parameters must be annotated and unknown parameter/return
-    # types must not be silently accepted.
-    diagnosticSeverityOverrides = {
-      reportImplicitOverride = "none";
-      reportMissingParameterType = "error";
-      reportUnknownParameterType = "error";
-      reportReturnType = "error";
+    configuration.rules = {
+      # Promote high-signal safety checks from ty's default ignore/warn.
+      possibly-missing-attribute = "error";
+      possibly-missing-import = "error";
+      possibly-unresolved-reference = "error";
+      possibly-missing-implicit-call = "error";
+      possibly-missing-submodule = "error";
+      unused-awaitable = "error";
+      invalid-ignore-comment = "error";
+      ignore-comment-unknown-rule = "error";
+      division-by-zero = "warn";
     };
-    typeCheckingMode = "all";
   };
+
   ruffSettings = {
-    # Ruff owns annotation presence and the hard line-length diagnostic;
-    # BasedPyright owns compatibility and inference diagnostics.
     lineLength = pythonLineLength;
     configuration = {
       lint = {

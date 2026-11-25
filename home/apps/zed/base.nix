@@ -1,6 +1,6 @@
 { lib, ... }:
 let
-  inherit (import ../../language-policy.nix) basedpyrightAnalysis ruffSettings;
+  inherit (import ../../language-policy.nix) ruffSettings tySettings;
 in
 {
   # Zed Remote reads the remote host's main settings, not Torvalds's. The
@@ -12,10 +12,16 @@ in
     mutableUserSettings = true;
 
     userSettings = {
+      # Enable LSP-supplied folding globally so `# region` / `# endregion`
+      # markers (via custom-code-folding) and Python docstring/region folds
+      # (via ty) work across languages.
+      document_folding_ranges = "on";
+
       languages = {
         Nix = {
           language_servers = [
             "nixd"
+            "custom-code-folding"
             "!nil"
           ];
           formatter.external = {
@@ -27,13 +33,14 @@ in
 
         Python = {
           hard_tabs = false;
-          document_folding_ranges = "on";
           show_completions_on_input = true;
           language_servers = [
-            "basedpyright"
-            "python-autodoc-lsp"
-            "ruff"
             "ty"
+            "ruff"
+            "custom-code-folding"
+            "!basedpyright"
+            "!pyright"
+            "!pylsp"
           ];
           formatter.language_server.name = "ruff";
           format_on_save = "on";
@@ -42,14 +49,18 @@ in
       };
 
       lsp = {
-        # Zed serializes this as one literal dotted JSON key. Helix uses a
-        # nested form in home/apps/helix/base.nix, so only the semantic value is shared.
-        basedpyright.settings."basedpyright.analysis" = basedpyrightAnalysis;
+        ty.settings = tySettings;
         ruff.initialization_options.settings = ruffSettings;
-
-        # BasedPyright remains the diagnostic authority. ty diagnostics stay
-        # off while Zed consumes its services, including docstring folding.
-        ty.settings.diagnosticMode = "off";
+        custom-code-folding.initialization_options = {
+          include_defaults = true;
+          patterns = [
+            {
+              name = "hash-region";
+              start = ''^\s*#\s*region\b\s*(?P<label>.*?)\s*$'';
+              end = ''^\s*#\s*endregion\b'';
+            }
+          ];
+        };
       };
     };
   };

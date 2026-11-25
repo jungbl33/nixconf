@@ -1253,36 +1253,33 @@ The liveness and override decision is recorded in
 
 ## Editor and development tooling
 
-The shared user capsule provides Helix, `nixd`, `nixfmt`, BasedPyright, Ruff,
-`ty`, Flake8, and mypy on every host. These are host-local runtime tools: local editors use the
-Neumann, Torvalds, or Turing copies, while a Zed Remote project uses the Orion copies. The same
-capsule writes only Zed's cross-host language baseline and defaults its package
-to `null`; the workstation role's development module adds the graphical client, fonts,
-local UI behavior, and a direct PATH wrapper for those same tools. The wrapper
-keeps local language servers independent of shell-environment capture, while
-Orion's remote server uses its shared user PATH. This split follows Zed's real
-client/server settings boundary rather than dividing settings by file type.
+The shared user capsule provides Helix, `nixd`, `nixfmt`, `ty`, and Ruff on
+every host. These are host-local runtime tools: local editors use the Neumann,
+Torvalds, or Turing copies, while a Zed Remote project uses the Orion copies.
+The same capsule writes only Zed's cross-host language baseline and defaults its
+package to `null`; the workstation role's development module adds the graphical
+client, fonts, local UI behavior, and a direct PATH wrapper for those same
+tools. The wrapper keeps local language servers independent of shell-environment
+capture, while Orion's remote server uses its shared user PATH. This split
+follows Zed's real client/server settings boundary rather than dividing settings
+by file type.
 
-BasedPyright uses `all`, workspace diagnostics, and automatic import completion
-as the personal fallback for loose Python files. Ruff is the only Python
-formatter and import organizer. Zed keeps `ty` diagnostics off and uses it as a
-secondary language server for Python-aware folding, including docstrings. A
-Python repository must still put its actual checking and lint rules in
-`pyproject.toml` (`[tool.basedpyright]` and `[tool.ruff]`), so CLI runs, Helix,
-and Zed share one project contract instead of editor-specific copies. Flake8
-and mypy are explicit CLI checks, not additional language servers; they add
-closure size and consume CPU/RAM only when invoked, while BasedPyright and Ruff
-remain the editor diagnostic authorities. Running all four on the same project
-can duplicate diagnostics, so Flake8 and mypy are not attached to the editor
-language-server list.
+Python editing splits responsibilities cleanly between two Rust-native language
+servers: `ty` owns type safety (`diagnosticMode = "workspace"`, with
+`possibly-missing-*`, `possibly-unresolved-reference`, `unused-awaitable`, and
+ignore-comment errors promoted to `"error"`), completions, and Python
+docstring/region folding; Ruff owns annotation presence (`ANN`), Google-style
+docstrings (`D`), lint/security/complexity rules, formatting, and import
+organization (`source.organizeImports.ruff`). A Python repository must still put
+its actual checking and lint rules in `pyproject.toml` (`[tool.ty]` and
+`[tool.ruff]`), so CLI runs, Helix, and Zed share one project contract instead
+of editor-specific copies.
 
-The graphical workstation role declaratively installs the Python Snippets and Python Auto-Doc Zed
-extensions. Snippets are local editor data; Zed propagates Auto-Doc to Orion
-when a remote project needs its PEP 257 completion server. Auto-Doc is an editor
-convenience rather than a project contract: the extension follows the Zed
-marketplace and downloads its own release binary, with the shared `nix-ld`
-policy providing the NixOS compatibility boundary. Snippets are insertion aids,
-not a typing policy; BasedPyright and Ruff still validate the resulting code.
+The graphical workstation role declaratively installs the `nix` and
+`custom-code-folding-lsp` Zed extensions, and `home/apps/zed/base.nix` enables
+`document_folding_ranges = "on"` globally with `# region` / `# endregion`
+matching so region folding works across Python, Nix, and other languages. Zed
+automatically forwards installed extensions to Orion for remote sessions.
 
 Home Manager merges the declared Zed baseline into its mutable settings file at
 activation. Nix is the semantic authority for declared keys and reasserts them

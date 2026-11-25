@@ -14,14 +14,12 @@
       package = pkgs.zed-editor;
       extensions = [
         "nix"
-        "python-autodoc-lsp"
-        "python-snippets"
+        "custom-code-folding-lsp"
       ];
       # The local client must not depend on non-interactive shell environment
       # capture. Orion's remote server resolves the same tools from the shared
       # user PATH instead.
       extraPackages = with pkgs; [
-        basedpyright
         clang-tools
         nixd
         nixfmt

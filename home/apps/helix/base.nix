@@ -1,5 +1,5 @@
 let
-  inherit (import ../../language-policy.nix) basedpyrightAnalysis ruffSettings;
+  inherit (import ../../language-policy.nix) ruffSettings tySettings;
   # Every command in one Helix process is spawned by the same parent. Its PID
   # gives the Yazi chooser a private rendezvous path without persistent state.
   helixYaziChooserPath = "$XDG_RUNTIME_DIR/helix-yazi-$PPID";
@@ -40,10 +40,10 @@ in
     };
 
     languages = {
-      language-server.basedpyright.config.basedpyright = {
-        # Ruff owns import organization and formatting.
-        disableOrganizeImports = true;
-        analysis = basedpyrightAnalysis;
+      language-server.ty = {
+        command = "ty";
+        args = [ "server" ];
+        config = tySettings;
       };
       language-server.ruff = {
         command = "ruff";
@@ -61,7 +61,7 @@ in
         {
           name = "python";
           language-servers = [
-            "basedpyright"
+            "ty"
             "ruff"
           ];
           auto-format = true;
