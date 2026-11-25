@@ -1,0 +1,449 @@
+# Shared doctor observation primitives and fleet-wide checks.
+
+const known_hosts = ["neumann" "orion" "torvalds" "turing"]
+
+def observation [name: string, status: string, detail: string] {
+  {
+    name: $name
+    status: $status
+    detail: $detail
+  }
+}
+
+def command-detail [result: record] {
+  [$result.stdout $result.stderr]
+  | each { |part| $part | str trim }
+  | where { |part| $part | is-not-empty }
+  | str join ", "
+}
+
+def jj-publication-signing-observation [extra_configs: list<string>] {
+  # Only a built-in default proves support: older jj accepts unknown user keys.
+  # Query outside the repository so this observation cannot snapshot it.
+  let support = (do {
+    cd /tmp
+    ^jj ...$extra_configs config list --include-defaults --include-overridden revsets.git-sign-on-push -T 'if(source == "default", "supported")' | complete
+  })
+  let capability = ($support.stdout | str trim)
+  if ($support.exit_code != 0) or not ($capability in ["" "supported"]) {
+    observation "JJ publication signing" "UNPROVEN" (command-detail $support)
+  } else {
+    let modern = ($capability == "supported")
+    let key = if $modern { "revsets.git-sign-on-push" } else { "git.sign-on-push" }
+    let expected = if $modern { "~signed() & mine()" } else { "true" }
+    let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
+    if ($result.exit_code == 0) and (($result.stdout | str trim) == $expected) {
+      observation "JJ publication signing" "PASS" $"($key)=($expected)"
+    } else {
+      observation "JJ publication signing" "FAIL" (command-detail $result)
+    }
+  }
+}
+
+def parse-json-record [text: string] {
+  if ($text | str trim | is-empty) {
+    { ok: false, value: {} }
+  } else {
+    try {
+      let value = ($text | from json)
+      {
+        ok: (($value | describe) | str starts-with "record")
+        value: $value
+      }
+    } catch {
+      { ok: false, value: {} }
+    }
+  }
+}
+
+def parse-tailscale-serve-config [text: string] {
+  if ($text | str trim) == "null" {
+    # Tailscale serializes the absence of any background Serve config as JSON
+    # null. Treat that documented empty state as an observable empty record.
+    { ok: true, value: {} }
+  } else {
+    parse-json-record $text
+  }
+}
+
+def system-service-state [unit: string] {
+  if not (command-exists "systemctl") {
+    {
+      observable: false
+      detail: "systemctl is absent from PATH"
+      load: ""
+      active: ""
+      sub: ""
+      service_result: ""
+    }
+  } else {
+    let result = (
+      ^systemctl show $unit \
+        --property=LoadState \
+        --property=ActiveState \
+        --property=SubState \
+        --property=Result \
+      | complete
+    )
+    let properties = ($result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$')
+    let load = try { $properties | where key == "LoadState" | first | get value } catch { "" }
+    {
+      # A missing retired unit can still report LoadState=not-found alongside
+      # a nonzero exit; retain that explicit absence as an observable result.
+      observable: (($result.exit_code == 0) or ($load == "not-found"))
+      detail: (command-detail $result)
+      load: $load
+      active: (try { $properties | where key == "ActiveState" | first | get value } catch { "" })
+      sub: (try { $properties | where key == "SubState" | first | get value } catch { "" })
+      service_result: (try { $properties | where key == "Result" | first | get value } catch { "" })
+    }
+  }
+}
+
+def user-service-state [unit: string] {
+  if not (command-exists "systemctl") {
+    {
+      observable: false
+      detail: "systemctl is absent from PATH"
+      load: ""
+      active: ""
+      sub: ""
+      service_result: ""
+      main_pid: 0
+      exec_main_status: 0
+    }
+  } else {
+    let result = (
+      ^systemctl --user show $unit \
+        --property=LoadState \
+        --property=ActiveState \
+        --property=SubState \
+        --property=MainPID \
+        --property=Result \
+        --property=ExecMainStatus \
+      | complete
+    )
+    let properties = if $result.exit_code == 0 {
+      $result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
+    } else {
+      []
+    }
+    let load = try { $properties | where key == "LoadState" | first | get value } catch { "" }
+    {
+      observable: ($result.exit_code == 0)
+      detail: (command-detail $result)
+      load: $load
+      active: (try { $properties | where key == "ActiveState" | first | get value } catch { "" })
+      sub: (try { $properties | where key == "SubState" | first | get value } catch { "" })
+      service_result: (try { $properties | where key == "Result" | first | get value } catch { "" })
+      main_pid: (try { $properties | where key == "MainPID" | first | get value | into int } catch { 0 })
+      exec_main_status: (try { $properties | where key == "ExecMainStatus" | first | get value | into int } catch { 0 })
+    }
+  }
+}
+
+def service-state-observation [name: string, state: record, accepted_substates: list<string>] {
+  if not $state.observable {
+    observation $name "UNPROVEN" $state.detail
+  } else if $state.load != "loaded" {
+    observation $name "FAIL" $"($state.load)/($state.active)/($state.sub); the declared unit is not loaded"
+  } else if ($state.active == "failed") or ($state.service_result == "failed") {
+    observation $name "FAIL" $"($state.active)/($state.sub), Result=($state.service_result)"
+  } else if ($state.active == "active") and ($state.sub in $accepted_substates) {
+    observation $name "PASS" $"($state.active)/($state.sub)"
+  } else {
+    observation $name "FAIL" $"($state.active)/($state.sub), Result=($state.service_result)"
+  }
+}
+
+def tailscale-observations [target_host: string] {
+  let daemon_state = (system-service-state "tailscaled.service")
+  let daemon_check = (
+    service-state-observation "Tailscale daemon" $daemon_state ["running"]
+  )
+  let status_result = if (external-command-exists "tailscale") {
+    ^tailscale status --json | complete
+  } else {
+    { exit_code: 127, stdout: "", stderr: "tailscale is absent from PATH" }
+  }
+  let parsed_status = (parse-json-record $status_result.stdout)
+  let backend_state = if $parsed_status.ok {
+    try { $parsed_status.value.BackendState | into string } catch { "" }
+  } else {
+    ""
+  }
+  let status_detail = (command-detail $status_result)
+  let backend_check = if not (external-command-exists "tailscale") {
+    observation "Tailscale backend" "FAIL" "tailscale is absent from PATH"
+  } else if not $parsed_status.ok {
+    if $status_result.exit_code == 0 {
+      observation "Tailscale backend" "FAIL" "tailscale status returned malformed JSON"
+    } else {
+      observation "Tailscale backend" "UNPROVEN" $status_detail
+    }
+  } else if $backend_state == "Running" {
+    observation "Tailscale backend" "PASS" "BackendState=Running"
+  } else if $backend_state == "NeedsLogin" {
+    observation "Tailscale backend" "UNPROVEN" "BackendState=NeedsLogin; external identity-provider enrollment is required"
+  } else if $backend_state == "NeedsMachineAuth" {
+    observation "Tailscale backend" "UNPROVEN" "BackendState=NeedsMachineAuth; external tailnet administrator approval is required"
+  } else if $backend_state in ["NoState" "Starting"] {
+    observation "Tailscale backend" "UNPROVEN" $"BackendState=($backend_state); enrollment or control-plane convergence is not established"
+  } else {
+    observation "Tailscale backend" "FAIL" $"BackendState=($backend_state)"
+  }
+
+  let self_hostname = if $parsed_status.ok {
+    try { $parsed_status.value.Self.HostName | into string | str downcase | str trim } catch { "" }
+  } else {
+    ""
+  }
+  let self_dns_name = if $parsed_status.ok {
+    try { $parsed_status.value.Self.DNSName | into string | str downcase | str trim --char '.' } catch { "" }
+  } else {
+    ""
+  }
+  let self_check = if not $parsed_status.ok {
+    observation "Tailscale self hostname" "UNPROVEN" "tailscale status JSON is unavailable"
+  } else if $backend_state != "Running" {
+    observation "Tailscale self hostname" "UNPROVEN" $"BackendState=($backend_state); enrolled self identity is not established"
+  } else if $self_hostname == $target_host {
+    let dns_detail = if ($self_dns_name | is-empty) { "DNSName unavailable" } else { $"DNSName=($self_dns_name)" }
+    observation "Tailscale self hostname" "PASS" $"HostName=($self_hostname), ($dns_detail)"
+  } else if ($self_hostname | is-empty) {
+    observation "Tailscale self hostname" "FAIL" "BackendState=Running but Self.HostName is absent"
+  } else {
+    observation "Tailscale self hostname" "FAIL" $"expected ($target_host), observed ($self_hostname)"
+  }
+
+  {
+    checks: [$daemon_check $backend_check $self_check]
+    backend_state: $backend_state
+    enrolled: ($parsed_status.ok and ($backend_state == "Running"))
+  }
+}
+
+def command-exists [name: string] {
+  not (which $name | is-empty)
+}
+
+def external-command-exists [name: string] {
+  which --all $name | any { |entry| $entry.type == "external" }
+}
+
+def is-socket [path: string] {
+  # Unlike `path type`, POSIX `test -S` follows the stable symlink used for
+  # Orion's forwarded agent socket.
+  (^test -S $path | complete).exit_code == 0
+}
+
+def short-hostname [] {
+  let hostname = (sys host | get hostname | str downcase | str trim)
+  $hostname | split row "." | first
+}
+
+def config-columns [value: any] {
+  try { $value | columns } catch { [] }
+}
+
+def helix-health-confirms-tools [health: string] {
+  let normalized = ($health | ansi strip | str downcase)
+  [
+    ($normalized | str contains "nixd:")
+    ($normalized | str contains "nixfmt")
+    (not ($normalized | str contains "not found"))
+  ] | all { |value| $value }
+}
+
+def active-store-projection [path: string] {
+  if not ($path | path exists) or (($path | path type) != "symlink") {
+    false
+  } else {
+    let resolved = try { $path | path expand --strict } catch { "" }
+    $resolved | str starts-with "/nix/store/"
+  }
+}
+
+def guarded-runtime-file-state [path: string] {
+  let kind = try { $path | path type } catch { "" }
+  if $kind == "symlink" {
+    { state: "unsafe", kind: $kind }
+  } else if not ($path | path exists) {
+    { state: "absent", kind: $kind }
+  } else if $kind == "file" {
+    { state: "file", kind: $kind }
+  } else {
+    { state: "unsafe", kind: $kind }
+  }
+}
+
+def result-exit-code [checks: list<record>] {
+  if not ($checks | where status == "FAIL" | is-empty) {
+    1
+  } else if not ($checks | where status == "UNPROVEN" | is-empty) {
+    2
+  } else {
+    0
+  }
+}
+
+def common-observations [
+  target_host: string
+  repo: string
+  config_home: string
+  cache_home: string
+] {
+  let python_check = if not (command-exists "python3") {
+    observation "Python 3 executable" "FAIL" "python3 is absent from PATH"
+  } else {
+    let result = (^python3 --version | complete)
+    if ($result.exit_code == 0) and (command-detail $result | str starts-with "Python 3.") {
+      observation "Python 3 executable" "PASS" (command-detail $result)
+    } else {
+      observation "Python 3 executable" "FAIL" (command-detail $result)
+    }
+  }
+
+  let helix_config = ($config_home | path join "helix")
+  let helix_cache = ($cache_home | path join "helix")
+  let helix_check = if not (command-exists "hx") {
+    observation "Helix Nix tooling" "FAIL" "hx is absent from PATH"
+  } else if not ($helix_config | path exists) {
+    # `hx --health` creates its config directory when none exists. Do not use
+    # the observation itself to initialize mutable user state.
+    observation "Helix Nix tooling" "UNPROVEN" "Helix config directory is absent"
+  } else if not ($helix_cache | path exists) {
+    # Helix also creates its cache directory during a health query.
+    observation "Helix Nix tooling" "UNPROVEN" "Helix cache directory is absent"
+  } else {
+    let result = (^hx --health nix | complete)
+    let health = ([$result.stdout $result.stderr] | str join "\n")
+    let tools_ready = (
+      (command-exists "nixd")
+      and (command-exists "nixfmt")
+      and (helix-health-confirms-tools $health)
+    )
+    if ($result.exit_code == 0) and $tools_ready {
+      observation "Helix Nix tooling" "PASS" "nixd and nixfmt are configured and executable"
+    } else {
+      observation "Helix Nix tooling" "FAIL" "hx health does not confirm executable nixd and nixfmt providers"
+    }
+  }
+
+  let repo_check = if ($repo | is-empty) {
+    observation "NH_FLAKE repository" "FAIL" "NH_FLAKE is unset"
+  } else if not ($repo | path exists) {
+    observation "NH_FLAKE repository" "FAIL" "NH_FLAKE does not exist"
+  } else {
+    observation "NH_FLAKE repository" "PASS" $repo
+  }
+
+  let git_metadata = ($repo | path join ".git")
+  let jj_metadata = ($repo | path join ".jj")
+  let ownership_check = if ($repo | is-empty) or not ($repo | path exists) {
+    observation "Repository metadata ownership" "UNPROVEN" "repository is unavailable"
+  } else if not (external-command-exists "find") {
+    observation "Repository metadata ownership" "UNPROVEN" "find is absent from PATH"
+  } else {
+    let existing_metadata = [$git_metadata $jj_metadata] | where { |path| $path | path exists }
+    if ($existing_metadata | is-empty) {
+      observation "Repository metadata ownership" "FAIL" "neither .git nor .jj exists"
+    } else {
+      let root_owned = (^find ...$existing_metadata -user root -print -quit | complete)
+      if $root_owned.exit_code != 0 {
+        observation "Repository metadata ownership" "UNPROVEN" (command-detail $root_owned)
+      } else if ($root_owned.stdout | str trim | is-not-empty) {
+        observation "Repository metadata ownership" "FAIL" "root-owned repository metadata found"
+      } else {
+        observation "Repository metadata ownership" "PASS" "no root-owned metadata found"
+      }
+    }
+  }
+
+  # Loading a Jujutsu repository can snapshot its working copy, even for a
+  # config query. Resolve any already-created repo/workspace config files and
+  # evaluate them from /tmp so this observation cannot advance repository
+  # state or create a config mapping.
+  let jj_config_id_files = [
+    ($repo | path join ".jj" "repo" "config-id")
+    ($repo | path join ".jj" "working_copy" "config-id")
+  ]
+  let jj_extra_configs = if ($repo | is-empty) or not ($repo | path exists) {
+    []
+  } else {
+    $jj_config_id_files
+    | where { |path| $path | path exists }
+    | each { |path|
+        let config_id = (open --raw $path | str trim)
+        $config_home | path join "jj" "repos" $config_id "config.toml"
+      }
+    | where { |path| $path | path exists }
+    | each { |path| ["--config-file" $path] }
+    | flatten
+  }
+  let jj_available = (command-exists "jj") and ($repo | is-not-empty) and ($repo | path exists)
+  let jj_signing_key_result = if $jj_available {
+    do { cd /tmp; ^jj ...$jj_extra_configs config get signing.key | complete }
+  } else {
+    { exit_code: 127, stdout: "", stderr: "jj or repository is unavailable" }
+  }
+  let expected_signing_key = if $jj_signing_key_result.exit_code == 0 {
+    $jj_signing_key_result.stdout | str trim
+  } else {
+    ""
+  }
+  let jj_signing_key_check = if not $jj_available {
+    observation "JJ signing key policy" "UNPROVEN" "jj or repository is unavailable"
+  } else if ($expected_signing_key | str starts-with "ssh-") {
+    observation "JJ signing key policy" "PASS" "effective SSH signing key is observable"
+  } else {
+    observation "JJ signing key policy" "FAIL" "effective signing.key is absent or is not an SSH public key"
+  }
+  let jj_behavior_check = if not $jj_available {
+    observation "JJ rewrite signing" "UNPROVEN" "jj or repository is unavailable"
+  } else {
+    let result = (do { cd /tmp; ^jj ...$jj_extra_configs config get signing.behavior | complete })
+    if ($result.exit_code == 0) and (($result.stdout | str trim) == "drop") {
+      observation "JJ rewrite signing" "PASS" "signing.behavior=drop"
+    } else {
+      observation "JJ rewrite signing" "FAIL" (command-detail $result)
+    }
+  }
+  let jj_push_check = if not $jj_available {
+    observation "JJ publication signing" "UNPROVEN" "jj or repository is unavailable"
+  } else {
+    jj-publication-signing-observation $jj_extra_configs
+  }
+
+  let user_units_check = if not (command-exists "systemctl") {
+    observation "Systemd user services" "UNPROVEN" "systemctl is absent from PATH"
+  } else {
+    let result = (^systemctl --user --failed --no-legend --plain | complete)
+    let detail = (command-detail $result)
+    if $result.exit_code != 0 {
+      observation "Systemd user services" "UNPROVEN" $detail
+    } else if ($result.stdout | str trim | is-empty) {
+      observation "Systemd user services" "PASS" "no failed user units observed"
+    } else {
+      observation "Systemd user services" "FAIL" ($result.stdout | str trim)
+    }
+  }
+
+  let tailscale = (tailscale-observations $target_host)
+
+  let common_checks = [
+    $python_check
+    $helix_check
+    $repo_check
+    $ownership_check
+    $jj_signing_key_check
+    $jj_behavior_check
+    $jj_push_check
+    $user_units_check
+  ] ++ $tailscale.checks
+
+  {
+    checks: $common_checks
+    expected_signing_key: $expected_signing_key
+  }
+}

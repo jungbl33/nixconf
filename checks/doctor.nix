@@ -191,9 +191,9 @@ pkgs.runCommand "nixconf-doctor-syntax"
       export NIXCONF_BROKEN_RUNTIME_LINK="$PWD/broken-runtime-link"
       export NIXCONF_GTK_SETTINGS_LINK="$PWD/gtk-settings-link"
       export NIXCONF_MISSING_RUNTIME_PATH="$PWD/missing-runtime-path"
-      ${pkgs.nushell}/bin/nu --no-config-file ${../scripts/doctor.nu} --help >/dev/null
+      ${pkgs.nushell}/bin/nu --no-config-file ${../scripts}/doctor.nu --help >/dev/null
       ${pkgs.nushell}/bin/nu --no-config-file -c '
-        source "${../scripts/doctor.nu}"
+        source "${../scripts}/doctor.nu"
         let process = (parse-process-row "   385713    1035 node ob sync --continuous")
         if ($process.pid != 385713) or ($process.ppid != 1035) or ($process.command != "node ob sync --continuous") { exit 1 }
         let invalid_processes = (["not a process row"] | each { |line| parse-process-row $line } | compact)
@@ -513,7 +513,7 @@ pkgs.runCommand "nixconf-doctor-syntax"
       if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\"")) { exit 1 }
       if (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\"")) { exit 1 }
     '
-      if ${pkgs.nushell}/bin/nu --no-config-file ${../scripts/doctor.nu} --host invalid > invalid-host.log 2>&1; then
+      if ${pkgs.nushell}/bin/nu --no-config-file ${../scripts}/doctor.nu --host invalid > invalid-host.log 2>&1; then
         echo "doctor accepted an invalid host selector" >&2
         exit 1
       fi
