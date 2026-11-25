@@ -141,11 +141,10 @@ Niri and COSMIC can match missing window attributes differently.
 
 ### Shared Niri keyboard workflow
 
-Neumann, Torvalds, and Turing share this
-keymap. `Super` selects, `Ctrl` rearranges the native layout unit, `Shift`
-transfers one window, `Ctrl+Shift` moves a workspace, and `Alt` changes size.
-Workspace focus always uses `J/K`; it never depends on reaching a column edge.
-Use left Alt/Ctrl: the `kr104` layout reserves the right keys for Hangul/Hanja.
+Neumann, Torvalds, and Turing share this keymap. With `H/J/K/L`, `Super`
+changes focus, `Super+Ctrl` moves the selected window, and `Super+Shift`
+resizes it. Use left Ctrl or Alt on the `kr104` layout, which reserves the
+right keys for Hanja and Hangul.
 
 All keys in this table include **Super**. `1..9,0` means workspace indices
 1 through 10 on the current monitor, not permanent workspace identities.
@@ -153,25 +152,26 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | Keys | Action |
 | --- | --- |
 | `H/L` | Focus the left/right column, or floating window in that direction |
-| `J/K` | Focus the workspace below/above |
-| `U/I` | Focus the window below/above; in tabs, select the following/preceding group member |
+| `J/K` | Focus the window below/above (next/previous tab in a tabbed column), then the next workspace in that direction at the edge |
+| `U/I` | Focus the tiling/floating layer |
 | Arrow keys | Focus the monitor in that physical direction |
 | `1..9,0` | Focus the indexed workspace |
-| `Ctrl+H/L` | Reorder the column left/right, or move the floating window horizontally |
-| `Ctrl+U/I` | Reorder the member down/up, or move the floating window down/up |
-| `Ctrl+J/K`, `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
+| `Ctrl+H/L` | Move the column left/right, or move the floating window left/right |
+| `Ctrl+J/K` | Move the window down/up within its column, then to the adjacent workspace at the edge. Floating windows move down/up on screen |
+| `Ctrl+U/I` | Send the selected window to the tiling/floating layer |
+| `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
 | `Ctrl+Arrow` | Transfer the whole column, or floating window, to that monitor |
-| `Shift+J/K`, `Shift+1..9,0` | Transfer only the selected window to that workspace and follow |
+| `Shift+1..9,0` | Transfer the selected window to that workspace and follow |
 | `Shift+Arrow` | Transfer only the selected window to that monitor |
-| `Shift+H/L` | Swap the selected member with the left/right column's active member; tiled/tabbed only |
+| `Shift+H/L` | Decrease/increase width in 10% steps |
+| `Shift+J/K` | Increase/decrease window height in 10% steps |
 | `Ctrl+Shift+J/K`, `Ctrl+Shift+1..9,0` | Reorder the workspace itself |
 | `Ctrl+Shift+Arrow` | Transfer the workspace to that monitor |
-| `Alt+H/L`, `Alt+K/J` | Decrease/increase width, decrease/increase height, in 10% steps |
 | `R`, `Shift+R` | Cycle width presets forward/backward (75%, 50%) |
 | `Ctrl+R` | Restore automatic height allocation; tiled/tabbed only |
-| `[` / `]` | Join the adjacent column if alone, or detach the selected member toward that side |
+| `[` / `]` | Join the adjacent column if alone, or detach the selected window toward that side |
+| `Ctrl+[` / `Ctrl+]` | Swap the selected window with the active window in the adjacent column |
 | `T` | Toggle the column's vertical split/tab display without changing membership |
-| `G`, `Shift+G` | Switch focus between tiled/floating areas; toggle the selected window's area |
 | `F`, `Shift+F`, `M` | Toggle full column width, fullscreen, or ordinary window maximization |
 | `C` | Center the view on the tiled column, or center the floating window's position |
 | `Tab`, `Space` | Toggle overview or launcher |
@@ -186,9 +186,10 @@ Alt+Shift+grave** limits it to the current application's windows. These four
 explicit native MRU bindings replace the defaults, so Super+Shift+Tab no longer
 opens an unrelated recent-window switcher. Print / Ctrl+Print / Alt+Print retain
 region / screen / window capture. Device keys retain volume, brightness, and
-playback control. Launches, closes, toggles, preset cycles, and captures do not
-repeat while held; directional navigation, rearrangement, and size increments do.
-Overview on release of Super alone remains deferred.
+playback control. Launches, closes, toggles, layer switches, column membership
+edits, preset cycles, and captures do not repeat while held; directional
+navigation, rearrangement, and size increments do. Overview on release of Super
+alone remains deferred.
 
 A group is a Niri column; browser tabs are a different object. Membership edits
 and tab display do nothing to floating windows. Width is shared by a tiled
