@@ -1,5 +1,8 @@
 import argparse
+from collections.abc import Iterator
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -49,7 +52,8 @@ def safe_regular_path(root: Path, value: object) -> Path:
     return candidate
 
 
-def read_regular_bytes(path: Path) -> bytes:
+@contextlib.contextmanager
+def open_regular_file(path: Path) -> Iterator[io.BufferedReader]:
     flags = os.O_RDONLY
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -57,26 +61,24 @@ def read_regular_bytes(path: Path) -> bytes:
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise OSError("cache path is not a regular file")
-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            return stream.read()
-    finally:
+        stream = os.fdopen(descriptor, "rb")
+    except BaseException:
         os.close(descriptor)
+        raise
+    with stream:
+        yield stream
+
+
+def read_regular_bytes(path: Path) -> bytes:
+    with open_regular_file(path) as stream:
+        return stream.read()
 
 
 def file_md5(path: Path) -> str:
     digest = hashlib.md5(usedforsecurity=False)
-    flags = os.O_RDONLY
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    descriptor = os.open(path, flags)
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError("cache path is not a regular file")
-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-    finally:
-        os.close(descriptor)
+    with open_regular_file(path) as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
     return digest.hexdigest()
 
 
@@ -149,72 +151,63 @@ def inspect_manifest(
     template_root: Path,
     catalog_file_names: set[str],
 ) -> tuple[bool, str]:
+    if "template.toml" not in catalog_file_names:
+        return False, "manifest_not_catalogued"
     try:
-        if "template.toml" not in catalog_file_names:
-            return False, "manifest_not_catalogued"
         manifest_path = safe_regular_path(template_root, "template.toml")
         manifest = tomllib.loads(read_regular_bytes(manifest_path).decode("utf-8"))
-        catalog = manifest.get("catalog")
-        templates = manifest.get("templates")
-        if (
-            not isinstance(catalog, dict)
-            or template_id not in catalog
-            or not isinstance(catalog[template_id], dict)
-            or not isinstance(templates, dict)
-            or not templates
-        ):
+    except (OSError, UnicodeDecodeError, ValueError, tomllib.TOMLDecodeError):
+        return False, "manifest_dependency_missing"
+
+    catalog = manifest.get("catalog")
+    templates = manifest.get("templates")
+    if (
+        not isinstance(catalog, dict)
+        or template_id not in catalog
+        or not isinstance(catalog[template_id], dict)
+        or not isinstance(templates, dict)
+        or not templates
+    ):
+        return False, "manifest_invalid"
+
+    dependency_paths: list[object] = []
+    for entry in templates.values():
+        if not isinstance(entry, dict):
             return False, "manifest_invalid"
 
-        for entry in templates.values():
-            if not isinstance(entry, dict):
+        modes = entry.get("input_path_modes")
+        if (
+            isinstance(modes, dict)
+            and isinstance(modes.get("dark"), str)
+            and isinstance(modes.get("light"), str)
+        ):
+            dependency_paths.extend((modes["dark"], modes["light"]))
+        elif "input_path" in entry:
+            dependency_paths.append(entry["input_path"])
+        elif "input_path_dynamic" not in entry:
+            return False, "manifest_invalid"
+
+        if "apply_script" in entry:
+            dependency_paths.append(entry["apply_script"])
+
+        for field in COMMAND_FIELDS:
+            command = entry.get(field)
+            if command is None:
+                continue
+            if not isinstance(command, str) or not command:
                 return False, "manifest_invalid"
-
-            input_paths: list[object] = []
-            modes = entry.get("input_path_modes")
-            if (
-                isinstance(modes, dict)
-                and isinstance(modes.get("dark"), str)
-                and isinstance(modes.get("light"), str)
-            ):
-                input_paths.extend((modes["dark"], modes["light"]))
-            elif "input_path" in entry:
-                input_paths.append(entry["input_path"])
-            elif "input_path_dynamic" not in entry:
+            references = CONFIG_DIR_REFERENCE_RE.findall(command)
+            if "config_dir" in command and not references:
                 return False, "manifest_invalid"
+            dependency_paths.extend(references)
 
-            for input_path in input_paths:
-                relative = safe_relative_path(input_path).as_posix()
-                if relative not in catalog_file_names:
-                    return False, "manifest_dependency_not_catalogued"
-                safe_regular_path(template_root, relative)
-
-            if "apply_script" in entry:
-                relative = safe_relative_path(entry["apply_script"]).as_posix()
-                if relative not in catalog_file_names:
-                    return False, "manifest_dependency_not_catalogued"
-                safe_regular_path(template_root, relative)
-
-            for field in COMMAND_FIELDS:
-                command = entry.get(field)
-                if command is None:
-                    continue
-                if not isinstance(command, str) or not command:
-                    return False, "manifest_invalid"
-                references = CONFIG_DIR_REFERENCE_RE.findall(command)
-                if "config_dir" in command and not references:
-                    return False, "manifest_invalid"
-                for reference in references:
-                    relative = safe_relative_path(reference).as_posix()
-                    if relative not in catalog_file_names:
-                        return False, "manifest_dependency_not_catalogued"
-                    safe_regular_path(template_root, relative)
-    except (
-        OSError,
-        TypeError,
-        UnicodeDecodeError,
-        ValueError,
-        tomllib.TOMLDecodeError,
-    ):
+    try:
+        for dependency in dependency_paths:
+            relative = safe_relative_path(dependency).as_posix()
+            if relative not in catalog_file_names:
+                return False, "manifest_dependency_not_catalogued"
+            safe_regular_path(template_root, relative)
+    except (OSError, TypeError, ValueError):
         return False, "manifest_dependency_missing"
     return True, ""
 

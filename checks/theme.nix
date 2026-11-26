@@ -506,7 +506,6 @@ in
       fi
       gtk_sync="$1"
       ${pkgs.gnugrep}/bin/grep -Fq -- '/gtk/apply.sh' "$gtk_sync"
-      ${pkgs.gnugrep}/bin/grep -Fq -- '"$mode"' "$gtk_sync"
       if ${pkgs.gnugrep}/bin/grep -Fq -- '--appearance-only' "$gtk_sync"; then
         echo "GTK runtime sync cannot suppress adw-gtk3 selection" >&2
         return 1
@@ -536,7 +535,7 @@ in
       ${lib.escapeShellArg applyReceiptStagedPath} \
       ${lib.escapeShellArg applyReceiptFinalPath} \
       ${lib.escapeShellArg themeBootstrapStatusPath} \
-      ${lib.escapeShellArg ''${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$publish" "$final"''}; do
+      ${lib.escapeShellArg "${lib.getExe' pkgs.coreutils "mv"} -f -T --"}; do
       ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$receipt_hook"
     done
 

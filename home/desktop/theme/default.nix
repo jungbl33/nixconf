@@ -7,101 +7,11 @@
 let
   protocol = import ./protocol.nix { inherit config lib pkgs; };
   inherit (protocol)
-    bootstrapStatusPath
-    communityCacheDirectory
     communityCacheInspector
-    communityCacheInspectorSha256
     communityThemeIds
-    frontierValidJq
-    receiptPath
+    publishThemeApplyReceipt
     stagedReceiptPath
     ;
-  noctaliaPackage = config.programs.noctalia.package;
-  noctaliaTemplateDirectory = "${noctaliaPackage}/share/noctalia/assets/templates";
-  noctalia = lib.getExe noctaliaPackage;
-
-  # Noctalia also writes GSettings asynchronously while resolving a theme.
-  # Query the mode only when this terminal hook runs, after every local leaf
-  # has rendered, so an earlier wallpaper transition cannot reapply stale mode.
-  # The full GTK hook keeps GTK4/libadwaita on its native Adwaita structure,
-  # while selecting the matching adw-gtk3 variant for legacy GTK3 clients.
-  syncGtkAppearance = pkgs.writeShellScript "sync-noctalia-gtk-appearance" ''
-    set -eu
-
-    mode="$(${noctalia} msg theme-mode-get)"
-    case "$mode" in
-      dark|light) ;;
-      *)
-        echo "Noctalia returned an invalid resolved theme mode: $mode" >&2
-        exit 1
-        ;;
-    esac
-
-    export PATH=${lib.makeBinPath [ pkgs.glib ]}:$PATH
-    exec ${lib.getExe pkgs.bash} ${lib.escapeShellArg "${noctaliaTemplateDirectory}/gtk/apply.sh"} \
-      "$mode"
-  '';
-
-  publishThemeApplyReceipt = pkgs.writeShellScript "publish-noctalia-theme-apply-receipt" ''
-    set -eu
-
-    staged=${lib.escapeShellArg stagedReceiptPath}
-    final=${lib.escapeShellArg receiptPath}
-    status=${lib.escapeShellArg bootstrapStatusPath}
-    publish="$(${lib.getExe' pkgs.coreutils "mktemp"} "$final.nixconf-publish.XXXXXX")"
-    cleanup() {
-      ${lib.getExe' pkgs.coreutils "rm"} -f -- "$publish"
-    }
-    trap cleanup EXIT
-
-    frontier="$(${lib.getExe pkgs.python3} ${lib.escapeShellArg communityCacheInspector} \
-      --frontier \
-      ${lib.escapeShellArg communityCacheDirectory} \
-      ${lib.escapeShellArgs communityThemeIds})"
-    frontier_json="$(${lib.getExe' pkgs.coreutils "printf"} '%s' "$frontier" \
-      | ${lib.getExe pkgs.jq} -Rsc 'split("\n") | map(select(length > 0)) | sort')"
-
-    ${lib.getExe pkgs.jq} \
-      --argjson frontier "$frontier_json" \
-      --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
-      '. + { frontier: $frontier, inspector_sha256: $inspector_sha256 }' \
-      "$staged" > "$publish"
-    ${lib.getExe pkgs.jq} -e '
-      (.schema == 1)
-      and (${frontierValidJq})
-      and (.inspector_sha256 | test("^[0-9a-f]{64}$"))
-    ' "$publish" >/dev/null
-
-    # This is the final local-template hook. Do not race Noctalia's wallpaper
-    # transition with a per-GTK-leaf mode snapshot; sync the current resolved
-    # mode only after GTK3 and GTK4 palette leaves are both rendered.
-    ${lib.escapeShellArg (toString syncGtkAppearance)}
-
-    ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$publish" "$final"
-    ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
-
-    # Once startup has proven that every selected generation crossed a full
-    # request-to-terminal boundary, keep that proof correlated with later
-    # normal palette receipts while the exact cache frontier is unchanged.
-    # A changed frontier deliberately leaves the status stale/UNPROVEN.
-    if [ ! -L "$status" ] && [ -f "$status" ] \
-      && ${lib.getExe pkgs.jq} -e \
-        --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
-        --argjson frontier "$frontier_json" '
-          (.schema == 1)
-          and (.inspector_sha256 == $inspector_sha256)
-          and (.receipt_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
-          and (${frontierValidJq})
-          and (.frontier == $frontier)
-        ' "$status" >/dev/null 2>&1; then
-      status_publish="$(${lib.getExe' pkgs.coreutils "mktemp"} "$status.nixconf-publish.XXXXXX")"
-      receipt_sha256="$(${lib.getExe' pkgs.coreutils "sha256sum"} "$final" | ${lib.getExe' pkgs.coreutils "cut"} -d ' ' -f 1)"
-      ${lib.getExe pkgs.jq} --arg receipt_sha256 "$receipt_sha256" \
-        '.receipt_sha256 = $receipt_sha256' "$status" > "$status_publish"
-      ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$status_publish" "$status"
-    fi
-    trap - EXIT
-  '';
 
   normalizeHomeFileTarget =
     target:

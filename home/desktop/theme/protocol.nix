@@ -5,7 +5,9 @@
 }:
 let
   communityThemeIds = import ./community-inventory.nix;
-  noctalia = lib.getExe config.programs.noctalia.package;
+  noctaliaPackage = config.programs.noctalia.package;
+  noctaliaTemplateDirectory = "${noctaliaPackage}/share/noctalia/assets/templates";
+  noctalia = lib.getExe noctaliaPackage;
   stateDirectory = "${config.xdg.stateHome}/noctalia";
   communityCacheDirectory = "${stateDirectory}/community-templates";
   receiptPath = "${stateDirectory}/theme-apply-receipt.json";
@@ -19,7 +21,7 @@ let
   communityCacheInspectorSha256 = builtins.hashFile "sha256" communityCacheInspectorSource;
 
   # Shared jq schema fragments keep the startup bootstrap worker and the
-  # terminal receipt publisher on one protocol version and frontier grammar.
+  # terminal receipt publisher on one receipt and bootstrap-status contract.
   frontierValidJq = ''
     (.frontier | type == "array")
     and (.frontier == (.frontier | sort | unique))
@@ -39,6 +41,104 @@ let
     ] | all(.[]; (type == "string" and test("^#[0-9A-Fa-f]{6}$"))))
   '';
 
+  receiptValidJq = ''
+    (.schema == 1)
+    and ((.mode == "dark") or (.mode == "light"))
+    and (${receiptPaletteValidJq})
+    and (${frontierValidJq})
+    and (.inspector_sha256 == $inspector_sha256)
+  '';
+
+  bootstrapStatusValidJq = ''
+    (.schema == 1)
+    and (.inspector_sha256 == $inspector_sha256)
+    and (.receipt_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+    and (${frontierValidJq})
+    and (.frontier == $frontier)
+  '';
+
+  # Noctalia also writes GSettings asynchronously while resolving a theme.
+  # Query the mode only when this terminal hook runs, after every local leaf
+  # has rendered, so an earlier wallpaper transition cannot reapply stale mode.
+  # The full GTK hook keeps GTK4/libadwaita on its native Adwaita structure,
+  # while selecting the matching adw-gtk3 variant for legacy GTK3 clients.
+  syncGtkAppearance = pkgs.writeShellScript "sync-noctalia-gtk-appearance" ''
+    set -eu
+
+    mode="$(${noctalia} msg theme-mode-get)"
+    case "$mode" in
+      dark|light) ;;
+      *)
+        echo "Noctalia returned an invalid resolved theme mode: $mode" >&2
+        exit 1
+        ;;
+    esac
+
+    export PATH=${lib.makeBinPath [ pkgs.glib ]}:$PATH
+    exec ${lib.getExe pkgs.bash} ${lib.escapeShellArg "${noctaliaTemplateDirectory}/gtk/apply.sh"} \
+      "$mode"
+  '';
+
+  publishThemeApplyReceipt = pkgs.writeShellScript "publish-noctalia-theme-apply-receipt" ''
+    set -eu
+
+    staged=${lib.escapeShellArg stagedReceiptPath}
+    final=${lib.escapeShellArg receiptPath}
+    status=${lib.escapeShellArg bootstrapStatusPath}
+    publish=""
+    status_publish=""
+    cleanup() {
+      ${lib.getExe' pkgs.coreutils "rm"} -f -- "$publish" "$status_publish"
+    }
+    trap cleanup EXIT
+
+    publish="$(${lib.getExe' pkgs.coreutils "mktemp"} "$final.nixconf-publish.XXXXXX")"
+
+    frontier="$(${lib.getExe pkgs.python3} ${lib.escapeShellArg communityCacheInspector} \
+      --frontier \
+      ${lib.escapeShellArg communityCacheDirectory} \
+      ${lib.escapeShellArgs communityThemeIds})"
+    frontier_json="$(${lib.getExe' pkgs.coreutils "printf"} '%s' "$frontier" \
+      | ${lib.getExe pkgs.jq} -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+
+    ${lib.getExe pkgs.jq} \
+      --argjson frontier "$frontier_json" \
+      --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
+      '. + { frontier: $frontier, inspector_sha256: $inspector_sha256 }' \
+      "$staged" > "$publish"
+    ${lib.getExe pkgs.jq} -e \
+      --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
+      '${receiptValidJq}' \
+      "$publish" >/dev/null
+    receipt_sha256="$(${lib.getExe' pkgs.coreutils "sha256sum"} "$publish" | ${lib.getExe' pkgs.coreutils "cut"} -d ' ' -f 1)"
+
+    # This is the final local-template hook. Do not race Noctalia's wallpaper
+    # transition with a per-GTK-leaf mode snapshot; sync the current resolved
+    # mode only after GTK3 and GTK4 palette leaves are both rendered.
+    ${lib.escapeShellArg (toString syncGtkAppearance)}
+
+    ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$publish" "$final"
+    publish=""
+    ${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"
+
+    # Once startup has proven that every selected generation crossed a full
+    # request-to-terminal boundary, keep that proof correlated with later
+    # normal palette receipts while the exact cache frontier is unchanged.
+    # A changed frontier deliberately leaves the status stale/UNPROVEN.
+    if [ ! -L "$status" ] && [ -f "$status" ] \
+      && ${lib.getExe pkgs.jq} -e \
+        --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
+        --argjson frontier "$frontier_json" \
+        '${bootstrapStatusValidJq}' "$status" >/dev/null 2>&1; then
+      status_publish="$(${lib.getExe' pkgs.coreutils "mktemp"} "$status.nixconf-publish.XXXXXX")"
+      ${lib.getExe pkgs.jq} --arg receipt_sha256 "$receipt_sha256" \
+        '.receipt_sha256 = $receipt_sha256' "$status" > "$status_publish"
+      ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$status_publish" "$status"
+      status_publish=""
+    fi
+    trap - EXIT
+  '';
+
   # Community downloads are asynchronous in Noctalia 5.0. Its ready callback
   # can be deduplicated against the pre-download render, so wait until every
   # catalog file has matching cache metadata and bytes. Request an idempotent
@@ -52,6 +152,12 @@ let
 
     receipt=${lib.escapeShellArg receiptPath}
     bootstrap_status=${lib.escapeShellArg bootstrapStatusPath}
+    fastfetch_staged=""
+    status_staged=""
+    cleanup_temp_files() {
+      ${lib.getExe' pkgs.coreutils "rm"} -f -- "$fastfetch_staged" "$status_staged"
+    }
+    trap cleanup_temp_files EXIT
 
     bat_config=${lib.escapeShellArg "${config.xdg.configHome}/bat/config"}
     bat_mapping=${lib.escapeShellArg "--map-syntax=${config.xdg.configHome}/ghostty/config:Ghostty Config"}
@@ -84,6 +190,7 @@ let
         echo "Fastfetch config appeared during initialization; preserving the existing path" >&2
       fi
       ${lib.getExe' pkgs.coreutils "rm"} -f -- "$fastfetch_staged"
+      fastfetch_staged=""
     fi
 
     receipt_identity() {
@@ -91,13 +198,8 @@ let
         return 1
       fi
       if ! ${lib.getExe pkgs.jq} -e \
-        --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} '
-        (.schema == 1)
-        and ((.mode == "dark") or (.mode == "light"))
-        and (${receiptPaletteValidJq})
-        and (${frontierValidJq})
-        and (.inspector_sha256 == $inspector_sha256)
-      ' "$receipt" >/dev/null 2>&1; then
+        --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
+        '${receiptValidJq}' "$receipt" >/dev/null 2>&1; then
         return 1
       fi
       ${lib.getExe' pkgs.coreutils "stat"} -c '%d:%i:%Y:%s' -- "$receipt"
@@ -111,7 +213,19 @@ let
     publish_bootstrap_status() {
       frontier_json="$(${lib.getExe' pkgs.coreutils "printf"} '%s' "$current_frontier" \
         | ${lib.getExe pkgs.jq} -Rsc 'split("\n") | map(select(length > 0)) | sort')"
-      receipt_sha256="$(${lib.getExe' pkgs.coreutils "sha256sum"} "$receipt" | ${lib.getExe' pkgs.coreutils "cut"} -d ' ' -f 1)"
+      if [ -L "$receipt" ] || [ ! -f "$receipt" ]; then
+        return 1
+      fi
+      receipt_snapshot="$(${lib.getExe' pkgs.coreutils "cat"} -- "$receipt")"
+      if ! ${lib.getExe' pkgs.coreutils "printf"} '%s' "$receipt_snapshot" \
+        | ${lib.getExe pkgs.jq} -e \
+          --arg inspector_sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
+          --argjson frontier "$frontier_json" \
+          '(${receiptValidJq}) and (.frontier == $frontier)' >/dev/null 2>&1; then
+        return 1
+      fi
+      receipt_sha256="$(${lib.getExe' pkgs.coreutils "printf"} '%s' "$receipt_snapshot" \
+        | ${lib.getExe' pkgs.coreutils "sha256sum"} | ${lib.getExe' pkgs.coreutils "cut"} -d ' ' -f 1)"
       status_staged="$(${lib.getExe' pkgs.coreutils "mktemp"} "$bootstrap_status.nixconf-publish.XXXXXX")"
       ${lib.getExe pkgs.jq} -n \
         --argjson frontier "$frontier_json" \
@@ -124,6 +238,7 @@ let
           receipt_sha256: $receipt_sha256
         }' > "$status_staged"
       ${lib.getExe' pkgs.coreutils "mv"} -f -T -- "$status_staged" "$bootstrap_status"
+      status_staged=""
     }
 
     completed_frontier=
@@ -257,8 +372,9 @@ let
         && [ "$request_pending" -eq 0 ] \
         && [ "$all_current_frontier_completed" -eq 1 ]; then
         if [ "$status_published_frontier" != "$current_frontier" ]; then
-          publish_bootstrap_status
-          status_published_frontier="$current_frontier"
+          if publish_bootstrap_status; then
+            status_published_frontier="$current_frontier"
+          fi
         fi
       fi
 
@@ -278,14 +394,9 @@ in
 {
   inherit
     applyCommunityThemes
-    bootstrapStatusPath
-    communityCacheDirectory
     communityCacheInspector
-    communityCacheInspectorSha256
     communityThemeIds
-    frontierValidJq
-    receiptPath
+    publishThemeApplyReceipt
     stagedReceiptPath
-    stateDirectory
     ;
 }
