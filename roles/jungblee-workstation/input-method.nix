@@ -1,4 +1,3 @@
-{ userName }:
 { pkgs, ... }:
 {
   i18n.inputMethod = {
@@ -41,7 +40,7 @@
     };
   };
 
-  home-manager.users.${userName}.wayland.windowManager.niri.settings.environment = {
+  home-manager.users.jungblee.wayland.windowManager.niri.settings.environment = {
     QT_IM_MODULE = "";
     QT_IM_MODULES = "wayland;fcitx";
     XMODIFIERS = "@im=fcitx";

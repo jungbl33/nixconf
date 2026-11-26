@@ -37,11 +37,11 @@ in
   imports = [
     niriNixosModule
     noctaliaGreeterModule
-    (import ./browser-vault.nix { inherit userName zenPackage; })
+    (import ./browser-vault.nix { inherit zenPackage; })
     ./system.nix
     (import ./greeter.nix { cursor = appearance.cursor; })
-    (import ./input-method.nix { inherit userName; })
-    (import ./onepassword.nix { inherit userName; })
+    ./input-method.nix
+    ./onepassword.nix
   ];
 
   users.users.${userName}.extraGroups = [ "networkmanager" ];
@@ -75,7 +75,6 @@ in
         grokBotPackage
         niriWindowRules
         t3CodeDesktopPackage
-        zenPackage
         ;
     };
     imports = [

@@ -1,7 +1,4 @@
-{
-  userName,
-  zenPackage,
-}:
+{ zenPackage }:
 {
   lib,
   ...
@@ -29,7 +26,7 @@ in
     mode = "0644";
   };
 
-  home-manager.users.${userName} = {
+  home-manager.users.jungblee = {
     home.packages = [ zenPackage ];
     wayland.windowManager.niri.settings.binds."Mod+B" = {
       _props = {

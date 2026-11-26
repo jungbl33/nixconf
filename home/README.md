@@ -27,7 +27,7 @@ Helix·Zed의 `desktop.nix`는 `imports = [ ./base.nix ];`로 기본 구성을 �
 양쪽에서 사용된다. Desktop 설정이 GUI 패키지와 환경별 연결을 추가한다.
 
 일반 모듈은 Home Manager의 표준 `config`, `lib`, `pkgs`를 사용한다. Appearance·외부
-Zen·T3 Desktop·Grok Bot은 persona의 제한된 Home 인자로 전달된다. 같은 파일 이름의
+T3 Desktop·Grok Bot·`niriWindowRules`는 persona의 제한된 Home 인자로 전달된다. 같은 파일 이름의
 공통화나 일괄 variant 생성, 전역 입력 주입, 자동 discovery는 하지 않는다.
 
 이 배치는 앱 구현을 찾는 비용을 줄이고, 적용 대상은 manifest에서 확인하는 탐색을

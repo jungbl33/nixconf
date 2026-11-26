@@ -72,4 +72,4 @@ def convert(text):
 
 
 if __name__ == "__main__":
-    print(convert(Path(sys.argv[1]).read_text()), end="")
+    print(convert(Path(sys.argv[1]).read_text(encoding="utf-8")), end="")

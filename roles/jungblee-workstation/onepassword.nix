@@ -1,6 +1,6 @@
-{ userName }:
 { config, lib, ... }:
 let
+  userName = "jungblee";
   ownerHomeDirectory = config.home-manager.users.${userName}.home.homeDirectory;
   onePassword = lib.getExe config.programs._1password-gui.package;
 in
