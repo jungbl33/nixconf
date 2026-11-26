@@ -87,10 +87,6 @@ def resolved-css-variable-count [text: string, variable: string] {
   $text | parse --regex $pattern | length
 }
 
-def text-projection-valid [text: string, markers: list<string>] {
-  (resolved-template-text $text) and (contains-all $text $markers)
-}
-
 def css-projection-valid [
   text: string
   markers: list<string>
@@ -543,12 +539,12 @@ def community-cache-inspection [
   }
 }
 
-def community-state-flag [states: list<record>, id: string, field: string] {
+def community-cache-observed [states: list<record>, id: string] {
   let matching = ($states | where { |state| $state.id == $id })
   if ($matching | is-empty) {
     false
   } else {
-    try { (($matching | first) | get $field) == true } catch { false }
+    try { ($matching | first).observed == true } catch { false }
   }
 }
 
@@ -593,14 +589,27 @@ def community-cache-observation [inspection: record] {
   }
 }
 
+def sha256-hex-valid [value: any] {
+  (($value | describe) == "string") and ($value =~ '^[0-9a-f]{64}$')
+}
+
+def theme-frontier-valid [frontier: any] {
+  if not ($frontier | describe | str starts-with "list") {
+    false
+  } else {
+    [
+      ($frontier | all { |entry|
+        (($entry | describe) == "string") and ($entry =~ '^[A-Za-z0-9_.-]+:[0-9a-f]{64}$')
+      })
+      (($frontier | sort) == $frontier)
+      (($frontier | uniq | length) == ($frontier | length))
+    ] | all { |valid| $valid }
+  }
+}
+
 def theme-apply-receipt-valid [value: any] {
   let mode = try { $value.mode | into string } catch { "" }
-  let inspector_candidate = try { $value.inspector_sha256 } catch { null }
-  let inspector_sha256 = if (($inspector_candidate | describe) == "string") {
-    $inspector_candidate
-  } else {
-    ""
-  }
+  let inspector_sha256 = try { $value.inspector_sha256 } catch { null }
   let colors = try {
     [
       $value.palette.primary
@@ -614,23 +623,7 @@ def theme-apply-receipt-valid [value: any] {
   } catch {
     []
   }
-  let frontier = try { $value.frontier } catch { [] }
-  let frontier_is_list = ($frontier | describe | str starts-with "list")
-  let frontier_entries_ok = if $frontier_is_list {
-    $frontier | all { |entry|
-      (($entry | describe) == "string") and ($entry =~ '^[A-Za-z0-9_.-]+:[0-9a-f]{64}$')
-    }
-  } else {
-    false
-  }
-  let frontier_sorted_unique = if $frontier_is_list {
-    [
-      (($frontier | sort) == $frontier)
-      (($frontier | uniq | length) == ($frontier | length))
-    ] | all { |valid| $valid }
-  } else {
-    false
-  }
+  let frontier = try { $value.frontier } catch { null }
   [
     (($value.schema? | default 0) == 1)
     ($mode in ["dark" "light"])
@@ -638,55 +631,20 @@ def theme-apply-receipt-valid [value: any] {
     ($colors | all { |color|
       (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
     })
-    $frontier_is_list
-    $frontier_entries_ok
-    $frontier_sorted_unique
-    ($inspector_sha256 =~ '^[0-9a-f]{64}$')
+    (theme-frontier-valid $frontier)
+    (sha256-hex-valid $inspector_sha256)
   ] | all { |valid| $valid }
 }
 
 def theme-bootstrap-status-valid [value: any] {
-  let frontier = try { $value.frontier } catch { [] }
-  let inspector_candidate = try { $value.inspector_sha256 } catch { null }
-  let receipt_candidate = try { $value.receipt_sha256 } catch { null }
-  let inspector = if (($inspector_candidate | describe) == "string") {
-    $inspector_candidate
-  } else {
-    ""
-  }
-  let receipt = if (($receipt_candidate | describe) == "string") {
-    $receipt_candidate
-  } else {
-    ""
-  }
-  let strings_ok = [
-    (($inspector_candidate | describe) == "string")
-    (($receipt_candidate | describe) == "string")
-  ] | all { |valid| $valid }
-  let frontier_is_list = ($frontier | describe | str starts-with "list")
-  let frontier_entries_ok = if $frontier_is_list {
-    $frontier | all { |entry|
-      (($entry | describe) == "string") and ($entry =~ '^[A-Za-z0-9_.-]+:[0-9a-f]{64}$')
-    }
-  } else {
-    false
-  }
-  let frontier_sorted_unique = if $frontier_is_list {
-    [
-      (($frontier | sort) == $frontier)
-      (($frontier | uniq | length) == ($frontier | length))
-    ] | all { |valid| $valid }
-  } else {
-    false
-  }
+  let frontier = try { $value.frontier } catch { null }
+  let inspector_sha256 = try { $value.inspector_sha256 } catch { null }
+  let receipt_sha256 = try { $value.receipt_sha256 } catch { null }
   [
     (($value.schema? | default 0) == 1)
-    $strings_ok
-    ($inspector =~ '^[0-9a-f]{64}$')
-    ($receipt =~ '^[0-9a-f]{64}$')
-    $frontier_is_list
-    $frontier_entries_ok
-    $frontier_sorted_unique
+    (sha256-hex-valid $inspector_sha256)
+    (sha256-hex-valid $receipt_sha256)
+    (theme-frontier-valid $frontier)
   ] | all { |valid| $valid }
 }
 

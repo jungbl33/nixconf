@@ -56,16 +56,6 @@ def parse-json-record [text: string] {
   }
 }
 
-def parse-tailscale-serve-config [text: string] {
-  if ($text | str trim) == "null" {
-    # Tailscale serializes the absence of any background Serve config as JSON
-    # null. Treat that documented empty state as an observable empty record.
-    { ok: true, value: {} }
-  } else {
-    parse-json-record $text
-  }
-}
-
 def system-service-state [unit: string] {
   if not (command-exists "systemctl") {
     {
@@ -216,11 +206,7 @@ def tailscale-observations [target_host: string] {
     observation "Tailscale self hostname" "FAIL" $"expected ($target_host), observed ($self_hostname)"
   }
 
-  {
-    checks: [$daemon_check $backend_check $self_check]
-    backend_state: $backend_state
-    enrolled: ($parsed_status.ok and ($backend_state == "Running"))
-  }
+  [$daemon_check $backend_check $self_check]
 }
 
 def command-exists [name: string] {
@@ -429,7 +415,7 @@ def common-observations [
     }
   }
 
-  let tailscale = (tailscale-observations $target_host)
+  let tailscale_checks = (tailscale-observations $target_host)
 
   let common_checks = [
     $python_check
@@ -440,7 +426,7 @@ def common-observations [
     $jj_behavior_check
     $jj_push_check
     $user_units_check
-  ] ++ $tailscale.checks
+  ] ++ $tailscale_checks
 
   {
     checks: $common_checks

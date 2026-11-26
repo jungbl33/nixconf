@@ -44,10 +44,14 @@ def main [
   let state_home = ($env.XDG_STATE_HOME? | default ($env.HOME | path join ".local" "state"))
 
   let common = (common-observations $target_host $repo $config_home $cache_home)
-  let host_checks = if $target_host in ["neumann" "torvalds" "turing"] {
-    workstation-observations $target_host $config_home $cache_home $state_home $common.expected_signing_key
-  } else {
-    orion-observations $uid $config_home $common.expected_signing_key
+  let host_checks = match $target_host {
+    "neumann" | "torvalds" | "turing" => (
+      workstation-observations $target_host $config_home $cache_home $state_home $common.expected_signing_key
+    )
+    "orion" => (orion-observations $uid $config_home $common.expected_signing_key)
+    _ => {
+      error make { msg: $"unhandled host '($target_host)'" }
+    }
   }
 
   let skipped_host = if $target_host == "orion" { "graphical workstation" } else { "Orion" }

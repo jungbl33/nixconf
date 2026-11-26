@@ -362,7 +362,7 @@ pkgs.runCommand "nixconf-doctor-syntax"
         })
         let cache_not_downloaded = (community-cache-observation {
           ok: true, reason: "", catalog_observed: true, catalog_valid: true,
-          states: [{ id: "bat", observed: false, current: false, reason: "manifest_missing" }]
+          states: [{ id: "bat", observed: false, current: false, reason: "manifest_dependency_missing" }]
         })
         if $cache_unobserved.status != "UNPROVEN" { exit 1 }
         if $cache_drift.status != "FAIL" { exit 1 }
@@ -370,6 +370,9 @@ pkgs.runCommand "nixconf-doctor-syntax"
         if $cache_invalid_catalog.status != "FAIL" { exit 1 }
         if $cache_missing_catalog_entry.status != "FAIL" { exit 1 }
         if $cache_not_downloaded.status != "UNPROVEN" { exit 1 }
+
+        let declared_inventory = ${builtins.toJSON (import ../home/desktop/theme/community-inventory.nix)}
+        if $noctalia_community_template_ids != $declared_inventory { exit 1 }
 
         let helper_report = (community-cache-inspection
           "${../home/desktop/theme/community-cache-ready.py}"

@@ -53,6 +53,16 @@ def tailscale-funnel-disabled [config: any] {
   )
 }
 
+def parse-tailscale-serve-config [text: string] {
+  if ($text | str trim) == "null" {
+    # Tailscale serializes the absence of any background Serve config as JSON
+    # null. Treat that documented empty state as an observable empty record.
+    { ok: true, value: {} }
+  } else {
+    parse-json-record $text
+  }
+}
+
 def orion-tailscale-exposure-observations [] {
   # Persistent Serve state can outlive NixOS units. Check that loopback T3
   # (port 39773) is never exposed through Serve and Funnel remains disabled.
@@ -493,15 +503,11 @@ def orion-observations [
   ]
   let t3_root_states = if (external-command-exists "stat") {
     $t3_roots | each { |root|
-      # `path type` rejects symlinks; `stat -L` is used only to read the mode
-      # after the directory kind has been observed independently.
-      let kind = try { $root.path | path type } catch { "" }
-      let mode = (^stat -Lc '%a' $root.path | complete)
+      let stat_result = (^stat -c '%F:%a' $root.path | complete)
       $root | merge {
         ok: (
-          ($kind == "dir")
-          and ($mode.exit_code == 0)
-          and (($mode.stdout | str trim) == "700")
+          ($stat_result.exit_code == 0)
+          and (($stat_result.stdout | str trim) == "directory:700")
         )
       }
     }

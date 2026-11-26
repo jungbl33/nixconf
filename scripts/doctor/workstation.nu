@@ -18,13 +18,7 @@ def has-enrolled-fingerprint [detail: string] {
   $finger_names | any { |finger| $normalized | str contains $finger }
 }
 
-def workstation-observations [
-  target_host: string
-  config_home: string
-  cache_home: string
-  state_home: string
-  expected_signing_key: string
-] {
+def workstation-access-observations [expected_signing_key: string] {
   let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
   let expected_agent_socket = ($env.HOME | path join ".1password" "agent.sock")
   let expected_agent_live = (($agent_socket == $expected_agent_socket) and (is-socket $expected_agent_socket))
@@ -75,6 +69,16 @@ def workstation-observations [
     observation "SSH Orion contract" "FAIL" (command-detail $ssh_config)
   }
 
+  [$socket_check $key_check $ssh_check]
+}
+
+def workstation-laptop-power-observations [target_host: string] {
+  if not ($target_host in ["torvalds" "turing"]) {
+    return [
+      (observation "Laptop power checks" "SKIP" "Neumann has no declared laptop suspend or power-button policy")
+    ]
+  }
+
   let mem_sleep = try { open /sys/power/mem_sleep | str trim } catch { "" }
   let sleep_check = if ($mem_sleep | is-empty) {
     observation "Deep suspend" "UNPROVEN" "/sys/power/mem_sleep is unreadable"
@@ -96,6 +100,18 @@ def workstation-observations [
   } else {
     observation "Power-button suspend" "FAIL" ($power_key.stdout | str trim)
   }
+
+  [$sleep_check $power_check]
+}
+
+def workstation-observations [
+  target_host: string
+  config_home: string
+  cache_home: string
+  state_home: string
+  expected_signing_key: string
+] {
+  let access_checks = (workstation-access-observations $expected_signing_key)
 
   let noctalia_config = if (command-exists "noctalia") {
     ^noctalia config export full | complete
@@ -253,13 +269,18 @@ def workstation-observations [
 
   let receipt_path = ($state_home | path join "noctalia" "theme-apply-receipt.json")
   let receipt_guard = (guarded-runtime-file-state $receipt_path)
-  let receipt_document = if $receipt_guard.state != "file" {
+  let receipt_raw = if $receipt_guard.state != "file" {
+    { ok: false, text: "" }
+  } else {
+    try { { ok: true, text: (open --raw $receipt_path) } } catch { { ok: false, text: "" } }
+  }
+  let receipt_document = if not $receipt_raw.ok {
     { ok: false, value: {} }
   } else {
-    try { { ok: true, value: (open --raw $receipt_path | from json) } } catch { { ok: false, value: {} } }
+    try { { ok: true, value: ($receipt_raw.text | from json) } } catch { { ok: false, value: {} } }
   }
   let receipt_sha256 = if $receipt_document.ok {
-    try { open --raw $receipt_path | hash sha256 } catch { "" }
+    $receipt_raw.text | hash sha256
   } else {
     ""
   }
@@ -344,7 +365,7 @@ def workstation-observations [
     observation "Noctalia theme bootstrap status" "UNPROVEN" "the scheduling status belongs to another inspector, receipt, or cache frontier"
   }
 
-  let bat_cache_observed = (community-state-flag $community_cache_states "bat" "observed")
+  let bat_cache_observed = (community-cache-observed $community_cache_states "bat")
   let bat_root = ($config_home | path join "bat")
   let bat_config = ($bat_root | path join "config")
   let bat_environment_ok = (
@@ -381,7 +402,7 @@ def workstation-observations [
     [(inspect-rendered-file $bat_theme { |text| tmtheme-valid $text })]
   )
 
-  let fastfetch_cache_observed = (community-state-flag $community_cache_states "fastfetch" "observed")
+  let fastfetch_cache_observed = (community-cache-observed $community_cache_states "fastfetch")
   let fastfetch_root = ($config_home | path join "fastfetch")
   let fastfetch_config = ($fastfetch_root | path join "config.jsonc")
   let fastfetch_theme = ($fastfetch_root | path join "themes" "noctalia.jsonc")
@@ -428,10 +449,16 @@ def workstation-observations [
     }]
   )
 
-  let lazygit_cache_observed = (community-state-flag $community_cache_states "lazygit" "observed")
+  let lazygit_cache_observed = (community-cache-observed $community_cache_states "lazygit")
   let lazygit_root = ($config_home | path join "lazygit")
   let lazygit_config = ($lazygit_root | path join "config.yml")
   let lazygit_theme = ($lazygit_root | path join "themes" "noctalia.yml")
+  let lazygit_theme_exists = ($lazygit_theme | path exists)
+  let lazygit_theme_raw = if $lazygit_theme_exists {
+    try { { ok: true, text: (open --raw $lazygit_theme) } } catch { { ok: false, text: "" } }
+  } else {
+    { ok: false, text: "" }
+  }
   let lazygit_selector_check = if not ($lazygit_config | path exists) {
     if $lazygit_cache_observed {
       observation "Lazygit theme root" "FAIL" "cache artifacts exist but Lazygit's configuration is absent"
@@ -444,9 +471,9 @@ def workstation-observations [
     } catch {
       { ok: false, value: {} }
     }
-    let parsed_theme = if ($lazygit_theme | path exists) {
+    let parsed_theme = if $lazygit_theme_raw.ok {
       try {
-        { ok: true, value: (open --raw $lazygit_theme | from yaml) }
+        { ok: true, value: ($lazygit_theme_raw.text | from yaml) }
       } catch {
         { ok: false, value: {} }
       }
@@ -463,7 +490,7 @@ def workstation-observations [
     )
     if not $parsed_config.ok {
       observation "Lazygit theme root" "FAIL" "Lazygit's configuration is invalid YAML"
-    } else if not ($lazygit_theme | path exists) {
+    } else if not $lazygit_theme_exists {
       if $lazygit_cache_observed {
         observation "Lazygit theme root" "FAIL" "the rendered theme needed to verify Lazygit's root is absent"
       } else {
@@ -482,7 +509,10 @@ def workstation-observations [
   let lazygit_projection_check = (rendered-projection-observation
     "Lazygit theme projection"
     $lazygit_cache_observed
-    [(inspect-rendered-file $lazygit_theme { |text| lazygit-theme-yaml-valid $text })]
+    [{
+      exists: $lazygit_theme_exists
+      ok: ($lazygit_theme_raw.ok and (lazygit-theme-yaml-valid $lazygit_theme_raw.text))
+    }]
   )
 
   let vesktop_root = ($config_home | path join "vesktop")
@@ -507,10 +537,19 @@ def workstation-observations [
     }
   }
   let vesktop_theme = ($vesktop_root | path join "themes" "noctalia.theme.css")
+  let vesktop_theme_exists = ($vesktop_theme | path exists)
+  let vesktop_theme_raw = if $vesktop_theme_exists {
+    try { { ok: true, text: (open --raw $vesktop_theme) } } catch { { ok: false, text: "" } }
+  } else {
+    { ok: false, text: "" }
+  }
   let vesktop_projection_check = (rendered-projection-observation
     "Vesktop theme projection"
-    (community-state-flag $community_cache_states "discord" "observed")
-    [(inspect-rendered-file $vesktop_theme { |text| vesktop-css-valid $text })]
+    (community-cache-observed $community_cache_states "discord")
+    [{
+      exists: $vesktop_theme_exists
+      ok: ($vesktop_theme_raw.ok and (vesktop-css-valid $vesktop_theme_raw.text))
+    }]
   )
 
   let zed_root = ($config_home | path join "zed")
@@ -537,25 +576,30 @@ def workstation-observations [
     }
   }
   let zed_theme = ($zed_root | path join "themes" "noctalia.json")
+  let zed_theme_exists = ($zed_theme | path exists)
+  let zed_theme_raw = if $zed_theme_exists {
+    try { { ok: true, text: (open --raw $zed_theme) } } catch { { ok: false, text: "" } }
+  } else {
+    { ok: false, text: "" }
+  }
   let zed_projection_check = (rendered-projection-observation
     "Zed theme projection"
-    (community-state-flag $community_cache_states "zed" "observed")
-    [(inspect-rendered-file $zed_theme { |text| zed-theme-json-valid $text })]
+    (community-cache-observed $community_cache_states "zed")
+    [{
+      exists: $zed_theme_exists
+      ok: ($zed_theme_raw.ok and (zed-theme-json-valid $zed_theme_raw.text))
+    }]
   )
   let receipt_projection_check = if not $bootstrap_status_matches {
     observation "Receipt-to-live-leaf palette" "UNPROVEN" "no completed bootstrap status matches the active inspector, receipt, and cache frontier"
-  } else if not ($vesktop_theme | path exists) or not ($zed_theme | path exists) {
+  } else if not $vesktop_theme_exists or not $zed_theme_exists {
     observation "Receipt-to-live-leaf palette" "UNPROVEN" "Vesktop or Zed has not initialized its rendered leaf"
+  } else if not $vesktop_theme_raw.ok or not $zed_theme_raw.ok {
+    observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf is unreadable"
+  } else if (live-theme-projections-match-receipt $receipt_document.value $vesktop_theme_raw.text $zed_theme_raw.text) {
+    observation "Receipt-to-live-leaf palette" "PASS" "Vesktop and the receipt-selected Zed variant agree with the terminal receipt palette"
   } else {
-    let vesktop_text = try { { ok: true, value: (open --raw $vesktop_theme) } } catch { { ok: false, value: "" } }
-    let zed_text = try { { ok: true, value: (open --raw $zed_theme) } } catch { { ok: false, value: "" } }
-    if not $vesktop_text.ok or not $zed_text.ok {
-      observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf is unreadable"
-    } else if (live-theme-projections-match-receipt $receipt_document.value $vesktop_text.value $zed_text.value) {
-      observation "Receipt-to-live-leaf palette" "PASS" "Vesktop and the receipt-selected Zed variant agree with the terminal receipt palette"
-    } else {
-      observation "Receipt-to-live-leaf palette" "FAIL" "Vesktop or the receipt-selected Zed variant differs from the terminal receipt palette"
-    }
+    observation "Receipt-to-live-leaf palette" "FAIL" "Vesktop or the receipt-selected Zed variant differs from the terminal receipt palette"
   }
 
   let yazi_root = ($config_home | path join "yazi")
@@ -583,14 +627,14 @@ def workstation-observations [
   let yazi_flavor_root = ($yazi_root | path join "flavors" "noctalia.yazi")
   let yazi_projection_check = (rendered-projection-observation
     "Yazi flavor projection"
-    (community-state-flag $community_cache_states "yazi" "observed")
+    (community-cache-observed $community_cache_states "yazi")
     [
       (inspect-rendered-file ($yazi_flavor_root | path join "flavor.toml") { |text| yazi-flavor-toml-valid $text })
       (inspect-rendered-file ($yazi_flavor_root | path join "tmtheme.xml") { |text| tmtheme-valid $text })
     ]
   )
 
-  let zen_cache_observed = (community-state-flag $community_cache_states "zen-browser" "observed")
+  let zen_cache_observed = (community-cache-observed $community_cache_states "zen-browser")
   let zen_projection_root = ($cache_home | path join "noctalia" "zen-browser")
   let zen_chrome_leaf = ($zen_projection_root | path join "zen-userChrome.css")
   let zen_content_leaf = ($zen_projection_root | path join "zen-userContent.css")
@@ -667,7 +711,7 @@ def workstation-observations [
     | where { |path| $path | is-not-empty }
     | uniq
   )
-  let obsidian_cache_observed = (community-state-flag $community_cache_states "obsidian" "observed")
+  let obsidian_cache_observed = (community-cache-observed $community_cache_states "obsidian")
   let obsidian_projection_check = if ($obsidian_vaults | is-empty) {
     observation "Obsidian theme projection" "UNPROVEN" (
       if $obsidian_vault_scan.exit_code == 0 {
@@ -772,21 +816,9 @@ def workstation-observations [
     observation "Starship projection structure" "FAIL" "Starship projection is invalid or incomplete"
   }
 
-  let laptop_power_checks = if $target_host in ["torvalds" "turing"] {
-    [
-      $sleep_check
-      $power_check
-    ]
-  } else {
-    [
-      (observation "Laptop power checks" "SKIP" "Neumann has no declared laptop suspend or power-button policy")
-    ]
-  }
+  let laptop_power_checks = (workstation-laptop-power-observations $target_host)
 
-  [
-    $socket_check
-    $key_check
-    $ssh_check
+  $access_checks ++ [
     $lockscreen_check
     $community_policy_check
     $inhibitor_check
