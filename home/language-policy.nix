@@ -2,6 +2,16 @@ let
   pythonLineLength = 79;
 in
 {
+  # Shared Nix and Python language tools that execute on whichever host owns
+  # the buffer (Helix, local Zed, CLI, and Zed Remote on Orion).
+  sharedLanguageTools =
+    pkgs: with pkgs; [
+      nixd
+      nixfmt
+      ruff
+      ty
+    ];
+
   # Personal fallback for loose Python files. A project's pyproject.toml
   # remains authoritative for its checking contract (`[tool.ty]` and `[tool.ruff]`).
   # Division of labor:

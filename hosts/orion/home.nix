@@ -18,7 +18,7 @@ in
   };
 
   # Orion provides Zed's remote settings without installing a graphical
-  # client. The Torvalds client installs and manages its remote server.
+  # client. Workstation clients install and manage their remote server.
   programs.zed-editor.package = null;
 
   # Keep account authentication separate from the project that consumes its

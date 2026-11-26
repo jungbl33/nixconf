@@ -19,13 +19,10 @@
       # The local client must not depend on non-interactive shell environment
       # capture. Orion's remote server resolves the same tools from the shared
       # user PATH instead.
-      extraPackages = with pkgs; [
-        clang-tools
-        nixd
-        nixfmt
-        ruff
-        ty
-      ];
+      extraPackages = [
+        pkgs.clang-tools
+      ]
+      ++ (import ../../language-policy.nix).sharedLanguageTools pkgs;
 
       userSettings = {
         helix_mode = true;

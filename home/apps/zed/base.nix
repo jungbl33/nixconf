@@ -3,9 +3,9 @@ let
   inherit (import ../../language-policy.nix) ruffSettings tySettings;
 in
 {
-  # Zed Remote reads the remote host's main settings, not Torvalds's. The
-  # shared capsule therefore owns only the language/runtime half on both
-  # hosts. Jungblee's workstation role supplies the graphical package.
+  # Zed Remote reads the remote host's main settings rather than a workstation
+  # client's. The shared capsule therefore owns only the language/runtime half
+  # across hosts; Jungblee's workstation role supplies the graphical package.
   programs.zed-editor = {
     enable = true;
     package = lib.mkDefault null;
