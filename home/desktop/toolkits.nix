@@ -1,8 +1,6 @@
 {
   appearance,
   config,
-  lib,
-  pkgs,
   ...
 }:
 let
@@ -10,11 +8,11 @@ let
   qt5ThemePath = "${config.xdg.configHome}/qt5ct/colors/noctalia.conf";
   qt6ThemePath = "${config.xdg.configHome}/qt6ct/colors/noctalia.conf";
   applicationFontSize = toString config.stylix.fonts.sizes.applications;
-  qt5Font = family: ''"${family},${applicationFontSize},-1,5,50,0,0,0,0,0"'';
-  qt6Font = family: ''"${family},${applicationFontSize},-1,5,400,0,0,0,0,0,0,0,0,0,100,1"'';
   # Qt 6 uses OpenType weights and recognizes them only in its extended QFont
   # serialization; the shorter Qt 5 form is interpreted on the legacy scale.
   # Keep each qtct endpoint explicit so normal text cannot become weight 900.
+  qt5Font = family: ''"${family},${applicationFontSize},-1,5,50,0,0,0,0,0"'';
+  qt6Font = family: ''"${family},${applicationFontSize},-1,5,400,0,0,0,0,0,0,0,0,0,100,1"'';
   qtAppearance = colorSchemePath: {
     color_scheme_path = colorSchemePath;
     custom_palette = true;

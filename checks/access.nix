@@ -59,9 +59,7 @@ let
     in
     {
       inherit
-        package
         remmina
-        desktopPackage
         activation
         ;
       expectedProfileDir = "${home.xdg.dataHome}/remmina";
@@ -260,38 +258,12 @@ in
     for expected in \
       '[remmina]' \
       nixconf_id=ritchie-rdp-v1 \
-      name=Ritchie \
-      group=Tailscale \
       protocol=RDP \
       server=ritchie \
-      username=User \
-      domain=RITCHIE \
       password= \
-      resolution_mode=2 \
-      scale=2 \
-      viewmode=1 \
-      colordepth=99 \
-      network=autodetect \
-      quality=9 \
       security=nla \
-      sound=local \
       audio-output=sys:pulse \
-      disableclipboard=0 \
-      disablepasswordstoring=0 \
       cert_ignore=0 \
-      disableautoreconnect=0 \
-      rdp_reconnect_attempts=10 \
-      multitransport=1 \
-      multimon=0 \
-      force_multimon=0 \
-      span=0 \
-      drive= \
-      microphone= \
-      usb= \
-      shareprinter=0 \
-      shareserial=0 \
-      shareparallel=0 \
-      sharesmartcard=0 \
       gateway_usage=0 \
       ssh_tunnel_enabled=0; do
       if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$profile"; then

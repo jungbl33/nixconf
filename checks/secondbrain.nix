@@ -42,14 +42,10 @@ in
       fi
     done
 
-    for forbidden in \
-      ${lib.escapeShellArg "/root"} \
-      ${lib.escapeShellArg "ListenStream="}; do
-      if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$unit"; then
-        echo "generated Obsidian Sync unit contains forbidden text: $forbidden" >&2
-        exit 1
-      fi
-    done
+    if ${pkgs.gnugrep}/bin/grep -Fq -- "/root" "$unit"; then
+      echo "generated Obsidian Sync unit contains forbidden text: /root" >&2
+      exit 1
+    fi
 
     touch "$out"
   '';

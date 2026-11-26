@@ -5,9 +5,10 @@
   ...
 }:
 let
+  ritchieRemminaProfileMarker = "nixconf_id=ritchie-rdp-v1";
   ritchieRemminaProfile = pkgs.writeText "ritchie.remmina" ''
     [remmina]
-    nixconf_id=ritchie-rdp-v1
+    ${ritchieRemminaProfileMarker}
     name=Ritchie
     group=Tailscale
     protocol=RDP
@@ -44,7 +45,6 @@ let
     ssh_tunnel_enabled=0
   '';
   ritchieRemminaProfileDir = "${config.xdg.dataHome}/remmina";
-  ritchieRemminaProfileMarker = "nixconf_id=ritchie-rdp-v1";
   ritchieRemminaSeedPath = "${ritchieRemminaProfileDir}/nixconf-ritchie-seed.remmina";
   ritchieRdp = pkgs.writeShellApplication {
     name = "ritchie-rdp";
