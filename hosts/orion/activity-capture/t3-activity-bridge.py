@@ -10,6 +10,7 @@ typed activity boundary with the conservative ``ambiguous`` admission.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import fcntl
 import hashlib
@@ -20,8 +21,8 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TypedDict, cast, final
 from urllib.parse import quote
@@ -255,12 +256,40 @@ def _require_private_file_details(details: os.stat_result, label: str) -> None:
         )
 
 
-def _load_json_file(path: Path) -> JsonObject:
-    details = path.lstat()
-    _require_private_file_details(details, f"inbox entry {path.name}")
+def _read_private_text(path: Path, label: str, *, error_message: str) -> str:
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
     try:
-        decoded = cast(object, json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        raise BridgeDataError(
+            f"{label} must be a caller-owned regular file with mode 0600"
+        ) from error
+    try:
+        _require_private_file_details(os.fstat(descriptor), label)
+        stream = os.fdopen(descriptor, "r", encoding="utf-8")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    try:
+        with stream:
+            return stream.read()
+    except (OSError, UnicodeDecodeError) as error:
+        raise BridgeDataError(error_message) from error
+
+
+def _load_json_file(path: Path) -> JsonObject:
+    try:
+        raw = _read_private_text(
+            path,
+            f"inbox entry {path.name}",
+            error_message=f"cannot decode inbox entry: {path.name}",
+        )
+        decoded = cast(object, json.loads(raw))
+    except (FileNotFoundError, json.JSONDecodeError) as error:
         raise BridgeDataError(f"cannot decode inbox entry: {path.name}") from error
     if not isinstance(decoded, dict):
         raise BridgeDataError(f"inbox entry must contain one JSON object: {path.name}")
@@ -363,13 +392,16 @@ def _manifest_entry_from_json(value: object) -> SourceManifestEntry:
 
 def _load_state(path: Path) -> BridgeState:
     try:
-        details = path.lstat()
+        raw = _read_private_text(
+            path,
+            "bridge state",
+            error_message="cannot decode bridge state",
+        )
     except FileNotFoundError:
         return _default_state()
-    _require_private_file_details(details, "bridge state")
     try:
-        decoded = cast(object, json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        decoded = cast(object, json.loads(raw))
+    except json.JSONDecodeError as error:
         raise BridgeDataError("cannot decode bridge state") from error
     if not isinstance(decoded, dict):
         raise BridgeDataError("unsupported bridge state schema")
@@ -472,8 +504,8 @@ def _atomic_state_write(path: Path, state_value: BridgeState) -> None:
     )
     temporary = Path(temporary_name)
     try:
-        os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            os.fchmod(output.fileno(), 0o600)
             _ = output.write(serialized)
             output.flush()
             _ = os.fsync(output.fileno())
@@ -596,7 +628,7 @@ class ActivityBridge:
             "event_id": _activity_identity(surface, "event", raw_event_id),
             "exchange_id": _activity_identity(surface, "exchange", raw_event_id),
             "occurred_at": occurred_at,
-            "now": self.clock().astimezone(KST).isoformat(timespec="seconds"),
+            "now": self._now_aware().astimezone(KST).isoformat(timespec="seconds"),
             "timezone": "Asia/Seoul",
             "surface": surface,
             "provider": provider,
@@ -629,14 +661,18 @@ class ActivityBridge:
                 _ = active_turns.pop(thread_id, None)
         ready.append(self._capture_payload(pending))
 
-    def _wait_frontier(self, value: object, field: str) -> str:
-        source = _require_timestamp(value, field)
-        observed_at = _timestamp_value(source)
-        admitted_at = self.clock()
-        if admitted_at.tzinfo is None or admitted_at.utcoffset() is None:
+    def _now_aware(self) -> dt.datetime:
+        now = self.clock()
+        if now.tzinfo is None or now.utcoffset() is None:
             raise BridgeDataError(
                 "bridge clock must return an offset-aware timestamp"
             )
+        return now
+
+    def _wait_frontier(self, value: object, field: str) -> str:
+        source = _require_timestamp(value, field)
+        observed_at = _timestamp_value(source)
+        admitted_at = self._now_aware()
         if admitted_at > observed_at:
             return admitted_at.isoformat(timespec="seconds")
         return source
@@ -661,13 +697,6 @@ class ActivityBridge:
             for event_id, item in state_value["pending"].items()
             if item["thread_id"] == thread_id and item["turn_id"] == turn_id
         ]
-
-    def _finalize_turn(
-        self, state_value: BridgeState, thread_id: str, turn_id: str
-    ) -> None:
-        matches = self._pending_for_turn(state_value, thread_id, turn_id)
-        if len(matches) == 1:
-            self._finalize(state_value, matches[0][0])
 
     def _finalize_thread(self, state_value: BridgeState, thread_id: str) -> None:
         event_ids = [
@@ -718,9 +747,7 @@ class ActivityBridge:
         return _timestamp_value(pending["last_observed_at"]) + timeout
 
     def _finalize_expired(self, state_value: BridgeState) -> int:
-        now = self.clock()
-        if now.tzinfo is None or now.utcoffset() is None:
-            raise BridgeDataError("bridge clock must return an offset-aware timestamp")
+        now = self._now_aware()
         expired = [
             event_id
             for event_id, pending in state_value["pending"].items()
@@ -795,7 +822,9 @@ class ActivityBridge:
                 else state_value["active_turns"].get(thread_id)
             )
             if turn_id is not None:
-                self._finalize_turn(state_value, thread_id, turn_id)
+                matches = self._pending_for_turn(state_value, thread_id, turn_id)
+                if len(matches) == 1:
+                    self._finalize(state_value, matches[0][0])
             return
 
         if event_type == "thread.session-set":
@@ -839,7 +868,7 @@ class ActivityBridge:
                         if provider is not None:
                             matches[0][1]["provider"] = provider
                         self._observe(matches[0][1], event, payload)
-                    self._finalize_turn(state_value, thread_id, terminal_turn)
+                        self._finalize(state_value, matches[0][0])
                 _ = state_value["active_turns"].pop(thread_id, None)
             return
 
@@ -935,10 +964,15 @@ class ActivityBridge:
                 result = self.capture(payload)
                 if result is False:
                     raise RuntimeError("capture callback rejected the payload")
-            except Exception as error:
+            except BridgeDataError:
+                raise
+            except CaptureDeferred:
                 # The payload reached the durable queue before this call.  Its
                 # stable activity ID makes the next invocation idempotent even
                 # if the remote write succeeded immediately before a crash.
+                _atomic_state_write(self.state_path, state_value)
+                raise
+            except Exception as error:
                 _atomic_state_write(self.state_path, state_value)
                 raise CaptureDeferred(str(error)) from error
             captured_payload = ready.pop(0)
@@ -952,7 +986,8 @@ class ActivityBridge:
             captured += 1
         return captured
 
-    def _load_locked_state(self) -> tuple[int, BridgeState]:
+    @contextlib.contextmanager
+    def _locked_state(self) -> Iterator[BridgeState]:
         _require_private_directory(self.inbox, "activity inbox", create=True)
         _require_private_directory(
             self.state_path.parent, "bridge state parent", create=True
@@ -966,10 +1001,9 @@ class ActivityBridge:
         try:
             _require_private_file_details(os.fstat(lock_descriptor), "bridge state lock")
             fcntl.flock(lock_descriptor, fcntl.LOCK_EX)
-            return lock_descriptor, _load_state(self.state_path)
-        except BaseException:
+            yield _load_state(self.state_path)
+        finally:
             os.close(lock_descriptor)
-            raise
 
     def _prospective_manifest_id(self, event: Mapping[str, object]) -> str | None:
         if event.get("type") != "thread.message-sent":
@@ -1031,7 +1065,8 @@ class ActivityBridge:
                 pass
 
         expired = self._finalize_expired(state_value)
-        _atomic_state_write(self.state_path, state_value)
+        if expired > 0 or not self.state_path.exists():
+            _atomic_state_write(self.state_path, state_value)
         return processed, expired, more_input
 
     def _inspection(
@@ -1074,8 +1109,7 @@ class ActivityBridge:
         )
 
     def prepare_once(self) -> InspectionReport:
-        lock_descriptor, state_value = self._load_locked_state()
-        try:
+        with self._locked_state() as state_value:
             admitted, expired, more_input = self._prepare_state(state_value)
             raw_count = sum(1 for _ in self.inbox.glob("*.json"))
             return self._inspection(
@@ -1085,20 +1119,14 @@ class ActivityBridge:
                 expired_finalized=expired,
                 more_input=more_input,
             )
-        finally:
-            os.close(lock_descriptor)
 
     def inspect_once(self) -> InspectionReport:
-        lock_descriptor, state_value = self._load_locked_state()
-        try:
+        with self._locked_state() as state_value:
             raw_count = sum(1 for _ in self.inbox.glob("*.json"))
             return self._inspection(state_value, raw_inbox_events=raw_count)
-        finally:
-            os.close(lock_descriptor)
 
     def capture_once(self) -> RunReport:
-        lock_descriptor, state_value = self._load_locked_state()
-        try:
+        with self._locked_state() as state_value:
             captured = self._retry_ready(state_value)
             return RunReport(
                 processed_files=0,
@@ -1108,12 +1136,9 @@ class ActivityBridge:
                 source_event_count=len(state_value["source_manifest"]),
                 more_input=sum(1 for _ in self.inbox.glob("*.json")) > 0,
             )
-        finally:
-            os.close(lock_descriptor)
 
     def drain_once(self) -> RunReport:
-        lock_descriptor, state_value = self._load_locked_state()
-        try:
+        with self._locked_state() as state_value:
             processed, _expired, more_input = self._prepare_state(state_value)
             captured = self._retry_ready(state_value)
             return RunReport(
@@ -1124,8 +1149,6 @@ class ActivityBridge:
                 source_event_count=len(state_value["source_manifest"]),
                 more_input=more_input,
             )
-        finally:
-            os.close(lock_descriptor)
 
 
 @final
@@ -1188,27 +1211,7 @@ class SecondBrainCliCapture:
                     if isinstance(code, str):
                         detail = code
             raise CaptureDeferred(detail or "capture rejected")
-        assert response is not None
         return response
-
-
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="reconstruct T3 exchanges and call typed SecondBrain activity capture"
-    )
-    _ = parser.add_argument("--inbox", required=True, type=Path)
-    _ = parser.add_argument("--state", required=True, type=Path)
-    _ = parser.add_argument("--secondbrain-cli", required=True, type=Path)
-    _ = parser.add_argument("--vault-root", required=True, type=Path)
-    _ = parser.add_argument("--secondbrain-state-root", required=True, type=Path)
-    _ = parser.add_argument("--surface", default="t3")
-    _ = parser.add_argument("--provider", default="codex")
-    _ = parser.add_argument(
-        "--mode",
-        choices=("drain", "prepare", "capture", "inspect", "has-work"),
-        default="drain",
-    )
-    return parser
 
 
 @final
@@ -1235,37 +1238,22 @@ class CliNamespace(argparse.Namespace):
 
 
 def _parse_args(argv: list[str] | None) -> CliNamespace:
-    return _parser().parse_args(argv, namespace=CliNamespace())
-
-
-def _run_report_payload(report: RunReport) -> JsonObject:
-    return {
-        "processed_files": report.processed_files,
-        "captured_exchanges": report.captured_exchanges,
-        "awaiting_completion": report.awaiting_completion,
-        "ready_retries": report.ready_retries,
-        "source_event_count": report.source_event_count,
-        "more_input": report.more_input,
-    }
-
-
-def _inspection_payload(report: InspectionReport) -> JsonObject:
-    return {
-        "schema": report.schema,
-        "has_work": report.has_work,
-        "source_events": report.source_events,
-        "source_event_count": report.source_event_count,
-        "manifest_capacity": report.manifest_capacity,
-        "manifest_complete": report.manifest_complete,
-        "more_input": report.more_input,
-        "pending_exchanges": report.pending_exchanges,
-        "ready_count": report.ready_count,
-        "capture_actionable": report.capture_actionable,
-        "raw_inbox_events": report.raw_inbox_events,
-        "admitted_files": report.admitted_files,
-        "expired_finalized": report.expired_finalized,
-        "next_pending_deadline": report.next_pending_deadline,
-    }
+    parser = argparse.ArgumentParser(
+        description="reconstruct T3 exchanges and call typed SecondBrain activity capture"
+    )
+    _ = parser.add_argument("--inbox", required=True, type=Path)
+    _ = parser.add_argument("--state", required=True, type=Path)
+    _ = parser.add_argument("--secondbrain-cli", required=True, type=Path)
+    _ = parser.add_argument("--vault-root", required=True, type=Path)
+    _ = parser.add_argument("--secondbrain-state-root", required=True, type=Path)
+    _ = parser.add_argument("--surface", default="t3")
+    _ = parser.add_argument("--provider", default="codex")
+    _ = parser.add_argument(
+        "--mode",
+        choices=("drain", "prepare", "capture", "inspect", "has-work"),
+        default="drain",
+    )
+    return parser.parse_args(argv, namespace=CliNamespace())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1284,16 +1272,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         if args.mode == "prepare":
-            payload = _inspection_payload(bridge.prepare_once())
+            payload: JsonObject = asdict(bridge.prepare_once())
         elif args.mode == "capture":
-            payload = _run_report_payload(bridge.capture_once())
+            payload = asdict(bridge.capture_once())
         elif args.mode in {"inspect", "has-work"}:
             inspection = bridge.inspect_once()
-            payload = _inspection_payload(inspection)
+            payload = asdict(inspection)
             if args.mode == "has-work" and not inspection.has_work:
                 return 1
         else:
-            payload = _run_report_payload(bridge.drain_once())
+            payload = asdict(bridge.drain_once())
     except CaptureDeferred as error:
         _ = sys.stderr.write(f"t3-activity-bridge: capture deferred: {error}\n")
         return 75

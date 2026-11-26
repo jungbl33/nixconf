@@ -141,9 +141,10 @@ let
       temporary="$(mktemp "$settings_dir/.settings.json.XXXXXX")"
       trap 'rm -f "$temporary"' EXIT
 
-      if test -e "$settings_file"; then
+      if test -e "$settings_file" || test -L "$settings_file"; then
         test -f "$settings_file"
         test ! -L "$settings_file"
+        test -O "$settings_file"
         jq -e 'type == "object"' "$settings_file" >/dev/null
         input=("$settings_file")
       else

@@ -9,6 +9,7 @@ an anchored cursor after the private spool page is durable.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -16,6 +17,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TypedDict, cast, final
@@ -131,54 +133,61 @@ def _serialize(value: object) -> str:
     )
 
 
-def _atomic_write(path: Path, contents: str) -> None:
+@contextlib.contextmanager
+def _staged_private_file(path: Path, contents: str) -> Iterator[Path]:
     descriptor, temporary_name = tempfile.mkstemp(
         dir=path.parent,
         prefix=f".{path.name}.",
     )
     temporary = Path(temporary_name)
     try:
-        os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            os.fchmod(output.fileno(), 0o600)
             _ = output.write(contents)
             output.flush()
             os.fsync(output.fileno())
-        _ = temporary.replace(path)
-        _fsync_directory(path.parent)
+        yield temporary
     finally:
         temporary.unlink(missing_ok=True)
 
 
+def _atomic_write(path: Path, contents: str) -> None:
+    with _staged_private_file(path, contents) as temporary:
+        _ = temporary.replace(path)
+        _fsync_directory(path.parent)
+
+
 def _install_event(path: Path, contents: str) -> None:
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-    )
-    temporary = Path(temporary_name)
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            _ = output.write(contents)
-            output.flush()
-            os.fsync(output.fileno())
+    with _staged_private_file(path, contents) as temporary:
         try:
             os.link(temporary, path, follow_symlinks=False)
         except FileExistsError as error:
             raise ExportError(
                 f"inbox event already exists: {path.name}"
             ) from error
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _load_state(path: Path) -> ExportState:
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
     try:
-        details = path.lstat()
+        descriptor = os.open(path, flags)
     except FileNotFoundError:
         return {"schema": STATE_SCHEMA, "sequence": 0, "event_id": None}
-    _private_file_details(details, "export cursor")
+    except OSError as error:
+        raise ExportError(
+            "export cursor must be a caller-owned regular file with mode 0600"
+        ) from error
     try:
-        decoded = cast(object, json.loads(path.read_text(encoding="utf-8")))
+        _private_file_details(os.fstat(descriptor), "export cursor")
+        stream = os.fdopen(descriptor, "r", encoding="utf-8")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    try:
+        with stream:
+            decoded = cast(object, json.loads(stream.read()))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ExportError("export cursor is unreadable") from error
     if not isinstance(decoded, dict):

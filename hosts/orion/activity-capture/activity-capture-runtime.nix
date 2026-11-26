@@ -13,8 +13,6 @@ let
     codexHome
     t3State
     ;
-  codexConfig = "${codexHome}/config.toml";
-  codexAuth = "${codexHome}/auth.json";
   t3Database = "${t3State}/userdata/statev2.sqlite";
 
   # This tree is a private, retryable transport boundary. It is not semantic
@@ -88,10 +86,7 @@ let
 
   activityBridge = pkgs.writeShellApplication {
     name = "t3-orion-activity-bridge";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.python3
-    ];
+    runtimeInputs = [ pkgs.python3 ];
     text = ''
       export HOME=${lib.escapeShellArg homeDirectory}
       export PYTHONUTF8=1
@@ -132,72 +127,72 @@ let
       pkgs.jq
     ];
     text = ''
-            export HOME=${lib.escapeShellArg homeDirectory}
-            export PYTHONUTF8=1
-            export TZ=Asia/Seoul
+      export HOME=${lib.escapeShellArg homeDirectory}
+      export PYTHONUTF8=1
+      export TZ=Asia/Seoul
 
-            phase="''${1:?audit phase is required}"
-            inspection="$(cat)"
-            printf '%s\n' "$inspection" \
-              | jq -e \
-                  '.schema == "t3.activity-bridge-inspection.v1"
-                   and (.manifest_complete | type == "boolean")
-                   and (.more_input | type == "boolean")
-                   and (.more_input == (.manifest_complete | not))
-                   and .manifest_capacity == 512
-                   and (.has_work | type == "boolean")
-                   and (.capture_actionable | type == "boolean")
-                   and (.ready_count | type == "number")
-                   and (.ready_count | floor) == .ready_count
-                   and .ready_count >= 0
-                   and (.capture_actionable == (.ready_count > 0))
-                   and (.source_events | type == "array")
-                   and .source_event_count == (.source_events | length)
-                   and .source_event_count <= .manifest_capacity
-                   and ([.source_events[]
-                         | select((keys | sort) != ["event_id", "occurred_at"])]
-                        | length) == 0
-                   and ([.source_events[].event_id] | unique | length)
-                       == .source_event_count' \
-                >/dev/null
-            source_events="$(printf '%s\n' "$inspection" | jq -c '.source_events')"
-            audit_now="$(date --iso-8601=seconds)"
-            audit_id="orion-activity:$phase:$BASHPID:$(date +%s%N)"
-            response="$(${lib.escapeShellArg secondbrainExecutable} call \
+      phase="''${1:?audit phase is required}"
+      inspection="$(cat)"
+      printf '%s\n' "$inspection" \
+        | jq -e \
+            '.schema == "t3.activity-bridge-inspection.v1"
+             and (.manifest_complete | type == "boolean")
+             and (.more_input | type == "boolean")
+             and (.more_input == (.manifest_complete | not))
+             and .manifest_capacity == 512
+             and (.has_work | type == "boolean")
+             and (.capture_actionable | type == "boolean")
+             and (.ready_count | type == "number")
+             and (.ready_count | floor) == .ready_count
+             and .ready_count >= 0
+             and (.capture_actionable == (.ready_count > 0))
+             and (.source_events | type == "array")
+             and .source_event_count == (.source_events | length)
+             and .source_event_count <= .manifest_capacity
+             and ([.source_events[]
+                   | select((keys | sort) != ["event_id", "occurred_at"])]
+                  | length) == 0
+             and ([.source_events[].event_id] | unique | length)
+                 == .source_event_count' \
+          >/dev/null
+      source_events="$(printf '%s\n' "$inspection" | jq -c '.source_events')"
+      audit_now="$(date --iso-8601=seconds)"
+      audit_id="orion-activity:$phase:$BASHPID:$(date +%s%N)"
+      response="$(
+        jq -cn \
+          --arg request_id "activity-audit-call-$audit_id" \
+          --arg audit_id "$audit_id" \
+          --arg now "$audit_now" \
+          --argjson source_events "$source_events" \
+          '{
+            schema: "secondbrain.request.v1",
+            request_id: $request_id,
+            operation: "activity.audit",
+            arguments: {
+              audit_id: $audit_id,
+              source: "t3",
+              source_events: $source_events,
+              now: $now,
+              timezone: "Asia/Seoul"
+            }
+          }' \
+          | ${lib.escapeShellArg secondbrainExecutable} call \
               --vault-root ${lib.escapeShellArg vaultPath} \
-              --state-root ${lib.escapeShellArg secondbrainState} <<EOF
-      $(jq -cn \
-        --arg request_id "activity-audit-call-$audit_id" \
-        --arg audit_id "$audit_id" \
-        --arg now "$audit_now" \
-        --argjson source_events "$source_events" \
-        '{
-          schema: "secondbrain.request.v1",
-          request_id: $request_id,
-          operation: "activity.audit",
-          arguments: {
-            audit_id: $audit_id,
-            source: "t3",
-            source_events: $source_events,
-            now: $now,
-            timezone: "Asia/Seoul"
-          }
-        }')
-      EOF
+              --state-root ${lib.escapeShellArg secondbrainState}
       )"
-            printf '%s\n' "$response" \
-              | jq -e \
-                  '.ok == true
-                   and .operation == "activity.audit"
-                   and .result.status == "audited"
-                   and (.result.checked_owners | type == "array")
-                   and (.result.attention_owners | type == "array")
-                   and (.result.capture_gap_owners | type == "array")
-                   and (.result.synthesis_stale_owners | type == "array")
-                   and (.result.attention_owner_count | type == "number")
-                   and (.result.attention_owners_truncated | type == "boolean")' \
-                >/dev/null
-            printf '%s\n' "$response"
+      printf '%s\n' "$response" \
+        | jq -e \
+            '.ok == true
+             and .operation == "activity.audit"
+             and .result.status == "audited"
+             and (.result.checked_owners | type == "array")
+             and (.result.attention_owners | type == "array")
+             and (.result.capture_gap_owners | type == "array")
+             and (.result.synthesis_stale_owners | type == "array")
+             and (.result.attention_owner_count | type == "number")
+             and (.result.attention_owners_truncated | type == "boolean")' \
+          >/dev/null
+      printf '%s\n' "$response"
     '';
   };
 
@@ -399,9 +394,6 @@ let
       # audit discovers canonical ledger owners without trusting filenames or
       # treating weekly prose as an owner inventory.
       pre_audit="$(audit_activity pre-synthesis)"
-      printf '%s\n' "$pre_audit" \
-        | jq -e '.ok == true and .result.status == "audited" and (.result.checked_owners | type == "array")' \
-          >/dev/null
 
       # `checked_owners` is the full informational history, not a scheduling
       # inventory. Bound only owners needing attention: capture gaps are held
@@ -415,12 +407,12 @@ let
                 then $attention[-32:] else $attention end) as $selected
              | ($audit.result.capture_gap_owners | unique) as $gaps
              | ($audit.result.synthesis_stale_owners | unique) as $stale
+             | [$gaps[] | select(. as $owner | $selected | index($owner))] as $capture_gaps
              | {
-                 owners: ([$stale[] | select(. as $owner
+                 owners: (([$stale[] | select(. as $owner
                    | $selected | index($owner))] + [$previous, $current]
-                   | unique | sort),
-                 capture_gaps: [$gaps[] | select(. as $owner
-                   | $selected | index($owner))],
+                   | unique | sort) - $capture_gaps),
+                 capture_gaps: $capture_gaps,
                  omitted: ([$audit.result.attention_owner_count - 32, 0] | max),
                  truncated: ($audit.result.attention_owners_truncated
                    or $audit.result.attention_owner_count > 32)
@@ -433,10 +425,6 @@ let
         | jq -r '.capture_gaps[]')
 
       for owner in "''${candidate_owners[@]}"; do
-        if printf '%s\n' "$owner_inventory" \
-          | jq -e --arg owner "$owner" '.capture_gaps | index($owner)' >/dev/null; then
-          continue
-        fi
         if activity="$(get_activity "$owner" preflight)"; then
           :
         else
@@ -460,9 +448,7 @@ let
       done
 
       if test "''${#dirty_owners[@]}" -eq 0; then
-        post_audit="$(audit_activity post-synthesis)"
-        printf '%s\n' "$post_audit" \
-          | jq -e '.ok == true and .result.status == "audited"' >/dev/null
+        audit_activity post-synthesis >/dev/null
         if test "''${#review_owners[@]}" -eq 0 && test "$attention_truncated" = false; then
           jq -cn '{
             status: "no-op",
@@ -532,12 +518,13 @@ let
       jq -e --argjson candidates "$dirty_owners_json" \
         '([.processed_owners[] | select(. as $owner | $candidates | index($owner) | not)] | length) == 0' \
         "$output" >/dev/null
+      output_status="$(jq -r '.status' "$output")"
       if { test "''${#review_owners[@]}" -gt 0 || test "$attention_truncated" = true; } \
-        && test "$(jq -r '.status' "$output")" = applied; then
+        && test "$output_status" = applied; then
         echo "Secretary reported full application despite a bounded review condition." >&2
         exit 1
       fi
-      if test "$(jq -r '.status' "$output")" = applied; then
+      if test "$output_status" = applied; then
         jq -e --argjson candidates "$dirty_owners_json" \
           '(.processed_owners | sort) == ($candidates | sort)' \
           "$output" >/dev/null
@@ -552,7 +539,7 @@ let
           | jq -e '.result.exists == true and .result.dirty == false and (.result.diagnostics | length == 0)' \
             >/dev/null
       done
-      if test "$(jq -r '.status' "$output")" = no-op; then
+      if test "$output_status" = no-op; then
         # A concurrent worker may have cleaned a candidate after preflight;
         # otherwise no-op is not accepted for a ledger known to be dirty.
         for owner in "''${dirty_owners[@]}"; do
@@ -562,9 +549,7 @@ let
         done
       fi
 
-      post_audit="$(audit_activity post-synthesis)"
-      printf '%s\n' "$post_audit" \
-        | jq -e '.ok == true and .result.status == "audited"' >/dev/null
+      audit_activity post-synthesis >/dev/null
 
       jq -c . "$output"
     '';

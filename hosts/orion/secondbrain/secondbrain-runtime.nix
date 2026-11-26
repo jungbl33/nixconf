@@ -19,7 +19,7 @@ let
   # generation's final receipt.
   maintenanceContract = "owner-soft-schedule-v3";
   codexConfig = "${codexHome}/config.toml";
-  codexAuth = "${codexHome}/auth.json";
+  codexHomeAuth = "${codexHome}/auth.json";
   obExecutable = "${homeDirectory}/.local/bin/ob";
   authToken = "${homeDirectory}/.config/obsidian-headless/auth_token";
 
@@ -227,7 +227,7 @@ in
             conversationWorkspace
           ];
           ConditionPathExists = [
-            codexAuth
+            codexHomeAuth
             codexConfig
             maintenancePrompt
           ];

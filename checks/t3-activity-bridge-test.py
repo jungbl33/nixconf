@@ -14,7 +14,6 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, cast
-from unittest import mock
 from zoneinfo import ZoneInfo
 
 
@@ -669,6 +668,19 @@ class ActivityBridgeTests(unittest.TestCase):
             self.assertIn("plot <!-- second-brain:", excerpt)
             self.assertIn("image/png", excerpt)
             self.assertEqual(bridge.inspect_once().source_events, [])
+
+    def test_prepare_rejects_unsafe_origin_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=lambda _payload: {"ok": True},
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
             unsafe_event = message_event(
                 3,
                 "unsafe-origin",
