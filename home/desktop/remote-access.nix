@@ -53,8 +53,6 @@ let
     passthru = {
       profile = ritchieRemminaProfile;
       profileDir = ritchieRemminaProfileDir;
-      profileMarker = ritchieRemminaProfileMarker;
-      seedPath = ritchieRemminaSeedPath;
     };
     runtimeEnv = {
       RITCHIE_REMMINA_DIR = ritchieRemminaProfileDir;

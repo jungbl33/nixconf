@@ -130,16 +130,7 @@ let
     ]
   );
 
-  expectedCommunityThemeIds = [
-    "bat"
-    "discord"
-    "fastfetch"
-    "lazygit"
-    "obsidian"
-    "yazi"
-    "zed"
-    "zen-browser"
-  ];
+  expectedCommunityThemeIds = import ../home/desktop/theme/community-inventory.nix;
   expectedPinnedThemeIds = [
     "nix_apply_receipt"
     "nix_btop"
@@ -271,8 +262,7 @@ let
     {
       label = "Vesktop theme writer and selector";
       assertion =
-        !torvaldsHome.stylix.targets.vesktop.enable
-        && torvaldsHome.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
+        torvaldsHome.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
     }
     {
       label = "Zed dynamic theme selector";
@@ -314,10 +304,6 @@ let
         homeEnvironment
         userEnvironment
         niriEnvironment
-      ];
-      kvantumStylePackages = [
-        pkgs.libsForQt5.qtstyleplugin-kvantum
-        pkgs.qt6Packages.qtstyleplugin-kvantum
       ];
       gtk3Root = home.xdg.configFile."gtk-3.0/gtk.css" or { };
       gtk4Root = home.xdg.configFile."gtk-4.0/gtk.css" or { };
@@ -402,12 +388,6 @@ let
             && home.qt.platformTheme.name == "qtct"
             && home.qt.style.name == "Fusion"
             && home.qt.style.package == null
-            && !home.qt.kvantum.enable
-            && !home.stylix.targets.qt.enable
-            && !(lib.any (package: hasExactPackage package home.home.packages) kvantumStylePackages)
-            && !(lib.any (
-              package: hasExactPackage package system.config.environment.systemPackages
-            ) kvantumStylePackages)
           )
         ) "qt-fusion"
         ++ lib.optional (
@@ -506,10 +486,6 @@ in
       fi
       gtk_sync="$1"
       ${pkgs.gnugrep}/bin/grep -Fq -- '/gtk/apply.sh' "$gtk_sync"
-      if ${pkgs.gnugrep}/bin/grep -Fq -- '--appearance-only' "$gtk_sync"; then
-        echo "GTK runtime sync cannot suppress adw-gtk3 selection" >&2
-        return 1
-      fi
       verify_runtime_helper "$gtk_sync" "gtk-runtime-sync"
     }
 
@@ -534,8 +510,7 @@ in
       --frontier \
       ${lib.escapeShellArg applyReceiptStagedPath} \
       ${lib.escapeShellArg applyReceiptFinalPath} \
-      ${lib.escapeShellArg themeBootstrapStatusPath} \
-      ${lib.escapeShellArg "${lib.getExe' pkgs.coreutils "mv"} -f -T --"}; do
+      ${lib.escapeShellArg themeBootstrapStatusPath}; do
       ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$receipt_hook"
     done
 

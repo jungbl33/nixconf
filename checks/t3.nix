@@ -61,6 +61,7 @@ in
     assert lifecycle["ConditionPathExists"] == "/home/jungblee/.codex/auth.json"
     assert service["WorkingDirectory"] == "/home/jungblee/.local/share/t3code/workspaces/conversation"
     assert service["Restart"] == "always"
+    assert service["RestartPreventExitStatus"].split() == ["78"]
     assert int(lifecycle["StartLimitBurst"]) > 0
     assert 0 < float(lifecycle["StartLimitIntervalSec"].removesuffix("s")) < float("inf")
     assert 0 < float(service["RestartSec"].removesuffix("s")) < float("inf")
@@ -129,7 +130,7 @@ in
     fi
     for expected in \
       ${lib.escapeShellArg t3CodeExecutable} \
-      ${lib.escapeShellArg "pair"} \
+      ${lib.escapeShellArg "auth pairing create"} \
       ${lib.escapeShellArg "--base-dir /home/jungblee/.local/state/t3code/orion"} \
       ${lib.escapeShellArg "--ttl 15m"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$pair"; then

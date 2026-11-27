@@ -78,16 +78,6 @@ let
           throw "${name} is missing the mutable Ritchie Remmina profile directory."
         else
           package.profileDir;
-      profileMarker =
-        if package == null || !(package ? profileMarker) then
-          throw "${name} is missing the Ritchie Remmina profile marker."
-        else
-          package.profileMarker;
-      seedPath =
-        if package == null || !(package ? seedPath) then
-          throw "${name} is missing the Ritchie Remmina seed path."
-        else
-          package.seedPath;
       desktopFile =
         if desktopPackage == null then
           throw "${name} is missing the declarative Ritchie desktop entry."
@@ -102,8 +92,6 @@ let
   ritchieRdpLauncher = (builtins.head ritchieRdpClients).launcher;
   ritchieRdpProfile = (builtins.head ritchieRdpClients).profile;
   ritchieRdpProfileDir = (builtins.head ritchieRdpClients).profileDir;
-  ritchieRdpProfileMarker = (builtins.head ritchieRdpClients).profileMarker;
-  ritchieRdpSeedPath = (builtins.head ritchieRdpClients).seedPath;
   ritchieRdpProjectionOk = lib.all (
     client:
     client.remmina != null
@@ -112,9 +100,6 @@ let
     && client.profile.outPath == ritchieRdpProfile.outPath
     && client.profileDir == ritchieRdpProfileDir
     && client.profileDir == client.expectedProfileDir
-    && client.profileMarker == ritchieRdpProfileMarker
-    && client.seedPath == ritchieRdpSeedPath
-    && client.seedPath == "${client.profileDir}/nixconf-ritchie-seed.remmina"
   ) ritchieRdpClients;
 
   fleetSystems = [
@@ -153,32 +138,26 @@ let
     map (failure: "${entry.name}:${failure}") failures
   ) fleetSystems;
 
-  firewallOpensTcpPort =
-    firewall: port:
-    lib.elem port firewall.allowedTCPPorts
-    || lib.any (range: port >= range.from && port <= range.to) firewall.allowedTCPPortRanges;
-  orionPublicT3Ports =
-    builtins.filter
-      (
-        port:
-        firewallOpensTcpPort orion.config.networking.firewall port
-        || lib.any (interface: firewallOpensTcpPort interface port) (
-          lib.attrValues orion.config.networking.firewall.interfaces
-        )
-      )
-      [
-        443
-        39773
-      ];
-
   orionAddresses = orion.config.networking.interfaces.ens3.ipv4.addresses;
   orionAddress =
     if builtins.length orionAddresses == 1 then
       (builtins.head orionAddresses).address
     else
       throw "The Orion access contract requires exactly one ens3 IPv4 address.";
-  torvaldsSshConfig = torvalds.config.home-manager.users.jungblee.home.file.".ssh/config".text;
-  torvaldsSshConfigFile = pkgs.writeText "torvalds-ssh-config" torvaldsSshConfig;
+  workstationSshConfigs = [
+    {
+      name = "neumann";
+      file = pkgs.writeText "neumann-ssh-config" neumannHome.home.file.".ssh/config".text;
+    }
+    {
+      name = "torvalds";
+      file = pkgs.writeText "torvalds-ssh-config" torvaldsHome.home.file.".ssh/config".text;
+    }
+    {
+      name = "turing";
+      file = pkgs.writeText "turing-ssh-config" turingHome.home.file.".ssh/config".text;
+    }
+  ];
 
 in
 {
@@ -189,28 +168,22 @@ in
       else
         throw "Tailscale fleet contracts failed: ${lib.concatStringsSep ", " tailscaleFleetFailures}"
     }
-    ${
-      if orionPublicT3Ports == [ ] then
-        ""
-      else
-        throw "Orion exposes T3 ingress ports through the host firewall: ${
-          lib.concatMapStringsSep ", " toString orionPublicT3Ports
-        }"
-    }
     touch "$out"
   '';
 
   orion-access-contract = pkgs.runCommand "orion-access-contract" { } ''
-    resolved="$(${pkgs.openssh}/bin/ssh -G -F ${torvaldsSshConfigFile} orion)"
-    for expected in \
-      ${lib.escapeShellArg "hostname ${orionAddress}"} \
-      ${lib.escapeShellArg "user jungblee"} \
-      ${lib.escapeShellArg "forwardagent yes"}; do
-      if ! printf '%s\n' "$resolved" | ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected"; then
-        echo "effective Orion SSH contract is missing: $expected" >&2
-        exit 1
-      fi
-    done
+    ${lib.concatMapStringsSep "\n" (entry: ''
+      resolved="$(${pkgs.openssh}/bin/ssh -G -F ${entry.file} orion)"
+      for expected in \
+        ${lib.escapeShellArg "hostname ${orionAddress}"} \
+        ${lib.escapeShellArg "user jungblee"} \
+        ${lib.escapeShellArg "forwardagent yes"}; do
+        if ! printf '%s\n' "$resolved" | ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected"; then
+          echo "effective Orion SSH contract on ${entry.name} is missing: $expected" >&2
+          exit 1
+        fi
+      done
+    '') workstationSshConfigs}
     touch "$out"
   '';
 

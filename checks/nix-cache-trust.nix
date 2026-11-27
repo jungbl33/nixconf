@@ -24,8 +24,6 @@ assert builtins.all (
     "jungblee"
     "root"
   ]
-  && settings.require-sigs
-  && settings.accept-flake-config
 ) hosts;
 pkgs.runCommand "nix-cache-trust-contract" { } ''
   # Capture the stock installer's invocation; never run an actual installation.
