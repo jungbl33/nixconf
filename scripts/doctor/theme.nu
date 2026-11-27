@@ -452,11 +452,11 @@ def community-cache-inspection [
   if not (external-command-exists "python3") {
     { ok: false, reason: "python3 is absent", catalog_observed: false, catalog_valid: false, states: [] }
   } else if not ($helper | path exists) {
-    { ok: false, reason: "the repository cache inspector is absent", catalog_observed: false, catalog_valid: false, states: [] }
+    { ok: false, reason: "the installed community cache inspector is absent", catalog_observed: false, catalog_valid: false, states: [] }
   } else {
     let result = (^python3 $helper --json $root ...$ids | complete)
     if $result.exit_code != 0 {
-      { ok: false, reason: "the repository cache inspector failed", catalog_observed: false, catalog_valid: false, states: [] }
+      { ok: false, reason: "the installed community cache inspector failed", catalog_observed: false, catalog_valid: false, states: [] }
     } else {
       let parsed = try { { ok: true, value: ($result.stdout | from json) } } catch { { ok: false, value: {} } }
       let reported_ids = try { $parsed.value.ids } catch { [] }

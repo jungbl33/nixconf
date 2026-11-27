@@ -646,8 +646,17 @@ def workstation-observations [
       (inspect-rendered-file $zen_content_leaf { |text| zen-content-css-valid $text })
     ]
   )
-  let zen_profile_scan = if (external-command-exists "find") {
-    ^find ($config_home | path join "zen") ($env.HOME | path join ".zen") -mindepth 2 -maxdepth 2 -type f -name "prefs.js" -print | complete
+  let zen_profile_roots = (
+    [
+      ($config_home | path join "zen")
+      ($env.HOME | path join ".zen")
+    ]
+    | where { |path| ($path | path exists) and (($path | path type) == "dir") }
+  )
+  let zen_profile_scan = if ($zen_profile_roots | is-empty) {
+    { exit_code: 0, stdout: "", stderr: "" }
+  } else if (external-command-exists "find") {
+    ^find ...$zen_profile_roots -mindepth 2 -maxdepth 2 -type f -name "prefs.js" -print | complete
   } else {
     { exit_code: 127, stdout: "", stderr: "find is unavailable" }
   }

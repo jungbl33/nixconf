@@ -78,8 +78,8 @@ def system-service-state [unit: string] {
     let properties = ($result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$')
     let load = try { $properties | where key == "LoadState" | first | get value } catch { "" }
     {
-      # A missing retired unit can still report LoadState=not-found alongside
-      # a nonzero exit; retain that explicit absence as an observable result.
+      # A missing unit can still report LoadState=not-found alongside a nonzero
+      # exit; retain that explicit absence as an observable FAIL instead of UNPROVEN.
       observable: (($result.exit_code == 0) or ($load == "not-found"))
       detail: (command-detail $result)
       load: $load
