@@ -278,10 +278,9 @@ Neumann, Torvalds, and Turing use NixOS' native 1Password modules. They install
 the desktop app and the `op` CLI, create the setgid wrappers required by
 1Password's Linux authentication protocol, and grant Jungblee the matching
 Polkit policy. The graphical compositor starts the desktop app exactly once.
-Niri and every desktop-matrix session export
-`OP_BIOMETRIC_UNLOCK_ENABLED=true`; Ghostty's user service receives the same
-value explicitly, so a fresh graphical terminal can authorize `op` through the
-unlocked desktop app. Orion installs only the plain CLI; it has no desktop app,
+Niri exports `OP_BIOMETRIC_UNLOCK_ENABLED=true`; Ghostty's user service receives
+the same value explicitly, so a fresh graphical terminal can authorize `op`
+through the unlocked desktop app. Orion installs only the plain CLI; it has no
 local app integration variable, or 1Password SSH-agent socket.
 
 The app keeps its account and security preferences in proprietary mutable
@@ -418,9 +417,9 @@ not cached. For system updates, use cached external package outputs rather than
 adding source-building overrides to bypass a cache miss. Generating local NixOS
 configuration files and wrappers is separate from compiling external packages.
 
-Workstation Ghostty uses the regular `nixos-unstable` package, which now includes
-1.4.0. Its launchers, service and theme consumers follow
-`programs.ghostty.package`; the baseline terminfo selection remains host-local.
+Workstation Ghostty uses the regular `nixos-unstable` package. Its launchers,
+service and theme consumers follow `programs.ghostty.package`; the baseline
+terminfo selection remains host-local.
 
 Ghostty starts Nushell directly so its upstream integration can wrap interactive
 SSH with `ssh-env,ssh-terminfo`, including connections to unmanaged hosts. Nushell
@@ -756,9 +755,9 @@ typed state. The V2 activity exporter still excludes scheduled inputs,
 cross-thread handoffs, notifications and other agent-generated messages, and
 deduplicates migrated/snapshot events. Do not add a second foreground capture
 or turn automated activity into user work evidence. See the pinned upstream
-[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/project-settings.md),
-[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/remote-access.md),
-and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.7/docs/user/mobile-notifications.md)
+[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/project-settings.md),
+[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/remote-access.md),
+and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/mobile-notifications.md)
 for the app-owned controls.
 
 ### Tailscale and Orion exit node
@@ -1142,8 +1141,6 @@ palette, every community hook, or running-consumer refresh. Later normal palette
 receipts update the status receipt hash only while that exact cache frontier
 remains unchanged; a content update deliberately returns the evidence to
 `UNPROVEN` until the bounded retry observes it.
-The same theme worker removes the exact legacy partial Vesktop
-leaf; other CSS and every community-rendered Midnight leaf are left untouched.
 Because Noctalia exposes only a global apply operation, the current frontier is
 scheduling evidence rather than execution scoping: each expansion attempts every
 selected cached manifest, including a stale-but-runnable one. Normal palette changes use
