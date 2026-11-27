@@ -485,10 +485,10 @@ recovery.
 
 The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
-authentication out of store, disables other T3 providers and provider updates,
-and projects the canonical SecondBrain stdio MCP through its current mutable
-checkout. Foreground TaskNotes lookup, typed mutation/receipt boundaries, and
-dependency rules are defined in
+authentication out of store, exposes Antigravity alongside Codex while disabling
+other T3 providers and provider updates, and projects the canonical SecondBrain
+stdio MCP through its current mutable checkout. Foreground TaskNotes lookup,
+typed mutation/receipt boundaries, and dependency rules are defined in
 [hosts/orion/t3/t3-conversation-adapter.md](hosts/orion/t3/t3-conversation-adapter.md);
 T3 SQLite and Codex history are runtime presentation while TaskNotes-backed
 SecondBrain Markdown remains semantic authority.

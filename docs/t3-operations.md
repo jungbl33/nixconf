@@ -71,7 +71,7 @@ Orion의 호스트 선언은 기존 영속 키링을 열기 위해 `login-keyrin
 관리자 복구 키로 다시 암호화한다.
 
 ```sh
-nix run ../../..#agenix -- --rekey -i /path/to/recovery.agekey
+RULES=./agenix-rules.nix nix run ../../..#agenix -- --rekey -i /path/to/recovery.agekey
 ```
 
 이 키는 기존 키링 암호문의 복구 권한을 가지며 저장소에 두지 않는다. 등록을 복구한
