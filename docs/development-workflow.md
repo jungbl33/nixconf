@@ -7,8 +7,12 @@ documentation into `main`.
 
 Use `megamerge` to develop and compose selected personal work across machines.
 Keep the composition procedure, automation details, and provisional notes on
-their owning topics. Historical [Orion GUI comparisons](orion-gui-variants.md)
-and the [code locality trial review](code-locality-review.md) are kept here.
+their owning topics. Historical [Orion GUI comparisons](orion-gui-variants.md),
+the October 2026 Orion browser/input rollout logs
+([orion-session-browser.md](orion-session-browser.md),
+[orion-default-browser.md](orion-default-browser.md),
+[orion-remote-input.md](orion-remote-input.md)), and the
+[code locality trial review](code-locality-review.md) are kept here.
 
 The existing merge has change ID `mlnyurqqulwu` (`ml`). Its direct parents are
 the selected topic tips. Start each topic directly from `main` and keep it
@@ -74,11 +78,6 @@ The generated bookmark `push-mlnyurqqulwu` is the shared reference for all
 personal environments. Reuse the same change ID each time to update that
 bookmark. On another machine, fetch it and start from an empty child of
 `push-mlnyurqqulwu@origin`.
-
-The former repository-local `git.private-commits` rule for `local/*` bookmarks
-and `private:` descriptions blocked this workflow. In clones that still have
-that rule, remove it with `jj config unset --repo git.private-commits`. No
-replacement push restriction is needed for the personal composition.
 
 ## Adopt, remove, and apply
 

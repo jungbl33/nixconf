@@ -9,8 +9,8 @@ inputs are unchanged or a candidate is held.
 ## Make and evaluate a candidate
 
 Read the repository instructions and inspect `jj status` and the intended
-revision first. Preserve other work. On the installed Nix 2.34.9, a candidate
-can be generated outside the tracked source tree:
+revision first. Preserve other work. A candidate can be generated outside the
+tracked source tree:
 
 ```sh
 repo=/home/jungblee/nixconf
