@@ -72,10 +72,9 @@ T3 native 페이지 읽기를 확인했다. 사용자가 로그인하고 제어�
 
 ```sh
 jj workspace list
-jj log -r 'orion/gui-native-custom | orion/gui-xfce-xrdp | orion/gui-gnome-rdp | orion/gui-session-native | ullwlmps | @'
+jj log -r 'orion/gui-xfce-xrdp | orion/gui-gnome-rdp | ullwlmps | @'
 jj diff --from ullwlmps --to orion/gui-xfce-xrdp
 jj diff --from ullwlmps --to orion/gui-gnome-rdp
-jj diff --from ullwlmps --to orion/gui-session-native
 ```
 
 각 B/C workspace의 `docs/orion-gui-candidate.md`, D의
