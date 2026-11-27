@@ -1,7 +1,9 @@
 # Orion native 탭의 원격 Take control
 
 상태: 2026-10-23 운영 적용과 실제 원격 Take control 로그인·같은 탭 계정 읽기 확인.
-현재 운영인 `orion/gui-remote-input`은 E의 자식이다. E와 기존 jj 후보는 보존한다.
+이 문서는 `docs/personal-workflow`에 보존된 2026-10 전환 기록이며, 아래에 나오는 일회성
+격리 검증 스크립트(`checks/t3-native-viewport-test.cjs`, `checks/t3-native-profile-test.mjs`)는
+상류 반영 후 2026-11-25 정리되었다.
 
 ## 결과 계약
 
