@@ -121,7 +121,7 @@ a device has paired successfully on a running host.
 ### Browser picture-in-picture
 
 Firefox and Zen windows with app IDs ending in `firefox` or `zen` and the title
-`Picture-in-Picture` open as floating windows. This local rule belongs to the
+`Picture-in-Picture` or `화면 속 화면` open as floating windows. This local rule belongs to the
 base workstation configuration and remains enabled independently of optional
 shared application exception data. Verify placement with a newly opened PiP
 window after activation.
@@ -1120,8 +1120,9 @@ check actual performance on Torvalds.
 
 Tiled windows use 94% opacity when active and 86% otherwise; floating
 windows use 96% and 92%. The `is-active` matcher keeps the workspace's selected
-window steady when a launcher takes keyboard focus. Firefox/Zen PiP stays
-floating and fully opaque even while another window is active.
+window steady when a launcher takes keyboard focus. Firefox/Zen PiP opens
+floating, compact (25% × 25%), unfocused in the bottom-right corner, and stays
+fully opaque even while another window is active.
 
 Ghostty uses an opaque client background and the ordinary Niri window opacity
 above, including its text. On Torvalds, Ghostty renders the Dawn background
