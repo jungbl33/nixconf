@@ -1,4 +1,5 @@
 {
+  avenPackage,
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
@@ -12,6 +13,7 @@
 {
   imports = [
     ./hardware.nix
+    (import ./aven.nix { inherit avenPackage; })
     ./memory.nix
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
@@ -38,6 +40,7 @@
     })
     (import ../../users/jungblee {
       inherit
+        avenPackage
         codexPackage
         antigravityPackage
         claudeCodePackage

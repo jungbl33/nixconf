@@ -34,6 +34,7 @@ let
   };
 in
 (import ./editors.nix { inherit pkgs; })
+// (import ./aven.nix fleetArgs)
 // (import ./access.nix fleetArgs)
 // (import ./t3.nix fleetArgs)
 // (import ./rex.nix {
