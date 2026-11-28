@@ -1,4 +1,5 @@
 {
+  avenPackage,
   codexPackage,
   claudeCodePackage,
   homeManagerModule,
@@ -34,6 +35,7 @@
       homeDirectory = "/home/jungblee";
       stateVersion = homeStateVersion;
       packages = [
+        avenPackage
         codexPackage
         claudeCodePackage
       ];

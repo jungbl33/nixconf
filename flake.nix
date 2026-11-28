@@ -85,6 +85,8 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       llmAgentsPackages = llm-agents.packages.${system};
+      avenPackage = llmAgentsPackages.aven;
+      avenDesktopPackage = import ./roles/jungblee-workstation/aven-desktop.nix { inherit pkgs; };
       codexPackage = llmAgentsPackages.codex;
       claudeCodePackage = llmAgentsPackages.claude-code;
       grokBotPackage = llmAgentsPackages.grok-bot;
@@ -106,7 +108,7 @@
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
       jungbleeWorkstationRole = import ./roles/jungblee-workstation {
-        inherit grokBotPackage niriWindowRules;
+        inherit avenDesktopPackage grokBotPackage niriWindowRules;
         t3CodeDesktopPackage = t3CodePackage.desktop;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
@@ -121,6 +123,7 @@
         modules = [
           (import ./hosts/orion {
             inherit
+              avenPackage
               codexPackage
               claudeCodePackage
               grokBotPackage
@@ -143,6 +146,7 @@
               claudeCodePackage
               jungbleeWorkstationRole
               ;
+            avenPackage = avenDesktopPackage;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
@@ -154,7 +158,12 @@
         inherit system;
         modules = [
           (import ./hosts/turing {
-            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            inherit
+              codexPackage
+              claudeCodePackage
+              jungbleeWorkstationRole
+              ;
+            avenPackage = avenDesktopPackage;
             hardwareModules = [
               "${nixos-hardware}/common/gpu/nvidia/turing"
               nixos-hardware.nixosModules.common-cpu-intel
@@ -172,7 +181,12 @@
         inherit system;
         modules = [
           (import ./hosts/neumann {
-            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            inherit
+              codexPackage
+              claudeCodePackage
+              jungbleeWorkstationRole
+              ;
+            avenPackage = avenDesktopPackage;
             hardwareModules = [
               nixos-hardware.nixosModules.common-cpu-intel
               nixos-hardware.nixosModules.common-gpu-nvidia-nonprime

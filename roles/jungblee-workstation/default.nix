@@ -1,4 +1,5 @@
 {
+  avenDesktopPackage,
   grokBotPackage,
   niriHomeModule,
   niriNixosModule,
@@ -28,7 +29,7 @@ let
     icons.light = "WhiteSur";
   };
 in
-{ config, ... }:
+{ config, lib, ... }:
 let
   ownerAccount = config.users.users.${userName} or { };
   ownerHome = config.home-manager.users.${userName} or { };
@@ -83,5 +84,12 @@ in
       noctaliaHomeModule
       ../../home/workstation.nix
     ];
+    wayland.windowManager.niri.settings.binds."Mod+A" = {
+      _props = {
+        repeat = false;
+        hotkey-overlay-title = "Open Aven";
+      };
+      spawn = [ (lib.getExe avenDesktopPackage) ];
+    };
   };
 }

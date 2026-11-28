@@ -1,4 +1,5 @@
 {
+  avenPackage,
   codexPackage,
   claudeCodePackage,
   grokBotPackage,
@@ -12,6 +13,7 @@
 {
   imports = [
     ./hardware.nix
+    (import ./aven.nix { inherit avenPackage; })
     ./memory.nix
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
@@ -25,7 +27,12 @@
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
     (import ../../users/jungblee {
-      inherit codexPackage claudeCodePackage homeManagerModule;
+      inherit
+        avenPackage
+        codexPackage
+        claudeCodePackage
+        homeManagerModule
+        ;
       homeStateVersion = "26.05";
     })
     # BB and Herdr remain package-only evaluation capabilities. T3's active

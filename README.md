@@ -475,6 +475,55 @@ preserving them. `./exo.sh fresh` deletes that state and is not a routine
 restart command. Exo's own launcher manages its scheduler and adapters, so
 there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
+### Aven on Orion and workstations
+
+`exp/aven` installs headless `aven` from the existing `llm-agents` input on
+Orion, installs the prebuilt GPUI `aven-desktop` package
+(`roles/jungblee-workstation/aven-desktop.nix`, which embeds the `aven`
+CLI/TUI/MCP and launches the GUI when opened from the desktop launcher without
+a terminal) on Torvalds, Turing, and Neumann, and declares Orion's private
+end-to-end encrypted sync server (`hosts/orion/aven.nix`). Existing
+SecondBrain/TaskNotes and T3 MCP configurations remain unchanged while Aven is
+evaluated.
+
+To try Aven locally without configuring sync, press **Super+A** or open
+**Aven** from the Noctalia launcher on a workstation, or run `aven demo` /
+`aven` in a terminal on any host. To enable private Tailscale-only HTTPS sync
+through Orion (`https://orion.tailscale.jungbl33.com`, resolving to Orion's
+Tailscale IP `100.96.78.10`):
+
+```sh
+# On Orion (as jungblee)
+aven server setup --url https://orion.tailscale.jungbl33.com
+sudo systemctl start aven-server
+systemctl status acme-orion.tailscale.jungbl33.com caddy aven-server
+
+# On the first client device (using the one-hour setup invitation)
+aven sync setup
+aven config set sync.enabled true
+aven daemon install
+
+# Add laptops or the iOS/Android Aven app
+aven sync invite
+```
+
+`aven-server.service` is gated by
+`ConditionPathExists=/home/jungblee/.local/state/aven/server/sync-server.sqlite`
+and binds loopback `127.0.0.1:3746` only. `security.acme` obtains a Let's
+Encrypt certificate for `orion.tailscale.jungbl33.com` using Cloudflare DNS-01
+with the `agenix`-encrypted token in `hosts/orion/aven-cloudflare-dns.age`
+(rekey rules in `hosts/orion/aven-agenix-rules.nix`; from `hosts/orion/`, run
+`RULES=./aven-agenix-rules.nix nix run ../..#agenix -- --rekey -i /path/to/recovery.agekey`),
+and Caddy terminates HTTPS on port `443` with HTTP redirects disabled while the
+host firewall allows port `443` only on `tailscale0`, keeping the public
+interface closed on ports `80`, `443`, and `3746`. The sync
+server holds only client-encrypted data and is not a backup; keep local backups
+(`aven backup`) separately. Package and configuration checks do not prove live
+ACME certificate issuance, TLS handshakes, sync, mobile pairing, or the desktop
+reminder daemon. Removing `exp/aven` from the composition removes the package
+and Orion units while leaving local SQLite databases under `~/.local/state/aven`
+for user review.
+
 ### T3 Code on Orion
 
 Orion's T3 desktop owns the backend and native browser in its LightDM/Xfce
