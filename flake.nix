@@ -102,6 +102,8 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       llmAgentsPackages = llm-agents.packages.${system};
+      avenPackage = llmAgentsPackages.aven;
+      avenDesktopPackage = import ./roles/jungblee-workstation/aven-desktop.nix { inherit pkgs; };
       aiCliPackages = {
         codexPackage = llmAgentsPackages.codex;
         antigravityPackage = llmAgentsPackages.antigravity-cli;
@@ -132,6 +134,7 @@
         aiCliPackages
         // {
           inherit
+            avenDesktopPackage
             grokBotPackage
             niriPackage
             niriWindowRules
@@ -156,6 +159,7 @@
             aiCliPackages
             // {
               inherit
+                avenPackage
                 grokBotPackage
                 t3CodePackage
                 ;
@@ -174,6 +178,7 @@
             aiCliPackages
             // {
               inherit jungbleeWorkstationRole;
+              avenPackage = avenDesktopPackage;
               hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
               homeManagerModule = home-manager.nixosModules.home-manager;
               agenixNixosModule = agenix.nixosModules.default;
@@ -190,6 +195,7 @@
             aiCliPackages
             // {
               inherit jungbleeWorkstationRole;
+              avenPackage = avenDesktopPackage;
               hardwareModules = [
                 "${nixos-hardware}/common/gpu/nvidia/turing"
                 nixos-hardware.nixosModules.common-cpu-intel
@@ -212,6 +218,7 @@
             aiCliPackages
             // {
               inherit jungbleeWorkstationRole;
+              avenPackage = avenDesktopPackage;
               hardwareModules = [
                 nixos-hardware.nixosModules.common-cpu-intel
                 nixos-hardware.nixosModules.common-gpu-nvidia-nonprime

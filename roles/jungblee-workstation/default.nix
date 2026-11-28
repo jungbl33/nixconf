@@ -1,4 +1,5 @@
 {
+  avenDesktopPackage,
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
@@ -35,7 +36,12 @@ let
     icons.light = "WhiteSur";
   };
 in
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   ownerAccount = config.users.users.${userName} or { };
   ownerHome = config.home-manager.users.${userName} or { };
@@ -117,5 +123,12 @@ in
       lucioleHomeModule
       ../../home/workstation.nix
     ];
+    wayland.windowManager.niri.settings.binds."Mod+A" = {
+      _props = {
+        repeat = false;
+        hotkey-overlay-title = "Open Aven";
+      };
+      spawn = [ (lib.getExe avenDesktopPackage) ];
+    };
   };
 }
