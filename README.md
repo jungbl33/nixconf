@@ -755,9 +755,9 @@ typed state. The V2 activity exporter still excludes scheduled inputs,
 cross-thread handoffs, notifications and other agent-generated messages, and
 deduplicates migrated/snapshot events. Do not add a second foreground capture
 or turn automated activity into user work evidence. See the pinned upstream
-[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/project-settings.md),
-[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/remote-access.md),
-and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/mobile-notifications.md)
+[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/user/project-settings.md),
+[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/user/remote-access.md),
+and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/user/mobile-notifications.md)
 for the app-owned controls.
 
 ### Tailscale and Orion exit node
