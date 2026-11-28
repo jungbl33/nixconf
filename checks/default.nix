@@ -6,6 +6,16 @@
   turing,
 }:
 (import ./editors.nix { inherit pkgs; })
+// (import ./aven.nix {
+  inherit
+    neumann
+    orion
+    pkgs
+    torvalds
+    turing
+    ;
+  lib = pkgs.lib;
+})
 // (import ./access.nix {
   inherit
     neumann

@@ -1,4 +1,5 @@
 {
+  avenPackage,
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
@@ -57,6 +58,7 @@ in
       homeDirectory = "/home/jungblee";
       stateVersion = homeStateVersion;
       packages = [
+        avenPackage
         codexPackage
         antigravityPackage
         claudeCodePackage

@@ -91,6 +91,8 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       llmAgentsPackages = llm-agents.packages.${system};
+      avenPackage = llmAgentsPackages.aven;
+      avenDesktopPackage = import ./roles/jungblee-workstation/aven-desktop.nix { inherit pkgs; };
       codexPackage = llmAgentsPackages.codex;
       antigravityPackage = llmAgentsPackages.antigravity-cli;
       claudeCodePackage = llmAgentsPackages.claude-code;
@@ -119,6 +121,7 @@
       # concrete capabilities rather than an input registry or anonymous lists.
       jungbleeWorkstationRole = import ./roles/jungblee-workstation {
         inherit
+          avenDesktopPackage
           codexPackage
           antigravityPackage
           claudeCodePackage
@@ -142,6 +145,7 @@
         modules = [
           (import ./hosts/orion {
             inherit
+              avenPackage
               codexPackage
               antigravityPackage
               claudeCodePackage
@@ -166,6 +170,7 @@
               claudeCodePackage
               jungbleeWorkstationRole
               ;
+            avenPackage = avenDesktopPackage;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
             agenixNixosModule = agenix.nixosModules.default;
@@ -184,6 +189,7 @@
               claudeCodePackage
               jungbleeWorkstationRole
               ;
+            avenPackage = avenDesktopPackage;
             hardwareModules = [
               "${nixos-hardware}/common/gpu/nvidia/turing"
               nixos-hardware.nixosModules.common-cpu-intel
@@ -208,6 +214,7 @@
               claudeCodePackage
               jungbleeWorkstationRole
               ;
+            avenPackage = avenDesktopPackage;
             hardwareModules = [
               nixos-hardware.nixosModules.common-cpu-intel
               nixos-hardware.nixosModules.common-gpu-nvidia-nonprime
