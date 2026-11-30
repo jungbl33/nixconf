@@ -516,8 +516,8 @@ local app data and the provider's account/cloud data need separate user review.
 ### Rex on Orion (experiment)
 
 `exp/rex` adds the official Rex Linux server to Orion through its upstream
-NixOS module. The `rex` flake input selects the preview and uses Orion's
-stable Nixpkgs for packaging. Review a Rex update on its topic before
+NixOS module. The `rex` flake input selects the preview and uses the root
+Nixpkgs for packaging. Review a Rex update on its topic before
 refreshing the personal composition.
 
 The owner already has access to the iPhone beta client. Its remote connection
