@@ -86,10 +86,9 @@ GNOME desktop 전체에 의존한다는 뜻이 아니다.
 Evaluation-time contract는 Neumann, Torvalds, Turing의 다음 결과를 함께 확인한다.
 
 - GTK 2 비활성, GTK 3·4 활성, static GTK theme·mode 부재와 `adw-gtk3` 설치
-- GTK 3·4 stable root의 단일 Noctalia import와 full apply hook에서
-  `--appearance-only`가 제거됐음
-- Qt의 qtct/Fusion/custom-palette 설정, Qt 5·6 leaf 경로, font, icon과 portal dialog
-- Qt session environment, Kvantum 부재와 Niri FileChooser의 GTK portal route
+- GTK 3·4 stable root의 단일 Noctalia import와 `/gtk/apply.sh` 런타임 sync hook 연결
+- Qt의 `qtct` / `Fusion` / `style.package = null` 설정, Qt 5·6 leaf 경로, font, icon과 portal dialog
+- Qt session environment와 Niri FileChooser의 GTK portal route
 
 Doctor는 활성 Home Manager generation이 제공한 GTK 3·4 `settings.ini`와 root
 import, Qt 5·6 qtct config를 읽기 전용으로 비교한다. 또한 현재 Noctalia terminal

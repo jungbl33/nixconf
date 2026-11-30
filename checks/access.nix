@@ -178,7 +178,7 @@ in
         ${lib.escapeShellArg "hostname ${orionAddress}"} \
         ${lib.escapeShellArg "user jungblee"} \
         ${lib.escapeShellArg "forwardagent yes"}; do
-        if ! printf '%s\n' "$resolved" | ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected"; then
+        if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" <<<"$resolved"; then
           echo "effective Orion SSH contract on ${entry.name} is missing: $expected" >&2
           exit 1
         fi

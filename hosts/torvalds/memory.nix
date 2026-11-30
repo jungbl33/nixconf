@@ -1,8 +1,7 @@
 {
   # This is intentionally host-local: RAM capacity, physical swap, storage
   # pressure, and the preferred reclaim policy are hardware-sensitive facts.
-  # Torvalds currently uses the same values as Turing, but that equality is a
-  # deliberate initial policy, not a shared ownership boundary.
+  # Torvalds pairs a 32 GiB swapfile with zram at priority 10.
   zramSwap = {
     enable = true;
     memoryPercent = 150;

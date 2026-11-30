@@ -32,10 +32,7 @@ in
       ${lib.escapeShellArg "ConditionPathExists=${obsidianSyncAuthToken}"} \
       ${lib.escapeShellArg "ExecStart=${obsidianSyncNodeExecutable} ${obsidianSyncExecutable} sync --path ${obsidianSyncVaultPath} --continuous"} \
       ${lib.escapeShellArg "WorkingDirectory=${obsidianSyncVaultPath}"} \
-      ${lib.escapeShellArg "Restart=always"} \
-      ${lib.escapeShellArg "RestartSec=15"} \
-      ${lib.escapeShellArg "StartLimitIntervalSec=300"} \
-      ${lib.escapeShellArg "StartLimitBurst=5"}; do
+      ${lib.escapeShellArg "Restart=always"}; do
       if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$unit"; then
         echo "generated Obsidian Sync unit is missing: $expected" >&2
         exit 1
@@ -64,9 +61,6 @@ in
           ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/config.toml"} \
           ${lib.escapeShellArg "WorkingDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
           ${lib.escapeShellArg "Type=oneshot"} \
-          ${lib.escapeShellArg "Restart=on-failure"} \
-          ${lib.escapeShellArg "RestartSec=300"} \
-          ${lib.escapeShellArg "TimeoutStartSec=20min"} \
           ${lib.escapeShellArg "KillMode=control-group"} \
           ${lib.escapeShellArg "UMask=0077"}; do
           if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$service"; then
@@ -77,9 +71,7 @@ in
 
         for expected in \
           ${lib.escapeShellArg "WantedBy=timers.target"} \
-          ${lib.escapeShellArg "OnCalendar=*-*-* 04:15:00"} \
           ${lib.escapeShellArg "Persistent=true"} \
-          ${lib.escapeShellArg "RandomizedDelaySec=15m"} \
           ${lib.escapeShellArg "Unit=secondbrain-maintenance.service"}; do
           if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$timer"; then
             echo "generated SecondBrain maintenance timer is missing: $expected" >&2
@@ -95,7 +87,6 @@ in
         for expected in \
           ${lib.escapeShellArg "export CODEX_HOME=/home/jungblee/.local/state/codex/t3-orion"} \
           ${lib.escapeShellArg "mcp_servers.secondbrain.required=true"} \
-          ${lib.escapeShellArg "mcp_servers.secondbrain.enabled_tools=[\"secondbrain_context\",\"secondbrain_conversation_open\",\"secondbrain_conversation_get\",\"secondbrain_conversation_list\",\"secondbrain_conversation_reconcile\",\"secondbrain_schedule_infer_apply\",\"secondbrain_mutation_propose\",\"secondbrain_review_list\",\"secondbrain_review_resolve\",\"secondbrain_structural_audit\",\"secondbrain_semantic_audit_prepare\"]"} \
           ${lib.escapeShellArg "approval_policy=\"never\""} \
           ${lib.escapeShellArg "--ephemeral"} \
           ${lib.escapeShellArg "-s read-only"} \

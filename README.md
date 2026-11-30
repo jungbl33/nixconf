@@ -210,29 +210,14 @@ behavior in the running session.
 Torvalds, Turing, and Neumann use the [Bootvine display](docs/bootvine.md)
 to show systemd jobs during boot and shutdown.
 
-### Neumann migration boundary
+### Neumann host notes and idle actions
 
-`hosts/neumann/` translates the former `JaybinL33/noctalia-test` configuration at
-commit `102f3b91` into this repository's explicit host architecture. The same
-physical machine was named Neuru in that source, but its new canonical hostname
-and flake identity are `neumann`. The migration retains its root/boot/swap UUIDs,
-Btrfs root subvolume, Intel CPU and non-PRIME NVIDIA configuration, systemd-boot,
-the 25.05 state-version history, and latest-kernel track. The existing `enp5s0`
-NetworkManager profile identity is retained, but now obtains IPv4 settings via
-DHCP instead of pinning the old LAN address. The old `noctalia` account
-and one-off desktop/application assembly are replaced by the current Jungblee
-user capsule and workstation role. This changes declarative identity; it does
-not migrate or delete the old home directory, set a login password, or transfer
-mutable file ownership. Those account and data steps must be inspected on the
-machine before ending the existing administrator session.
-
-The migration deliberately does not reproduce the old raw TCP/UDP game-server
-allowlist or enable Steam Remote Play, LAN transfer, and dedicated-server
-firewall exceptions. The source proves that those ports were open, but not
-which service still needs them or which network may reach them. It also does
-not recreate the old `/games` symlink or broad gaming package list without
-evidence that their mutable data and applications are still in use. Add only
-the smallest current service boundary after naming its consumer and trust scope.
+`hosts/neumann/` retains the machine's root/boot/swap UUIDs, Btrfs root
+subvolume, Intel CPU and non-PRIME NVIDIA configuration, systemd-boot, the
+25.05 state-version history, latest-kernel track, and `enp5s0` DHCP networking.
+It deliberately leaves game-server, Steam Remote Play, LAN transfer, and
+dedicated-server firewall exceptions closed; add only the smallest current
+service boundary after naming its consumer and trust scope.
 
 Neumann uses Noctalia's native idle actions: lock after 10 minutes, then turn
 off the display after 1 idle minute while locked and suspend after 5 idle
@@ -241,12 +226,6 @@ also starts these shorter locked-session timers. Active idle inhibitors,
 including Noctalia's caffeine mode, can postpone these actions. No separate
 idle service is installed. Noctalia's mutable settings can override these
 declarative defaults; inspect them if the running behavior differs.
-
-This is a declarative migration, not deployment evidence. Before calling the
-host migrated in operation, activate it on Neumann under explicit operator
-approval and verify boot, the three filesystem UUIDs, `enp5s0` connectivity,
-NVIDIA/Niri startup, login, and required mutable application data. Until then,
-the repository result is complete while Neumann's deployment remains unproven.
 
 ### Roblox on Neumann (Sober)
 
@@ -342,15 +321,6 @@ targets and repair only their ownership, for example from the repository root:
 sudo chown -R $"($env.USER):users" .jj .git
 ```
 
-Home Manager now owns `~/.ssh/config`. If the first activation reports a
-collision with the former hand-written file, inspect and archive it once rather
-than forcing an overwrite:
-
-```nu
-open ~/.ssh/config
-mv ~/.ssh/config ~/.ssh/config.pre-nixconf
-```
-
 ## Applications and command-line tools
 
 Codex and Claude Code are user capabilities on every host. Their packages,
@@ -428,8 +398,8 @@ path stays in place. Ghostty installs missing remote terminfo when possible and
 falls back to `xterm-256color` if it cannot. Forwarded color/terminal metadata
 still requires the remote SSH server to accept those variables. Scripts, Git,
 SCP and other programs that invoke SSH directly do not use this shell wrapper.
-Home Manager now owns the workstations' Nushell `env.nu`; migrate any existing
-manual environment customizations into `programs.nushell.extraEnv` before activation.
+Place workstation Nushell environment customizations in
+`programs.nushell.extraEnv` because Home Manager manages `env.nu`.
 
 Noctalia and its greeter use the workstation Nixpkgs release packages, keeping
 their libc compatible with the system Mesa drivers and using the official NixOS
@@ -449,8 +419,8 @@ reuses that launcher; it is an explicit limitation of this packaged client.
 Grok Bot's computer is provider-managed. Orion reuses its existing Xfce session
 and standard XDG autostart for this client; it adds no Bot backend or T3 provider.
 
-On a workstation, bring this checkout to the prepared commit and apply it with
-the existing `nh os switch` workflow. Open **Grok Bot** from the launcher or run
+On a workstation, apply the configuration with the `nh os switch` workflow. Open
+**Grok Bot** from the launcher or run
 `grok-bot`. Complete the browser sign-in described in the
 [official setup guide](https://docs.x.ai/grok-bot/get-started). The app currently
 uses Cursor authentication; let the account screen show which access or account
@@ -754,10 +724,10 @@ completion, study progress, schedules and time entries remain SecondBrain's
 typed state. The V2 activity exporter still excludes scheduled inputs,
 cross-thread handoffs, notifications and other agent-generated messages, and
 deduplicates migrated/snapshot events. Do not add a second foreground capture
-or turn automated activity into user work evidence. See the pinned upstream
-[project settings](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/user/project-settings.md),
-[remote access](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/user/remote-access.md),
-and [mobile notifications](https://github.com/pingdotgg/t3code/blob/v0.1.13/docs/user/mobile-notifications.md)
+or turn automated activity into user work evidence. See the upstream
+[project settings](https://github.com/pingdotgg/t3code/blob/main/docs/user/project-settings.md),
+[remote access](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md),
+and [mobile notifications](https://github.com/pingdotgg/t3code/blob/main/docs/user/mobile-notifications.md)
 for the app-owned controls.
 
 ### Tailscale and Orion exit node
@@ -1091,7 +1061,8 @@ portal. There is no Kvantum package or theme, and use of GTK/GNOME portal
 backends does not install or delegate appearance to a full GNOME desktop.
 
 The evaluation-time desktop-theme contract checks packages, effective toolkit
-options, Qt session variables, the absence of Kvantum, and portal routing on
+options (`qt.style.name == "Fusion"`, `qt.style.package == null`), Qt session
+variables, `/gtk/apply.sh` runtime hook wiring, and portal routing on
 Neumann, Torvalds, and Turing. Doctor separately compares the active
 generation's GTK 3/4 settings and root imports, both qtct configuration files,
 and the live GSettings GTK theme and color scheme against the current Noctalia
@@ -1447,8 +1418,7 @@ machine approval is `UNPROVEN`, not a successful connection. Torvalds adds its
 1Password, SSH, suspend, fingerprint, and Noctalia effective-state and theme observations.
 Turing adds the same workstation checks but skips fingerprint enrollment
 because GX701GX has no declared fingerprint capability. Neumann applies the
-same graphical checks, skips fingerprint and laptop power checks, and leaves
-its first real activation as deployment evidence. Orion adds the
+same graphical checks and skips fingerprint and laptop power checks. Orion adds the
 forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
 user-manager linger, the user service and its sole explicit continuous-sync
 process. It also distinguishes the native T3 owner from its waiting runner,

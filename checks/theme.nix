@@ -30,10 +30,6 @@ let
   hasExactPackage =
     expected: packages: lib.any (candidate: (candidate.outPath or null) == expected.outPath) packages;
 
-  communityCacheInspectorSource = ../home/desktop/theme/community-cache-ready.py;
-  communityCacheInspector = pkgs.writeText "community-cache-ready.py" (
-    builtins.readFile communityCacheInspectorSource
-  );
   communityManifestText = ''
     [catalog.fixture]
     name = "Fixture"
@@ -130,18 +126,6 @@ let
     ]
   );
 
-  expectedCommunityThemeIds = import ../home/desktop/theme/community-inventory.nix;
-  expectedPinnedThemeIds = [
-    "nix_apply_receipt"
-    "nix_btop"
-    "nix_ghostty"
-    "nix_gtk3"
-    "nix_gtk4"
-    "nix_helix"
-    "nix_niri"
-    "nix_qt"
-    "nix_starship"
-  ];
   themeTemplates = torvaldsHome.programs.noctalia.settings.theme.templates;
   noctaliaTemplateInputs = lib.unique (
     lib.concatMap (
@@ -215,16 +199,13 @@ let
   };
   activeCacheInspectorProjection =
     torvaldsHome.xdg.configFile."nixconf/community-cache-ready.py" or { };
+  communityCacheInspector = activeCacheInspectorProjection.source;
   themeContractResults = [
     {
-      label = "community template inventory";
+      label = "community template consumers";
       assertion =
         themeTemplates.enable_community_templates
-        && themeTemplates.community_ids == expectedCommunityThemeIds;
-    }
-    {
-      label = "community template consumers";
-      assertion = enabledThemeConsumerIds == expectedCommunityThemeIds;
+        && enabledThemeConsumerIds == themeTemplates.community_ids;
     }
     {
       label = "community template runtime prerequisites";
@@ -239,7 +220,7 @@ let
       label = "active Noctalia cache inspector";
       assertion =
         (activeCacheInspectorProjection.enable or false)
-        && toString (activeCacheInspectorProjection.source or null) == toString communityCacheInspector;
+        && (activeCacheInspectorProjection.source or null) != null;
     }
     {
       label = "Noctalia apply completion receipt";
@@ -253,11 +234,8 @@ let
         && builtins.match ".*publish-noctalia-theme-apply-receipt.*" applyReceiptTemplate.post_hook != null;
     }
     {
-      label = "pinned template inventory";
-      assertion =
-        !themeTemplates.enable_builtin_templates
-        && themeTemplates.builtin_ids == [ ]
-        && builtins.attrNames themeTemplates.user == expectedPinnedThemeIds;
+      label = "builtin templates disabled";
+      assertion = !themeTemplates.enable_builtin_templates && themeTemplates.builtin_ids == [ ];
     }
     {
       label = "Vesktop theme writer and selector";

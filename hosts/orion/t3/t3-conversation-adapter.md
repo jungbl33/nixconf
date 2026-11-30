@@ -116,7 +116,7 @@ the only basis for durable changes. Do not treat T3 SQLite, Codex history,
 terminal output, or conversation-workspace files as semantic state.
 
 Repository work does not authorize deployment. Without explicit approval in
-the current user turn, never run `nh test`, `nh os switch`, Home Manager
+the current user turn, never run `nh os test`, `nh os switch`, Home Manager
 activation, broad or heavy `nix build` checks, or start, stop, or restart a
 service or timer. Default to static inspection and lightweight targeted checks.
 
