@@ -49,6 +49,9 @@
 
     nushell = {
       enable = true;
+      # Load Home Manager session variables directly in Nushell (matching the
+      # 26.11+ default) so both Ghostty-launched and SSH/tmux sessions see them.
+      loadSessionVariables = true;
 
       shellAliases = {
         # Keep the main attach-or-create workflow under one short command.

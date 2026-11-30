@@ -98,6 +98,9 @@
     };
   };
 
+  # Orion's 59 GiB VPS root disk cannot hold five parallel unstable closures.
+  programs.nh.clean.extraArgs = pkgs.lib.mkForce "--keep 2 --keep-since 3d --no-direnv";
+
   # Root-login policy is a host decision. Password login remains forbidden by
   # the shared SSH policy; an out-of-band root key may still be provisioned.
   services.openssh.settings.PermitRootLogin = "prohibit-password";

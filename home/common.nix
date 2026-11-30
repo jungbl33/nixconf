@@ -40,8 +40,7 @@
     btop.enable = true;
     fastfetch = {
       enable = true;
-      # Orion's stable pin predates the fastfetch package split.
-      package = pkgs.fastfetch-unwrapped or pkgs.fastfetch.minimal;
+      package = pkgs.fastfetch-unwrapped;
     };
     ripgrep.enable = true;
   };

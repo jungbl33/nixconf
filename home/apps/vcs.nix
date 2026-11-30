@@ -1,6 +1,4 @@
 {
-  config,
-  lib,
   pkgs,
   ...
 }:
@@ -65,15 +63,9 @@
             "--simplify-parents"
           ];
         };
-      }
-      # 0.47.1 replaces the boolean with a revset. Orion's older jj still
-      # needs the boolean to preserve the same publication-time signing.
-      // (
-        if lib.versionAtLeast config.programs.jujutsu.package.version "0.47.1" then
-          { revsets.git-sign-on-push = "~signed() & mine()"; }
-        else
-          { git.sign-on-push = true; }
-      );
+
+        revsets.git-sign-on-push = "~signed() & mine()";
+      };
     };
 
     jjui = {

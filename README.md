@@ -5,16 +5,15 @@ is an external tailnet peer rather than a NixOS configuration.
 
 | Host | Nixpkgs / Home Manager | Deployment |
 | --- | --- | --- |
-| `orion` | 26.05 / 26.05 | Headless remote server |
+| `orion` | unstable / master | Headless remote server |
 | `neumann` | unstable / master | Intel/NVIDIA Niri + Noctalia desktop |
 | `torvalds` | unstable / master | Niri + Noctalia workstation |
 | `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
 
-All four hosts select `pkgs.linuxPackages_latest` from their own pinned Nixpkgs.
-This follows the latest stable kernel series, including future series changes;
-it is not a permanent 7.x pin. Orion keeps its stable NixOS package set. Kernel
-and matching NVIDIA/VirtualBox module changes take effect after an approved
-deployment and reboot.
+Workstations select `pkgs.linuxPackages_latest` from the unified
+`nixos-unstable` pin (following the latest stable kernel series rather than a
+permanent 7.x pin). Kernel and matching NVIDIA module changes take effect after
+an approved deployment and reboot.
 
 ## Architecture
 
@@ -302,12 +301,11 @@ local commits drop signatures during rewriting, and `jj git push` signs the
 outgoing mutable commits as the publication boundary. Use `jj git push` rather
 than a direct `git push`, which cannot enforce Jujutsu's sign-on-push policy.
 
-For jj 0.47.1 and newer this uses
-`revsets.git-sign-on-push = "~signed() & mine()"`; older jj, including Orion's
-stable package, keeps `git.sign-on-push = true`. Both select unsigned outgoing
-mutable commits authored by this user. `signing.behavior = "drop"` remains in
-effect for local edits. The [upstream migration](https://github.com/jj-vcs/jj/blob/v0.47.1/CHANGELOG.md)
-defines the equivalent revset.
+All four hosts configure `revsets.git-sign-on-push = "~signed() & mine()"` to
+select unsigned outgoing mutable commits authored by this user while keeping
+`signing.behavior = "drop"` for local edits. The
+[upstream migration](https://github.com/jj-vcs/jj/blob/v0.47.1/CHANGELOG.md)
+defines the revset form introduced in jj 0.47.1.
 
 Every graphical workstation declares `ssh orion` as `jungblee@91.200.242.43`
 with agent forwarding.
@@ -327,7 +325,7 @@ Codex and Claude Code are user capabilities on every host. Their packages,
 along with Orion's T3 Code, BB, and Herdr packages, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
-input follow Orion's stable nixpkgs. The root flake projects the already
+input follow the root flake's `nixpkgs`. The root flake projects the already
 audited Numtide and Noctalia URLs/keys on the client side; the evaluated host
 modules retain the same settings after activation. NixOS also allowlists those
 exact URLs as
@@ -616,7 +614,7 @@ preserved; adopting Default does not transfer its login automatically.
 so successful publication alone does not verify rendering.
 
 `hosts/orion/t3/t3-runtime.nix` supplies the browser's libraries through a
-service-local `NIX_LD` and `NIX_LD_LIBRARY_PATH`, using Orion's stable package
+service-local `NIX_LD` and `NIX_LD_LIBRARY_PATH`, using Orion's package
 set and existing host nix-ld loader. A private Fontconfig configuration supplies
 DejaVu, Noto CJK Sans and color emoji. The cached original T3 and browser
 executables stay unchanged; Orion uses the upstream desktop output without a
@@ -879,9 +877,8 @@ language tooling. The bounded exception and its removal triggers are recorded
 in [ADR 0002](docs/adr/0002-enable-host-wide-nix-ld-compatibility.md).
 
 Neumann, Torvalds, and Turing use the locked nix-index-database Home Manager module for
-`nix-locate`, Nushell command-not-found suggestions, and comma. The database is
-generated from nixos-unstable, so Orion's 26.05 package universe intentionally
-does not consume it. The database advances only when its flake input is
+`nix-locate`, Nushell command-not-found suggestions, and comma. Orion intentionally
+leaves that workstation profile disabled. The database advances only when its flake input is
 updated and the system is rebuilt; it is not downloaded into mutable user
 state on a timer. Use `nix-locate` to find the package containing a file and an
 explicit comma to run a command without adding it to the profile:

@@ -12,8 +12,6 @@ let
   '';
 in
 {
-  # Start Nushell directly for upstream shell integration and preserve its Home environment.
-  programs.nushell.loadSessionVariables = true;
   programs.ghostty = {
     enable = true;
     package = pkgs.ghostty;

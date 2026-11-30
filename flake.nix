@@ -19,26 +19,21 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05";
 
     agenix = {
       url = "github:ryantm/agenix";
-      inputs.nixpkgs.follows = "nixpkgs-stable";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
 
     llm-agents = {
-      # Keep Numtide's pinned nixpkgs graph. Its packages are tested against
-      # nixpkgs-unstable; Orion's stable nixpkgs must not be followed here.
+      # Keep Numtide's pinned nixpkgs graph so its packages stay aligned with
+      # cache.numtide.com instead of following the root flake's nixpkgs.
       url = "github:numtide/llm-agents.nix";
     };
 
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
-    };
-    home-manager-stable = {
-      url = "github:nix-community/home-manager/release-26.05";
-      inputs.nixpkgs.follows = "nixpkgs-stable";
     };
     nix-index-database = {
       url = "github:nix-community/nix-index-database";
@@ -74,11 +69,9 @@
   outputs =
     {
       nixpkgs,
-      nixpkgs-stable,
       agenix,
       llm-agents,
       home-manager,
-      home-manager-stable,
       nix-index-database,
       nixos-hardware,
       niri-nix,
@@ -123,7 +116,7 @@
         zenPackage = zen-browser.packages.${system}.default;
       };
 
-      orion = nixpkgs-stable.lib.nixosSystem {
+      orion = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
           (import ./hosts/orion {
@@ -135,7 +128,7 @@
               herdrPackage
               t3CodePackage
               ;
-            homeManagerModule = home-manager-stable.nixosModules.home-manager;
+            homeManagerModule = home-manager.nixosModules.home-manager;
             agenixNixosModule = agenix.nixosModules.default;
           })
         ];
