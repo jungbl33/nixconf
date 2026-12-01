@@ -1,0 +1,18 @@
+{
+  "settings.account.label": "Account",
+  "settings.account.description": "Display account address for logs and tooltips.",
+  "settings.session_url.label": "JMAP Session URL",
+  "settings.session_url.description": "RFC 8620 JMAP session endpoint.",
+  "settings.secret_service.label": "Keyring service attribute",
+  "settings.secret_service.description": "libsecret lookup attribute 'service' for the Fastmail API token.",
+  "settings.secret_scope.label": "Keyring scope attribute",
+  "settings.secret_scope.description": "libsecret lookup attribute 'scope' (recommended: read-only mail-notify token).",
+  "settings.secret_account.label": "Keyring account attribute",
+  "settings.secret_account.description": "libsecret lookup attribute 'account' for the Fastmail API token.",
+  "settings.poll_fallback_seconds.label": "Fallback sync interval (seconds)",
+  "settings.poll_fallback_seconds.description": "Safety poll interval even while SSE push is connected.",
+  "settings.max_notifications_per_sync.label": "Max notifications per sync",
+  "settings.max_notifications_per_sync.description": "Upper bound on individual toasts per catch-up sync before summarizing the remainder.",
+  "settings.open_command.label": "Open mail command",
+  "settings.open_command.description": "Command launched when clicking the optional bar widget."
+}

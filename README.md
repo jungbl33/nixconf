@@ -964,6 +964,40 @@ References: [Sunshine setup](https://docs.lizardbyte.dev/projects/sunshine/lates
 [display/network options](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html),
 and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide).
 
+### Fastmail JMAP on workstations (experiment)
+
+`exp/fastmail` adds Fastmail JMAP (`me@jungbl33.com`, `https://api.fastmail.com/jmap/session`)
+across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail.nix):
+
+- **Noctalia JMAP notification plugin (`jungblee/fastmail-jmap`)**: Deployed to
+  `~/.local/share/noctalia/plugins/fastmail-jmap/` (keeping Noctalia's built-in
+  `official`, `community`, and `local` plugin sources intact). Its `[[service]]`
+  uses `noctalia.httpStream()` for real-time JMAP SSE push, `Email/changes` with
+  `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()` catch-up, and
+  persistent `state.json` under `noctalia.pluginDataDir()`. Notifications are
+  delivered via `notify-send` (`libnotify`) so they enter Noctalia's encrypted
+  notification history (`notification_history.enc`) rather than toast-only
+  `noctalia.notify()`; state advances only after delivery succeeds. An optional
+  `jungblee/fastmail-jmap:inbox` bar widget displays unread count.
+- **Fastmail Desktop (`pkgs.fastmail-desktop`)**: Official GUI client. Disable
+  in-app desktop notifications so Noctalia remains the single notification owner.
+- **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
+  leaving `image/*` unset so Vaxis renders inline images over Ghostty's Kitty
+  Graphics Protocol, with `w3m` for `text/html` preview and `xdg-open` (`:open`)
+  for opening HTML mail in Zen Browser.
+- **Flectar Mail (`roles/jungblee-workstation/flectar-mail.nix`)**: Custom
+  AppImage wrapper for the native Rust GUI (`v0.1.0-alpha.7`, alpha caveat:
+  upstream JMAP send issue `#572`; notifications remain owned by Noctalia).
+
+API tokens stay in `gnome-keyring` (unlocked automatically by `greetd` PAM) and
+are never stored in Nix. On each workstation, store two Fastmail API tokens once
+(read-only Mail scope for notifications, Mail + Submission scope for `aerc`):
+
+```nu
+secret-tool store --label="Fastmail JMAP Notify (me@jungbl33.com)" service fastmail scope mail-notify account me@jungbl33.com
+secret-tool store --label="Fastmail JMAP Mail (me@jungbl33.com)" service fastmail scope mail account me@jungbl33.com
+```
+
 ### Other workstation applications
 
 Neumann, Torvalds, and Turing install Zen Browser through

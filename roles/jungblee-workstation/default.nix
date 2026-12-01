@@ -2,6 +2,7 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
+  flectarMailPackage,
   grokBotPackage,
   lucioleHomeModule,
   luciolePackage,
@@ -98,6 +99,7 @@ in
     _module.args = {
       inherit
         appearance
+        flectarMailPackage
         grokBotPackage
         luciolePackage
         niriPackage
