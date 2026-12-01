@@ -38,7 +38,6 @@
     })
   ];
 
-  boot.kernelPackages = pkgs.linuxPackages_latest;
   boot.loader.grub = {
     enable = true;
     device = "/dev/vda";
@@ -64,6 +63,7 @@
 
   time.timeZone = "Asia/Seoul";
   users.motd = "Welcome to orion — declared, locked, and tracked.";
+  nix.settings.auto-optimise-store = true;
 
   # Allow only the selected unfree packages from Orion's Nixpkgs.
   nixpkgs.config.allowUnfreePredicate =

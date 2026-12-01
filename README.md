@@ -25,7 +25,7 @@ concrete host capabilities:
 - `hosts/<name>/default.nix` is an auditable bill of materials. Hardware facts,
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
-  shared Home Manager environment for the channel selected by its host. Codex
+  shared Home Manager environment across all hosts. Codex
   and Claude Code are installed here for every host from Numtide's pinned agent
   package set. BB and Herdr are Orion-only evaluation capabilities. Orion's
   host-local T3 capsule separately owns its persistent user service.
@@ -486,54 +486,19 @@ The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
 authentication out of store, disables other T3 providers and provider updates,
 and projects the canonical SecondBrain stdio MCP through its current mutable
-checkout. Ordinary questions and learning discussion do not touch SecondBrain.
-Named task/schedule/learning-state lookups use focused TaskNotes context without
-a receipt. An exact unique owner lookup includes only that TaskNote, direct
-TaskNote dependencies, and active direct TaskNote projects; broad notes,
-history, and memory are reserved for explicit expanded recall. Task/dependency/learning/today views also surface only their relevant
-outstanding review items, while whole-day views opt into global alerts. Exact
-user-provided task creation, status, schedule, due date, estimate, and priority
-can cross the typed revision boundary. Explicit TaskNotes timer start/stop,
-reported duration, and the actual completion date use the same revision-aware
-boundary; a forecast is never converted into a time entry. A model-inferred
-`scheduled` start may also be applied as a soft activation or check-in after
-bounded capacity, dependency, and fixed-event review. The model prefers the
-nearest plausible approximate time over an empty or needlessly distant cue.
-Inferred due dates, fixed-event changes, and relationship judgments first
-remain proposals. Mapped `blockedBy` is the sole live dependency state; body
-activation prose is context only. After explicit approval, the foreground uses
-fresh owner context and `task.dependencies` to replace the exact mapped list,
-then withdraws the proposal. Review resolution itself remains non-writing.
-Only a durable mutation, proposal, review, or audit opens and reconciles a
-transaction receipt. T3 SQLite and Codex history are runtime presentation;
-TaskNotes-backed SecondBrain Markdown remains semantic authority.
+checkout. Foreground TaskNotes lookup, typed mutation/receipt boundaries, and
+dependency rules are defined in
+[hosts/orion/t3/t3-conversation-adapter.md](hosts/orion/t3/t3-conversation-adapter.md);
+T3 SQLite and Codex history are runtime presentation while TaskNotes-backed
+SecondBrain Markdown remains semantic authority.
 
 An independent user timer runs bounded maintenance once per day at 04:15 KST
-with up to 15 minutes of randomized delay. It uses an ephemeral pinned Codex
-turn and the same typed MCP/state root, but no T3 thread or database. It checks
-stale schedules, unfinished/dependency state, learning checkpoints, and mapped
-TaskNotes time-entry totals/open sessions. It may apply only a model-inferred
-soft `scheduled` start through the schedule-specific typed tool and a fresh
-owner revision; the generic mutation tool remains unavailable. It fills an
-absent value, adds a loose time without changing a human-selected date, and may
-periodically rebalance only an exact provenance-matched model-authored cue.
-An absent-value fill owns a loose date and time; adding a time to a human date
-owns only that clock cue and never authorizes moving the date. The latest
-explicit typed schedule touch revokes model authorship, including a same-value
-confirmation. Missing, tied, malformed, or mismatched provenance protects the
-value as human/unknown. A user-explicit future
-`scheduled` value is the do-not-remind-before/next-check-in boundary. Once a
-model cue elapses without work evidence, maintenance may place its next nearby
-cue but also leaves one owner-scoped check-in for the next relevant
-conversation. An expired human/unknown value is not rolled and instead gets a
-clear-or-defer review. Cleanup, lifecycle, due, dependency, and other task
-changes remain proposals.
-An identical-value away-and-back edit performed only by a noncooperating UI
-cannot be distinguished without adding a parallel vault marker; this is the
-remaining conservative provenance limit.
-The unattended path never invokes `rolling_planner.py --apply` or materializes
-a separate session task. The timer cadence remains daily rather than attempting
-to act as an exact-time notification service.
+(with up to 15 minutes of randomized delay) using an ephemeral pinned Codex
+turn and the same typed MCP/state root, without a T3 thread or database. It may
+apply only a model-inferred soft `scheduled` cue through the schedule-specific
+typed tool; cleanup, lifecycle, due, and dependency edits remain proposals, and
+the unattended path never invokes `rolling_planner.py --apply`. See [hosts/orion/secondbrain/secondbrain-runtime.nix](hosts/orion/secondbrain/secondbrain-runtime.nix)
+for the exact provenance and review rules.
 
 Inspect background maintenance with
 `systemctl --user status secondbrain-maintenance.timer` and
@@ -608,8 +573,7 @@ persistent `default` profile. Backend profile registration and native/headless
 selection remain upstream; upstream now also supplies the native viewport to
 viewers. An unattached native tab can use a separate
 headless context, so verify the actual runtime and account rather than treating the
-profile name as authentication evidence. The existing `orion-auth` session is
-preserved; adopting Default does not transfer its login automatically.
+profile name as authentication evidence.
 `html_render` can publish an HTML answer even when the browser fails,
 so successful publication alone does not verify rendering.
 
@@ -1157,7 +1121,7 @@ window steady when a launcher takes keyboard focus. Firefox/Zen PiP stays
 floating and fully opaque even while another window is active.
 
 Ghostty uses an opaque client background and the ordinary Niri window opacity
-above, including its text. On Torvalds, Ghostty 1.4.0 renders the Dawn background
+above, including its text. On Torvalds, Ghostty renders the Dawn background
 white at 70% background opacity; opening the same configuration with
 `ghostty --gtk-single-instance=false --quit-after-last-window-closed=true --background-opacity=1`
 restores its cream color. This workaround retains Noctalia's dynamic palette and

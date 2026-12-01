@@ -139,27 +139,11 @@ let
   applyReceiptFinalPath = "${torvaldsHome.xdg.stateHome}/noctalia/theme-apply-receipt.json";
   applyReceiptStagedPath = "${applyReceiptFinalPath}.next";
   themeBootstrapStatusPath = "${torvaldsHome.xdg.stateHome}/noctalia/theme-bootstrap-status.json";
-  userTemplateIndexes = map (template: template.index) (builtins.attrValues themeTemplates.user);
-  installedPackageNames = map (
-    package: package.pname or package.name or ""
-  ) torvaldsHome.home.packages;
-  themeConsumers = {
-    bat = torvaldsHome.programs.bat.enable;
-    discord = torvaldsHome.programs.vesktop.enable;
-    fastfetch = torvaldsHome.programs.fastfetch.enable;
-    lazygit = torvaldsHome.programs.lazygit.enable;
-    obsidian = torvaldsHome.programs.obsidian.enable;
-    yazi = torvaldsHome.programs.yazi.enable;
-    zed = torvaldsHome.programs.zed-editor.enable;
-    zen-browser = builtins.elem "zen-browser" installedPackageNames;
-  };
-  enabledThemeConsumerIds = builtins.attrNames (lib.filterAttrs (_: enabled: enabled) themeConsumers);
   expectedZedThemeSelector = {
     mode = "system";
     dark = "Noctalia Dark";
     light = "Noctalia Light";
   };
-  zedThemeSelector = torvaldsHome.programs.zed-editor.userSettings.theme or { };
   niriStartupEntriesFor = home: home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
   workstationNoctaliaStartupFailures = lib.concatMap (
     target:
@@ -200,53 +184,73 @@ let
   activeCacheInspectorProjection =
     torvaldsHome.xdg.configFile."nixconf/community-cache-ready.py" or { };
   communityCacheInspector = activeCacheInspectorProjection.source;
-  themeContractResults = [
-    {
-      label = "community template consumers";
-      assertion =
-        themeTemplates.enable_community_templates
-        && enabledThemeConsumerIds == themeTemplates.community_ids;
-    }
-    {
-      label = "community template runtime prerequisites";
-      assertion =
-        builtins.elem "jq" installedPackageNames && builtins.elem "python3" installedPackageNames;
-    }
-    {
-      label = "Noctalia community helper startup";
-      assertion = builtins.length communityThemeHelpers == 1;
-    }
-    {
-      label = "active Noctalia cache inspector";
-      assertion =
-        (activeCacheInspectorProjection.enable or false)
-        && (activeCacheInspectorProjection.source or null) != null;
-    }
-    {
-      label = "Noctalia apply completion receipt";
-      assertion =
-        applyReceiptTemplate.enabled
-        && applyReceiptTemplate.index == lib.foldl' lib.max 0 userTemplateIndexes
-        &&
-          builtins.length (builtins.filter (index: index == applyReceiptTemplate.index) userTemplateIndexes)
-          == 1
-        && applyReceiptTemplate.output_path == applyReceiptStagedPath
-        && builtins.match ".*publish-noctalia-theme-apply-receipt.*" applyReceiptTemplate.post_hook != null;
-    }
-    {
-      label = "builtin templates disabled";
-      assertion = !themeTemplates.enable_builtin_templates && themeTemplates.builtin_ids == [ ];
-    }
-    {
-      label = "Vesktop theme writer and selector";
-      assertion =
-        torvaldsHome.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
-    }
-    {
-      label = "Zed dynamic theme selector";
-      assertion = zedThemeSelector == expectedZedThemeSelector;
-    }
-  ];
+  themeContractResultsFor =
+    { name, home, ... }:
+    let
+      templates = home.programs.noctalia.settings.theme.templates;
+      receiptTemplate = templates.user.nix_apply_receipt;
+      receiptFinalPath = "${home.xdg.stateHome}/noctalia/theme-apply-receipt.json";
+      receiptStagedPath = "${receiptFinalPath}.next";
+      templateIndexes = map (template: template.index) (builtins.attrValues templates.user);
+      packageNames = map (package: package.pname or package.name or "") home.home.packages;
+      consumers = {
+        bat = home.programs.bat.enable;
+        discord = home.programs.vesktop.enable;
+        fastfetch = home.programs.fastfetch.enable;
+        lazygit = home.programs.lazygit.enable;
+        obsidian = home.programs.obsidian.enable;
+        yazi = home.programs.yazi.enable;
+        zed = home.programs.zed-editor.enable;
+        zen-browser = builtins.elem "zen-browser" packageNames;
+      };
+      enabledConsumerIds = builtins.attrNames (lib.filterAttrs (_: enabled: enabled) consumers);
+      helpers = builtins.filter (
+        entry:
+        entry != [ ] && builtins.match ".*apply-noctalia-community-themes.*" (builtins.head entry) != null
+      ) (niriStartupEntriesFor home);
+      cacheInspectorProjection = home.xdg.configFile."nixconf/community-cache-ready.py" or { };
+    in
+    [
+      {
+        label = "${name}: community template consumers";
+        assertion = templates.enable_community_templates && enabledConsumerIds == templates.community_ids;
+      }
+      {
+        label = "${name}: community template runtime prerequisites";
+        assertion = builtins.elem "jq" packageNames && builtins.elem "python3" packageNames;
+      }
+      {
+        label = "${name}: Noctalia community helper startup";
+        assertion = builtins.length helpers == 1;
+      }
+      {
+        label = "${name}: active Noctalia cache inspector";
+        assertion =
+          (cacheInspectorProjection.enable or false) && (cacheInspectorProjection.source or null) != null;
+      }
+      {
+        label = "${name}: Noctalia apply completion receipt";
+        assertion =
+          receiptTemplate.enabled
+          && receiptTemplate.index == lib.foldl' lib.max 0 templateIndexes
+          && builtins.length (builtins.filter (index: index == receiptTemplate.index) templateIndexes) == 1
+          && receiptTemplate.output_path == receiptStagedPath
+          && builtins.match ".*publish-noctalia-theme-apply-receipt.*" receiptTemplate.post_hook != null;
+      }
+      {
+        label = "${name}: builtin templates disabled";
+        assertion = !templates.enable_builtin_templates && templates.builtin_ids == [ ];
+      }
+      {
+        label = "${name}: Vesktop theme writer and selector";
+        assertion = home.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
+      }
+      {
+        label = "${name}: Zed dynamic theme selector";
+        assertion = (home.programs.zed-editor.userSettings.theme or { }) == expectedZedThemeSelector;
+      }
+    ];
+  themeContractResults = lib.concatMap themeContractResultsFor workstationThemeTargets;
   failedThemeContracts =
     map (entry: entry.label) (builtins.filter (entry: !entry.assertion) themeContractResults)
     ++ workstationNoctaliaStartupFailures;

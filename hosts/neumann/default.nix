@@ -34,8 +34,7 @@
   ];
 
   boot = {
-    # Preserve the source Neuru deployment's kernel track while the migrated
-    # Neumann generation is validated on its NVIDIA hardware.
+    # Follow the shared workstation latest-kernel policy.
     kernelPackages = pkgs.linuxPackages_latest;
     loader = {
       systemd-boot.enable = true;

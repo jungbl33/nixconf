@@ -55,7 +55,7 @@ in
       "${config.programs.ghostty.package}/share/systemd/user/${ghosttyService}";
   };
 
-  # Ghostty 1.4 washes out translucent Dawn backgrounds on Torvalds.
+  # Ghostty washes out translucent Dawn backgrounds on Torvalds.
   # Niri applies ordinary window opacity while Ghostty keeps this opaque.
   stylix.opacity.terminal = 1.0;
   stylix.targets.ghostty = {

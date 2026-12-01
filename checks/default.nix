@@ -59,11 +59,23 @@
   };
   inspect-contract = import ./inspect.nix { inherit pkgs; };
   package-search = import ./package-search.nix {
-    inherit pkgs orion torvalds;
+    inherit
+      neumann
+      orion
+      pkgs
+      torvalds
+      turing
+      ;
     lib = pkgs.lib;
   };
   project-shell = import ./project-shell.nix {
-    inherit pkgs orion torvalds;
+    inherit
+      neumann
+      orion
+      pkgs
+      torvalds
+      turing
+      ;
     lib = pkgs.lib;
   };
   doctor-syntax = import ./doctor.nix { inherit pkgs; };

@@ -1,7 +1,5 @@
 { lib, pkgs, ... }:
 {
-  imports = [ ./fzf.nix ];
-
   # Fish is an implementation dependency of the Nushell completer, not a
   # second interactive shell policy.
   home.packages = [ pkgs.fish ];
@@ -46,6 +44,7 @@
     };
 
     eza.enable = true;
+    fzf.enable = true;
 
     nushell = {
       enable = true;

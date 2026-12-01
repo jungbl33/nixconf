@@ -1,12 +1,30 @@
 {
   lib,
+  neumann,
   orion,
   pkgs,
   torvalds,
+  turing,
 }:
 let
-  orionHome = orion.config.home-manager.users.jungblee;
-  torvaldsHome = torvalds.config.home-manager.users.jungblee;
+  hosts = [
+    {
+      name = "Neumann";
+      host = neumann;
+    }
+    {
+      name = "Orion";
+      host = orion;
+    }
+    {
+      name = "Torvalds";
+      host = torvalds;
+    }
+    {
+      name = "Turing";
+      host = turing;
+    }
+  ];
 
   direnvContract =
     home:
@@ -17,16 +35,10 @@ let
     && !home.programs.direnv.enableFishIntegration
     && !home.programs.direnv.enableZshIntegration;
 
-  results = [
-    {
-      label = "Orion Nushell-only nix-direnv integration";
-      assertion = direnvContract orionHome;
-    }
-    {
-      label = "Torvalds Nushell-only nix-direnv integration";
-      assertion = direnvContract torvaldsHome;
-    }
-  ];
+  results = map (entry: {
+    label = "${entry.name} Nushell-only nix-direnv integration";
+    assertion = direnvContract entry.host.config.home-manager.users.jungblee;
+  }) hosts;
   failed = map (result: result.label) (builtins.filter (result: !result.assertion) results);
 in
 pkgs.runCommand "project-shell-contract" { nativeBuildInputs = [ pkgs.gitMinimal ]; } ''

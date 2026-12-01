@@ -1,6 +1,6 @@
 # Home 구현과 선택
 
-`users/jungblee/default.nix`는 계정과 채널별 Home Manager 연결을 소유하며
+`users/jungblee/default.nix`는 계정과 공통 Home Manager 연결을 소유하며
 `common.nix`를 선택한다. `roles/jungblee-workstation/default.nix`는 NixOS/Home의
 그래픽 persona를 조합하며 `workstation.nix`를 선택한다. 두 manifest의 설정은 같은
 사용자 Home에 합쳐진다. 파일 순서는 실행 일정이 아니며, 기존 목록 병합 순서는 유지한다.

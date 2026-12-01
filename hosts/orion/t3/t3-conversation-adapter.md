@@ -136,9 +136,7 @@ missing session or attachment error instead of switching profiles to work around
 Let the human enter credentials and two-factor codes in Orion's native desktop
 app, through T3 control when working or the existing provider console, then read
 the same tab after control returns. Do not clear/delete profiles or extract
-cookies. Keep the earlier `orion-auth` session for recovery; adopting Default
-does not migrate that session and may require direct human login again.
-Do not treat a successful GUI configuration or a displayed login form as
+cookies. Do not treat a successful GUI configuration or a displayed login form as
 account authentication. The human must be able to take control in the remote
 preview, click and type into the intended login page, complete authentication,
 and release control so the agent can read the same account page. A local
