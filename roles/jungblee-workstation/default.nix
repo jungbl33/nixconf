@@ -1,4 +1,5 @@
 {
+  flectarMailPackage,
   grokBotPackage,
   niriHomeModule,
   niriNixosModule,
@@ -72,6 +73,7 @@ in
     _module.args = {
       inherit
         appearance
+        flectarMailPackage
         grokBotPackage
         niriWindowRules
         t3CodeDesktopPackage

@@ -10,6 +10,7 @@
     ./apps/btop.nix
     ./apps/starship.nix
     ./apps/helix/desktop.nix
+    ./apps/mail.nix
     ./apps/vesktop.nix
     # Small installation-only choices remain visible in this manifest.
     (

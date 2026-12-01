@@ -102,11 +102,12 @@
         inherit pkgs;
         cosmicSource = pkgs.cosmic-comp.src;
       };
+      flectarMailPackage = import ./roles/jungblee-workstation/flectar-mail.nix { inherit pkgs; };
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
       jungbleeWorkstationRole = import ./roles/jungblee-workstation {
-        inherit grokBotPackage niriWindowRules;
+        inherit flectarMailPackage grokBotPackage niriWindowRules;
         t3CodeDesktopPackage = t3CodePackage.desktop;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
