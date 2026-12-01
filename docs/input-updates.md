@@ -40,9 +40,9 @@ warnings. Check the selected package versions, generated configuration, and
 only the existing lightweight fixtures affected by the update. Pay particular
 attention to Orion's T3 native browser, Connect build settings, declared
 provider policy, libsecret/keyring API, and activity-export schema. Check the
-workstations' Niri, Noctalia, and theme interfaces. When the coursework topic
-is selected, check Turing's kernel and VirtualBox compatibility and the Cisco
-installer requirement.
+workstations' Niri, Noctalia, and theme interfaces. When a selected topic
+enables out-of-tree kernel modules or manually supplied installers, check
+kernel compatibility and manual source requirements.
 
 Query the configured binary caches for exact selected store paths with Nix.
 Distinguish cached upstream implementations, local wrapper/configuration
