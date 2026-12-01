@@ -47,6 +47,7 @@ in
     torvalds
     ;
 })
+// (import ./mail.nix fleetArgs)
 // (import ./theme.nix workstationArgs)
 // (import ./luciole.nix workstationArgs)
 // (import ./niri.nix workstationArgs)
