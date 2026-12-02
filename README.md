@@ -985,7 +985,7 @@ across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail
   leaving `image/*` unset in `[filters]` so Vaxis renders standard image attachments
   (`jpeg`/`png`/`bmp`/`tiff`/`webp`) natively over Ghostty's Kitty Graphics Protocol,
   routing `application/octet-stream`, `image/gif`, and `image/svg+xml` through a
-  magic-byte filter (`file` + `chafa` Sixel), enabling `html-inline-images = true`,
+  magic-byte filter (`file` + `chafa` TrueColor symbols), enabling `html-inline-images = true`,
   with `w3m` for `text/html` preview and `xdg-open` (`:open`) for HTML, images, PDFs,
   and generic attachments.
 - **Flectar Mail (`roles/jungblee-workstation/flectar-mail.nix`)**: Custom
