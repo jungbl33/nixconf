@@ -3,6 +3,49 @@
   pkgs,
   ...
 }:
+let
+  # Inspect mislabeled application/octet-stream (and gif/svg) attachments by
+  # magic bytes: render images as Sixel for aerc's embedded Vaxis terminal
+  # (re-encoded to Ghostty's Kitty Graphics Protocol), print text directly,
+  # and summarize opaque binaries with :open/:save hints.
+  aercOctetStreamFilter = pkgs.writeShellApplication {
+    name = "aerc-octet-stream-filter";
+    runtimeInputs = [
+      pkgs.chafa
+      pkgs.coreutils
+      pkgs.file
+    ];
+    text = ''
+      tmp=$(mktemp)
+      trap 'rm -f "$tmp"' EXIT
+      cat > "$tmp"
+
+      mime=$(file --brief --mime-type "$tmp" || true)
+      show_metadata() {
+        printf 'Attachment: %s\n' "''${AERC_FILENAME:-unknown}"
+        printf 'Detected MIME: %s\n' "''${mime:-unknown}"
+        printf 'Details: %s\n' "$(file --brief "$tmp" || true)"
+        printf 'Size: %s bytes\n\n' "$(wc -c < "$tmp" | tr -d ' ')"
+        printf 'Use :open to open with xdg-open or :save to save this attachment.\n'
+      }
+
+      case "$mime" in
+        image/*)
+          if ! chafa --animate=off --format=sixels --passthrough=none "$tmp"; then
+            show_metadata
+          fi
+          ;;
+        text/* | application/json | application/xml)
+          cat "$tmp"
+          ;;
+        *)
+          show_metadata
+          ;;
+      esac
+    '';
+  };
+  octetStreamFilterCmd = "! ${aercOctetStreamFilter}/bin/aerc-octet-stream-filter";
+in
 {
   home.packages = [
     # Official Fastmail Electron client (notifications disabled in-app so
@@ -31,18 +74,26 @@
       };
       viewer = {
         alternatives = "text/plain,text/html";
+        html-inline-images = true;
       };
       filters = {
         "text/plain" = "colorize";
         "text/calendar" = "calendar";
         "message/delivery-status" = "colorize";
         "message/rfc822" = "colorize";
-        # Keep image/* unset so Vaxis auto-detects Ghostty's Kitty Graphics
-        # Protocol and renders inline image attachments directly.
+        # Keep image/* unset so Vaxis natively renders jpeg/png/bmp/tiff/webp
+        # over Ghostty's Kitty Graphics Protocol. Route gif, svg, and generic
+        # octet-stream parts through the magic-byte filter.
+        "image/gif" = octetStreamFilterCmd;
+        "image/svg+xml" = octetStreamFilterCmd;
+        "application/octet-stream" = octetStreamFilterCmd;
         "text/html" = "${pkgs.w3m}/bin/w3m -I UTF-8 -T text/html -dump -o display_link_number=1";
       };
       openers = {
         "text/html" = "xdg-open";
+        "image/*" = "xdg-open";
+        "application/pdf" = "xdg-open";
+        "application/octet-stream" = "xdg-open";
       };
     };
     extraAccounts.Fastmail = {
