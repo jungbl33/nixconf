@@ -29,12 +29,27 @@ in
   home-manager.users.jungblee = {
     home.packages = [ zenPackage ];
     wayland.windowManager.niri.settings = {
-      binds."Mod+B" = {
-        _props = {
-          repeat = false;
-          hotkey-overlay-title = "Open Zen Browser";
+      binds = {
+        "Mod+B" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Open Zen Browser";
+          };
+          spawn = [ browserExecutable ];
         };
-        spawn = [ browserExecutable ];
+        "Mod+Shift+B" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Open Little Zen quick lookup";
+          };
+          # Route through Zen's external-link Little Zen setting so Linux/Wayland
+          # gets a global Little Zen trigger despite ZenGlobalShortcuts being
+          # Windows/macOS-only.
+          spawn = [
+            browserExecutable
+            "https://www.google.com"
+          ];
+        };
       };
 
       window-rule = lib.mkAfter [
