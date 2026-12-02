@@ -47,7 +47,7 @@ in
           # Windows/macOS-only.
           spawn = [
             browserExecutable
-            "https://www.google.com"
+            "https://www.google.com/ai"
           ];
         };
       };
