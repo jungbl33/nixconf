@@ -53,6 +53,8 @@ let
         inherit (ws) home;
         aercConf = home.home.file."${home.xdg.configHome}/aerc/aerc.conf".text or "";
         accountsConf = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".text or "";
+        aercFilters = home.programs.aerc.extraConfig.filters or { };
+        aercOpeners = home.programs.aerc.extraConfig.openers or { };
         noctaliaSettings = home.programs.noctalia.settings or { };
         noctaliaExtraPkgNames = map (pkg: pkg.pname or (lib.getName pkg)) (
           home.programs.noctalia.extraPackages or [ ]
@@ -73,9 +75,19 @@ let
       ++ lib.optional (
         !lib.hasInfix "unsafe-accounts-conf = true" aercConf
       ) "${name}-aerc-unsafe-accounts-conf-missing"
+      ++ lib.optional (
+        !lib.hasInfix "html-inline-images = true" aercConf
+      ) "${name}-aerc-html-inline-images-missing"
       ++ lib.optional (!lib.hasInfix "text/html = " aercConf) "${name}-aerc-html-filter-missing"
-      ++ lib.optional (!lib.hasInfix "text/html = xdg-open" aercConf) "${name}-aerc-html-opener-missing"
-      ++ lib.optional (lib.hasInfix "image/*" aercConf) "${name}-aerc-image-filter-overrides-vaxis"
+      ++ lib.optional (
+        !(builtins.hasAttr "application/octet-stream" aercFilters)
+      ) "${name}-aerc-octet-stream-filter-missing"
+      ++ lib.optional (builtins.hasAttr "image/*" aercFilters) "${name}-aerc-image-filter-overrides-vaxis"
+      ++ lib.optional (
+        (aercOpeners."text/html" or null) != "xdg-open"
+        || (aercOpeners."image/*" or null) != "xdg-open"
+        || (aercOpeners."application/octet-stream" or null) != "xdg-open"
+      ) "${name}-aerc-openers-incomplete"
       ++ lib.optional (
         !lib.hasInfix "source = jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session" accountsConf
       ) "${name}-aerc-jmap-source-drifted"
@@ -110,6 +122,10 @@ let
 
   validatedNoctaliaConfig =
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
+  torvaldsOctetStreamFilterCmd =
+    torvalds.config.home-manager.users.jungblee.programs.aerc.extraConfig.filters."application/octet-stream"
+      or "";
+  torvaldsOctetStreamFilterBin = lib.removePrefix "! " torvaldsOctetStreamFilterCmd;
 in
 {
   mail-contract =
@@ -124,6 +140,26 @@ in
         ${
           if failures == [ ] then "" else throw "Mail contract failed: ${lib.concatStringsSep ", " failures}"
         }
+
+        # Exercise the aerc octet-stream filter on PNG, text, and opaque binary payloads.
+        python3 - ${torvaldsOctetStreamFilterBin} <<'PY'
+        import base64, os, subprocess, sys
+
+        filter_bin = sys.argv[1]
+        png_1x1 = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        res_img = subprocess.run([filter_bin], input=png_1x1, capture_output=True, check=True)
+        assert b"\x1bP" in res_img.stdout and b"\x1b\\" in res_img.stdout, res_img.stdout[:80]
+
+        res_txt = subprocess.run([filter_bin], input=b"hello from attachment\n", capture_output=True, check=True)
+        assert res_txt.stdout == b"hello from attachment\n", res_txt.stdout
+
+        env = dict(os.environ, AERC_FILENAME="archive.bin")
+        res_bin = subprocess.run([filter_bin], input=bytes(range(32)), capture_output=True, check=True, env=env)
+        out = res_bin.stdout.decode("utf-8", errors="replace")
+        assert "Attachment: archive.bin" in out and "Use :open" in out, out
+        PY
 
         # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
         test -s ${validatedNoctaliaConfig}
