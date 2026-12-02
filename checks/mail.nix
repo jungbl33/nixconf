@@ -141,9 +141,10 @@ in
           if failures == [ ] then "" else throw "Mail contract failed: ${lib.concatStringsSep ", " failures}"
         }
 
-        # Exercise the aerc octet-stream filter on PNG, text, and opaque binary payloads.
+        # Exercise the aerc octet-stream filter on PNG, text, and opaque binary payloads,
+        # plus verify that TTY image rendering stays alive so aerc does not tear down vterm.
         python3 - ${torvaldsOctetStreamFilterBin} <<'PY'
-        import base64, os, subprocess, sys
+        import base64, os, pty, select, subprocess, sys, time
 
         filter_bin = sys.argv[1]
         png_1x1 = base64.b64decode(
@@ -159,6 +160,36 @@ in
         res_bin = subprocess.run([filter_bin], input=bytes(range(32)), capture_output=True, check=True, env=env)
         out = res_bin.stdout.decode("utf-8", errors="replace")
         assert "Attachment: archive.bin" in out and "Use :open" in out, out
+
+        master_fd, slave_fd = pty.openpty()
+        try:
+            proc = subprocess.Popen(
+                [filter_bin],
+                stdin=subprocess.PIPE,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=dict(os.environ, COLUMNS="80", LINES="24"),
+            )
+            os.close(slave_fd)
+            slave_fd = -1
+            proc.stdin.write(png_1x1)
+            proc.stdin.close()
+
+            buf = bytearray()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and b"\x1b\\" not in buf:
+                r, _, _ = select.select([master_fd], [], [], 0.2)
+                if r:
+                    buf.extend(os.read(master_fd, 4096))
+            assert b"\x1bP" in buf and b"\x1b\\" in buf, bytes(buf[:80])
+            time.sleep(0.2)
+            assert proc.poll() is None, f"filter exited early on PTY with {proc.returncode}"
+            proc.terminate()
+            proc.wait(timeout=5)
+        finally:
+            if slave_fd >= 0:
+                os.close(slave_fd)
+            os.close(master_fd)
         PY
 
         # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
