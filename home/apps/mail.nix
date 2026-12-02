@@ -7,13 +7,17 @@ let
   # Inspect mislabeled application/octet-stream (and gif/svg) attachments by
   # magic bytes: render images as Sixel for aerc's embedded Vaxis terminal
   # (re-encoded to Ghostty's Kitty Graphics Protocol), print text directly,
-  # and summarize opaque binaries with :open/:save hints.
+  # and summarize opaque binaries with :open/:save hints. Because aerc's `!`
+  # filters close the embedded terminal immediately on EOF, hold the PTY open
+  # after rendering an image (or page text/metadata through less) until aerc
+  # tears down the part viewer.
   aercOctetStreamFilter = pkgs.writeShellApplication {
     name = "aerc-octet-stream-filter";
     runtimeInputs = [
       pkgs.chafa
       pkgs.coreutils
       pkgs.file
+      pkgs.less
     ];
     text = ''
       tmp=$(mktemp)
@@ -29,17 +33,30 @@ let
         printf 'Use :open to open with xdg-open or :save to save this attachment.\n'
       }
 
+      page_or_print() {
+        if [ -t 1 ]; then
+          less -Rc
+        else
+          cat
+        fi
+      }
+
       case "$mime" in
         image/*)
-          if ! chafa --animate=off --format=sixels --passthrough=none "$tmp"; then
-            show_metadata
+          if chafa --animate=off --format=sixels --passthrough=none --size="''${COLUMNS:-80}x''${LINES:-24}" "$tmp"; then
+            rm -f "$tmp"
+            if [ -t 1 ]; then
+              exec sleep infinity
+            fi
+          else
+            show_metadata | page_or_print
           fi
           ;;
         text/* | application/json | application/xml)
-          cat "$tmp"
+          page_or_print < "$tmp"
           ;;
         *)
-          show_metadata
+          show_metadata | page_or_print
           ;;
       esac
     '';
