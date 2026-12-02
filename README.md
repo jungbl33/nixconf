@@ -848,12 +848,12 @@ across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail
 - **Fastmail Desktop (`pkgs.fastmail-desktop`)**: Official GUI client. Disable
   in-app desktop notifications so Noctalia remains the single notification owner.
 - **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
-  leaving `image/*` unset in `[filters]` so Vaxis renders standard image attachments
-  (`jpeg`/`png`/`bmp`/`tiff`/`webp`) natively over Ghostty's Kitty Graphics Protocol,
-  routing `application/octet-stream`, `image/gif`, and `image/svg+xml` through a
-  magic-byte filter (`file` + `chafa` TrueColor symbols), enabling `html-inline-images = true`,
-  with `w3m` for `text/html` preview and `xdg-open` (`:open`) for HTML, images, PDFs,
-  and generic attachments.
+  leaving `image/*` and `application/octet-stream` unset in `[filters]` with a
+  small patch ([aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch))
+  so Vaxis renders standard, GIF, and mislabeled `application/octet-stream` image
+  attachments natively over Ghostty's Kitty Graphics Protocol at full resolution,
+  enabling `html-inline-images = true`, with `w3m` for `text/html` preview and
+  `xdg-open` (`:open`) for HTML, images, PDFs, and generic attachments.
 - **Flectar Mail (`roles/jungblee-workstation/flectar-mail.nix`)**: Custom
   AppImage wrapper for the native Rust GUI (`v0.1.0-alpha.7`, alpha caveat:
   upstream JMAP send issue `#572`; notifications remain owned by Noctalia).

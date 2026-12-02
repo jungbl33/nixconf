@@ -80,9 +80,13 @@ let
       ) "${name}-aerc-html-inline-images-missing"
       ++ lib.optional (!lib.hasInfix "text/html = " aercConf) "${name}-aerc-html-filter-missing"
       ++ lib.optional (
-        !(builtins.hasAttr "application/octet-stream" aercFilters)
-      ) "${name}-aerc-octet-stream-filter-missing"
-      ++ lib.optional (builtins.hasAttr "image/*" aercFilters) "${name}-aerc-image-filter-overrides-vaxis"
+        builtins.hasAttr "image/*" aercFilters || builtins.hasAttr "application/octet-stream" aercFilters
+      ) "${name}-aerc-image-filter-overrides-vaxis"
+      ++ lib.optional (
+        !builtins.any (p: lib.hasSuffix "aerc-inline-octet-stream-images.patch" (toString p)) (
+          home.programs.aerc.package.patches or [ ]
+        )
+      ) "${name}-aerc-octet-stream-patch-missing"
       ++ lib.optional (
         (aercOpeners."text/html" or null) != "xdg-open"
         || (aercOpeners."image/*" or null) != "xdg-open"
@@ -122,10 +126,6 @@ let
 
   validatedNoctaliaConfig =
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
-  torvaldsOctetStreamFilterCmd =
-    torvalds.config.home-manager.users.jungblee.programs.aerc.extraConfig.filters."application/octet-stream"
-      or "";
-  torvaldsOctetStreamFilterBin = lib.removePrefix "! " torvaldsOctetStreamFilterCmd;
 in
 {
   mail-contract =
@@ -140,41 +140,6 @@ in
         ${
           if failures == [ ] then "" else throw "Mail contract failed: ${lib.concatStringsSep ", " failures}"
         }
-
-        # Exercise the aerc octet-stream filter on PNG (TrueColor symbols safe for
-        # less -Rc), text, and opaque binary payloads.
-        python3 - ${torvaldsOctetStreamFilterBin} <<'PY'
-        import os, struct, subprocess, sys, zlib
-
-        filter_bin = sys.argv[1]
-        def chunk(t, d):
-            return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
-        w, h = 16, 16
-        rows = bytearray()
-        for y in range(h):
-            rows.append(0)
-            for x in range(w):
-                rows.extend((255 if x < 8 else 0, 0, 255 if y >= 8 else 0))
-        png_16x16 = (
-            b"\x89PNG\r\n\x1a\n"
-            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(bytes(rows)))
-            + chunk(b"IEND", b"")
-        )
-        env_img = dict(os.environ, AERC_FILENAME="photo.png", COLUMNS="60", LINES="20")
-        res_img = subprocess.run([filter_bin], input=png_16x16, capture_output=True, check=True, env=env_img)
-        assert b"\x1b[38;2;" in res_img.stdout, res_img.stdout[:120]
-        assert b"?25l" not in res_img.stdout, res_img.stdout[:120]
-        assert b"[photo.png (image/png)" in res_img.stdout, res_img.stdout[-120:]
-
-        res_txt = subprocess.run([filter_bin], input=b"hello from attachment\n", capture_output=True, check=True)
-        assert res_txt.stdout == b"hello from attachment\n", res_txt.stdout
-
-        env = dict(os.environ, AERC_FILENAME="archive.bin")
-        res_bin = subprocess.run([filter_bin], input=bytes(range(32)), capture_output=True, check=True, env=env)
-        out = res_bin.stdout.decode("utf-8", errors="replace")
-        assert "Attachment: archive.bin" in out and "Use :open" in out, out
-        PY
 
         # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
         test -s ${validatedNoctaliaConfig}
