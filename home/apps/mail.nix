@@ -4,54 +4,12 @@
   ...
 }:
 let
-  # Inspect mislabeled application/octet-stream (and gif/svg) attachments by
-  # magic bytes. Render images as 24-bit TrueColor Unicode symbols for aerc's
-  # standard `less -Rc` pager: aerc 0.22.0 passes XPixel=0/YPixel=0 into its
-  # embedded vaxis terminal, which causes vaxis v0.17.1 to drop Sixel graphics
-  # larger than the terminal cell count. Standard image/{jpeg,png,bmp,tiff,webp}
-  # attachments still bypass filters and use aerc's native Kitty Graphics path.
-  aercOctetStreamFilter = pkgs.writeShellApplication {
-    name = "aerc-octet-stream-filter";
-    runtimeInputs = [
-      pkgs.chafa
-      pkgs.coreutils
-      pkgs.file
-    ];
-    text = ''
-      tmp=$(mktemp)
-      trap 'rm -f "$tmp"' EXIT
-      cat > "$tmp"
-
-      mime=$(file --brief --mime-type "$tmp" || true)
-      show_metadata() {
-        printf 'Attachment: %s\n' "''${AERC_FILENAME:-unknown}"
-        printf 'Detected MIME: %s\n' "''${mime:-unknown}"
-        printf 'Details: %s\n' "$(file --brief "$tmp" || true)"
-        printf 'Size: %s bytes\n\n' "$(wc -c < "$tmp" | tr -d ' ')"
-        printf 'Use :open to open with xdg-open or :save to save this attachment.\n'
-      }
-
-      case "$mime" in
-        image/*)
-          cols=''${COLUMNS:-80}
-          lines=''${LINES:-24}
-          rows=$(( lines > 3 ? lines - 3 : 20 ))
-          if chafa --animate=off --polite=on --format=symbols --colors=full --color-space=din99d --symbols=block+half+quad --size="''${cols}x''${rows}" "$tmp"; then
-            printf '\n[%s (%s) — :open for full image, :save to save]\n' "''${AERC_FILENAME:-attachment}" "$mime"
-          else
-            show_metadata
-          fi
-          ;;
-        text/* | application/json | application/xml)
-          cat "$tmp"
-          ;;
-        *)
-          show_metadata
-          ;;
-      esac
-    '';
-  };
-  octetStreamFilterCmd = "${aercOctetStreamFilter}/bin/aerc-octet-stream-filter";
+  # Extend aerc's native Vaxis image viewer (full-resolution Kitty Graphics in
+  # Ghostty) to decode image/gif and mislabeled application/octet-stream images,
+  # falling back cleanly to aerc's standard no-filter screen for non-images.
+  aercPackage = pkgs.aerc.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./aerc-inline-octet-stream-images.patch ];
+  });
 in
 {
   home.packages = [
@@ -69,6 +27,7 @@ in
 
   programs.aerc = {
     enable = true;
+    package = aercPackage;
     extraConfig = {
       general = {
         # Store-backed accounts.conf contains no credentials (tokens come from
@@ -88,12 +47,9 @@ in
         "text/calendar" = "calendar";
         "message/delivery-status" = "colorize";
         "message/rfc822" = "colorize";
-        # Keep image/* unset so Vaxis natively renders jpeg/png/bmp/tiff/webp
-        # over Ghostty's Kitty Graphics Protocol. Route gif, svg, and generic
-        # octet-stream parts through the magic-byte filter.
-        "image/gif" = octetStreamFilterCmd;
-        "image/svg+xml" = octetStreamFilterCmd;
-        "application/octet-stream" = octetStreamFilterCmd;
+        # Leave image/* and application/octet-stream unset so patched aerc
+        # renders standard and mislabeled image attachments natively via Vaxis
+        # (Ghostty Kitty Graphics Protocol) at full resolution.
         "text/html" = "${pkgs.w3m}/bin/w3m -I UTF-8 -T text/html -dump -o display_link_number=1";
       };
       openers = {
