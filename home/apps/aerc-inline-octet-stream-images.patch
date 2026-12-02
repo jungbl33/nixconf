@@ -1,0 +1,95 @@
+--- a/app/msgviewer.go
++++ b/app/msgviewer.go
+@@ -8,6 +8,7 @@ import (
+ 	"io"
+ 	"os"
+ 	"os/exec"
++	"path/filepath"
+ 	"slices"
+ 	"strings"
+ 	"sync/atomic"
+@@ -29,6 +30,7 @@ import (
+ 	"go.rockorager.dev/vaxis/widgets/align"
+ 
+ 	// Image support
++	_ "image/gif"
+ 	_ "image/jpeg"
+ 	_ "image/png"
+ 
+@@ -40,6 +42,7 @@ import (
+ // All imported image types need to be explicitly stated here. We want to check
+ // if we _can_ display something before we download it
+ var supportedImageTypes = []string{
++	"image/gif",
+ 	"image/jpeg",
+ 	"image/png",
+ 	"image/bmp",
+@@ -47,6 +50,17 @@ var supportedImageTypes = []string{
+ 	"image/webp",
+ }
+ 
++var supportedImageExtensions = []string{
++	".bmp",
++	".gif",
++	".jpeg",
++	".jpg",
++	".png",
++	".tif",
++	".tiff",
++	".webp",
++}
++
+ var _ ProvidesMessages = (*MessageViewer)(nil)
+ 
+ type MessageViewer struct {
+@@ -469,11 +483,12 @@ type PartViewer struct {
+ 	noFilter   *ui.Grid
+ 	uiConfig   *config.UIConfig
+ 	envelope   *models.Envelope
+-	copying    int32
+-	inlineImg  bool
+-	image      image.Image
+-	graphic    vaxis.Image
+-	width      int
++	copying      int32
++	inlineImg    bool
++	inlineFailed atomic.Bool
++	image        image.Image
++	graphic      vaxis.Image
++	width        int
+ 	height     int
+ 
+ 	links []string
+@@ -641,6 +656,7 @@ func (pv *PartViewer) decodeImage() {
+ 		img, _, err := image.Decode(pv.source)
+ 		if err != nil {
+ 			log.Errorf("error decoding image: %v", err)
++			pv.inlineFailed.Store(true)
+ 			return
+ 		}
+ 		pv.image = img
+@@ -834,7 +850,7 @@ func (pv *PartViewer) Invalidate() {
+ func (pv *PartViewer) Draw(ctx *ui.Context) {
+ 	style := pv.uiConfig.GetStyle(config.STYLE_DEFAULT)
+ 	switch {
+-	case pv.filter == nil && canInline(pv.part.FullMIMEType()) && pv.err == nil:
++	case pv.filter == nil && canInlinePart(pv.part) && !pv.inlineFailed.Load() && pv.err == nil:
+ 		pv.inlineImg = true
+ 	case pv.filter == nil:
+ 		// No filter, can't inline, and/or we attempted to inline an image
+@@ -1001,3 +1017,15 @@ func (hv *HeaderView) Invalidate() {
+ func canInline(mime string) bool {
+ 	return slices.Contains(supportedImageTypes, mime)
+ }
++
++func canInlinePart(part *models.BodyStructure) bool {
++	mime := part.FullMIMEType()
++	if canInline(mime) {
++		return true
++	}
++	if mime != "application/octet-stream" {
++		return false
++	}
++	ext := strings.ToLower(filepath.Ext(part.FileName()))
++	return ext == "" || slices.Contains(supportedImageExtensions, ext)
++}
