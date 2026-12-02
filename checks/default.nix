@@ -16,6 +16,16 @@
     ;
   lib = pkgs.lib;
 })
+// (import ./tailscale-https.nix {
+  inherit
+    neumann
+    orion
+    pkgs
+    torvalds
+    turing
+    ;
+  lib = pkgs.lib;
+})
 // (import ./secondbrain.nix {
   inherit orion pkgs;
   lib = pkgs.lib;

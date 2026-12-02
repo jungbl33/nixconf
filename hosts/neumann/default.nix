@@ -3,6 +3,7 @@
   claudeCodePackage,
   hardwareModules,
   homeManagerModule,
+  agenixNixosModule,
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
 }:
@@ -14,6 +15,10 @@
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/tailscale-client.nix
+    (import ../../profiles/tailscale-https.nix {
+      inherit agenixNixosModule;
+      hostIdentityPath = "/etc/age/host.key";
+    })
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "25.05";

@@ -24,6 +24,9 @@
     ../../profiles/nix-ld.nix
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
+    (import ../../profiles/tailscale-https.nix {
+      inherit agenixNixosModule;
+    })
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";
