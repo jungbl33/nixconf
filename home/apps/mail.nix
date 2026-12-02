@@ -5,19 +5,17 @@
 }:
 let
   # Inspect mislabeled application/octet-stream (and gif/svg) attachments by
-  # magic bytes: render images as Sixel for aerc's embedded Vaxis terminal
-  # (re-encoded to Ghostty's Kitty Graphics Protocol), print text directly,
-  # and summarize opaque binaries with :open/:save hints. Because aerc's `!`
-  # filters close the embedded terminal immediately on EOF, hold the PTY open
-  # after rendering an image (or page text/metadata through less) until aerc
-  # tears down the part viewer.
+  # magic bytes. Render images as 24-bit TrueColor Unicode symbols for aerc's
+  # standard `less -Rc` pager: aerc 0.22.0 passes XPixel=0/YPixel=0 into its
+  # embedded vaxis terminal, which causes vaxis v0.17.1 to drop Sixel graphics
+  # larger than the terminal cell count. Standard image/{jpeg,png,bmp,tiff,webp}
+  # attachments still bypass filters and use aerc's native Kitty Graphics path.
   aercOctetStreamFilter = pkgs.writeShellApplication {
     name = "aerc-octet-stream-filter";
     runtimeInputs = [
       pkgs.chafa
       pkgs.coreutils
       pkgs.file
-      pkgs.less
     ];
     text = ''
       tmp=$(mktemp)
@@ -33,35 +31,27 @@ let
         printf 'Use :open to open with xdg-open or :save to save this attachment.\n'
       }
 
-      page_or_print() {
-        if [ -t 1 ]; then
-          less -Rc
-        else
-          cat
-        fi
-      }
-
       case "$mime" in
         image/*)
-          if chafa --animate=off --format=sixels --passthrough=none --size="''${COLUMNS:-80}x''${LINES:-24}" "$tmp"; then
-            rm -f "$tmp"
-            if [ -t 1 ]; then
-              exec sleep infinity
-            fi
+          cols=''${COLUMNS:-80}
+          lines=''${LINES:-24}
+          rows=$(( lines > 3 ? lines - 3 : 20 ))
+          if chafa --animate=off --polite=on --format=symbols --colors=full --color-space=din99d --symbols=block+half+quad --size="''${cols}x''${rows}" "$tmp"; then
+            printf '\n[%s (%s) — :open for full image, :save to save]\n' "''${AERC_FILENAME:-attachment}" "$mime"
           else
-            show_metadata | page_or_print
+            show_metadata
           fi
           ;;
         text/* | application/json | application/xml)
-          page_or_print < "$tmp"
+          cat "$tmp"
           ;;
         *)
-          show_metadata | page_or_print
+          show_metadata
           ;;
       esac
     '';
   };
-  octetStreamFilterCmd = "! ${aercOctetStreamFilter}/bin/aerc-octet-stream-filter";
+  octetStreamFilterCmd = "${aercOctetStreamFilter}/bin/aerc-octet-stream-filter";
 in
 {
   home.packages = [
