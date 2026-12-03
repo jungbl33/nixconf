@@ -15,6 +15,25 @@ Workstations select `pkgs.linuxPackages_latest` from the unified
 permanent 7.x pin). Kernel and matching NVIDIA module changes take effect after
 an approved deployment and reboot.
 
+## Onboarding and recovery
+
+Declarative Nix builds and switches cover packages, services, and policy; follow
+these four stages to complete non-declarative setup on a new or recovered host:
+
+1. **Install or switch**: mount filesystems and run `sudo ./install <host>` on a
+   fresh machine (`orion`, `neumann`, `torvalds`, `turing`), or `nh os switch`
+   from `~/nixconf` on an existing host (rebooting first if kernel/NVIDIA changed).
+2. **Run host-scoped CLI setup**: execute `host-setup` to list only the
+   `host-setup-*` commands enabled on this machine, inspect state with
+   `host-setup <name> --status`, and run `host-setup <name>` (with `--help` for
+   command flags and post-CLI notes).
+3. **Complete manual GUI/external steps**: follow the chronological checklist in
+   [docs/onboarding.md](docs/onboarding.md) (1Password app integration, T3
+   desktop client/keyring unlock, Tailscale exit-node approval, Torvalds BIOS/firmware,
+   Exo checkout, and any active feature module post-steps).
+4. **Verify**: run `nu scripts/doctor.nu` in a fresh session and repair any
+   remaining `FAIL` or `UNPROVEN` prerequisites.
+
 ## Architecture
 
 The repository uses explicit host manifests, one exact persona role, and
@@ -1416,31 +1435,8 @@ The doctor never applies templates, enrolls a fingerprint or Tailscale node,
 changes Serve/Funnel state, performs HTTPS consent, logs into Obsidian, starts a
 service, or restarts a process. After inspecting a failure or unproven
 prerequisite, run `host-setup` (or the feature-specific `host-setup-<name>`
-command documented in the relevant section above), then rerun the doctor in a
-fresh real host session. Runtime validation must still be performed after
-activation; this document does not claim that those checks have already passed.
-
-## Host setup commands
-
-Run `host-setup` on any host to list only the non-declarative setup and recovery
-commands enabled for that machine (`host-setup <name>` dispatches to
-`host-setup-<name>`, and `--help` / `--status` document or inspect current state):
-
-- `host-setup-tailscale` (`all hosts`): enroll the node into Tailscale with QR
-  login (`sudo tailscale up --qr`), including exit-node advertisement/approval
-  notes on Orion.
-- `host-setup-fingerprint` (`torvalds`): enroll and verify fingerprint reader
-  slots for `jungblee` (Noctalia lockscreen and `polkit-1`).
-- `host-setup-sober` (`neumann`): register the user Flathub remote and install
-  or update Sober (`org.vinegarhq.Sober`).
-- `host-setup-obsidian-sync` (`orion`): install `obsidian-headless` under
-  `~/.local`, log in, link the SecondBrain sync vault, and restart
-  `obsidian-sync.service`.
-- `host-setup-t3-pair` (`orion`): print SSH port-forward instructions and create
-  a 15-minute T3 Code recovery pairing URL via `t3-orion-pair`.
-- `host-setup-onepassword` (`orion`): idempotently enroll an account with the
-  1Password CLI (`op account add`) before running `op-login` / `api42`.
-
-Additional feature topics declare their own `host-setup-*` commands when
-enabled; `host-setup` discovers every `host-setup-*` command on `PATH` and
-reads its `# host-setup:` summary line automatically.
+command documented in the relevant section above) and follow
+[docs/onboarding.md](docs/onboarding.md) for non-CLI steps, then rerun the
+doctor in a fresh real host session. Runtime validation must still be performed
+after activation; this document does not claim that those checks have already
+passed.
