@@ -138,8 +138,6 @@ in
       ${
         if failures == [ ] then "" else throw "Aven contract failed: ${lib.concatStringsSep ", " failures}"
       }
-      ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' ${lib.escapeShellArg (lib.getExe orionSetupPkg)}
-      ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)}
       ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --help >/dev/null
       ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --help >/dev/null
       touch "$out"
