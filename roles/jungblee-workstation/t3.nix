@@ -133,6 +133,23 @@ let
     };
     text = builtins.readFile ../../profiles/host-setup-t3-link.sh;
   };
+
+  hostSetupT3Connect = pkgs.writeShellApplication {
+    name = "host-setup-t3-connect";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+      pkgs.systemd
+    ];
+    runtimeEnv = {
+      T3_BIN = t3Executable;
+      T3_STATE = t3State;
+      T3CODE_CLOUDFLARED_PATH = lib.getExe pkgs.cloudflared;
+      HOST_NAME = hostName;
+      USER_NAME = userName;
+    };
+    text = builtins.readFile ../../profiles/host-setup-t3-connect.sh;
+  };
 in
 {
   # Keep the workstation user manager running across lock/logout/boot so peer
@@ -158,7 +175,10 @@ in
     home.packages = [
       t3CodePackage
       hostSetupT3Link
+      hostSetupT3Connect
     ];
+
+    home.sessionVariables.T3CODE_CLOUDFLARED_PATH = lib.getExe pkgs.cloudflared;
 
     systemd.user.tmpfiles.rules = [
       "d ${t3State} 0700 - - -"
@@ -177,6 +197,7 @@ in
         Environment = [
           "T3CODE_HOME=${t3State}"
           "T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false"
+          "T3CODE_CLOUDFLARED_PATH=${lib.getExe pkgs.cloudflared}"
           "SSH_AUTH_SOCK=${homeDirectory}/.1password/agent.sock"
           "SHELL=${lib.getExe t3Shell}"
           "PATH=${homeDirectory}/.local/bin:/run/wrappers/bin:/etc/profiles/per-user/${userName}/bin:/run/current-system/sw/bin"

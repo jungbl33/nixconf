@@ -360,6 +360,23 @@ let
     };
     text = builtins.readFile ../../../profiles/host-setup-t3-link.sh;
   };
+
+  hostSetupT3Connect = pkgs.writeShellApplication {
+    name = "host-setup-t3-connect";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+      pkgs.systemd
+    ];
+    runtimeEnv = {
+      T3_BIN = t3Executable;
+      T3_STATE = t3State;
+      T3CODE_CLOUDFLARED_PATH = lib.getExe pkgs.cloudflared;
+      HOST_NAME = "orion";
+      USER_NAME = userName;
+    };
+    text = builtins.readFile ../../../profiles/host-setup-t3-connect.sh;
+  };
 in
 {
   imports = [ agenixNixosModule ];
@@ -430,8 +447,11 @@ in
         t3CodePackage
         t3Pair
         hostSetupT3Link
+        hostSetupT3Connect
         desktop.unlockKeyring
       ];
+
+      home.sessionVariables.T3CODE_CLOUDFLARED_PATH = lib.getExe pkgs.cloudflared;
 
       xdg.mimeApps = {
         enable = true;

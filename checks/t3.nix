@@ -39,6 +39,17 @@ let
       throw "${host.config.networking.hostName} is missing host-setup-t3-link."
     else
       lib.getExe pkg;
+  findT3ConnectExe =
+    host:
+    let
+      pkg = lib.findFirst (
+        p: (lib.getName p) == "host-setup-t3-connect"
+      ) null host.config.home-manager.users.jungblee.home.packages;
+    in
+    if pkg == null then
+      throw "${host.config.networking.hostName} is missing host-setup-t3-connect."
+    else
+      lib.getExe pkg;
 
   fleetT3Failures = lib.concatLists (
     lib.mapAttrsToList (
@@ -54,6 +65,14 @@ let
       ++ lib.optional (!hasPkgName "claude-code" pkgsList) "${name}-claude-code-missing"
       ++ lib.optional (t3OutPkg == null) "${name}-t3-cli-missing"
       ++ lib.optional (!hasPkgName "host-setup-t3-link" pkgsList) "${name}-host-setup-t3-link-missing"
+      ++ lib.optional (
+        !hasPkgName "host-setup-t3-connect" pkgsList
+      ) "${name}-host-setup-t3-connect-missing"
+      ++ lib.optional (
+        !(lib.hasSuffix "/bin/cloudflared" (
+          host.config.home-manager.users.jungblee.home.sessionVariables.T3CODE_CLOUDFLARED_PATH or ""
+        ))
+      ) "${name}-t3code-cloudflared-session-var-missing"
     ) allHosts
   );
 
@@ -63,6 +82,18 @@ let
     fi
     if [ "$#" -ge 5 ] && [ "$3" = "auth" ] && [ "$4" = "pairing" ] && [ "$5" = "create" ]; then
       ${lib.getExe' pkgs.coreutils "printf"} '{"credential":"pair_stub_tok"}\n'
+      exit 0
+    fi
+    if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "status" ]; then
+      exec ${lib.getExe' pkgs.coreutils "cat"} "$T3_STUB_CONNECT_JSON"
+    fi
+    if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "link" ]; then
+      if [ -n "''${T3_STUB_CONNECT_LINK_LOG:-}" ]; then
+        ${lib.getExe' pkgs.coreutils "printf"} '%s\n' "$*" >> "$T3_STUB_CONNECT_LINK_LOG"
+      fi
+      if [ -n "''${T3_STUB_CONNECT_AFTER_JSON:-}" ] && [ -n "''${T3_STUB_CONNECT_JSON:-}" ]; then
+        ${lib.getExe' pkgs.coreutils "cp"} "$T3_STUB_CONNECT_AFTER_JSON" "$T3_STUB_CONNECT_JSON"
+      fi
       exit 0
     fi
     exit 0
@@ -100,6 +131,11 @@ let
         || (svc.ProtectKernelModules or false)
         || (svc.ProtectKernelTunables or false)
       ) "${name}-workstation-t3code-user-namespace-hazard"
+      ++ lib.optional (
+        !(builtins.any (
+          e: lib.hasPrefix "T3CODE_CLOUDFLARED_PATH=" e && lib.hasSuffix "/bin/cloudflared" e
+        ) (svc.Environment or [ ]))
+      ) "${name}-workstation-t3code-cloudflared-env-missing"
     ) workstationHosts
   );
 
@@ -669,6 +705,75 @@ in
 
     exercise_t3_link torvalds ${lib.escapeShellArg (findT3LinkExe torvalds)} 3773 \
       '[{"label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]'
+
+    exercise_t3_connect() {
+      local host_name="$1"
+      local exe="$2"
+      local work="$PWD/t3-connect-$host_name"
+      mkdir -p "$work/stubs"
+
+      ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' "$exe"
+      "$exe" --help >/dev/null
+      for bad_args in "--bogus" "--status --force" "--status --headless"; do
+        if "$exe" $bad_args >/dev/null 2>&1; then
+          echo "$host_name: host-setup-t3-connect accepted $bad_args" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+      done
+
+      cat > "$work/stubs/systemctl" <<EOF
+    #!${pkgs.runtimeShell}
+    case "\$2" in
+      is-active) exit 0 ;;
+      restart) printf '%s\n' "\$*" >> "$work/restarts.log" ;;
+    esac
+    EOF
+      cp ${t3Stub} "$work/stubs/t3"
+      chmod +x "$work/stubs/systemctl" "$work/stubs/t3"
+
+      ${lib.getExe orion.pkgs.python3} - "$exe" "$work/stubs" "$work/t3-connect" <<'PY'
+    import os
+    import re
+    import sys
+    from pathlib import Path
+
+    src, stubs, out = sys.argv[1:]
+    text = Path(src).read_text(encoding="utf-8")
+    text = re.sub(r"^T3_BIN=.*$", f"T3_BIN={stubs}/t3", text, flags=re.M)
+    text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
+    Path(out).write_text(text, encoding="utf-8")
+    os.chmod(out, 0o700)
+    PY
+
+      printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' > "$work/reachable.json"
+      printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/unlinked.json"
+      printf '{"desired":true,"authenticated":true,"linked":true,"revoked":true,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/revoked.json"
+
+      T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status >/dev/null
+
+      for failing in unlinked revoked; do
+        if T3_STUB_CONNECT_JSON="$work/$failing.json" "$work/t3-connect" --status >/dev/null 2>&1; then
+          echo "$host_name: --status succeeded for $failing state" >&2
+          exit 1
+        fi
+      done
+
+      cp "$work/unlinked.json" "$work/state.json"
+      T3_CONNECT_WAIT_SECS=1 \
+        T3_STUB_CONNECT_JSON="$work/state.json" \
+        T3_STUB_CONNECT_AFTER_JSON="$work/reachable.json" \
+        T3_STUB_CONNECT_LINK_LOG="$work/links.log" \
+        "$work/t3-connect" >/dev/null
+      ${pkgs.gnugrep}/bin/grep -q '^connect link --base-dir ' "$work/links.log"
+      ${pkgs.gnugrep}/bin/grep -q '^--user restart t3code\.service$' "$work/restarts.log"
+      T3_STUB_CONNECT_JSON="$work/state.json" "$work/t3-connect" --status >/dev/null
+    }
+
+    exercise_t3_connect orion ${lib.escapeShellArg (findT3ConnectExe orion)}
+    exercise_t3_connect torvalds ${lib.escapeShellArg (findT3ConnectExe torvalds)}
 
     touch "$out"
   '';

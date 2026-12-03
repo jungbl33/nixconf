@@ -91,8 +91,10 @@ Orion(`127.0.0.1:39773`)과 워크스테이션(`neumann`, `torvalds`, `turing`:
 - 워크스테이션에서는 `t3code.service`의 `ExecStartPre`(`t3-workstation-prepare-runtime`)가
   `~/.t3/userdata/desktop-settings.json`에 `localEnvironmentEnabled: false`를 기록해
   GUI 앱(`t3code-desktop`)이 `~/.t3` 락이나 포트 `3773`을 두고 충돌하지 않게 유지한다.
-  데스크톱 앱에서 로컬 워크스테이션 환경이 필요하면 `host-setup t3-link --code`로 발급한
-  코드로 `https://t3.<host>.tailscale.jungbl33.com`(또는 `http://127.0.0.1:3773`)을 연결한다.
+- 데스크톱 앱과 모바일에서 각 호스트를 여는 경로는 [ADR 0021](adr/0021-use-connect-and-ssh-for-orion-t3.md)대로
+  **T3 Connect**를 사용한다. 각 호스트에서 `host-setup t3-connect`를 실행하면
+  `T3CODE_CLOUDFLARED_PATH`를 사용해 `t3 connect link` 등록 후 `t3code.service`를
+  재시작하고 터널 도달 가능 상태(`host-setup t3-connect --status`)를 검증한다.
 - 각 호스트에서 `host-setup t3-link --status`로 리스너와 3개 peer 링크 상태를
   점검하고, `host-setup t3-link`로 상호 페어링한다(워크스테이션에서 Orion 링크는
   SSH를 통해 자동 페어링 코드를 발급해 연결한다; `neumann`·`turing`은
