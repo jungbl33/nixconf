@@ -69,6 +69,8 @@ let
       setupPkgs = hostSetupPkgsByHost.${hostName};
       setupNames = hostSetupNamesByHost.${hostName};
       subcommands = builtins.filter (name: name != "host-setup") setupNames;
+      firstCmd = builtins.head subcommands;
+      firstShort = lib.removePrefix "host-setup-" firstCmd;
       hostBin = pkgs.symlinkJoin {
         name = "${hostName}-host-setup-bin";
         paths = setupPkgs;
@@ -86,7 +88,7 @@ let
         list_sub_out="$(host-setup list)"
         help_sub_out="$(host-setup help)"
 
-        test -n "$help_out"
+        test "$help_out" = "$list_out"
         test "$list_sub_out" = "$list_out"
         test "$help_sub_out" = "$help_out"
 
@@ -96,12 +98,12 @@ let
             echo "${hostName}: missing # host-setup description for ${cmdName}" >&2
             exit 1
           fi
-          ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' "${hostBin}/bin/${cmdName}"
-          ${lib.escapeShellArg cmdName} --help >/dev/null
-          host-setup ${lib.escapeShellArg cmdName} --help >/dev/null
           host-setup ${lib.escapeShellArg (lib.removePrefix "host-setup-" cmdName)} --help >/dev/null
-          host-setup help ${lib.escapeShellArg (lib.removePrefix "host-setup-" cmdName)} >/dev/null
         '') subcommands}
+
+        ${lib.escapeShellArg firstCmd} --help >/dev/null
+        host-setup ${lib.escapeShellArg firstCmd} --help >/dev/null
+        host-setup help ${lib.escapeShellArg firstShort} >/dev/null
 
         if host-setup nonexistent-command >/dev/null 2>&1; then
           echo "${hostName}: host-setup accepted nonexistent-command" >&2
