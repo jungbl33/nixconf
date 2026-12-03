@@ -181,71 +181,215 @@ let
       jq -c . "$output"
     '';
   };
+  hostSetupObsidianSync = pkgs.writeShellApplication {
+    name = "host-setup-obsidian-sync";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.nodejs_22
+      pkgs.systemd
+    ];
+    text = ''
+            # host-setup: Install Obsidian Headless and link SecondBrain sync on Orion
+            home_dir=${lib.escapeShellArg homeDirectory}
+            ob_bin=${lib.escapeShellArg obExecutable}
+            auth_token=${lib.escapeShellArg authToken}
+            vault_path=${lib.escapeShellArg vaultPath}
+
+            usage() {
+              cat <<EOF
+      Usage: host-setup-obsidian-sync [--status] [--upgrade] [--force] [--vault <name-or-id>]
+
+      Install obsidian-headless into ~/.local, authenticate, link SecondBrain, and restart
+      the obsidian-sync.service user unit on Orion.
+
+      Options:
+        --status              Check ob binary, auth token, vault path, and systemd unit
+        --upgrade             Reinstall/upgrade obsidian-headless via npm into ~/.local
+        --force               Re-run ob login and ob sync-setup even if already configured
+        --vault <name-or-id>  Remote vault name or ID (skips interactive prompt)
+        -h, --help            Show this help
+      EOF
+            }
+
+            mode="setup"
+            upgrade=false
+            force=false
+            vault_ref=""
+
+            while [[ $# -gt 0 ]]; do
+              case "$1" in
+                -h|--help)
+                  usage
+                  exit 0
+                  ;;
+                --status)
+                  mode="status"
+                  shift
+                  ;;
+                --upgrade)
+                  upgrade=true
+                  shift
+                  ;;
+                --force)
+                  force=true
+                  shift
+                  ;;
+                --vault)
+                  if [[ $# -lt 2 ]]; then
+                    printf 'host-setup-obsidian-sync: missing value for --vault\n' >&2
+                    exit 2
+                  fi
+                  vault_ref="$2"
+                  shift 2
+                  ;;
+                *)
+                  printf 'host-setup-obsidian-sync: unknown argument: %s\n' "$1" >&2
+                  usage >&2
+                  exit 2
+                  ;;
+              esac
+            done
+
+            check_prereqs() {
+              local ok=0
+              if [[ -x "$ob_bin" ]]; then
+                printf 'ob binary: %s\n' "$ob_bin"
+              else
+                printf 'ob binary: missing (%s)\n' "$ob_bin"
+                ok=1
+              fi
+              if [[ -s "$auth_token" ]]; then
+                printf 'auth token: present (%s)\n' "$auth_token"
+              else
+                printf 'auth token: missing (%s)\n' "$auth_token"
+                ok=1
+              fi
+              if [[ -d "$vault_path" ]]; then
+                printf 'vault dir: present (%s)\n' "$vault_path"
+              else
+                printf 'vault dir: missing (%s)\n' "$vault_path"
+                ok=1
+              fi
+              return "$ok"
+            }
+
+            if [[ "$mode" == "status" ]]; then
+              rc=0
+              check_prereqs || rc=1
+              if [[ -x "$ob_bin" && -d "$vault_path" ]]; then
+                "$ob_bin" sync-status --path "$vault_path" || rc=1
+              fi
+              systemctl --user status obsidian-sync.service --no-pager || true
+              exit "$rc"
+            fi
+
+            if [[ ! -x "$ob_bin" || "$upgrade" == "true" ]]; then
+              npm install --global --prefix "$home_dir/.local" obsidian-headless
+            fi
+
+            if [[ ! -s "$auth_token" || "$force" == "true" ]]; then
+              "$ob_bin" login
+            fi
+
+            mkdir -p "$vault_path"
+
+            needs_link=false
+            if [[ "$force" == "true" || -n "$vault_ref" ]]; then
+              needs_link=true
+            elif ! "$ob_bin" sync-status --path "$vault_path" >/dev/null 2>&1; then
+              needs_link=true
+            fi
+
+            if [[ "$needs_link" == "true" ]]; then
+              if [[ -z "$vault_ref" ]]; then
+                "$ob_bin" sync-list-remote
+                read -r -p "Remote vault name or ID: " vault_ref
+              fi
+              if [[ -z "$vault_ref" ]]; then
+                printf 'host-setup-obsidian-sync: no vault name or ID provided.\n' >&2
+                exit 1
+              fi
+              "$ob_bin" sync-setup --vault "$vault_ref" --path "$vault_path"
+            else
+              printf 'Vault sync is already linked for %s (use --force to reconfigure).\n' "$vault_path"
+            fi
+
+            if systemctl --user cat obsidian-sync.service >/dev/null 2>&1; then
+              systemctl --user reset-failed obsidian-sync.service 2>/dev/null || true
+              systemctl --user restart obsidian-sync.service
+              systemctl --user status obsidian-sync.service --no-pager || true
+            fi
+    '';
+  };
 in
 {
-  home-manager.users.${userName}.systemd.user = {
-    services = {
-      obsidian-sync = {
-        Unit = {
-          Description = "Continuously synchronize the SecondBrain Obsidian vault";
-          ConditionFileIsExecutable = obExecutable;
-          ConditionPathIsDirectory = vaultPath;
-          ConditionPathExists = authToken;
-          StartLimitIntervalSec = 300;
-          StartLimitBurst = 5;
+  home-manager.users.${userName} = {
+    home.packages = [ hostSetupObsidianSync ];
+
+    systemd.user = {
+      services = {
+        obsidian-sync = {
+          Unit = {
+            Description = "Continuously synchronize the SecondBrain Obsidian vault";
+            ConditionFileIsExecutable = obExecutable;
+            ConditionPathIsDirectory = vaultPath;
+            ConditionPathExists = authToken;
+            StartLimitIntervalSec = 300;
+            StartLimitBurst = 5;
+          };
+
+          Service = {
+            Type = "simple";
+            ExecStart = "${lib.getExe pkgs.nodejs_22} ${lib.escapeShellArg obExecutable} sync --path ${lib.escapeShellArg vaultPath} --continuous";
+            WorkingDirectory = vaultPath;
+            Restart = "always";
+            RestartSec = 15;
+            TimeoutStopSec = 30;
+          };
+
+          Install.WantedBy = [ "default.target" ];
         };
 
-        Service = {
-          Type = "simple";
-          ExecStart = "${lib.getExe pkgs.nodejs_22} ${lib.escapeShellArg obExecutable} sync --path ${lib.escapeShellArg vaultPath} --continuous";
-          WorkingDirectory = vaultPath;
-          Restart = "always";
-          RestartSec = 15;
-          TimeoutStopSec = 30;
-        };
+        secondbrain-maintenance = {
+          Unit = {
+            Description = "Evaluate bounded TaskNotes and SecondBrain maintenance";
+            ConditionFileIsExecutable = secondbrainExecutable;
+            ConditionPathIsDirectory = [
+              vaultPath
+              conversationWorkspace
+            ];
+            ConditionPathExists = [
+              codexHomeAuth
+              codexConfig
+              maintenancePrompt
+            ];
+            StartLimitIntervalSec = 1800;
+            StartLimitBurst = 2;
+          };
 
-        Install.WantedBy = [ "default.target" ];
+          Service = orionContract.userServiceHardening // {
+            Type = "oneshot";
+            ExecStart = lib.getExe maintenanceRunner;
+            WorkingDirectory = conversationWorkspace;
+            Restart = "on-failure";
+            RestartSec = 300;
+            TimeoutStartSec = "20min";
+            KillMode = "control-group";
+            UMask = "0077";
+          };
+        };
       };
 
-      secondbrain-maintenance = {
-        Unit = {
-          Description = "Evaluate bounded TaskNotes and SecondBrain maintenance";
-          ConditionFileIsExecutable = secondbrainExecutable;
-          ConditionPathIsDirectory = [
-            vaultPath
-            conversationWorkspace
-          ];
-          ConditionPathExists = [
-            codexHomeAuth
-            codexConfig
-            maintenancePrompt
-          ];
-          StartLimitIntervalSec = 1800;
-          StartLimitBurst = 2;
+      timers.secondbrain-maintenance = {
+        Unit.Description = "Run daily bounded SecondBrain maintenance";
+        Timer = {
+          OnCalendar = "*-*-* 04:15:00";
+          Persistent = true;
+          RandomizedDelaySec = "15m";
+          Unit = "secondbrain-maintenance.service";
         };
-
-        Service = orionContract.userServiceHardening // {
-          Type = "oneshot";
-          ExecStart = lib.getExe maintenanceRunner;
-          WorkingDirectory = conversationWorkspace;
-          Restart = "on-failure";
-          RestartSec = 300;
-          TimeoutStartSec = "20min";
-          KillMode = "control-group";
-          UMask = "0077";
-        };
+        Install.WantedBy = [ "timers.target" ];
       };
-    };
-
-    timers.secondbrain-maintenance = {
-      Unit.Description = "Run daily bounded SecondBrain maintenance";
-      Timer = {
-        OnCalendar = "*-*-* 04:15:00";
-        Persistent = true;
-        RandomizedDelaySec = "15m";
-        Unit = "secondbrain-maintenance.service";
-      };
-      Install.WantedBy = [ "timers.target" ];
     };
   };
 }

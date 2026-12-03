@@ -326,6 +326,73 @@ let
         --ttl 15m "$@"
     '';
   };
+  hostSetupT3Pair = pkgs.writeShellApplication {
+    name = "host-setup-t3-pair";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+            # host-setup: Create a temporary T3 Code pairing link for Orion recovery access
+            t3_pair_bin=${lib.escapeShellArg (lib.getExe t3Pair)}
+            t3_bin=${lib.escapeShellArg t3Executable}
+            t3_state=${lib.escapeShellArg t3State}
+            listen_port=${toString listenPort}
+
+            usage() {
+              cat <<EOF
+      Usage: host-setup-t3-pair [--status] [<t3-orion-pair args...>]
+
+      Create a 15-minute T3 Code pairing token/URL for Orion (default --base-url
+      http://127.0.0.1:$listen_port), or inspect service and tunnel status.
+
+      Options:
+        --status    Inspect t3code user unit, Connect tunnel status, and forward hint
+        -h, --help  Show this help and SSH port-forwarding instructions
+
+      Recovery pairing steps:
+        1. From client: ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:$listen_port:127.0.0.1:$listen_port orion
+        2. On Orion:    host-setup-t3-pair
+        3. Open the returned URL in the client while the SSH forward is active.
+        (If rebooted without auto-unlock: run t3-orion-unlock-keyring over SSH first.)
+      EOF
+            }
+
+            if [[ $# -gt 0 ]]; then
+              case "$1" in
+                -h|--help)
+                  usage
+                  exit 0
+                  ;;
+                --status)
+                  if command -v systemctl >/dev/null 2>&1; then
+                    systemctl --user status t3code.service --no-pager || true
+                  fi
+                  "$t3_bin" connect status --base-dir "$t3_state" || true
+                  printf '\nSSH forward command from workstation:\n'
+                  printf '  ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s orion\n' "$listen_port" "$listen_port"
+                  exit 0
+                  ;;
+              esac
+            fi
+
+            has_base_url=false
+            for arg in "$@"; do
+              case "$arg" in
+                --base-url|--base-url=*)
+                  has_base_url=true
+                  break
+                  ;;
+              esac
+            done
+
+            printf 'Ensure SSH forwarding is open on your client if pairing remotely:\n'
+            printf '  ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s orion\n\n' "$listen_port" "$listen_port"
+
+            if [[ "$has_base_url" == "true" ]]; then
+              exec "$t3_pair_bin" "$@"
+            else
+              exec "$t3_pair_bin" --base-url "http://127.0.0.1:$listen_port" "$@"
+            fi
+    '';
+  };
 in
 {
   imports = [ agenixNixosModule ];
@@ -395,6 +462,7 @@ in
       home.packages = [
         t3CodePackage
         t3Pair
+        hostSetupT3Pair
         desktop.unlockKeyring
       ];
 
