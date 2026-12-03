@@ -68,6 +68,21 @@
     };
   };
 
+  # Restart Polkit in one step instead of stopping it before activation, and
+  # order fwupd behind Polkit so fwupd's authority check does not fail with
+  # "PolicyKit daemon is not available". Disable the hourly background refresh
+  # timer so transient LVFS/network errors cannot fail switch-to-configuration.
+  systemd.services.polkit.stopIfChanged = false;
+  systemd.services.fwupd = {
+    wants = [ "polkit.service" ];
+    after = [ "polkit.service" ];
+  };
+  systemd.services.fwupd-refresh = {
+    wants = [ "polkit.service" ];
+    after = [ "polkit.service" ];
+  };
+  systemd.timers.fwupd-refresh.enable = false;
+
   fonts.packages = with pkgs; [
     sarasa-gothic
     nerd-fonts.symbols-only
