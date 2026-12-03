@@ -141,6 +141,26 @@ in
           if failures == [ ] then "" else throw "Mail contract failed: ${lib.concatStringsSep ", " failures}"
         }
 
+        ${
+          let
+            hmHasFastmail =
+              host:
+              builtins.any (p: (lib.getName p) == "host-setup-fastmail") (
+                host.config.home-manager.users.jungblee.home.packages or [ ]
+              );
+            fastmailSetupPkg =
+              lib.findFirst (p: (lib.getName p) == "host-setup-fastmail")
+                (throw "torvalds-host-setup-fastmail-missing")
+                torvalds.config.home-manager.users.jungblee.home.packages;
+          in
+          assert hmHasFastmail neumann && hmHasFastmail torvalds && hmHasFastmail turing;
+          assert !(hmHasFastmail orion);
+          ''
+            ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' ${lib.escapeShellArg (lib.getExe fastmailSetupPkg)}
+            ${lib.escapeShellArg (lib.getExe fastmailSetupPkg)} --help >/dev/null
+          ''
+        }
+
         # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
         test -s ${validatedNoctaliaConfig}
         grep -Fq 'jungblee/fastmail-jmap' ${validatedNoctaliaConfig}
