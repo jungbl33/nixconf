@@ -46,9 +46,6 @@ in
     ./onepassword.nix
     (import ./fastmail-secrets.nix {
       inherit agenixNixosModule userName;
-      # Set enrollment once fastmail-jmap-{notify,mail}.age are encrypted with
-      # roles/jungblee-workstation/fastmail-agenix-rules.nix.
-      enrollment = null;
     })
   ];
 
