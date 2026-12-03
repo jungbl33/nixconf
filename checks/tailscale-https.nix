@@ -45,6 +45,10 @@ let
         lib.splitString "auto_https disable_redirects" (caddy.globalConfig or "")
       );
       hasAgePackage = builtins.any (p: (p.pname or null) == "age") cfg.environment.systemPackages;
+      hasHostSetupAgeKey = builtins.any (
+        p: (lib.getName p) == "host-setup-age-key"
+      ) cfg.environment.systemPackages;
+      hostSetupAgeKeyOk = hasHostSetupAgeKey == (name != "orion");
       identityOk =
         if name == "orion" then
           builtins.elem "/etc/ssh/ssh_host_ed25519_key" cfg.age.identityPaths
@@ -52,6 +56,7 @@ let
           cfg.age.identityPaths == [ "/etc/age/host.key" ];
       failures =
         lib.optional (!hasAgePackage) "${name}-age-package-missing"
+        ++ lib.optional (!hostSetupAgeKeyOk) "${name}-host-setup-age-key-scope-mismatch"
         ++ lib.optional (!identityOk) "${name}-age-identity-paths-drifted"
         ++ lib.optional (!cfg.security.acme.acceptTerms) "${name}-acme-terms-not-accepted"
         ++ lib.optional (
@@ -135,6 +140,17 @@ in
         exit 1
       fi
     '') hostChecks}
+    ${
+      let
+        ageKeyPkg = lib.findFirst (
+          p: (lib.getName p) == "host-setup-age-key"
+        ) (throw "torvalds-host-setup-age-key-missing") torvalds.config.environment.systemPackages;
+      in
+      ''
+        ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' ${lib.escapeShellArg (lib.getExe ageKeyPkg)}
+        ${lib.escapeShellArg (lib.getExe ageKeyPkg)} --help >/dev/null
+      ''
+    }
     touch "$out"
   '';
 }

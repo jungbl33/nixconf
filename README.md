@@ -749,18 +749,21 @@ HTTPS on each NixOS host (`<host>.tailscale.jungbl33.com`):
 - The firewall opens TCP `443` only on `tailscale0`, keeping ports `80` and
   `443` closed on public and LAN interfaces.
 
-On each workstation (`neumann`, `torvalds`, `turing`), generate `/etc/age/host.key`
-once (idempotent) to print its `age1...` public key without installing `.env`
-files manually:
+On each workstation (`neumann`, `torvalds`, `turing`), run `host-setup age-key`
+(`host-setup-age-key`, with `--status` or `--public-key`) once to generate
+`/etc/age/host.key` idempotently and print its `age1...` public key without
+installing `.env` files manually:
 
 ```nu
-let k = (nix build --no-link --print-out-paths nixpkgs#age | str trim | path join bin age-keygen)
-sudo install -d -m 0700 -o root -g root /etc/age
-if (sudo test -s /etc/age/host.key | complete).exit_code != 0 {
-  sudo $k -o /etc/age/host.key
-  sudo chmod 0400 /etc/age/host.key
-}
-sudo $k -y /etc/age/host.key
+host-setup age-key
+# Equivalent underlying steps:
+# let k = (nix build --no-link --print-out-paths nixpkgs#age | str trim | path join bin age-keygen)
+# sudo install -d -m 0700 -o root -g root /etc/age
+# if (sudo test -s /etc/age/host.key | complete).exit_code != 0 {
+#   sudo $k -o /etc/age/host.key
+#   sudo chmod 0400 /etc/age/host.key
+# }
+# sudo $k -y /etc/age/host.key
 ```
 
 Then enroll `hosts/<host>/tailscale-cloudflare-dns.age` with rules in
