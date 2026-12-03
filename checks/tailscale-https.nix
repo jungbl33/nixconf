@@ -112,6 +112,35 @@ let
     message: lib.hasInfix "Tailscale HTTPS must keep services.caddy.openFirewall disabled" message
   ) failedTorvaldsMessages;
 
+  torvaldsHostKey = "age1e6kc428x2qz2l55ya7yslsx80amg7k3nqrh957uw63kn969fhqlschmlhu";
+  hasRecoveryRejection =
+    recipients:
+    let
+      extended =
+        (torvalds.extendModules {
+          modules = [
+            (import ../profiles/tailscale-https.nix {
+              agenixNixosModule = { };
+              hostIdentityPath = "/etc/age/host.key";
+              dnsSecretEnrollment = {
+                file = ../hosts/torvalds/tailscale-cloudflare-dns.age;
+                inherit recipients;
+              };
+            })
+          ];
+        }).config;
+    in
+    builtins.any (
+      entry:
+      !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
+    ) extended.assertions;
+
+  singleKeyRejected = hasRecoveryRejection [ torvaldsHostKey ];
+  duplicateKeyRejected = hasRecoveryRejection [
+    torvaldsHostKey
+    torvaldsHostKey
+  ];
+
   torvaldsSecret = torvalds.config.age.secrets.tailscale-cloudflare-dns or null;
   torvaldsAcmeCert = torvalds.config.security.acme.certs."torvalds.tailscale.jungbl33.com" or null;
   torvaldsT3Vhost =
@@ -120,6 +149,8 @@ let
   failures =
     lib.concatMap (entry: entry.failures) hostChecks
     ++ lib.optional (!openFirewallRejected) "torvalds-open-firewall-assertion-did-not-fire"
+    ++ lib.optional (!singleKeyRejected) "torvalds-single-key-recovery-assertion-did-not-fire"
+    ++ lib.optional (!duplicateKeyRejected) "torvalds-duplicate-key-recovery-assertion-did-not-fire"
     ++ lib.optional (!torvalds.config.age.enable) "torvalds-agenix-disabled"
     ++ lib.optional (
       torvaldsSecret == null || (torvaldsSecret.mode or null) != "0400"
