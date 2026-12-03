@@ -14,26 +14,30 @@
 
 ```nu
 host-setup                 # 현재 호스트에 활성화된 host-setup-* 목록 확인
-host-setup <name> --status # 현재 적용 상태 점검
-host-setup <name>          # 멱등 적용
+host-setup status          # 현재 호스트의 모든 host-setup-* --status 일괄 점검
+host-setup <name> --status # 개별 적용 상태 점검
+host-setup <name>          # 멱등 실행 또는 대화형 안내·검증
 host-setup <name> --help   # 옵션 및 CLI 이후 수동 후속 단계 확인
 ```
 
-## 3. 워크스테이션 공통 수동 설정 (`neumann`, `torvalds`, `turing`)
+공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai`, `host-setup grok-bot`이 제공되며, 활성화된 `exp/*` 토픽(`host-setup age-key`, `host-setup aven`, `host-setup fastmail` 등)도 같은 목록에 포함된다.
 
-GUI 상태와 외부 계정 연결 등 CLI로 자동화할 수 없는 항목을 순서대로 마친다.
+## 3. 워크스테이션 공통 설정 (`neumann`, `torvalds`, `turing`)
 
-- **1Password 데스크톱** ([README](../README.md#1password-desktop-cli-and-ssh-integration)):
-  1. 앱을 실행해 잠금을 해제한다.
+GUI 상태와 외부 계정 연결은 각 `host-setup-*` 래퍼가 앱 실행·안내·상태 검증을 맡고, 앱 내부 UI 토글만 남는 항목을 순서대로 마친다.
+
+- **1Password 데스크톱** (`host-setup onepassword`, [README](../README.md#1password-desktop-cli-and-ssh-integration)):
+  1. `host-setup onepassword`를 실행해 앱이 열려 있지 않으면 띄우고 안내에 따라 설정한다(이미 연동돼 있으면 즉시 통과).
   2. **Settings → Security**에서 **Unlock using system authentication**을 켠다.
   3. **Settings → Developer**에서 **Integrate with 1Password CLI**와 **Use the SSH Agent**를 켠다.
-  4. 시스템 트레이 유지는 허용하되 앱 자체의 **Start at login**은 끈 상태로 둔다(Niri가 시작 소유).
-  5. 새 Ghostty 창에서 `op --version`과 `op signin`을 실행해 데스크톱 승인 요청이 뜨는지 확인한다.
-- **T3 Code 데스크톱** ([README](../README.md#workstation-desktop-clients-for-orion)):
+  4. 앱 자체의 **Start at login**은 끈 상태로 둔다(Niri가 시작 소유).
+  5. 엔터를 누르면 `~/.1password/agent.sock`, JJ 서명 키, `/run/wrappers/bin/op` 연동을 한 번에 검증한다.
+- **AI CLI (Codex / Claude Code)**: `host-setup ai`로 로그인 상태를 확인하고 빠진 CLI 로그인을 마친다.
+- **Grok Bot** (`host-setup grok-bot`, [README](../README.md#grok-bot-on-workstations-and-orion)): `host-setup grok-bot`을 실행해 브라우저 인증을 마치고 `egressTunnelEnabled=false` 정책을 검증한다. 워크스테이션 앱에서는 트래픽 라우팅을 끈 상태로 유지한다.
+- **T3 Code 데스크톱** ([README](../README.md#workstation-desktop-clients-for-orion)): Electron 설정 파일을 평문 선언할 수 없어 수동으로 마친다.
   1. `t3code-desktop`(또는 런처의 **T3 Code (Beta)**)을 연다.
   2. **Settings → Environments**에서 **Local environment** 스위치를 끈다.
   3. Orion과 동일한 **T3 Connect** 계정에 로그인하고 **Orion** 환경을 선택한다(웹사이트 로그인은 Orion 원격 **Default** 서버 탭의 **Take control** / **Release control** 사용).
-- **Grok Bot** ([README](../README.md#grok-bot-on-workstations-and-orion)): `grok-bot`을 실행해 브라우저 인증을 마친다. 워크스테이션 앱에서는 트래픽 라우팅을 끈 상태로 유지한다.
 - **활성화된 실험 토픽(`exp/*`)**: 토픽이 조합에 포함되어 있으면 해당 CLI 커맨드가 `host-setup` 목록에 자동으로 나타난다. CLI 이후 필요한 앱 내·외부 콘솔 단계는 `host-setup <name> --help`와 [README](../README.md)의 해당 섹션을 따른다.
 
 ## 4. 워크스테이션 호스트별 추가 항목
@@ -54,7 +58,7 @@ GUI 상태와 외부 계정 연결 등 CLI로 자동화할 수 없는 항목을 
   - `host-setup onepassword` 후 Nushell에서 `op-login`, `api42` 동작을 확인한다.
   - T3 Connect 장애 복구가 필요할 때만 워크스테이션에서 SSH 로컬 포트 포워딩을 연 뒤 `host-setup t3-pair`로 임시 페어링 링크를 만든다([t3-operations.md](t3-operations.md)).
 - **Exo 체크아웃 및 초기화** ([README](../README.md#exo-on-orion)): 새 SSH 세션에서 `systemctl --user start docker`, `docker info`, `git clone https://github.com/exoharness/exo.git ~/Projects/exo`, `cd ~/Projects/exo && bash setup.sh`를 실행한다(`--install-deps`는 넘기지 않는다).
-- **Orion Grok Bot (선택: 웹 egress 라우팅 사용 시)**: 최초 적용에서 `~/.config/mimeapps.list` 충돌이 나면 기존 파일을 한 번 백업하고, Xfce 세션의 Chrome 콜백으로 로그인한 뒤 앱 설정에서 **Route traffic through this computer**를 켠다([orion-grok-bot.md](orion-grok-bot.md)).
+- **Orion Grok Bot (선택: 웹 egress 라우팅 사용 시)**: 최초 적용에서 `~/.config/mimeapps.list` 충돌이 나면 기존 파일을 한 번 백업하고, `host-setup grok-bot`(또는 Xfce Chrome 콜백)으로 로그인한 뒤 앱 설정에서 **Route traffic through this computer**를 켠다([orion-grok-bot.md](orion-grok-bot.md)).
 
 ## 6. 검증 (`doctor.nu`, 공통)
 

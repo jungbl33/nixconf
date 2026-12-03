@@ -37,10 +37,36 @@ let
   hostSetupNamesByHost = lib.mapAttrs (_: map lib.getName) hostSetupPkgsByHost;
 
   hasCmd = hostName: cmdName: builtins.elem cmdName hostSetupNamesByHost.${hostName};
+  hostSetupPkgOutPath =
+    hostName: cmdName:
+    (lib.findFirst (
+      p: (lib.getName p) == cmdName
+    ) (throw "${hostName}: missing ${cmdName}") hostSetupPkgsByHost.${hostName}).outPath;
 
   hostAssertions =
     assert builtins.all (hostName: hasCmd hostName "host-setup") (builtins.attrNames hosts);
     assert builtins.all (hostName: hasCmd hostName "host-setup-tailscale") (builtins.attrNames hosts);
+    assert builtins.all (hostName: hasCmd hostName "host-setup-onepassword") (builtins.attrNames hosts);
+    assert builtins.all (hostName: hasCmd hostName "host-setup-ai") (builtins.attrNames hosts);
+    assert builtins.all (hostName: hasCmd hostName "host-setup-grok-bot") (builtins.attrNames hosts);
+    assert
+      hostSetupPkgOutPath "orion" "host-setup-onepassword"
+      != hostSetupPkgOutPath "torvalds" "host-setup-onepassword";
+    assert
+      hostSetupPkgOutPath "neumann" "host-setup-onepassword"
+      == hostSetupPkgOutPath "torvalds" "host-setup-onepassword";
+    assert
+      hostSetupPkgOutPath "turing" "host-setup-onepassword"
+      == hostSetupPkgOutPath "torvalds" "host-setup-onepassword";
+    assert
+      hostSetupPkgOutPath "orion" "host-setup-grok-bot"
+      != hostSetupPkgOutPath "torvalds" "host-setup-grok-bot";
+    assert
+      hostSetupPkgOutPath "neumann" "host-setup-grok-bot"
+      == hostSetupPkgOutPath "torvalds" "host-setup-grok-bot";
+    assert
+      hostSetupPkgOutPath "turing" "host-setup-grok-bot"
+      == hostSetupPkgOutPath "torvalds" "host-setup-grok-bot";
     assert hasCmd "torvalds" "host-setup-fingerprint";
     assert !hasCmd "orion" "host-setup-fingerprint";
     assert !hasCmd "neumann" "host-setup-fingerprint";
@@ -57,10 +83,6 @@ let
     assert !hasCmd "neumann" "host-setup-t3-pair";
     assert !hasCmd "torvalds" "host-setup-t3-pair";
     assert !hasCmd "turing" "host-setup-t3-pair";
-    assert hasCmd "orion" "host-setup-onepassword";
-    assert !hasCmd "neumann" "host-setup-onepassword";
-    assert !hasCmd "torvalds" "host-setup-onepassword";
-    assert !hasCmd "turing" "host-setup-onepassword";
     true;
 
   mkHostCheck =
@@ -119,15 +141,22 @@ let
           rc=$?
           test "$rc" -eq 2
         fi
-        ${lib.optionalString (hostName == "orion") ''
-          if host-setup-onepassword --bogus-flag >/dev/null 2>&1; then
-            echo "${hostName}: host-setup-onepassword accepted --bogus-flag" >&2
+        for setup_cmd in host-setup-onepassword host-setup-ai host-setup-grok-bot; do
+          if "$setup_cmd" --bogus-flag >/dev/null 2>&1; then
+            echo "${hostName}: $setup_cmd accepted --bogus-flag" >&2
             exit 1
           else
             rc=$?
             test "$rc" -eq 2
           fi
-        ''}
+        done
+        if host-setup status --bogus >/dev/null 2>&1; then
+          echo "${hostName}: host-setup status accepted --bogus" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
         ${lib.optionalString (hostName == "torvalds") ''
           if host-setup-fingerprint --status --bogus >/dev/null 2>&1; then
             echo "${hostName}: host-setup-fingerprint accepted --bogus" >&2
@@ -136,7 +165,71 @@ let
             rc=$?
             test "$rc" -eq 2
           fi
+          if host-setup-onepassword --status >/dev/null 2>&1; then
+            echo "${hostName}: host-setup-onepassword --status succeeded on empty HOME" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 1
+          fi
+
+          grok_home="$PWD/grok-${hostName}"
+          ${pkgs.coreutils}/bin/mkdir -p "$grok_home/config/Grok Bot" "$grok_home/home/.grokbot"
+          if HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null 2>&1; then
+            echo "${hostName}: host-setup-grok-bot --status succeeded on empty state" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 1
+          fi
+          printf '{"signedIn":true}\n' > "$grok_home/config/Grok Bot/desktop-status.json"
+          printf '{"egressTunnelEnabled":false}\n' > "$grok_home/home/.grokbot/settings.json"
+          HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null
+          printf '{"egressTunnelEnabled":true}\n' > "$grok_home/home/.grokbot/settings.json"
+          if HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null 2>&1; then
+            echo "${hostName}: workstation host-setup-grok-bot --status accepted egressTunnelEnabled=true" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 1
+          fi
+          ${pkgs.coreutils}/bin/rm -rf "$grok_home"
         ''}
+        ${lib.optionalString (hostName == "orion") ''
+          grok_home="$PWD/grok-${hostName}"
+          ${pkgs.coreutils}/bin/mkdir -p "$grok_home/config/Grok Bot" "$grok_home/home/.grokbot"
+          printf '{"signedIn":true}\n' > "$grok_home/config/Grok Bot/desktop-status.json"
+          printf '{"egressTunnelEnabled":false}\n' > "$grok_home/home/.grokbot/settings.json"
+          HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null
+          printf '{"egressTunnelEnabled":true}\n' > "$grok_home/home/.grokbot/settings.json"
+          HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null
+          ${pkgs.coreutils}/bin/rm -rf "$grok_home"
+        ''}
+
+        # Test aggregate `host-setup status` / `host-setup --status` with isolated stubs.
+        status_stub_dir="$PWD/status-stubs-${hostName}"
+        ${pkgs.coreutils}/bin/mkdir -p "$status_stub_dir"
+        printf '#!%s\n# host-setup: Alpha stub\n[ "$1" = "--status" ] && echo "alpha ok"\nexit 0\n' \
+          ${lib.escapeShellArg pkgs.runtimeShell} > "$status_stub_dir/host-setup-alpha"
+        printf '#!%s\n# host-setup: Beta stub\n[ "$1" = "--status" ] && echo "beta ok"\nexit 0\n' \
+          ${lib.escapeShellArg pkgs.runtimeShell} > "$status_stub_dir/host-setup-beta"
+        ${pkgs.coreutils}/bin/chmod +x "$status_stub_dir/host-setup-alpha" "$status_stub_dir/host-setup-beta"
+        status_ok_out="$(PATH="$status_stub_dir" "${hostBin}/bin/host-setup" status)"
+        status_flag_out="$(PATH="$status_stub_dir" "${hostBin}/bin/host-setup" --status)"
+        test "$status_ok_out" = "$status_flag_out"
+        ${pkgs.gnugrep}/bin/grep -Fq -- '[PASS] host-setup-alpha' <<<"$status_ok_out"
+        ${pkgs.gnugrep}/bin/grep -Fq -- '[PASS] host-setup-beta' <<<"$status_ok_out"
+
+        printf '#!%s\n# host-setup: Alpha failing stub\n[ "$1" = "--status" ] && echo "alpha missing"\nexit 1\n' \
+          ${lib.escapeShellArg pkgs.runtimeShell} > "$status_stub_dir/host-setup-alpha"
+        ${pkgs.coreutils}/bin/chmod +x "$status_stub_dir/host-setup-alpha"
+        if status_fail_out="$(PATH="$status_stub_dir" "${hostBin}/bin/host-setup" status)"; then
+          echo "${hostName}: host-setup status succeeded with a failing stub" >&2
+          exit 1
+        fi
+        ${pkgs.gnugrep}/bin/grep -Fq -- '[FAIL] host-setup-alpha' <<<"$status_fail_out"
+        ${pkgs.gnugrep}/bin/grep -Fq -- '[PASS] host-setup-beta' <<<"$status_fail_out"
+        ${pkgs.coreutils}/bin/rm -rf "$status_stub_dir"
 
         # Execute-only (0111) scripts on PATH must not abort `host-setup` under set -e.
         stub_dir="$PWD/unreadable-${hostName}"

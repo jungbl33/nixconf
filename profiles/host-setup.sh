@@ -1,4 +1,4 @@
-# host-setup: list or run host-specific post-switch setup commands
+# host-setup: list, inspect, or run host-specific post-switch setup commands
 usage() {
   local host_name
   host_name="$(uname -n)"
@@ -6,13 +6,19 @@ usage() {
   list_commands
   printf '\nUsage:\n'
   printf '  host-setup                 List setup commands available on this host\n'
+  printf '  host-setup status          Run --status across every host-setup-* command on this host\n'
+  printf '  host-setup --status        Same as above\n'
   printf '  host-setup <name> [args]   Run host-setup-<name> (or full command name)\n'
   printf '  host-setup help <name>     Show detailed steps and flags for a command\n'
   printf '  host-setup <name> --help   Same as above\n'
 }
 
-list_commands() {
-  local -A descriptions=()
+discovered_names=()
+declare -A descriptions=()
+
+discover_commands() {
+  discovered_names=()
+  descriptions=()
   local -a path_dirs=()
   local dir target name desc
 
@@ -31,16 +37,55 @@ list_commands() {
     done
   done
 
-  if [[ ${#descriptions[@]} -eq 0 ]]; then
+  if [[ ${#descriptions[@]} -gt 0 ]]; then
+    mapfile -t discovered_names < <(printf '%s\n' "${!descriptions[@]}" | LC_ALL=C sort)
+  fi
+}
+
+list_commands() {
+  discover_commands
+  if [[ ${#discovered_names[@]} -eq 0 ]]; then
     printf '  (no host-setup-* commands found on PATH)\n'
     return 0
   fi
 
-  local -a sorted_names=()
-  mapfile -t sorted_names < <(printf '%s\n' "${!descriptions[@]}" | LC_ALL=C sort)
-  for name in "${sorted_names[@]}"; do
+  local name
+  for name in "${discovered_names[@]}"; do
     printf '  %-26s %s\n' "$name" "${descriptions[$name]}"
   done
+}
+
+run_status() {
+  discover_commands
+  if [[ ${#discovered_names[@]} -eq 0 ]]; then
+    printf '(no host-setup-* commands found on PATH)\n'
+    return 0
+  fi
+
+  local -A results=()
+  local -a failed_short=()
+  local name
+
+  for name in "${discovered_names[@]}"; do
+    printf '\n==> %s\n' "$name"
+    if "$name" --status; then
+      results["$name"]="PASS"
+    else
+      results["$name"]="FAIL"
+      failed_short+=("${name#host-setup-}")
+    fi
+  done
+
+  printf '\nSummary on %s:\n' "$(uname -n)"
+  for name in "${discovered_names[@]}"; do
+    printf '  [%s] %s\n' "${results[$name]}" "$name"
+  done
+
+  if [[ ${#failed_short[@]} -gt 0 ]]; then
+    printf "\nNext: run 'host-setup <name>' for each failed item (or 'host-setup help <name>' for details).\n"
+    return 1
+  fi
+  return 0
 }
 
 resolve_command() {
@@ -68,6 +113,15 @@ case "$1" in
   -h|--help|list|--list)
     usage
     exit 0
+    ;;
+  status|--status)
+    if [[ $# -gt 1 ]]; then
+      printf 'host-setup: unexpected arguments with %s\n' "$1" >&2
+      usage >&2
+      exit 2
+    fi
+    run_status
+    exit $?
     ;;
   help)
     shift

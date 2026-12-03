@@ -1,9 +1,26 @@
 { grokBotPackage }:
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
+let
+  hostSetupGrokBot = pkgs.writeShellApplication {
+    name = "host-setup-grok-bot";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+      pkgs.procps
+    ];
+    runtimeEnv = {
+      GROK_BOT_BIN = lib.getExe grokBotPackage;
+      ROUTING_POLICY = "optional-on";
+      USER_NAME = "jungblee";
+    };
+    text = builtins.readFile ../../profiles/host-setup-grok-bot.sh;
+  };
+in
 {
   home-manager.users.jungblee = {
     home.packages = [
       grokBotPackage
+      hostSetupGrokBot
       pkgs.google-chrome
     ];
 

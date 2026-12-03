@@ -15,17 +15,37 @@
     (
       {
         grokBotPackage,
-        t3CodeDesktopPackage,
+        lib,
         pkgs,
+        t3CodeDesktopPackage,
         ...
       }:
+      let
+        hostSetupGrokBot = pkgs.writeShellApplication {
+          name = "host-setup-grok-bot";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.jq
+            pkgs.procps
+          ];
+          runtimeEnv = {
+            GROK_BOT_BIN = lib.getExe grokBotPackage;
+            ROUTING_POLICY = "off";
+            USER_NAME = "jungblee";
+          };
+          text = builtins.readFile ../profiles/host-setup-grok-bot.sh;
+        };
+      in
       {
         programs.obsidian = {
           enable = true;
           cli.enable = true;
         };
 
-        home.packages = with pkgs; [
+        home.packages = [
+          hostSetupGrokBot
+        ]
+        ++ (with pkgs; [
           # Orion client; Local environment remains the user's app preference.
           t3CodeDesktopPackage
           grokBotPackage
@@ -37,7 +57,7 @@
           pwvucontrol
           p7zip
           wl-clipboard
-        ];
+        ]);
 
         xdg.mimeApps.defaultApplications = {
           "x-scheme-handler/grokbot" = [ "grok-bot.desktop" ];

@@ -24,13 +24,15 @@ these four stages to complete non-declarative setup on a new or recovered host:
    fresh machine (`orion`, `neumann`, `torvalds`, `turing`), or `nh os switch`
    from `~/nixconf` on an existing host (rebooting first if kernel/NVIDIA changed).
 2. **Run host-scoped CLI setup**: execute `host-setup` to list only the
-   `host-setup-*` commands enabled on this machine, inspect state with
-   `host-setup <name> --status`, and run `host-setup <name>` (with `--help` for
+   `host-setup-*` commands enabled on this machine, run `host-setup status`
+   (`--status`) to inspect every enabled command at once (or
+   `host-setup <name> --status`), and run `host-setup <name>` (with `--help` for
    command flags and post-CLI notes).
-3. **Complete manual GUI/external steps**: follow the chronological checklist in
-   [docs/onboarding.md](docs/onboarding.md) (1Password app integration, T3
-   desktop client/keyring unlock, Tailscale exit-node approval, Torvalds BIOS/firmware,
-   Exo checkout, and any active feature module post-steps).
+3. **Complete remaining GUI/external steps**: follow the chronological checklist in
+   [docs/onboarding.md](docs/onboarding.md) (1Password/Grok Bot GUI steps guided by
+   `host-setup`, `host-setup ai`, T3 desktop Local-environment toggle, Tailscale
+   exit-node approval, Torvalds BIOS/firmware, Exo checkout, and any active
+   feature module post-steps).
 4. **Verify**: run `nu scripts/doctor.nu` in a fresh session and repair any
    remaining `FAIL` or `UNPROVEN` prerequisites.
 
@@ -285,7 +287,8 @@ through the unlocked desktop app. Orion installs only the plain CLI; it has no
 local app integration variable, or 1Password SSH-agent socket.
 
 The app keeps its account and security preferences in proprietary mutable
-state, so complete these one-time settings after activating a workstation:
+state, so run `host-setup onepassword` (or `host-setup onepassword --status`)
+after activating a workstation and complete these one-time settings:
 
 1. Open and unlock 1Password.
 2. Under **Settings → Security**, enable **Unlock using system authentication**.
@@ -293,10 +296,10 @@ state, so complete these one-time settings after activating a workstation:
    **Use the SSH Agent**.
 4. Keep 1Password in the system tray, but leave its own **Start at login**
    disabled because the compositor owns startup.
-5. Open a new Ghostty window, run `op --version`, then run `op signin` and
-   confirm that approval is requested through the desktop app.
+5. Confirm in `host-setup onepassword --status` (or a new Ghostty window with
+   `op --version` and `op signin`) that approval is requested through the desktop app.
 
-On Orion, add the account once with `host-setup onepassword`
+On Orion, add the account once with Orion's `host-setup onepassword`
 (`host-setup-onepassword`, which runs `op account add` idempotently). `op-login`
 then signs in and keeps the session in the current Nushell. `api42` is a
 separate project command that resolves its two secret references and runs from
@@ -1434,7 +1437,7 @@ complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
 The doctor never applies templates, enrolls a fingerprint or Tailscale node,
 changes Serve/Funnel state, performs HTTPS consent, logs into Obsidian, starts a
 service, or restarts a process. After inspecting a failure or unproven
-prerequisite, run `host-setup` (or the feature-specific `host-setup-<name>`
+prerequisite, run `host-setup status` / `host-setup` (or the feature-specific `host-setup-<name>`
 command documented in the relevant section above) and follow
 [docs/onboarding.md](docs/onboarding.md) for non-CLI steps, then rerun the
 doctor in a fresh real host session. Runtime validation must still be performed
