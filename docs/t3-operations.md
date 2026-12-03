@@ -88,8 +88,11 @@ Orion(`127.0.0.1:39773`)과 워크스테이션(`neumann`, `torvalds`, `turing`:
 `t3code.service`가 `127.0.0.1:3773`에서 상시 실행)은 모두 Tailscale 전용 HTTPS
 프록시 `https://t3.<host>.tailscale.jungbl33.com`을 노출한다.
 
-- 워크스테이션에서는 GUI 앱(`t3code-desktop`)의 **Local environment**를 끈
-  상태로 두어 `t3code.service`가 포트 `3773`을 단독 소유하게 유지한다.
+- 워크스테이션에서는 `t3code.service`의 `ExecStartPre`(`t3-workstation-prepare-runtime`)가
+  `~/.t3/userdata/desktop-settings.json`에 `localEnvironmentEnabled: false`를 기록해
+  GUI 앱(`t3code-desktop`)이 `~/.t3` 락이나 포트 `3773`을 두고 충돌하지 않게 유지한다.
+  데스크톱 앱에서 로컬 워크스테이션 환경이 필요하면 `host-setup t3-link --code`로 발급한
+  코드로 `https://t3.<host>.tailscale.jungbl33.com`(또는 `http://127.0.0.1:3773`)을 연결한다.
 - 각 호스트에서 `host-setup t3-link --status`로 리스너와 3개 peer 링크 상태를
   점검하고, `host-setup t3-link`로 상호 페어링한다(워크스테이션에서 Orion 링크는
   SSH를 통해 자동 페어링 코드를 발급해 연결한다; `neumann`·`turing`은

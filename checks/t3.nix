@@ -585,6 +585,23 @@ in
       and .providerInstances.claudeAgent.enabled == true
       and (.providerInstances.claudeAgent.config.binaryPath | startswith("/nix/store/"))
     ' "$PWD/ws-prepare/userdata/settings.json" >/dev/null
+    test "$(stat -c '%a' "$PWD/ws-prepare/userdata/desktop-settings.json")" = "600"
+    ${lib.getExe pkgs.jq} -e '
+      .localEnvironmentEnabled == false
+      and .serverExposureMode == "local-only"
+      and .tailscaleServeEnabled == false
+    ' "$PWD/ws-prepare/userdata/desktop-settings.json" >/dev/null
+
+    printf '{"mainWindowMaximized":true,"localEnvironmentEnabled":true,"tailscaleServeEnabled":true}\n' \
+      > "$PWD/ws-prepare/userdata/desktop-settings.json"
+    "$PWD/ws-prepare/harness"
+    test "$(stat -c '%a' "$PWD/ws-prepare/userdata/desktop-settings.json")" = "600"
+    ${lib.getExe pkgs.jq} -e '
+      .mainWindowMaximized == true
+      and .localEnvironmentEnabled == false
+      and .serverExposureMode == "local-only"
+      and .tailscaleServeEnabled == false
+    ' "$PWD/ws-prepare/userdata/desktop-settings.json" >/dev/null
 
     # Behavioral check of host-setup-t3-link on Orion and Torvalds.
     exercise_t3_link() {

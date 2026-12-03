@@ -39,10 +39,12 @@ let
     text = ''
       settings_dir=${lib.escapeShellArg "${t3State}/userdata"}
       settings_file="$settings_dir/settings.json"
+      desktop_settings_file="$settings_dir/desktop-settings.json"
 
       install -d -m 0700 "$settings_dir"
-      temporary="$(mktemp "$settings_dir/.settings.json.XXXXXX")"
-      trap 'rm -f "$temporary"' EXIT
+      tmp_settings=""
+      tmp_desktop=""
+      trap 'rm -f "$tmp_settings" "$tmp_desktop"' EXIT
 
       if test -e "$settings_file" || test -L "$settings_file"; then
         test -f "$settings_file"
@@ -54,6 +56,7 @@ let
         input=(--null-input)
       fi
 
+      tmp_settings="$(mktemp "$settings_dir/.settings.json.XXXXXX")"
       jq \
         --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
         --arg agy ${lib.escapeShellArg (lib.getExe antigravityPackage)} \
@@ -79,10 +82,32 @@ let
             | .enabled = true
             | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
           )
-        })' "''${input[@]}" >"$temporary"
+        })' "''${input[@]}" >"$tmp_settings"
 
-      chmod 0600 "$temporary"
-      mv -f "$temporary" "$settings_file"
+      chmod 0600 "$tmp_settings"
+      mv -f "$tmp_settings" "$settings_file"
+      tmp_settings=""
+
+      if test -e "$desktop_settings_file" || test -L "$desktop_settings_file"; then
+        test -f "$desktop_settings_file"
+        test ! -L "$desktop_settings_file"
+        test -O "$desktop_settings_file"
+        jq -e 'type == "object"' "$desktop_settings_file" >/dev/null
+        desktop_input=("$desktop_settings_file")
+      else
+        desktop_input=(--null-input)
+      fi
+
+      tmp_desktop="$(mktemp "$settings_dir/.desktop-settings.json.XXXXXX")"
+      jq '(. // {}) * {
+        localEnvironmentEnabled: false,
+        serverExposureMode: "local-only",
+        tailscaleServeEnabled: false
+      }' "''${desktop_input[@]}" >"$tmp_desktop"
+
+      chmod 0600 "$tmp_desktop"
+      mv -f "$tmp_desktop" "$desktop_settings_file"
+      tmp_desktop=""
       trap - EXIT
     '';
   };
