@@ -458,6 +458,13 @@ in
         "Mod+Shift+Up".move-window-to-monitor-up = [ ];
         "Mod+Shift+Down".move-window-to-monitor-down = [ ];
 
+        # Alt+J/K transfer directly to adjacent workspaces, bypassing intra-column
+        # moves and floating Y-coordinate shifts. Use left Alt with kr104.
+        "Mod+Alt+J".move-column-to-workspace-down = [ ];
+        "Mod+Alt+K".move-column-to-workspace-up = [ ];
+        "Mod+Alt+Shift+J".move-window-to-workspace-down = [ ];
+        "Mod+Alt+Shift+K".move-window-to-workspace-up = [ ];
+
         # Ctrl+Shift moves the workspace itself.
         "Mod+Ctrl+Shift+K".move-workspace-up = [ ];
         "Mod+Ctrl+Shift+J".move-workspace-down = [ ];

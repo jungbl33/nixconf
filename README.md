@@ -142,9 +142,10 @@ Niri and COSMIC can match missing window attributes differently.
 ### Shared Niri keyboard workflow
 
 Neumann, Torvalds, and Turing share this keymap. With `H/J/K/L`, `Super`
-changes focus, `Super+Ctrl` moves the selected window, and `Super+Shift`
-resizes it. Use left Ctrl or Alt on the `kr104` layout, which reserves the
-right keys for Hanja and Hangul.
+changes focus, `Super+Ctrl` moves the selected window, `Super+Alt+J/K`
+transfers directly to adjacent workspaces, and `Super+Shift` resizes it.
+Use left Ctrl or Alt on the `kr104` layout, which reserves the right keys
+for Hanja and Hangul.
 
 All keys in this table include **Super**. `1..9,0` means workspace indices
 1 through 10 on the current monitor, not permanent workspace identities.
@@ -159,6 +160,8 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | `Ctrl+H/L` | Move the column left/right, or move the floating window left/right |
 | `Ctrl+J/K` | Move the window down/up within its column, then to the adjacent workspace at the edge. Floating windows move down/up on screen |
 | `Ctrl+U/I` | Send the selected window to the tiling/floating layer |
+| `Alt+J/K` | Transfer the whole column, or floating window, to the adjacent workspace and follow |
+| `Alt+Shift+J/K` | Transfer only the selected window (tiled or floating) to the adjacent workspace and follow |
 | `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
 | `Ctrl+Arrow` | Transfer the whole column, or floating window, to that monitor |
 | `Shift+1..9,0` | Transfer the selected window to that workspace and follow |
