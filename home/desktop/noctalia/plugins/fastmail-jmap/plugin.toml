@@ -7,7 +7,7 @@ license = "MIT"
 icon = "mail"
 description = "Fastmail JMAP SSE notification service with persistent catch-up across reboot and suspend."
 tags = ["mail", "jmap", "fastmail", "notifications"]
-dependencies = ["notify-send", "secret-tool"]
+dependencies = ["notify-send"]
 
 [[setting]]
 key = "account"
@@ -24,25 +24,11 @@ description_key = "settings.session_url.description"
 default = "https://api.fastmail.com/jmap/session"
 
 [[setting]]
-key = "secret_service"
+key = "token_file"
 type = "string"
-label_key = "settings.secret_service.label"
-description_key = "settings.secret_service.description"
-default = "fastmail"
-
-[[setting]]
-key = "secret_scope"
-type = "string"
-label_key = "settings.secret_scope.label"
-description_key = "settings.secret_scope.description"
-default = "mail-notify"
-
-[[setting]]
-key = "secret_account"
-type = "string"
-label_key = "settings.secret_account.label"
-description_key = "settings.secret_account.description"
-default = "me@jungbl33.com"
+label_key = "settings.token_file.label"
+description_key = "settings.token_file.description"
+default = "/run/agenix/fastmail-jmap-notify"
 
 [[setting]]
 key = "poll_fallback_seconds"

@@ -858,19 +858,34 @@ across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail
   AppImage wrapper for the native Rust GUI (`v0.1.0-alpha.7`, alpha caveat:
   upstream JMAP send issue `#572`; notifications remain owned by Noctalia).
 
-API tokens stay in `gnome-keyring` (unlocked automatically by `greetd` PAM) and
-are never stored in Nix. On each workstation, run `host-setup fastmail`
-(`host-setup-fastmail`, with `--status`, `--force`, `--notify-only`, or
-`--mail-only`) once to store the two Fastmail API tokens (read-only Mail scope
-for notifications, Mail + Submission scope for `aerc`), or invoke `secret-tool`
-directly:
+API tokens are provisioned via `agenix` onto `/run/agenix/fastmail-jmap-notify`
+(read-only Mail scope for Noctalia) and `/run/agenix/fastmail-jmap-mail` (Mail +
+Submission scope for `aerc`), owned by `jungblee` (`0400`) and decrypted on boot
+using each workstation's `/etc/age/host.key` identity. Plaintext tokens never
+enter Nix or Git.
 
-```nu
-host-setup fastmail
-# Equivalent underlying secret-tool prompts:
-# secret-tool store --label="Fastmail JMAP Notify (me@jungbl33.com)" service fastmail scope mail-notify account me@jungbl33.com
-# secret-tool store --label="Fastmail JMAP Mail (me@jungbl33.com)" service fastmail scope mail account me@jungbl33.com
-```
+To enroll or rotate tokens across workstations:
+
+1. Bootstrap each workstation's identity key (`host-setup age-key`) and add
+   its `age1...` public key to
+   [roles/jungblee-workstation/fastmail-agenix-rules.nix](roles/jungblee-workstation/fastmail-agenix-rules.nix).
+2. Create or rekey the encrypted `.age` files (stored alongside the rules file,
+   never as plaintext or placeholder values):
+
+   ```sh
+   cd roles/jungblee-workstation
+   RULES=./fastmail-agenix-rules.nix nix run ../..#agenix -- -e fastmail-jmap-notify.age
+   RULES=./fastmail-agenix-rules.nix nix run ../..#agenix -- -e fastmail-jmap-mail.age
+   # Later when adding hosts or rotating tokens with your recovery key:
+   RULES=./fastmail-agenix-rules.nix nix run ../..#agenix -- --rekey -i /path/to/recovery.agekey
+   ```
+
+3. Set `enrollment` for `fastmail-secrets.nix` in
+   [roles/jungblee-workstation/default.nix](roles/jungblee-workstation/default.nix)
+   (listing enrolled host names, both `.age` files, and recipient keys), then run
+   `nh os switch`. Before a workstation is enrolled in `hosts`, switching and
+   booting remain clean and the Noctalia plugin stays in `waiting-token` / retry
+   mode without failing activation.
 
 ### Other workstation applications
 
