@@ -39,6 +39,10 @@ let
         --notify-only  Operate only on scope 'mail-notify' (Noctalia JMAP plugin)
         --mail-only    Operate only on scope 'mail' (aerc JMAP account)
         -h, --help     Show this help
+
+      After storing tokens:
+        - In Fastmail Desktop, disable in-app desktop notifications so Noctalia's
+          JMAP plugin remains the single notification owner.
       EOF
             }
 
