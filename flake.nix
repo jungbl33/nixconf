@@ -148,6 +148,7 @@
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;
           zenPackage = zen-browser.packages.${system}.default;
+          agenixNixosModule = agenix.nixosModules.default;
         }
       );
 
