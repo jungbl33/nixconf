@@ -130,7 +130,7 @@ let
 
   # T3 keeps provider settings in mutable state under .providerInstances.
   # Keep the existing Antigravity instance ID and sign-in choices while
-  # enforcing the two pinned executables, removing retired top-level .providers
+  # enforcing the three pinned executables, removing retired top-level .providers
   # keys, and preserving unrelated presentation preferences.
   t3SettingsPolicy = pkgs.writeShellApplication {
     name = "t3-orion-prepare-runtime";
@@ -323,7 +323,7 @@ let
     ${lib.getExe desktop.waitForKeyring} || exit 78
     export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
     export T3CODE_PORT=${toString listenPort}
-    export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg (lib.getExe pkgs.cloudflared)}
+    export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg t3Setup.cloudflaredPath}
     export LD_LIBRARY_PATH=${lib.escapeShellArg desktop.libraryPath}
     exec ${lib.getExe' desktop.package "t3code-desktop"} --password-store=gnome-libsecret
   '';
@@ -339,43 +339,16 @@ let
         --ttl 15m "$@"
     '';
   };
-  hostSetupT3Link = pkgs.writeShellApplication {
-    name = "host-setup-t3-link";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.gnugrep
-      pkgs.iproute2
-      pkgs.jq
-      pkgs.openssh
-      pkgs.systemd
-    ];
-    runtimeEnv = {
-      T3_BIN = t3Executable;
-      T3_STATE = t3State;
-      LOCAL_PORT = toString listenPort;
-      HOST_NAME = "orion";
-      SELF_URL = "https://t3.orion.tailscale.jungbl33.com";
-      PEERS = "neumann torvalds turing";
-      USER_NAME = userName;
-    };
-    text = builtins.readFile ../../../profiles/host-setup-t3-link.sh;
-  };
-
-  hostSetupT3Connect = pkgs.writeShellApplication {
-    name = "host-setup-t3-connect";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.jq
-      pkgs.systemd
-    ];
-    runtimeEnv = {
-      T3_BIN = t3Executable;
-      T3_STATE = t3State;
-      T3CODE_CLOUDFLARED_PATH = lib.getExe pkgs.cloudflared;
-      HOST_NAME = "orion";
-      USER_NAME = userName;
-    };
-    text = builtins.readFile ../../../profiles/host-setup-t3-connect.sh;
+  t3Setup = import ../../../profiles/t3-setup.nix {
+    inherit
+      lib
+      pkgs
+      t3CodePackage
+      t3State
+      listenPort
+      userName
+      ;
+    hostName = "orion";
   };
 in
 {
@@ -446,12 +419,11 @@ in
       home.packages = [
         t3CodePackage
         t3Pair
-        hostSetupT3Link
-        hostSetupT3Connect
         desktop.unlockKeyring
-      ];
+      ]
+      ++ t3Setup.packages;
 
-      home.sessionVariables.T3CODE_CLOUDFLARED_PATH = lib.getExe pkgs.cloudflared;
+      home.sessionVariables = t3Setup.sessionVariables;
 
       xdg.mimeApps = {
         enable = true;

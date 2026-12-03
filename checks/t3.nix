@@ -639,6 +639,25 @@ in
       and .tailscaleServeEnabled == false
     ' "$PWD/ws-prepare/userdata/desktop-settings.json" >/dev/null
 
+    patch_t3_wrapper() {
+      local src="$1"
+      local stubs="$2"
+      local out="$3"
+      ${lib.getExe orion.pkgs.python3} - "$src" "$stubs" "$out" <<'PY'
+    import os
+    import re
+    import sys
+    from pathlib import Path
+
+    src, stubs, out = sys.argv[1:]
+    text = Path(src).read_text(encoding="utf-8")
+    text = re.sub(r"^T3_BIN=.*$", f"T3_BIN={stubs}/t3", text, flags=re.M)
+    text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
+    Path(out).write_text(text, encoding="utf-8")
+    os.chmod(out, 0o700)
+    PY
+    }
+
     # Behavioral check of host-setup-t3-link on Orion and Torvalds.
     exercise_t3_link() {
       local host_name="$1"
@@ -666,19 +685,7 @@ in
       cp ${t3Stub} "$work/stubs/t3"
       chmod +x "$work/stubs/systemctl" "$work/stubs/ss" "$work/stubs/t3"
 
-      ${lib.getExe orion.pkgs.python3} - "$exe" "$work/stubs" "$work/t3-link" <<'PY'
-    import os
-    import re
-    import sys
-    from pathlib import Path
-
-    src, stubs, out = sys.argv[1:]
-    text = Path(src).read_text(encoding="utf-8")
-    text = re.sub(r"^T3_BIN=.*$", f"T3_BIN={stubs}/t3", text, flags=re.M)
-    text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
-    Path(out).write_text(text, encoding="utf-8")
-    os.chmod(out, 0o700)
-    PY
+      patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-link"
 
       printf '%s\n' "$peers_json" > "$work/all-reachable.json"
       T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
@@ -734,19 +741,7 @@ in
       cp ${t3Stub} "$work/stubs/t3"
       chmod +x "$work/stubs/systemctl" "$work/stubs/t3"
 
-      ${lib.getExe orion.pkgs.python3} - "$exe" "$work/stubs" "$work/t3-connect" <<'PY'
-    import os
-    import re
-    import sys
-    from pathlib import Path
-
-    src, stubs, out = sys.argv[1:]
-    text = Path(src).read_text(encoding="utf-8")
-    text = re.sub(r"^T3_BIN=.*$", f"T3_BIN={stubs}/t3", text, flags=re.M)
-    text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
-    Path(out).write_text(text, encoding="utf-8")
-    os.chmod(out, 0o700)
-    PY
+      patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-connect"
 
       printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' > "$work/reachable.json"
       printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/unlinked.json"

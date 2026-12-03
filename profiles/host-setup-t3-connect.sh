@@ -147,8 +147,9 @@ restart_and_wait() {
 }
 
 if [[ "$mode" == "status" ]]; then
-  print_status
-  exit $?
+  rc=0
+  print_status || rc=$?
+  exit "$rc"
 fi
 
 if [[ "$(id -u)" -eq 0 ]]; then
@@ -164,8 +165,9 @@ if [[ "$force" == "false" ]] && is_linked_json "$current_json"; then
     exit 0
   fi
   restart_and_wait || true
-  print_status
-  exit $?
+  rc=0
+  print_status || rc=$?
+  exit "$rc"
 fi
 
 link_args=(connect link --base-dir "$T3_STATE")

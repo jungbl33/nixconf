@@ -45,6 +45,36 @@ valid_access() {
   esac
 }
 
+peer_url() {
+  printf 'https://t3.%s.%s\n' "$1" "$DOMAIN_SUFFIX"
+}
+
+set_mode() {
+  local next_mode="$1" flag="$2"
+  if [[ "$mode" != "setup" && "$mode" != "$next_mode" ]]; then
+    printf 'host-setup-t3-link: %s cannot be combined with other actions\n' "$flag" >&2
+    exit 2
+  fi
+  mode="$next_mode"
+}
+
+require_value() {
+  local flag="$1" count="$2"
+  if [[ "$count" -lt 2 ]]; then
+    printf 'host-setup-t3-link: missing value for %s\n' "$flag" >&2
+    exit 2
+  fi
+}
+
+link_peer_with_code() {
+  local url="$1" pairing_code="$2"
+  "$T3_BIN" --log-level warn environment link \
+    --base-dir "$T3_STATE" \
+    "$url" \
+    --pairing-code "$pairing_code" \
+    --access "$access"
+}
+
 mode="setup"
 strict=false
 force=false
@@ -62,11 +92,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --status)
-      if [[ "$mode" != "setup" && "$mode" != "status" ]]; then
-        printf 'host-setup-t3-link: --status cannot be combined with other actions\n' >&2
-        exit 2
-      fi
-      mode="status"
+      set_mode "status" "--status"
       shift
       ;;
     --strict)
@@ -78,34 +104,21 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --code)
-      if [[ "$mode" != "setup" && "$mode" != "code" ]]; then
-        printf 'host-setup-t3-link: --code cannot be combined with other actions\n' >&2
-        exit 2
-      fi
-      mode="code"
+      set_mode "code" "--code"
       shift
       ;;
     --ttl)
-      if [[ $# -lt 2 ]]; then
-        printf 'host-setup-t3-link: missing value for --ttl\n' >&2
-        exit 2
-      fi
+      require_value "--ttl" "$#"
       ttl="$2"
       shift 2
       ;;
     --label)
-      if [[ $# -lt 2 ]]; then
-        printf 'host-setup-t3-link: missing value for --label\n' >&2
-        exit 2
-      fi
+      require_value "--label" "$#"
       label="$2"
       shift 2
       ;;
     --access)
-      if [[ $# -lt 2 ]]; then
-        printf 'host-setup-t3-link: missing value for --access\n' >&2
-        exit 2
-      fi
+      require_value "--access" "$#"
       access="$2"
       if ! valid_access "$access"; then
         printf 'host-setup-t3-link: invalid --access mode: %s\n' "$access" >&2
@@ -114,28 +127,14 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --from)
-      if [[ $# -lt 2 ]]; then
-        printf 'host-setup-t3-link: missing value for --from\n' >&2
-        exit 2
-      fi
-      if [[ "$mode" != "setup" && "$mode" != "from" ]]; then
-        printf 'host-setup-t3-link: --from cannot be combined with other actions\n' >&2
-        exit 2
-      fi
-      mode="from"
+      require_value "--from" "$#"
+      set_mode "from" "--from"
       from_path="$2"
       shift 2
       ;;
     --unlink)
-      if [[ $# -lt 2 ]]; then
-        printf 'host-setup-t3-link: missing value for --unlink\n' >&2
-        exit 2
-      fi
-      if [[ "$mode" != "setup" && "$mode" != "unlink" ]]; then
-        printf 'host-setup-t3-link: --unlink cannot be combined with other actions\n' >&2
-        exit 2
-      fi
-      mode="unlink"
+      require_value "--unlink" "$#"
+      set_mode "unlink" "--unlink"
       unlink_peer="$2"
       shift 2
       ;;
@@ -182,8 +181,9 @@ list_links_json() {
 find_peer_entry_json() {
   local links_json="$1"
   local peer="$2"
-  local peer_url="https://t3.${peer}.tailscale.jungbl33.com"
-  jq -c --arg peer "$peer" --arg url "$peer_url" '
+  local target_url=""
+  target_url="$(peer_url "$peer")"
+  jq -c --arg peer "$peer" --arg url "$target_url" '
     first(.[] | select((.label == $peer) or ((.urls // []) | any(. == $url or startswith($url + "/"))))) // empty
   ' <<<"$links_json"
 }
@@ -230,7 +230,7 @@ run_status() {
   for peer in $PEERS; do
     entry="$(find_peer_entry_json "$links_json" "$peer")"
     if [[ -z "$entry" ]]; then
-      printf '  %-10s [NOT LINKED] https://t3.%s.tailscale.jungbl33.com\n' "$peer" "$peer"
+      printf '  %-10s [NOT LINKED] %s\n' "$peer" "$(peer_url "$peer")"
       ok=1
     else
       p_status="$(jq -r '.status // "unknown"' <<<"$entry")"
@@ -261,8 +261,9 @@ run_status() {
 }
 
 if [[ "$mode" == "status" ]]; then
-  run_status
-  exit $?
+  rc=0
+  run_status || rc=$?
+  exit "$rc"
 fi
 
 if [[ "$(id -u)" -eq 0 ]]; then
@@ -317,7 +318,7 @@ links_json="$(list_links_json)"
 skipped_any=false
 
 for peer in "${target_peers[@]}"; do
-  peer_url="https://t3.${peer}.tailscale.jungbl33.com"
+  target_url="$(peer_url "$peer")"
   entry="$(find_peer_entry_json "$links_json" "$peer")"
   if [[ -n "$entry" ]]; then
     p_status="$(jq -r '.status // "unknown"' <<<"$entry")"
@@ -339,11 +340,7 @@ for peer in "${target_peers[@]}"; do
       "PATH=\"/etc/profiles/per-user/${USER_NAME}/bin:\$PATH\" host-setup-t3-link --code --label '${HOST_NAME}'" 2>/dev/null)"; then
       auto_code="${ssh_out##*[[:space:]]}"
       if [[ -n "$auto_code" ]]; then
-        "$T3_BIN" --log-level warn environment link \
-          --base-dir "$T3_STATE" \
-          "$peer_url" \
-          --pairing-code "$auto_code" \
-          --access "$access"
+        link_peer_with_code "$target_url" "$auto_code"
         linked_peer=true
       fi
     fi
@@ -359,11 +356,7 @@ for peer in "${target_peers[@]}"; do
       pasted="${pasted%"${pasted##*[![:space:]]}"}"
       if [[ -n "$pasted" ]]; then
         code="${pasted##*[[:space:]]}"
-        "$T3_BIN" --log-level warn environment link \
-          --base-dir "$T3_STATE" \
-          "$peer_url" \
-          --pairing-code "$code" \
-          --access "$access"
+        link_peer_with_code "$target_url" "$code"
       else
         printf 'Skipped %s.\n' "$peer"
         skipped_any=true
@@ -376,8 +369,8 @@ for peer in "${target_peers[@]}"; do
 done
 
 printf '\n'
-run_status
-rc=$?
+rc=0
+run_status || rc=$?
 if [[ "$skipped_any" == "true" && "$rc" -eq 0 ]]; then
   exit 1
 fi
