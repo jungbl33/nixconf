@@ -490,21 +490,28 @@ To try Aven locally without configuring sync, press **Super+A** or open
 **Aven** from the Noctalia launcher on a workstation, or run `aven demo` /
 `aven` in a terminal on any host. To enable private Tailscale-only HTTPS sync
 through Orion (`https://orion.tailscale.jungbl33.com`, resolving to Orion's
-Tailscale IP `100.96.78.10`):
+Tailscale IP `100.96.78.10`), use the host-scoped `host-setup aven`
+(`host-setup-aven`) wrapper or run the underlying commands directly:
 
 ```sh
-# On Orion (as jungblee)
-aven server setup --url https://orion.tailscale.jungbl33.com
-sudo systemctl start aven-server
-systemctl status acme-orion.tailscale.jungbl33.com caddy aven-server
+# On Orion (as jungblee; supports --status and --force)
+host-setup aven
+# Equivalent underlying steps:
+# aven server setup --url https://orion.tailscale.jungbl33.com
+# sudo systemctl start aven-server
+# systemctl status acme-orion.tailscale.jungbl33.com caddy aven-server
 
-# On the first client device (using the one-hour setup invitation)
-aven sync setup
-aven config set sync.enabled true
-aven daemon install
+# On the first client device (using the one-hour setup invitation; supports --status, --force)
+host-setup aven
+# Equivalent underlying steps:
+# aven sync setup
+# aven config set sync.enabled true
+# aven daemon install
 
 # Add laptops or the iOS/Android Aven app
-aven sync invite
+host-setup aven --invite
+# Equivalent underlying command:
+# aven sync invite
 ```
 
 `aven-server.service` is gated by
