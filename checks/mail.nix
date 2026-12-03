@@ -100,6 +100,26 @@ let
     !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
   ) missingRecoveryTorvalds.assertions;
 
+  duplicateKeyTorvalds =
+    (torvalds.extendModules {
+      modules = [
+        (import ../roles/jungblee-workstation/fastmail-secrets.nix {
+          userName = "jungblee";
+          enrollment = testEnrollment // {
+            notifyRecipients = [
+              "age1e6kc428x2qz2l55ya7yslsx80amg7k3nqrh957uw63kn969fhqlschmlhu"
+              "age1e6kc428x2qz2l55ya7yslsx80amg7k3nqrh957uw63kn969fhqlschmlhu"
+            ];
+          };
+        })
+      ];
+    }).config;
+
+  duplicateKeyRejected = builtins.any (
+    entry:
+    !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
+  ) duplicateKeyTorvalds.assertions;
+
   enrolledNotifySecret = enrolledTorvalds.age.secrets.fastmail-jmap-notify or null;
   enrolledMailSecret = enrolledTorvalds.age.secrets.fastmail-jmap-mail or null;
 
@@ -211,7 +231,8 @@ let
       (unenrolledNeumann.age.secrets ? fastmail-jmap-notify)
       || (unenrolledNeumann.age.secrets ? fastmail-jmap-mail)
     ) "unenrolled-neumann-unexpected-fastmail-secrets"
-    ++ lib.optional (!missingRecoveryRejected) "fastmail-missing-recovery-assertion-did-not-fire";
+    ++ lib.optional (!missingRecoveryRejected) "fastmail-missing-recovery-assertion-did-not-fire"
+    ++ lib.optional (!duplicateKeyRejected) "fastmail-duplicate-key-assertion-did-not-fire";
 
   validatedNoctaliaConfig =
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
