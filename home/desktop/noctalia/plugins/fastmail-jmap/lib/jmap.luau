@@ -113,9 +113,7 @@ function M.createService(host)
 	local cfg = {
 		account = "me@jungbl33.com",
 		sessionUrl = "https://api.fastmail.com/jmap/session",
-		secretService = "fastmail",
-		secretScope = "mail-notify",
-		secretAccount = "me@jungbl33.com",
+		tokenFile = "/run/agenix/fastmail-jmap-notify",
 		pollFallbackMs = 300000,
 		maxNotificationsPerSync = 25,
 	}
@@ -131,7 +129,6 @@ function M.createService(host)
 
 	local runtime = {
 		token = nil,
-		tokenFetchInFlight = false,
 		session = nil,
 		sessionFetchInFlight = false,
 		syncInFlight = false,
@@ -290,9 +287,7 @@ function M.createService(host)
 		end
 		cfg.account = strCfg("account", cfg.account)
 		cfg.sessionUrl = strCfg("session_url", cfg.sessionUrl)
-		cfg.secretService = strCfg("secret_service", cfg.secretService)
-		cfg.secretScope = strCfg("secret_scope", cfg.secretScope)
-		cfg.secretAccount = strCfg("secret_account", cfg.secretAccount)
+		cfg.tokenFile = strCfg("token_file", cfg.tokenFile)
 		cfg.pollFallbackMs = intCfg("poll_fallback_seconds", 300, 30, 3600) * 1000
 		cfg.maxNotificationsPerSync = intCfg("max_notifications_per_sync", 25, 1, 100)
 	end
@@ -950,40 +945,19 @@ function M.createService(host)
 		end
 	end
 
-	local function fetchToken(reason)
-		if runtime.tokenFetchInFlight then
-			return
+	local function loadToken()
+		if type(cfg.tokenFile) ~= "string" or cfg.tokenFile == "" or not h.fileExists(cfg.tokenFile) then
+			return nil
 		end
-		runtime.tokenFetchInFlight = true
-		local accepted = h.runAsync({
-			"secret-tool",
-			"lookup",
-			"service",
-			cfg.secretService,
-			"scope",
-			cfg.secretScope,
-			"account",
-			cfg.secretAccount,
-		}, function(res)
-			runtime.tokenFetchInFlight = false
-			if runtime.suspended then
-				return
-			end
-			local token = (type(res) == "table" and res.exitCode == 0 and not res.timedOut)
-					and trim(res.stdout or "")
-				or ""
-			if token == "" then
-				setStatus("waiting-token")
-				scheduleRetry("keyring token unavailable")
-				return
-			end
-			runtime.token = token
-			fetchSession(reason)
-		end)
-		if not accepted then
-			runtime.tokenFetchInFlight = false
-			scheduleRetry("secret-tool launch failed")
+		local raw = h.readFile(cfg.tokenFile)
+		if type(raw) ~= "string" then
+			return nil
 		end
+		local token = trim(raw)
+		if token == "" then
+			return nil
+		end
+		return token
 	end
 
 	ensureReadyAndSync = function(reason)
@@ -991,8 +965,13 @@ function M.createService(host)
 			return
 		end
 		if runtime.token == nil then
-			fetchToken(reason)
-			return
+			local token = loadToken()
+			if token == nil then
+				setStatus("waiting-token")
+				scheduleRetry("token file unavailable")
+				return
+			end
+			runtime.token = token
 		end
 		if runtime.session == nil then
 			fetchSession(reason)
@@ -1059,9 +1038,9 @@ function M.createService(host)
 	end
 
 	function controller.onConfigChanged()
-		local prevSecret = cfg.secretService .. "|" .. cfg.secretScope .. "|" .. cfg.secretAccount .. "|" .. cfg.sessionUrl
+		local prevSecret = cfg.tokenFile .. "|" .. cfg.sessionUrl
 		readConfig()
-		local nextSecret = cfg.secretService .. "|" .. cfg.secretScope .. "|" .. cfg.secretAccount .. "|" .. cfg.sessionUrl
+		local nextSecret = cfg.tokenFile .. "|" .. cfg.sessionUrl
 		if prevSecret ~= nextSecret then
 			invalidateAuth()
 		end

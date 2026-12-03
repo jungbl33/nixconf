@@ -207,11 +207,14 @@ local function assertEq(actual, expected, msg)
 	end
 end
 
-local function makeMockHost(initialFiles)
+local function makeMockHost(initialFiles, opts)
 	local clockMs = 100000
 	local files = {}
 	for k, v in pairs(initialFiles or {}) do
 		files[k] = v
+	end
+	if files["/run/agenix/fastmail-jmap-notify"] == nil and (opts == nil or opts.tokenFileContent ~= false) then
+		files["/run/agenix/fastmail-jmap-notify"] = (opts and opts.tokenFileContent) or "fmu1-secret-token\n"
 	end
 	local sharedState = {}
 	local watchers = {}
@@ -219,7 +222,6 @@ local function makeMockHost(initialFiles)
 	local notifications = {}
 	local httpQueue = {}
 	local activeStream = nil
-	local tokenResponse = { exitCode = 0, stdout = "fmu1-secret-token\n", stderr = "", timedOut = false }
 	local notifyBehavior = function(_argv)
 		return { exitCode = 0, stdout = "", stderr = "", timedOut = false }
 	end
@@ -262,9 +264,7 @@ local function makeMockHost(initialFiles)
 			local defaults = {
 				account = "me@jungbl33.com",
 				session_url = "https://api.fastmail.com/jmap/session",
-				secret_service = "fastmail",
-				secret_scope = "mail-notify",
-				secret_account = "me@jungbl33.com",
+				token_file = "/run/agenix/fastmail-jmap-notify",
 				poll_fallback_seconds = 300,
 				max_notifications_per_sync = 25,
 			}
@@ -289,10 +289,7 @@ local function makeMockHost(initialFiles)
 			return true
 		end,
 		runAsync = function(argv, cb)
-			if argv[1] == "secret-tool" then
-				cb(tokenResponse)
-				return true
-			elseif argv[1] == "notify-send" then
+			if argv[1] == "notify-send" then
 				local res = notifyBehavior(argv)
 				if res.exitCode == 0 and not res.timedOut then
 					table.insert(notifications, {
@@ -350,8 +347,8 @@ local function makeMockHost(initialFiles)
 		advanceMs = function(ms)
 			clockMs = clockMs + ms
 		end,
-		setTokenResponse = function(res)
-			tokenResponse = res
+		setTokenFileContent = function(content)
+			files["/run/agenix/fastmail-jmap-notify"] = content
 		end,
 		setNotifyBehavior = function(fn)
 			notifyBehavior = fn
@@ -709,15 +706,79 @@ do
 	assertEq(opens2, 2, "SSE reopened after resume")
 end
 
--- Test 5: Missing token retries cleanly without leaking secrets in logs
+-- Test 5: Missing or empty token file retries cleanly without leaking secrets in logs
 do
-	local env = makeMockHost({})
-	env.setTokenResponse({ exitCode = 1, stdout = "", stderr = "keyring locked", timedOut = false })
+	local env = makeMockHost({}, { tokenFileContent = false })
 	local svc = jmap.createService(env.host)
 	svc.init()
-	assertEq(env.sharedState.status, "retrying", "retries when token missing")
+	assertEq(env.sharedState.status, "retrying", "retries when token file missing")
+
+	local blankEnv = makeMockHost({ ["/run/agenix/fastmail-jmap-notify"] = "  \t\n" })
+	local blankSvc = jmap.createService(blankEnv.host)
+	blankSvc.init()
+	assertEq(blankEnv.sharedState.status, "retrying", "retries when token file whitespace")
+end
+
+-- Test 6: Token rotation re-reads agenix file after 401 without restarting service
+do
+	local env = makeMockHost({})
+	local seenAuth = {}
+	local sessionBody = json.encode({
+		apiUrl = "https://api.fastmail.com/jmap/api/",
+		eventSourceUrl = "https://api.fastmail.com/jmap/event/?types={types}&closeafter={closeafter}&ping={ping}",
+		primaryAccounts = {
+			["urn:ietf:params:jmap:mail"] = "u1234",
+		},
+	})
+
+	env.setHttpHandler(function(req)
+		table.insert(seenAuth, req.headers[1])
+		if req.headers[1] == "Authorization: Bearer fmu1-secret-token" then
+			return { ok = true, status = 401, body = "" }
+		end
+		assertEq(req.headers[1], "Authorization: Bearer fmu1-rotated-token", "uses rotated bearer token")
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = sessionBody }
+		end
+		local payload = json.decode(req.body)
+		local firstMethod = payload.methodCalls[1][1]
+		if firstMethod == "Mailbox/get" then
+			return {
+				ok = true,
+				status = 200,
+				body = json.encode({
+					methodResponses = {
+						{ "Mailbox/get", { list = { { id = "mb-inbox", name = "Inbox", role = "inbox" } } }, "mb" },
+					},
+				}),
+			}
+		end
+		return {
+			ok = true,
+			status = 200,
+			body = json.encode({
+				methodResponses = {
+					{ "Email/query", { ids = {}, total = 0 }, "q" },
+					{ "Email/get", { state = "s-rot", list = {} }, "g" },
+				},
+			}),
+		}
+	end)
+
+	local svc = jmap.createService(env.host)
+	svc.init()
+	assertEq(seenAuth[1], "Authorization: Bearer fmu1-secret-token", "initial bearer token sent")
+	assertEq(env.sharedState.status, "retrying", "schedules retry after 401")
+
+	env.setTokenFileContent("fmu1-rotated-token\n")
+	env.advanceMs(5000)
+	svc.update()
+
+	assertEq(seenAuth[2], "Authorization: Bearer fmu1-rotated-token", "reloads rotated token after backoff")
+	assertEq(env.sharedState.unread_count, 0, "completes sync with rotated token")
 	for _, entry in ipairs(env.logs) do
-		assert(not string.find(entry, "fmu1-secret-token", 1, true), "secret must never appear in logs")
+		assert(not string.find(entry, "fmu1-secret-token", 1, true), "old secret must never appear in logs")
+		assert(not string.find(entry, "fmu1-rotated-token", 1, true), "new secret must never appear in logs")
 	end
 end
 
