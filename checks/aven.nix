@@ -116,10 +116,32 @@ let
     ++ lib.optional (lib.any (portAllowedInScope 3746) allFirewallScopes) "aven-port-opened-in-firewall";
 in
 {
-  aven-contract = pkgs.runCommand "aven-contract" { } ''
-    ${
-      if failures == [ ] then "" else throw "Aven contract failed: ${lib.concatStringsSep ", " failures}"
-    }
-    touch "$out"
-  '';
+  aven-contract =
+    let
+      findSetup = builtins.filter (p: (lib.getName p) == "host-setup-aven");
+      orionSetupPkgs = findSetup orion.config.environment.systemPackages;
+      hmSetupPkgs = host: findSetup (host.config.home-manager.users.jungblee.home.packages or [ ]);
+      neumannSetupPkgs = hmSetupPkgs neumann;
+      torvaldsSetupPkgs = hmSetupPkgs torvalds;
+      turingSetupPkgs = hmSetupPkgs turing;
+    in
+    assert builtins.length orionSetupPkgs == 1;
+    assert builtins.length neumannSetupPkgs == 1;
+    assert builtins.length torvaldsSetupPkgs == 1;
+    assert builtins.length turingSetupPkgs == 1;
+    let
+      orionSetupPkg = builtins.head orionSetupPkgs;
+      torvaldsSetupPkg = builtins.head torvaldsSetupPkgs;
+    in
+    assert orionSetupPkg != torvaldsSetupPkg;
+    pkgs.runCommand "aven-contract" { } ''
+      ${
+        if failures == [ ] then "" else throw "Aven contract failed: ${lib.concatStringsSep ", " failures}"
+      }
+      ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' ${lib.escapeShellArg (lib.getExe orionSetupPkg)}
+      ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)}
+      ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --help >/dev/null
+      ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --help >/dev/null
+      touch "$out"
+    '';
 }
