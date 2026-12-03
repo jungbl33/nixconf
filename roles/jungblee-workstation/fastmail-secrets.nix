@@ -20,7 +20,8 @@ let
   };
   hasIndependentRecovery =
     hosts: recipients:
-    builtins.length (builtins.filter (lib.hasPrefix "age1") recipients) > builtins.length hosts;
+    builtins.length (lib.unique (builtins.filter (lib.hasPrefix "age1") recipients))
+    > builtins.length hosts;
 in
 {
   imports = lib.optional (agenixNixosModule != null) agenixNixosModule;
