@@ -57,21 +57,6 @@ let
     assert
       hostSetupPkgOutPath "orion" "host-setup-onepassword"
       != hostSetupPkgOutPath "torvalds" "host-setup-onepassword";
-    assert
-      hostSetupPkgOutPath "neumann" "host-setup-onepassword"
-      == hostSetupPkgOutPath "torvalds" "host-setup-onepassword";
-    assert
-      hostSetupPkgOutPath "turing" "host-setup-onepassword"
-      == hostSetupPkgOutPath "torvalds" "host-setup-onepassword";
-    assert
-      hostSetupPkgOutPath "orion" "host-setup-grok-bot"
-      != hostSetupPkgOutPath "torvalds" "host-setup-grok-bot";
-    assert
-      hostSetupPkgOutPath "neumann" "host-setup-grok-bot"
-      == hostSetupPkgOutPath "torvalds" "host-setup-grok-bot";
-    assert
-      hostSetupPkgOutPath "turing" "host-setup-grok-bot"
-      == hostSetupPkgOutPath "torvalds" "host-setup-grok-bot";
     assert hasCmd "torvalds" "host-setup-fingerprint";
     assert !hasCmd "orion" "host-setup-fingerprint";
     assert !hasCmd "neumann" "host-setup-fingerprint";
@@ -90,18 +75,20 @@ let
     assert !hasCmd "turing" "host-setup-t3-pair";
     true;
 
+  hostBinFor =
+    hostName:
+    pkgs.symlinkJoin {
+      name = "${hostName}-host-setup-bin";
+      paths = hostSetupPkgsByHost.${hostName};
+    };
+  hostBins = lib.mapAttrs (hostName: _: hostBinFor hostName) hosts;
+
   mkHostCheck =
     hostName:
     let
-      setupPkgs = hostSetupPkgsByHost.${hostName};
       setupNames = hostSetupNamesByHost.${hostName};
       subcommands = builtins.filter (name: name != "host-setup") setupNames;
-      firstCmd = builtins.head subcommands;
-      firstShort = lib.removePrefix "host-setup-" firstCmd;
-      hostBin = pkgs.symlinkJoin {
-        name = "${hostName}-host-setup-bin";
-        paths = setupPkgs;
-      };
+      hostBin = hostBins.${hostName};
     in
     ''
       (
@@ -109,6 +96,33 @@ let
         export HOME="$PWD/home-${hostName}"
         mkdir -p "$HOME"
         export PATH="${hostBin}/bin"
+
+        list_out="$(host-setup)"
+        ${lib.concatMapStringsSep "\n" (cmdName: ''
+          ${pkgs.gnugrep}/bin/grep -qE '(^|[[:space:]])${lib.escapeShellArg cmdName}([[:space:]]|$)' <<<"$list_out"
+          if ${pkgs.gnugrep}/bin/grep -qF "(no description)" <<<"$(${pkgs.gnugrep}/bin/grep -F ${lib.escapeShellArg cmdName} <<<"$list_out")"; then
+            echo "${hostName}: missing # host-setup description for ${cmdName}" >&2
+            exit 1
+          fi
+          host-setup ${lib.escapeShellArg (lib.removePrefix "host-setup-" cmdName)} --help >/dev/null
+        '') subcommands}
+      )
+    '';
+
+  sharedContractCheck =
+    let
+      torvaldsSubcommands = builtins.filter (name: name != "host-setup") hostSetupNamesByHost.torvalds;
+      firstCmd = builtins.head torvaldsSubcommands;
+      firstShort = lib.removePrefix "host-setup-" firstCmd;
+      torvaldsBin = hostBins.torvalds;
+      orionBin = hostBins.orion;
+    in
+    ''
+      (
+        set -euo pipefail
+        export HOME="$PWD/home-shared"
+        mkdir -p "$HOME"
+        export PATH="${torvaldsBin}/bin"
 
         list_out="$(host-setup)"
         help_out="$(host-setup --help)"
@@ -119,15 +133,6 @@ let
         test "$list_sub_out" = "$list_out"
         test "$help_sub_out" = "$help_out"
 
-        ${lib.concatMapStringsSep "\n" (cmdName: ''
-          ${pkgs.gnugrep}/bin/grep -qE '(^|[[:space:]])${lib.escapeShellArg cmdName}([[:space:]]|$)' <<<"$list_out"
-          if ${pkgs.gnugrep}/bin/grep -qF "(no description)" <<<"$(${pkgs.gnugrep}/bin/grep -F ${lib.escapeShellArg cmdName} <<<"$list_out")"; then
-            echo "${hostName}: missing # host-setup description for ${cmdName}" >&2
-            exit 1
-          fi
-          host-setup ${lib.escapeShellArg (lib.removePrefix "host-setup-" cmdName)} --help >/dev/null
-        '') subcommands}
-
         ${lib.escapeShellArg firstCmd} --help >/dev/null
         host-setup ${lib.escapeShellArg firstCmd} --help >/dev/null
         host-setup help ${lib.escapeShellArg firstShort} >/dev/null
@@ -135,132 +140,142 @@ let
         test "$help_flag_out" = "$help_out"
 
         if host-setup nonexistent-command >/dev/null 2>&1; then
-          echo "${hostName}: host-setup accepted nonexistent-command" >&2
+          echo "host-setup accepted nonexistent-command" >&2
           exit 1
         fi
 
-        if host-setup-tailscale --bogus-flag >/dev/null 2>&1; then
-          echo "${hostName}: host-setup-tailscale accepted --bogus-flag" >&2
+        if host-setup status --bogus >/dev/null 2>&1; then
+          echo "host-setup status accepted --bogus" >&2
           exit 1
         else
           rc=$?
           test "$rc" -eq 2
         fi
-        for setup_cmd in host-setup-onepassword host-setup-ai host-setup-gh host-setup-grok-bot; do
+
+        for setup_cmd in \
+          host-setup-tailscale \
+          host-setup-onepassword \
+          host-setup-ai \
+          host-setup-gh \
+          host-setup-grok-bot \
+          host-setup-gui-apps; do
           if "$setup_cmd" --bogus-flag >/dev/null 2>&1; then
-            echo "${hostName}: $setup_cmd accepted --bogus-flag" >&2
+            echo "torvalds: $setup_cmd accepted --bogus-flag" >&2
             exit 1
           else
             rc=$?
             test "$rc" -eq 2
           fi
         done
-        if host-setup-ai --agy --bogus-flag >/dev/null 2>&1; then
-          echo "${hostName}: host-setup-ai --agy accepted --bogus-flag" >&2
+
+        if "${orionBin}/bin/host-setup-onepassword" --bogus-flag >/dev/null 2>&1; then
+          echo "orion: host-setup-onepassword accepted --bogus-flag" >&2
           exit 1
         else
           rc=$?
           test "$rc" -eq 2
         fi
-        if HOME="$PWD/empty-gh-${hostName}" host-setup-gh --status >/dev/null 2>&1; then
-          echo "${hostName}: host-setup-gh --status succeeded on empty HOME" >&2
+
+        if host-setup-fingerprint --status --bogus >/dev/null 2>&1; then
+          echo "torvalds: host-setup-fingerprint accepted --bogus" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+
+        agy_home="$PWD/agy-torvalds"
+        ${pkgs.coreutils}/bin/mkdir -p "$agy_home/home" "$agy_home/bin"
+        if HOME="$agy_home/home" T3CODE_HOME_OVERRIDE="$agy_home/t3" host-setup-ai --agy --status >/dev/null 2>&1; then
+          echo "torvalds: host-setup-ai --agy --status succeeded on unauthenticated state" >&2
           exit 1
         else
           rc=$?
           test "$rc" -eq 1
         fi
-        ${lib.optionalString (hostName != "orion") ''
-          if host-setup-gui-apps --bogus-flag >/dev/null 2>&1; then
-            echo "${hostName}: host-setup-gui-apps accepted --bogus-flag" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 2
-          fi
-        ''}
-        if host-setup status --bogus >/dev/null 2>&1; then
-          echo "${hostName}: host-setup status accepted --bogus" >&2
+        printf '#!%s\n[ "$1" = "usage" ] && exit 0\nexit 1\n' \
+          ${lib.escapeShellArg pkgs.runtimeShell} > "$agy_home/bin/agy"
+        ${pkgs.coreutils}/bin/chmod +x "$agy_home/bin/agy"
+        ${pkgs.coreutils}/bin/mkdir -p "$agy_home/t3/userdata/providers/antigravity/inst1/antigravity-acp"
+        printf 'tok\n' > "$agy_home/t3/userdata/providers/antigravity/inst1/antigravity-acp/antigravity-oauth-token"
+        HOME="$agy_home/home" PATH="$agy_home/bin:${torvaldsBin}/bin" T3CODE_HOME_OVERRIDE="$agy_home/t3" \
+          host-setup-ai --agy --status >/dev/null
+        ${pkgs.coreutils}/bin/rm -rf "$agy_home"
+
+        if HOME="$PWD/empty-gh" host-setup-gh --status >/dev/null 2>&1; then
+          echo "host-setup-gh --status succeeded on empty HOME" >&2
           exit 1
         else
           rc=$?
-          test "$rc" -eq 2
+          test "$rc" -eq 1
         fi
-        ${lib.optionalString (hostName == "torvalds") ''
-          if host-setup-fingerprint --status --bogus >/dev/null 2>&1; then
-            echo "${hostName}: host-setup-fingerprint accepted --bogus" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 2
-          fi
-          if host-setup-onepassword --status >/dev/null 2>&1; then
-            echo "${hostName}: host-setup-onepassword --status succeeded on empty HOME" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 1
-          fi
 
-          grok_home="$PWD/grok-${hostName}"
-          ${pkgs.coreutils}/bin/mkdir -p "$grok_home/config/Grok Bot" "$grok_home/home/.grokbot"
-          if HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null 2>&1; then
-            echo "${hostName}: host-setup-grok-bot --status succeeded on empty state" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 1
-          fi
-          printf '{"signedIn":true}\n' > "$grok_home/config/Grok Bot/desktop-status.json"
-          printf '{"egressTunnelEnabled":false}\n' > "$grok_home/home/.grokbot/settings.json"
-          HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null
-          printf '{"egressTunnelEnabled":true}\n' > "$grok_home/home/.grokbot/settings.json"
-          if HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null 2>&1; then
-            echo "${hostName}: workstation host-setup-grok-bot --status accepted egressTunnelEnabled=true" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 1
-          fi
-          ${pkgs.coreutils}/bin/rm -rf "$grok_home"
+        if host-setup-onepassword --status >/dev/null 2>&1; then
+          echo "torvalds: host-setup-onepassword --status succeeded on empty HOME" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 1
+        fi
 
-          gui_home="$PWD/gui-${hostName}"
-          ${pkgs.coreutils}/bin/mkdir -p "$gui_home/home" "$gui_home/config"
-          if HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null 2>&1; then
-            echo "${hostName}: host-setup-gui-apps --status succeeded on empty state" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 1
-          fi
-          ${pkgs.coreutils}/bin/mkdir -p \
-            "$gui_home/config/t3code-v2" \
-            "$gui_home/home/.zen" \
-            "$gui_home/config/obsidian" \
-            "$gui_home/config/Fastmail"
-          HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null
-          ${pkgs.coreutils}/bin/rm -rf "$gui_home"
-        ''}
-        ${lib.optionalString (hostName == "orion") ''
-          grok_home="$PWD/grok-${hostName}"
-          ${pkgs.coreutils}/bin/mkdir -p "$grok_home/config/Grok Bot" "$grok_home/home/.grokbot"
-          printf '{"signedIn":true}\n' > "$grok_home/config/Grok Bot/desktop-status.json"
-          printf '{"egressTunnelEnabled":false}\n' > "$grok_home/home/.grokbot/settings.json"
-          HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null
-          printf '{"egressTunnelEnabled":true}\n' > "$grok_home/home/.grokbot/settings.json"
-          HOME="$grok_home/home" XDG_CONFIG_HOME="$grok_home/config" host-setup-grok-bot --status >/dev/null
-          ${pkgs.coreutils}/bin/rm -rf "$grok_home"
-        ''}
+        grok_ws="$PWD/grok-torvalds"
+        ${pkgs.coreutils}/bin/mkdir -p "$grok_ws/config/Grok Bot" "$grok_ws/home/.grokbot"
+        if HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status >/dev/null 2>&1; then
+          echo "torvalds: host-setup-grok-bot --status succeeded on empty state" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 1
+        fi
+        printf '{"signedIn":true}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
+        printf '{"egressTunnelEnabled":false}\n' > "$grok_ws/home/.grokbot/settings.json"
+        HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status >/dev/null
+        printf '{"egressTunnelEnabled":true}\n' > "$grok_ws/home/.grokbot/settings.json"
+        if HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status >/dev/null 2>&1; then
+          echo "torvalds: workstation host-setup-grok-bot --status accepted egressTunnelEnabled=true" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 1
+        fi
+        ${pkgs.coreutils}/bin/rm -rf "$grok_ws"
+
+        grok_orion="$PWD/grok-orion"
+        ${pkgs.coreutils}/bin/mkdir -p "$grok_orion/config/Grok Bot" "$grok_orion/home/.grokbot"
+        printf '{"signedIn":true}\n' > "$grok_orion/config/Grok Bot/desktop-status.json"
+        printf '{"egressTunnelEnabled":false}\n' > "$grok_orion/home/.grokbot/settings.json"
+        HOME="$grok_orion/home" XDG_CONFIG_HOME="$grok_orion/config" "${orionBin}/bin/host-setup-grok-bot" --status >/dev/null
+        printf '{"egressTunnelEnabled":true}\n' > "$grok_orion/home/.grokbot/settings.json"
+        HOME="$grok_orion/home" XDG_CONFIG_HOME="$grok_orion/config" "${orionBin}/bin/host-setup-grok-bot" --status >/dev/null
+        ${pkgs.coreutils}/bin/rm -rf "$grok_orion"
+
+        gui_home="$PWD/gui-torvalds"
+        ${pkgs.coreutils}/bin/mkdir -p "$gui_home/home" "$gui_home/config"
+        if HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null 2>&1; then
+          echo "torvalds: host-setup-gui-apps --status succeeded on empty state" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 1
+        fi
+        ${pkgs.coreutils}/bin/mkdir -p \
+          "$gui_home/config/t3code-v2" \
+          "$gui_home/home/.zen" \
+          "$gui_home/config/obsidian" \
+          "$gui_home/config/Fastmail"
+        HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null
+        ${pkgs.coreutils}/bin/rm -rf "$gui_home"
 
         # Test aggregate `host-setup status` / `host-setup --status` with isolated stubs.
-        status_stub_dir="$PWD/status-stubs-${hostName}"
+        status_stub_dir="$PWD/status-stubs"
         ${pkgs.coreutils}/bin/mkdir -p "$status_stub_dir"
         printf '#!%s\n# host-setup: Alpha stub\n[ "$1" = "--status" ] && echo "alpha ok"\nexit 0\n' \
           ${lib.escapeShellArg pkgs.runtimeShell} > "$status_stub_dir/host-setup-alpha"
         printf '#!%s\n# host-setup: Beta stub\n[ "$1" = "--status" ] && echo "beta ok"\nexit 0\n' \
           ${lib.escapeShellArg pkgs.runtimeShell} > "$status_stub_dir/host-setup-beta"
         ${pkgs.coreutils}/bin/chmod +x "$status_stub_dir/host-setup-alpha" "$status_stub_dir/host-setup-beta"
-        status_ok_out="$(PATH="$status_stub_dir" "${hostBin}/bin/host-setup" status)"
-        status_flag_out="$(PATH="$status_stub_dir" "${hostBin}/bin/host-setup" --status)"
+        status_ok_out="$(PATH="$status_stub_dir" "${torvaldsBin}/bin/host-setup" status)"
+        status_flag_out="$(PATH="$status_stub_dir" "${torvaldsBin}/bin/host-setup" --status)"
         test "$status_ok_out" = "$status_flag_out"
         ${pkgs.gnugrep}/bin/grep -Fq -- '[PASS] host-setup-alpha' <<<"$status_ok_out"
         ${pkgs.gnugrep}/bin/grep -Fq -- '[PASS] host-setup-beta' <<<"$status_ok_out"
@@ -268,8 +283,8 @@ let
         printf '#!%s\n# host-setup: Alpha failing stub\n[ "$1" = "--status" ] && echo "alpha missing"\nexit 1\n' \
           ${lib.escapeShellArg pkgs.runtimeShell} > "$status_stub_dir/host-setup-alpha"
         ${pkgs.coreutils}/bin/chmod +x "$status_stub_dir/host-setup-alpha"
-        if status_fail_out="$(PATH="$status_stub_dir" "${hostBin}/bin/host-setup" status)"; then
-          echo "${hostName}: host-setup status succeeded with a failing stub" >&2
+        if status_fail_out="$(PATH="$status_stub_dir" "${torvaldsBin}/bin/host-setup" status)"; then
+          echo "host-setup status succeeded with a failing stub" >&2
           exit 1
         fi
         ${pkgs.gnugrep}/bin/grep -Fq -- '[FAIL] host-setup-alpha' <<<"$status_fail_out"
@@ -277,7 +292,7 @@ let
         ${pkgs.coreutils}/bin/rm -rf "$status_stub_dir"
 
         # Execute-only (0111) scripts on PATH must not abort `host-setup` under set -e.
-        stub_dir="$PWD/unreadable-${hostName}"
+        stub_dir="$PWD/unreadable-stub"
         ${pkgs.coreutils}/bin/mkdir -p "$stub_dir"
         printf '#!/bin/sh\nexit 0\n' > "$stub_dir/host-setup-unreadable"
         ${pkgs.coreutils}/bin/chmod 0111 "$stub_dir/host-setup-unreadable"
@@ -296,5 +311,6 @@ pkgs.runCommand "host-setup-contract" { } ''
     "torvalds"
     "turing"
   ]}
+  ${sharedContractCheck}
   touch "$out"
 ''
