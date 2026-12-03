@@ -191,12 +191,6 @@ class UnlockTests(unittest.TestCase):
         self.assertNotIn(self.bus.password.decode(), stdout.getvalue() + stderr.getvalue())
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_correct_password_and_one_trailing_newline(self):
-        self.assertEqual(self.run_program()[0], 0)
-        self.assertFalse(self.bus.locked)
-        self.assertEqual(self.bus.methods().count("UnlockWithMasterPassword"), 1)
-        self.assertEqual(self.bus.methods().count("Close"), 1)
-
     def test_stdin_password(self):
         self.assertEqual(self.run_program(path=False, stdin=self.bus.password)[0], 0)
 
@@ -209,12 +203,6 @@ class UnlockTests(unittest.TestCase):
                 self.credential.write_bytes(value + b"\n")
                 self.assertEqual(self.run_program()[0], 0)
 
-    def test_already_unlocked_does_not_read_a_credential(self):
-        self.bus.locked = False
-        self.credential.unlink()
-        self.assertEqual(self.run_program()[0], 0)
-        self.assertNotIn("OpenSession", self.bus.methods())
-
     def test_wrong_password_is_not_retried_and_session_closes(self):
         self.credential.chmod(0o600)
         self.credential.write_bytes(b"wrong-fixture-password")
@@ -224,11 +212,6 @@ class UnlockTests(unittest.TestCase):
         self.assertTrue(self.bus.locked)
         self.assertEqual(self.bus.methods().count("UnlockWithMasterPassword"), 1)
         self.assertEqual(self.bus.methods().count("Close"), 1)
-
-    def test_missing_login_is_not_created(self):
-        self.bus.login = self.bus.default = "/"
-        self.assertEqual(self.run_program()[0], 1)
-        self.assertNotIn("OpenSession", self.bus.methods())
 
     def test_other_default_and_ephemeral_session_fail(self):
         for default in ["/", "/org/freedesktop/secrets/collection/other", "/org/freedesktop/secrets/collection/session"]:

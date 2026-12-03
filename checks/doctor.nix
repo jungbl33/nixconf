@@ -329,8 +329,10 @@ pkgs.runCommand "nixconf-doctor-syntax"
         if (exact-trimmed-line-count "@import \"leaf.css\";\n@import \"leaf.css\";" "@import \"leaf.css\";") != 2 { exit 1 }
         if (exact-trimmed-line-count "/*\n@import \"leaf.css\";\n*/" "@import \"leaf.css\";") != 0 { exit 1 }
 
-        if (nudge-fastfetch-logo-color "#646464") != "#636464" { exit 1 }
-        if (nudge-fastfetch-logo-color "#123456") != "#123456" { exit 1 }
+        let nudge_theme = { logo: { color: { "1": "#646464", "2": "#123456" } }, display: { color: "#123456" } }
+        let nudge_root = { logo: { color: { "1": "#636464", "2": "#123456" } }, display: { color: "#123456" } }
+        if not (fastfetch-theme-applied $nudge_root $nudge_theme) { exit 1 }
+        if (fastfetch-theme-applied $nudge_theme $nudge_theme) { exit 1 }
         let fastfetch_theme = (strict-json-object-inspection "${fastfetchThemeFixture}")
         let fastfetch_root = (strict-json-object-inspection "${fastfetchRootFixture}")
         let fastfetch_wrong = (strict-json-object-inspection "${fastfetchWrongLogoFixture}")
@@ -442,14 +444,18 @@ pkgs.runCommand "nixconf-doctor-syntax"
         if (qtct-settings-valid $qt5_settings $qt6_color_path 5) { exit 1 }
         if (qtct-settings-valid ($qt5_settings | str replace "style=Fusion\n\n[Fonts]" "style=Fusion\nstyle=Fusion\n\n[Fonts]") $qt5_color_path 5) { exit 1 }
         if not (starship-theme-valid $starship) { exit 1 }
-        for invalid in ["" "{{ colors.primary.default.hex }}"] {
-          if (btop-theme-valid $invalid) { exit 1 }
-          if (ghostty-theme-valid $invalid) { exit 1 }
-          if (gtk-theme-valid $invalid) { exit 1 }
-          if (helix-theme-valid $invalid) { exit 1 }
-          if (niri-theme-valid $invalid) { exit 1 }
-          if (qt-theme-valid $invalid) { exit 1 }
-        }
+        if (btop-theme-valid "") { exit 1 }
+        if (ghostty-theme-valid "") { exit 1 }
+        if (gtk-theme-valid "") { exit 1 }
+        if (helix-theme-valid "") { exit 1 }
+        if (niri-theme-valid "") { exit 1 }
+        if (qt-theme-valid "") { exit 1 }
+        if (btop-theme-valid ($btop + "# {{ colors.primary.default.hex }}\n")) { exit 1 }
+        if (ghostty-theme-valid ($ghostty + "\n# {{ colors.primary.default.hex }}\n")) { exit 1 }
+        if (gtk-theme-valid ($gtk + "/* {{ colors.primary.default.hex }} */\n")) { exit 1 }
+        if (helix-theme-valid ($helix + "# {{ colors.primary.default.hex }}\n")) { exit 1 }
+        if (niri-theme-valid ($niri + "// {{ colors.primary.default.hex }}\n")) { exit 1 }
+        if (qt-theme-valid ($qt + "# {{ colors.primary.default.hex }}\n")) { exit 1 }
 
         let quote = (char single_quote)
         let dark_theme_result = {

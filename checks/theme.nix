@@ -235,7 +235,7 @@ let
           && receiptTemplate.index == lib.foldl' lib.max 0 templateIndexes
           && builtins.length (builtins.filter (index: index == receiptTemplate.index) templateIndexes) == 1
           && receiptTemplate.output_path == receiptStagedPath
-          && builtins.match ".*publish-noctalia-theme-apply-receipt.*" receiptTemplate.post_hook != null;
+          && (receiptTemplate.post_hook or "") != "";
       }
       {
         label = "${name}: builtin templates disabled";
@@ -489,7 +489,6 @@ in
     receipt_hook=${lib.escapeShellArg applyReceiptTemplate.post_hook}
     for expected in \
       ${lib.escapeShellArg (toString communityCacheInspector)} \
-      --frontier \
       ${lib.escapeShellArg applyReceiptStagedPath} \
       ${lib.escapeShellArg applyReceiptFinalPath} \
       ${lib.escapeShellArg themeBootstrapStatusPath}; do

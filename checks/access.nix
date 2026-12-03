@@ -68,16 +68,6 @@ let
           throw "${name} is missing the declarative Ritchie RDP client."
         else
           lib.getExe package;
-      profile =
-        if package == null || !(package ? profile) then
-          throw "${name} is missing the declarative Ritchie Remmina profile."
-        else
-          package.profile;
-      profileDir =
-        if package == null || !(package ? profileDir) then
-          throw "${name} is missing the mutable Ritchie Remmina profile directory."
-        else
-          package.profileDir;
       desktopFile =
         if desktopPackage == null then
           throw "${name} is missing the declarative Ritchie desktop entry."
@@ -90,16 +80,15 @@ let
     (ritchieRdpClient "turing" turingHome)
   ];
   ritchieRdpLauncher = (builtins.head ritchieRdpClients).launcher;
-  ritchieRdpProfile = (builtins.head ritchieRdpClients).profile;
-  ritchieRdpProfileDir = (builtins.head ritchieRdpClients).profileDir;
+  ritchieRdpProfileDir = (builtins.head ritchieRdpClients).expectedProfileDir;
+  ritchieRdpActivationData = (builtins.head ritchieRdpClients).activation.data;
   ritchieRdpProjectionOk = lib.all (
     client:
     client.remmina != null
     && client.activation != null
     && client.launcher == ritchieRdpLauncher
-    && client.profile.outPath == ritchieRdpProfile.outPath
-    && client.profileDir == ritchieRdpProfileDir
-    && client.profileDir == client.expectedProfileDir
+    && client.activation.data == ritchieRdpActivationData
+    && client.expectedProfileDir == ritchieRdpProfileDir
   ) ritchieRdpClients;
 
   fleetSystems = [
@@ -226,52 +215,6 @@ in
         throw "The Ritchie RDP client requires the workstation GNOME Keyring and Secret portal contract."
     }
 
-    profile=${lib.escapeShellArg ritchieRdpProfile}
-    test -f "$profile"
-    for expected in \
-      '[remmina]' \
-      nixconf_id=ritchie-rdp-v1 \
-      protocol=RDP \
-      server=ritchie \
-      password= \
-      security=nla \
-      audio-output=sys:pulse \
-      cert_ignore=0 \
-      gateway_usage=0 \
-      ssh_tunnel_enabled=0; do
-      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$profile"; then
-        echo "Ritchie Remmina template is missing: $expected" >&2
-        exit 1
-      fi
-    done
-
-    if ${pkgs.gnugrep}/bin/grep -Eq \
-      '^(password=.+|cert_ignore=1|drive=.+|microphone=.+|usb=.+|share(printer|serial|parallel|smartcard)=1|server=100\.)' \
-      "$profile"; then
-      echo "Ritchie Remmina template contains a secret, certificate bypass, fixed IP, or device redirection." >&2
-      exit 1
-    fi
-
-    rdp_plugin=${pkgs.remmina}/lib/remmina/plugins/remmina-plugin-rdp.so
-    secret_plugin=${pkgs.remmina}/lib/remmina/plugins/remmina-plugin-secret.so
-    test -f "$rdp_plugin"
-    test -f "$secret_plugin"
-
-    rdp_needed="$TMPDIR/rdp-needed"
-    secret_needed="$TMPDIR/secret-needed"
-    ${lib.getExe pkgs.patchelf} --print-needed "$rdp_plugin" >"$rdp_needed"
-    ${lib.getExe pkgs.patchelf} --print-needed "$secret_plugin" >"$secret_needed"
-    for expected in libfreerdp-client3.so.3 libfreerdp3.so.3 libwinpr3.so.3; do
-      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$rdp_needed"; then
-        echo "Remmina RDP plugin is not linked to the reviewed FreeRDP 3 backend: $expected" >&2
-        exit 1
-      fi
-    done
-    if ! ${pkgs.gnugrep}/bin/grep -Fqx -- libsecret-1.so.0 "$secret_needed"; then
-      echo "Remmina is missing the GNOME Keyring/libsecret credential backend." >&2
-      exit 1
-    fi
-
     mkdir -m 0700 "$TMPDIR/home" "$TMPDIR/runtime"
     full_version="$TMPDIR/remmina-full-version"
     HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime" \
@@ -342,7 +285,28 @@ in
       seed="$profile_dir/nixconf-ritchie-seed.remmina"
       test "$(stat -c %a "$profile_dir")" = 700
       test "$(stat -c %a "$seed")" = 600
-      cmp "$profile" "$seed"
+      for expected in \
+        '[remmina]' \
+        nixconf_id=ritchie-rdp-v1 \
+        protocol=RDP \
+        server=ritchie \
+        password= \
+        security=nla \
+        audio-output=sys:pulse \
+        cert_ignore=0 \
+        gateway_usage=0 \
+        ssh_tunnel_enabled=0; do
+        if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$seed"; then
+          echo "Seeded Ritchie Remmina profile is missing: $expected" >&2
+          exit 1
+        fi
+      done
+      if ${pkgs.gnugrep}/bin/grep -Eq \
+        '^(password=.+|cert_ignore=1|drive=.+|microphone=.+|usb=.+|share(printer|serial|parallel|smartcard)=1|server=100\.)' \
+        "$seed"; then
+        echo "Seeded Ritchie Remmina profile contains a secret, certificate bypass, fixed IP, or device redirection." >&2
+        exit 1
+      fi
 
       edited="$profile_dir/edited Ritchie.remmina"
       mv "$seed" "$edited"

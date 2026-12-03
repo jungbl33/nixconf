@@ -50,10 +50,6 @@ let
     name = "ritchie-rdp";
     inheritPath = false;
     runtimeInputs = [ pkgs.gnugrep ];
-    passthru = {
-      profile = ritchieRemminaProfile;
-      profileDir = ritchieRemminaProfileDir;
-    };
     runtimeEnv = {
       RITCHIE_REMMINA_DIR = ritchieRemminaProfileDir;
       RITCHIE_REMMINA_MARKER = ritchieRemminaProfileMarker;

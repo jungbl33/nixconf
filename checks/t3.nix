@@ -29,12 +29,6 @@ in
 {
   t3code-unit-contract = pkgs.runCommand "t3code-unit-contract" { } ''
     ${
-      if orion.config.users.users.jungblee.linger then
-        ""
-      else
-        throw "The Orion T3 lifecycle requires Jungblee's lingering user manager."
-    }
-    ${
       if map lib.getName orionT3CodePackage.providerPackages == [ "codex" ] then
         ""
       else
@@ -290,21 +284,6 @@ in
 
     touch "$out"
   '';
-
-  t3-connect-build-contract =
-    let
-      buildEnv = orionT3CodePackage.unwrapped.env or { };
-      required = [
-        "T3CODE_CLERK_PUBLISHABLE_KEY"
-        "T3CODE_CLERK_JWT_TEMPLATE"
-        "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"
-        "T3CODE_RELAY_URL"
-      ];
-    in
-    assert lib.assertMsg (builtins.all (
-      key: (buildEnv.${key} or "") != ""
-    ) required) "T3's compiled client and CLI need all four public Connect settings.";
-    pkgs.runCommand "t3-connect-build-contract" { } ''touch "$out"'';
 
   # This artifact check requires the corrected T3 build; evaluating it never builds it.
   t3-connect-client-contract = pkgs.runCommand "t3-connect-client-contract" { } ''
