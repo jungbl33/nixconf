@@ -85,8 +85,9 @@ check_status() {
 }
 
 if [[ "$mode" == "status" ]]; then
-  check_status
-  exit $?
+  rc=0
+  check_status || rc=$?
+  exit "$rc"
 fi
 
 if [[ "$(id -u)" -eq 0 ]]; then
@@ -127,8 +128,9 @@ if [[ -t 0 ]]; then
   printf '\n'
   read -r -p 'Press Enter after completing login/settings to re-check status... ' _ || true
   printf '\n'
-  check_status
-  exit $?
+  rc=0
+  check_status || rc=$?
+  exit "$rc"
 fi
 
 exit 1

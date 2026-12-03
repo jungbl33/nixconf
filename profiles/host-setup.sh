@@ -120,8 +120,9 @@ case "$1" in
       usage >&2
       exit 2
     fi
-    run_status
-    exit $?
+    rc=0
+    run_status || rc=$?
+    exit "$rc"
     ;;
   help)
     shift

@@ -109,19 +109,18 @@ let
       )
     '';
 
-  sharedContractCheck =
+  dispatcherCheck =
     let
       torvaldsSubcommands = builtins.filter (name: name != "host-setup") hostSetupNamesByHost.torvalds;
       firstCmd = builtins.head torvaldsSubcommands;
       firstShort = lib.removePrefix "host-setup-" firstCmd;
       torvaldsBin = hostBins.torvalds;
-      orionBin = hostBins.orion;
     in
     ''
       (
         set -euo pipefail
-        export HOME="$PWD/home-shared"
-        mkdir -p "$HOME"
+        export HOME="$PWD/home-dispatcher"
+        ${pkgs.coreutils}/bin/mkdir -p "$HOME"
         export PATH="${torvaldsBin}/bin"
 
         list_out="$(host-setup)"
@@ -144,127 +143,7 @@ let
           exit 1
         fi
 
-        if host-setup status --bogus >/dev/null 2>&1; then
-          echo "host-setup status accepted --bogus" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 2
-        fi
-
-        for setup_cmd in \
-          host-setup-tailscale \
-          host-setup-onepassword \
-          host-setup-ai \
-          host-setup-gh \
-          host-setup-grok-bot \
-          host-setup-gui-apps; do
-          if "$setup_cmd" --bogus-flag >/dev/null 2>&1; then
-            echo "torvalds: $setup_cmd accepted --bogus-flag" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 2
-          fi
-        done
-
-        if "${orionBin}/bin/host-setup-onepassword" --bogus-flag >/dev/null 2>&1; then
-          echo "orion: host-setup-onepassword accepted --bogus-flag" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 2
-        fi
-
-        if host-setup-fingerprint --status --bogus >/dev/null 2>&1; then
-          echo "torvalds: host-setup-fingerprint accepted --bogus" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 2
-        fi
-
-        agy_home="$PWD/agy-torvalds"
-        ${pkgs.coreutils}/bin/mkdir -p "$agy_home/home" "$agy_home/bin"
-        if HOME="$agy_home/home" T3CODE_HOME_OVERRIDE="$agy_home/t3" host-setup-ai --agy --status >/dev/null 2>&1; then
-          echo "torvalds: host-setup-ai --agy --status succeeded on unauthenticated state" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 1
-        fi
-        printf '#!%s\n[ "$1" = "usage" ] && exit 0\nexit 1\n' \
-          ${lib.escapeShellArg pkgs.runtimeShell} > "$agy_home/bin/agy"
-        ${pkgs.coreutils}/bin/chmod +x "$agy_home/bin/agy"
-        ${pkgs.coreutils}/bin/mkdir -p "$agy_home/t3/userdata/providers/antigravity/inst1/antigravity-acp"
-        printf 'tok\n' > "$agy_home/t3/userdata/providers/antigravity/inst1/antigravity-acp/antigravity-oauth-token"
-        HOME="$agy_home/home" PATH="$agy_home/bin:${torvaldsBin}/bin" T3CODE_HOME_OVERRIDE="$agy_home/t3" \
-          host-setup-ai --agy --status >/dev/null
-        ${pkgs.coreutils}/bin/rm -rf "$agy_home"
-
-        if HOME="$PWD/empty-gh" host-setup-gh --status >/dev/null 2>&1; then
-          echo "host-setup-gh --status succeeded on empty HOME" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 1
-        fi
-
-        if host-setup-onepassword --status >/dev/null 2>&1; then
-          echo "torvalds: host-setup-onepassword --status succeeded on empty HOME" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 1
-        fi
-
-        grok_ws="$PWD/grok-torvalds"
-        ${pkgs.coreutils}/bin/mkdir -p "$grok_ws/config/Grok Bot" "$grok_ws/home/.grokbot"
-        if HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status >/dev/null 2>&1; then
-          echo "torvalds: host-setup-grok-bot --status succeeded on empty state" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 1
-        fi
-        printf '{"signedIn":true}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
-        printf '{"egressTunnelEnabled":false}\n' > "$grok_ws/home/.grokbot/settings.json"
-        HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status >/dev/null
-        printf '{"egressTunnelEnabled":true}\n' > "$grok_ws/home/.grokbot/settings.json"
-        if HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status >/dev/null 2>&1; then
-          echo "torvalds: workstation host-setup-grok-bot --status accepted egressTunnelEnabled=true" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 1
-        fi
-        ${pkgs.coreutils}/bin/rm -rf "$grok_ws"
-
-        grok_orion="$PWD/grok-orion"
-        ${pkgs.coreutils}/bin/mkdir -p "$grok_orion/config/Grok Bot" "$grok_orion/home/.grokbot"
-        printf '{"signedIn":true}\n' > "$grok_orion/config/Grok Bot/desktop-status.json"
-        printf '{"egressTunnelEnabled":false}\n' > "$grok_orion/home/.grokbot/settings.json"
-        HOME="$grok_orion/home" XDG_CONFIG_HOME="$grok_orion/config" "${orionBin}/bin/host-setup-grok-bot" --status >/dev/null
-        printf '{"egressTunnelEnabled":true}\n' > "$grok_orion/home/.grokbot/settings.json"
-        HOME="$grok_orion/home" XDG_CONFIG_HOME="$grok_orion/config" "${orionBin}/bin/host-setup-grok-bot" --status >/dev/null
-        ${pkgs.coreutils}/bin/rm -rf "$grok_orion"
-
-        gui_home="$PWD/gui-torvalds"
-        ${pkgs.coreutils}/bin/mkdir -p "$gui_home/home" "$gui_home/config"
-        if HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null 2>&1; then
-          echo "torvalds: host-setup-gui-apps --status succeeded on empty state" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 1
-        fi
-        ${pkgs.coreutils}/bin/mkdir -p \
-          "$gui_home/config/t3code-v2" \
-          "$gui_home/home/.zen" \
-          "$gui_home/config/obsidian" \
-          "$gui_home/config/Fastmail"
-        HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null
-        ${pkgs.coreutils}/bin/rm -rf "$gui_home"
+        expect_exit 2 "host-setup status --bogus" host-setup status --bogus
 
         # Test aggregate `host-setup status` / `host-setup --status` with isolated stubs.
         status_stub_dir="$PWD/status-stubs"
@@ -302,15 +181,106 @@ let
         ${pkgs.gnugrep}/bin/grep -qE 'host-setup-unreadable[[:space:]]+\(no description\)' <<<"$stub_out"
       )
     '';
+
+  subcommandBehaviorCheck =
+    let
+      torvaldsBin = hostBins.torvalds;
+      orionBin = hostBins.orion;
+    in
+    ''
+      (
+        set -euo pipefail
+        export HOME="$PWD/home-subcommands"
+        ${pkgs.coreutils}/bin/mkdir -p "$HOME"
+        export PATH="${torvaldsBin}/bin"
+
+        for setup_cmd in \
+          host-setup-tailscale \
+          host-setup-onepassword \
+          host-setup-ai \
+          host-setup-gh \
+          host-setup-grok-bot \
+          host-setup-gui-apps; do
+          expect_exit 2 "torvalds: $setup_cmd --bogus-flag" "$setup_cmd" --bogus-flag
+        done
+
+        expect_exit 2 "orion: host-setup-onepassword --bogus-flag" \
+          "${orionBin}/bin/host-setup-onepassword" --bogus-flag
+        expect_exit 2 "torvalds: host-setup-fingerprint --status --bogus" \
+          host-setup-fingerprint --status --bogus
+
+        agy_home="$PWD/agy-torvalds"
+        ${pkgs.coreutils}/bin/mkdir -p "$agy_home/home" "$agy_home/bin"
+        expect_exit 1 "torvalds: host-setup-ai --agy --status (unauthenticated)" \
+          ${pkgs.coreutils}/bin/env HOME="$agy_home/home" T3CODE_HOME_OVERRIDE="$agy_home/t3" host-setup-ai --agy --status
+        printf '#!%s\n[ "$1" = "usage" ] && exit 0\nexit 1\n' \
+          ${lib.escapeShellArg pkgs.runtimeShell} > "$agy_home/bin/agy"
+        ${pkgs.coreutils}/bin/chmod +x "$agy_home/bin/agy"
+        ${pkgs.coreutils}/bin/mkdir -p "$agy_home/t3/userdata/providers/antigravity/inst1/antigravity-acp"
+        printf 'tok\n' > "$agy_home/t3/userdata/providers/antigravity/inst1/antigravity-acp/antigravity-oauth-token"
+        HOME="$agy_home/home" PATH="$agy_home/bin:${torvaldsBin}/bin" T3CODE_HOME_OVERRIDE="$agy_home/t3" \
+          host-setup-ai --agy --status >/dev/null
+        ${pkgs.coreutils}/bin/rm -rf "$agy_home"
+
+        expect_exit 1 "host-setup-gh --status (empty HOME)" \
+          ${pkgs.coreutils}/bin/env HOME="$PWD/empty-gh" host-setup-gh --status
+        expect_exit 1 "torvalds: host-setup-onepassword --status (empty HOME)" \
+          host-setup-onepassword --status
+
+        grok_ws="$PWD/grok-torvalds"
+        ${pkgs.coreutils}/bin/mkdir -p "$grok_ws/config/Grok Bot" "$grok_ws/home/.grokbot"
+        expect_exit 1 "torvalds: host-setup-grok-bot --status (empty)" \
+          ${pkgs.coreutils}/bin/env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status
+        printf '{"signedIn":true}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
+        printf '{"egressTunnelEnabled":false}\n' > "$grok_ws/home/.grokbot/settings.json"
+        HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status >/dev/null
+        printf '{"egressTunnelEnabled":true}\n' > "$grok_ws/home/.grokbot/settings.json"
+        expect_exit 1 "torvalds: host-setup-grok-bot --status (egressTunnelEnabled=true)" \
+          ${pkgs.coreutils}/bin/env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" host-setup-grok-bot --status
+        ${pkgs.coreutils}/bin/rm -rf "$grok_ws"
+
+        grok_orion="$PWD/grok-orion"
+        ${pkgs.coreutils}/bin/mkdir -p "$grok_orion/config/Grok Bot" "$grok_orion/home/.grokbot"
+        printf '{"signedIn":true}\n' > "$grok_orion/config/Grok Bot/desktop-status.json"
+        printf '{"egressTunnelEnabled":false}\n' > "$grok_orion/home/.grokbot/settings.json"
+        HOME="$grok_orion/home" XDG_CONFIG_HOME="$grok_orion/config" "${orionBin}/bin/host-setup-grok-bot" --status >/dev/null
+        printf '{"egressTunnelEnabled":true}\n' > "$grok_orion/home/.grokbot/settings.json"
+        HOME="$grok_orion/home" XDG_CONFIG_HOME="$grok_orion/config" "${orionBin}/bin/host-setup-grok-bot" --status >/dev/null
+        ${pkgs.coreutils}/bin/rm -rf "$grok_orion"
+
+        gui_home="$PWD/gui-torvalds"
+        ${pkgs.coreutils}/bin/mkdir -p "$gui_home/home" "$gui_home/config"
+        expect_exit 1 "torvalds: host-setup-gui-apps --status (empty)" \
+          ${pkgs.coreutils}/bin/env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status
+        ${pkgs.coreutils}/bin/mkdir -p \
+          "$gui_home/config/t3code-v2" \
+          "$gui_home/home/.zen" \
+          "$gui_home/config/obsidian" \
+          "$gui_home/config/Fastmail"
+        HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null
+        ${pkgs.coreutils}/bin/rm -rf "$gui_home"
+      )
+    '';
 in
 assert hostAssertions;
 pkgs.runCommand "host-setup-contract" { } ''
+  expect_exit() {
+    local expected="$1" label="$2"
+    shift 2
+    local actual=0
+    "$@" >/dev/null 2>&1 || actual=$?
+    if [ "$actual" -ne "$expected" ]; then
+      echo "$label: expected exit $expected, got $actual" >&2
+      exit 1
+    fi
+  }
   ${lib.concatMapStringsSep "\n" mkHostCheck [
     "orion"
     "neumann"
     "torvalds"
     "turing"
   ]}
-  ${sharedContractCheck}
+  ${dispatcherCheck}
+  ${subcommandBehaviorCheck}
   touch "$out"
 ''
