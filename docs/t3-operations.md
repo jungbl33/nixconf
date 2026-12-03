@@ -77,7 +77,21 @@ RULES=./agenix-rules.nix nix run ../../..#agenix -- --rekey -i /path/to/recovery
 이 키는 기존 키링 암호문의 복구 권한을 가지며 저장소에 두지 않는다. 등록을 복구한
 뒤의 재시작은 독립된 SSH 세션에서 수행한다.
 
-T3의 **Settings → Providers → Orion → Antigravity → Sign in**에서 이 인스턴스의
-Google 인증을 마친다. T3가 반환 URL을 요청하면 앱이 열린 로그인 입력란을 사용한다.
-Codex는 기존 Conversation과 제목 생성을 담당한다. Antigravity는 저장소에서 새
-스레드를 열 때 선택할 수 있다.
+T3의 **Settings → Providers → Antigravity → Sign in**에서 이 인스턴스의
+Google 인증을 마친다(또는 `host-setup ai --status`로 독립 `agy` CLI와 T3 내부
+Antigravity 토큰 상태를 함께 점검한다). Orion과 워크스테이션 3대 모두 Codex,
+Antigravity CLI(`agy`), Claude Code를 T3 프로바이더로 활성화한다.
+
+## 4대 호스트 T3 Link 상호연동
+
+Orion(`127.0.0.1:39773`)과 워크스테이션(`neumann`, `torvalds`, `turing`:
+`t3code.service`가 `127.0.0.1:3773`에서 상시 실행)은 모두 Tailscale 전용 HTTPS
+프록시 `https://t3.<host>.tailscale.jungbl33.com`을 노출한다.
+
+- 워크스테이션에서는 GUI 앱(`t3code-desktop`)의 **Local environment**를 끈
+  상태로 두어 `t3code.service`가 포트 `3773`을 단독 소유하게 유지한다.
+- 각 호스트에서 `host-setup t3-link --status`로 리스너와 3개 peer 링크 상태를
+  점검하고, `host-setup t3-link`로 상호 페어링한다(워크스테이션에서 Orion 링크는
+  SSH를 통해 자동 페어링 코드를 발급해 연결한다; `neumann`·`turing`은
+  `host-setup age-key`와 `tailscale-cloudflare-dns.age` 등록 후 HTTPS 인증서가
+  발급된다).

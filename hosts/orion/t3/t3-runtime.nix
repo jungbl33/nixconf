@@ -1,6 +1,7 @@
 {
   codexPackage,
   antigravityPackage,
+  claudeCodePackage,
   t3CodePackage,
   agenixNixosModule,
   keyringEnrollment ? null,
@@ -162,6 +163,7 @@ let
         --arg codex_model ${lib.escapeShellArg codexModel} \
         --arg codex_reasoning_effort ${lib.escapeShellArg codexReasoningEffort} \
         --arg agy ${lib.escapeShellArg (lib.getExe antigravityPackage)} \
+        --arg claude ${lib.escapeShellArg (lib.getExe claudeCodePackage)} \
         '((. // {}) | del(.providers)) * {
           enableProviderUpdateChecks: false,
           textGenerationModelSelection: {
@@ -192,8 +194,8 @@ let
           claudeAgent: (
             ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
             | .driver = "claudeAgent"
-            | .enabled = false
-            | .config |= (. // {})
+            | .enabled = true
+            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
           )
         }' "''${input[@]}" >"$temporary"
 
@@ -226,6 +228,8 @@ let
 
   providerPath = lib.makeBinPath [
     codexPackage
+    antigravityPackage
+    claudeCodePackage
     pkgs.bashInteractive
     pkgs.coreutils
     pkgs.curl
@@ -335,6 +339,27 @@ let
         --ttl 15m "$@"
     '';
   };
+  hostSetupT3Link = pkgs.writeShellApplication {
+    name = "host-setup-t3-link";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.iproute2
+      pkgs.jq
+      pkgs.openssh
+      pkgs.systemd
+    ];
+    runtimeEnv = {
+      T3_BIN = t3Executable;
+      T3_STATE = t3State;
+      LOCAL_PORT = toString listenPort;
+      HOST_NAME = "orion";
+      SELF_URL = "https://t3.orion.tailscale.jungbl33.com";
+      PEERS = "neumann torvalds turing";
+      USER_NAME = userName;
+    };
+    text = builtins.readFile ../../../profiles/host-setup-t3-link.sh;
+  };
 in
 {
   imports = [ agenixNixosModule ];
@@ -404,6 +429,7 @@ in
       home.packages = [
         t3CodePackage
         t3Pair
+        hostSetupT3Link
         desktop.unlockKeyring
       ];
 

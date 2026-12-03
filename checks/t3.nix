@@ -1,13 +1,108 @@
 {
   lib,
+  neumann,
   orion,
   pkgs,
+  torvalds,
+  turing,
 }:
 let
   orionHome = orion.config.home-manager.users.jungblee;
   orionT3CodePackage = lib.findFirst (
     package: lib.getName package == "t3code"
   ) (throw "Orion does not install the pinned T3 Code package.") orionHome.home.packages;
+
+  allHosts = {
+    inherit
+      neumann
+      orion
+      torvalds
+      turing
+      ;
+  };
+  workstationHosts = {
+    inherit
+      neumann
+      torvalds
+      turing
+      ;
+  };
+  hasPkgName = name: packages: builtins.any (p: (lib.getName p) == name) packages;
+  findT3LinkExe =
+    host:
+    let
+      pkg = lib.findFirst (
+        p: (lib.getName p) == "host-setup-t3-link"
+      ) null host.config.home-manager.users.jungblee.home.packages;
+    in
+    if pkg == null then
+      throw "${host.config.networking.hostName} is missing host-setup-t3-link."
+    else
+      lib.getExe pkg;
+
+  fleetT3Failures = lib.concatLists (
+    lib.mapAttrsToList (
+      name: host:
+      let
+        pkgsList = host.config.home-manager.users.jungblee.home.packages;
+        t3OutPkg = lib.findFirst (
+          p: (lib.getName p) == "t3code" && (p.outputName or "out") == "out"
+        ) null pkgsList;
+      in
+      lib.optional (!hasPkgName "codex" pkgsList) "${name}-codex-missing"
+      ++ lib.optional (!hasPkgName "antigravity-cli" pkgsList) "${name}-antigravity-cli-missing"
+      ++ lib.optional (!hasPkgName "claude-code" pkgsList) "${name}-claude-code-missing"
+      ++ lib.optional (t3OutPkg == null) "${name}-t3-cli-missing"
+      ++ lib.optional (!hasPkgName "host-setup-t3-link" pkgsList) "${name}-host-setup-t3-link-missing"
+    ) allHosts
+  );
+
+  t3Stub = pkgs.writeShellScript "t3-stub" ''
+    if [ "$#" -ge 4 ] && [ "$3" = "environment" ] && [ "$4" = "list" ]; then
+      exec ${lib.getExe' pkgs.coreutils "cat"} "$T3_STUB_ENV_JSON"
+    fi
+    if [ "$#" -ge 5 ] && [ "$3" = "auth" ] && [ "$4" = "pairing" ] && [ "$5" = "create" ]; then
+      ${lib.getExe' pkgs.coreutils "printf"} '{"credential":"pair_stub_tok"}\n'
+      exit 0
+    fi
+    exit 0
+  '';
+
+  torvaldsT3Unit =
+    torvalds.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
+
+  workstationT3Failures = lib.concatLists (
+    lib.mapAttrsToList (
+      name: host:
+      let
+        cfg = host.config;
+        hm = cfg.home-manager.users.jungblee;
+        t3Service = hm.systemd.user.services.t3code or null;
+        svc = if t3Service == null then { } else t3Service.Service or { };
+        portOpen = builtins.any (
+          scope:
+          builtins.elem 3773 (scope.allowedTCPPorts or [ ])
+          || builtins.any (r: r.from <= 3773 && 3773 <= r.to) (scope.allowedTCPPortRanges or [ ])
+        ) ([ cfg.networking.firewall ] ++ builtins.attrValues cfg.networking.firewall.interfaces);
+      in
+      lib.optional (!(cfg.users.users.jungblee.linger or false)) "${name}-linger-disabled"
+      ++ lib.optional portOpen "${name}-t3-port-3773-opened"
+      ++ lib.optional (t3Service == null) "${name}-workstation-t3code-unit-missing"
+      ++ lib.optional (
+        !(builtins.any (lib.hasInfix "serve --host 127.0.0.1 --port 3773 --base-dir /home/jungblee/.t3") (
+          lib.toList (svc.ExecStart or [ ])
+        ))
+      ) "${name}-workstation-t3code-execstart-drifted"
+      ++ lib.optional (
+        (svc.PrivateUsers or false)
+        || (svc.PrivateTmp or false)
+        || (svc.ProtectKernelLogs or false)
+        || (svc.ProtectKernelModules or false)
+        || (svc.ProtectKernelTunables or false)
+      ) "${name}-workstation-t3code-user-namespace-hazard"
+    ) workstationHosts
+  );
+
 in
 {
   t3code-unit-contract =
@@ -23,10 +118,16 @@ in
     in
     pkgs.runCommand "t3code-unit-contract" { } ''
       ${
-        if map lib.getName orionT3CodePackage.providerPackages == [ "codex" ] then
+        if
+          map lib.getName orionT3CodePackage.providerPackages == [
+            "codex"
+            "antigravity-cli"
+            "claude-code"
+          ]
+        then
           ""
         else
-          throw "The Orion T3 package wrapper must add only the pinned Codex executable to PATH."
+          throw "The Orion T3 package wrapper must include Codex, Antigravity CLI, and Claude Code."
       }
 
       unit=${lib.escapeShellArg (toString t3CodeUnit)}
@@ -264,7 +365,8 @@ in
         and .providerInstances.antigravity.enabled == true
         and (.providerInstances.antigravity.config.binaryPath | startswith("/nix/store/"))
         and .providerInstances.claudeAgent.driver == "claudeAgent"
-        and .providerInstances.claudeAgent.enabled == false
+        and .providerInstances.claudeAgent.enabled == true
+        and (.providerInstances.claudeAgent.config.binaryPath | startswith("/nix/store/"))
       ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
       ${pkgs.gnugrep}/bin/grep -Fqx -- "project" "$PWD/prepare-test/t3.log"
       ${pkgs.gnugrep}/bin/grep -Fqx -- "add" "$PWD/prepare-test/t3.log"
@@ -277,6 +379,7 @@ in
         "providerInstances": {
           "codex": { "driver": "codex", "displayName": "Codex", "enabled": false, "config": { "enabled": false } },
           "antigravity": { "driver": "antigravity", "displayName": "Antigravity", "enabled": false, "config": { "enabled": false } },
+          "claudeAgent": { "driver": "claudeAgent", "displayName": "Claude", "enabled": false, "config": { "enabled": false } },
           "rogue": { "driver": "opencode", "enabled": true, "config": {} }
         }
       }
@@ -291,6 +394,9 @@ in
         and .providerInstances.antigravity.displayName == "Antigravity"
         and .providerInstances.antigravity.enabled == true
         and (.providerInstances.antigravity.config | has("enabled") | not)
+        and .providerInstances.claudeAgent.displayName == "Claude"
+        and .providerInstances.claudeAgent.enabled == true
+        and (.providerInstances.claudeAgent.config | has("enabled") | not)
         and (.providerInstances | has("rogue") | not)
       ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
 
@@ -429,6 +535,124 @@ in
     export T3_SQLITE_EVENT_EXPORTER=${../hosts/orion/activity-capture/t3-sqlite-event-export.py}
     ${lib.getExe pkgs.python3} -B ${./t3-activity-bridge-test.py}
     ${lib.getExe pkgs.python3} -B ${./t3-sqlite-event-export-test.py}
+    touch "$out"
+  '';
+
+  t3-workstation-contract = pkgs.runCommand "t3-workstation-contract" { } ''
+    ${
+      let
+        allFailures = fleetT3Failures ++ workstationT3Failures;
+      in
+      if allFailures == [ ] then
+        ""
+      else
+        throw "Workstation T3 contract failed: ${lib.concatStringsSep ", " allFailures}"
+    }
+
+    # Exercise workstation prepare script on temporary state.
+    ws_unit=${lib.escapeShellArg (toString torvaldsT3Unit)}
+    ws_prepare="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$ws_unit" \
+      | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-workstation-prepare-runtime')"
+    test -x "$ws_prepare"
+    mkdir -p ws-prepare/userdata
+    ${lib.getExe orion.pkgs.python3} - "$ws_prepare" \
+      ${lib.escapeShellArg "/home/jungblee/.t3/userdata"} \
+      "$PWD/ws-prepare/userdata" \
+      "$PWD/ws-prepare/harness" <<'PY'
+    import os
+    import sys
+    from pathlib import Path
+
+    src, old_dir, new_dir, out = sys.argv[1:]
+    text = Path(src).read_text(encoding="utf-8")
+    assert old_dir in text, "workstation prepare dir drifted"
+    Path(out).write_text(text.replace(old_dir, new_dir), encoding="utf-8")
+    os.chmod(out, 0o700)
+    PY
+    printf '{"keepSetting":42,"providers":{"codex":{"enabled":false}},"providerInstances":{"custom":{"driver":"custom"}}}\n' \
+      > "$PWD/ws-prepare/userdata/settings.json"
+    "$PWD/ws-prepare/harness"
+    test "$(stat -c '%a' "$PWD/ws-prepare/userdata/settings.json")" = "600"
+    ${lib.getExe pkgs.jq} -e '
+      .keepSetting == 42
+      and (has("providers") | not)
+      and .enableProviderUpdateChecks == false
+      and .providerInstances.custom.driver == "custom"
+      and .providerInstances.codex.enabled == true
+      and (.providerInstances.codex.config.binaryPath | startswith("/nix/store/"))
+      and .providerInstances.antigravity.enabled == true
+      and (.providerInstances.antigravity.config.binaryPath | startswith("/nix/store/"))
+      and .providerInstances.claudeAgent.enabled == true
+      and (.providerInstances.claudeAgent.config.binaryPath | startswith("/nix/store/"))
+    ' "$PWD/ws-prepare/userdata/settings.json" >/dev/null
+
+    # Behavioral check of host-setup-t3-link on Orion and Torvalds.
+    exercise_t3_link() {
+      local host_name="$1"
+      local exe="$2"
+      local port="$3"
+      local peers_json="$4"
+      local work="$PWD/t3-link-$host_name"
+      mkdir -p "$work/stubs"
+
+      ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' "$exe"
+      "$exe" --help >/dev/null
+      for bad_args in "--bogus" "--strict" "--access invalid" "bogushost"; do
+        if "$exe" $bad_args >/dev/null 2>&1; then
+          echo "$host_name: host-setup-t3-link accepted $bad_args" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+      done
+
+      printf '#!%s\nprintf "active\\n"\n' ${lib.escapeShellArg pkgs.runtimeShell} > "$work/stubs/systemctl"
+      printf '#!%s\nprintf "LISTEN 0 128 127.0.0.1:%s 0.0.0.0:*\\n"\n' \
+        ${lib.escapeShellArg pkgs.runtimeShell} "$port" > "$work/stubs/ss"
+      cp ${t3Stub} "$work/stubs/t3"
+      chmod +x "$work/stubs/systemctl" "$work/stubs/ss" "$work/stubs/t3"
+
+      ${lib.getExe orion.pkgs.python3} - "$exe" "$work/stubs" "$work/t3-link" <<'PY'
+    import os
+    import re
+    import sys
+    from pathlib import Path
+
+    src, stubs, out = sys.argv[1:]
+    text = Path(src).read_text(encoding="utf-8")
+    text = re.sub(r"^T3_BIN=.*$", f"T3_BIN={stubs}/t3", text, flags=re.M)
+    text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
+    Path(out).write_text(text, encoding="utf-8")
+    os.chmod(out, 0o700)
+    PY
+
+      printf '%s\n' "$peers_json" > "$work/all-reachable.json"
+      T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
+
+      ${lib.getExe pkgs.jq} '.[0].status = "unreachable"' "$work/all-reachable.json" > "$work/one-offline.json"
+      T3_STUB_ENV_JSON="$work/one-offline.json" "$work/t3-link" --status >/dev/null
+      if T3_STUB_ENV_JSON="$work/one-offline.json" "$work/t3-link" --status --strict >/dev/null 2>&1; then
+        echo "$host_name: --status --strict succeeded with unreachable peer" >&2
+        exit 1
+      fi
+
+      printf '[]\n' > "$work/empty.json"
+      if T3_STUB_ENV_JSON="$work/empty.json" "$work/t3-link" --status >/dev/null 2>&1; then
+        echo "$host_name: --status succeeded with missing peers" >&2
+        exit 1
+      fi
+
+      code_line="$("$work/t3-link" --code --label testpeer)"
+      test "$code_line" = "https://t3.''${host_name}.tailscale.jungbl33.com pair_stub_tok"
+    }
+
+    exercise_t3_link orion ${lib.escapeShellArg (findT3LinkExe orion)} 39773 \
+      '[{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"torvalds","urls":["https://t3.torvalds.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]'
+
+    exercise_t3_link torvalds ${lib.escapeShellArg (findT3LinkExe torvalds)} 3773 \
+      '[{"label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]'
+
     touch "$out"
   '';
 

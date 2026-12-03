@@ -1,5 +1,6 @@
 {
   codexPackage,
+  antigravityPackage,
   claudeCodePackage,
   homeManagerModule,
   homeStateVersion,
@@ -35,6 +36,7 @@
       stateVersion = homeStateVersion;
       packages = [
         codexPackage
+        antigravityPackage
         claudeCodePackage
       ];
     };

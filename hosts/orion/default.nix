@@ -22,6 +22,7 @@
       inherit
         codexPackage
         antigravityPackage
+        claudeCodePackage
         t3CodePackage
         agenixNixosModule
         ;
@@ -35,13 +36,17 @@
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
     (import ../../users/jungblee {
-      inherit codexPackage claudeCodePackage homeManagerModule;
+      inherit
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        homeManagerModule
+        ;
       homeStateVersion = "26.05";
     })
-    # The Orion shell also needs agy, which T3 calls by its store path.
+    # BB and Herdr remain Orion-only evaluation packages.
     ({ ... }: {
       home-manager.users.jungblee.home.packages = [
-        antigravityPackage
         bbPackage
         herdrPackage
       ];

@@ -21,7 +21,13 @@
   lib = pkgs.lib;
 })
 // (import ./t3.nix {
-  inherit orion pkgs;
+  inherit
+    neumann
+    orion
+    pkgs
+    torvalds
+    turing
+    ;
   lib = pkgs.lib;
 })
 // (import ./assertions.nix {

@@ -1,4 +1,7 @@
 {
+  codexPackage,
+  antigravityPackage,
+  claudeCodePackage,
   grokBotPackage,
   niriHomeModule,
   niriNixosModule,
@@ -6,6 +9,7 @@
   noctaliaGreeterModule,
   noctaliaHomeModule,
   stylixHomeModule,
+  t3CodePackage,
   t3CodeDesktopPackage,
   zenPackage,
 }:
@@ -42,6 +46,15 @@ in
     (import ./greeter.nix { cursor = appearance.cursor; })
     ./input-method.nix
     ./onepassword.nix
+    (import ./t3.nix {
+      inherit
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        t3CodePackage
+        userName
+        ;
+    })
   ];
 
   users.users.${userName}.extraGroups = [ "networkmanager" ];
