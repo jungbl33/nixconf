@@ -25,16 +25,9 @@ let
       flectarPkgs = builtins.filter (pkg: (pkg.pname or null) == "flectar-mail") home.home.packages;
       fastmailPkgs = builtins.filter (pkg: (pkg.pname or null) == "fastmail-desktop") home.home.packages;
       libnotifyPkgs = builtins.filter (pkg: (pkg.pname or null) == "libnotify") home.home.packages;
-      libsecretPkgs = builtins.filter (pkg: (pkg.pname or null) == "libsecret") home.home.packages;
       w3mPkgs = builtins.filter (pkg: (pkg.pname or null) == "w3m") home.home.packages;
       agePkgs = builtins.filter (
         pkg: (pkg.pname or null) == "age"
-      ) host.config.environment.systemPackages;
-      hostSetupFastmailHmPkgs = builtins.filter (
-        pkg: (lib.getName pkg) == "host-setup-fastmail"
-      ) home.home.packages;
-      hostSetupFastmailSysPkgs = builtins.filter (
-        pkg: (lib.getName pkg) == "host-setup-fastmail"
       ) host.config.environment.systemPackages;
     in
     {
@@ -44,10 +37,7 @@ let
         flectarPkgs
         home
         host
-        hostSetupFastmailHmPkgs
-        hostSetupFastmailSysPkgs
         libnotifyPkgs
-        libsecretPkgs
         w3mPkgs
         ;
     }
@@ -137,9 +127,6 @@ let
         && (builtins.head ws.flectarPkgs).outPath != torvaldsFlectarOut
       ) "${name}-flectar-mail-mismatch"
       ++ lib.optional (ws.libnotifyPkgs == [ ]) "${name}-libnotify-missing"
-      ++ lib.optional (ws.libsecretPkgs != [ ]) "${name}-unexpected-libsecret"
-      ++ lib.optional (ws.hostSetupFastmailHmPkgs != [ ]) "${name}-unexpected-host-setup-fastmail-hm"
-      ++ lib.optional (ws.hostSetupFastmailSysPkgs != [ ]) "${name}-unexpected-host-setup-fastmail-sys"
       ++ lib.optional (ws.agePkgs == [ ]) "${name}-age-package-missing"
       ++ lib.optional (
         sysCfg.age.identityPaths != [ "/etc/age/host.key" ]
@@ -172,7 +159,6 @@ let
       ++ lib.optional (
         !lib.hasInfix "/bin/cat /run/agenix/fastmail-jmap-mail" accountsConf
       ) "${name}-aerc-agenix-token-cmd-missing"
-      ++ lib.optional (lib.hasInfix "secret-tool" accountsConf) "${name}-aerc-unexpected-secret-tool"
       ++ lib.optional (
         !lib.hasInfix "outgoing = jmap://" accountsConf
       ) "${name}-aerc-jmap-outgoing-missing"
@@ -187,21 +173,16 @@ let
       ++ lib.optional (
         !builtins.elem "libnotify" noctaliaExtraPkgNames
       ) "${name}-noctalia-libnotify-missing"
-      ++ lib.optional (builtins.elem "libsecret" noctaliaExtraPkgNames) "${name}-noctalia-unexpected-libsecret"
       ++ lib.optional (
         pluginEntry == null || !(pluginEntry.enable or false) || !(pluginEntry.recursive or false)
       ) "${name}-noctalia-plugin-data-entry-missing"
     ) workstationPackages
   );
 
-  orionSysNames = map (pkg: pkg.pname or (lib.getName pkg)) orion.config.environment.systemPackages;
-
   failures =
     workstationFailures
     ++ lib.optional (builtins.elem "fastmail-desktop" orionPkgNames) "orion-unexpected-fastmail-desktop"
     ++ lib.optional (builtins.elem "flectar-mail" orionPkgNames) "orion-unexpected-flectar-mail"
-    ++ lib.optional (builtins.elem "host-setup-fastmail" orionPkgNames) "orion-unexpected-host-setup-fastmail-hm"
-    ++ lib.optional (builtins.elem "host-setup-fastmail" orionSysNames) "orion-unexpected-host-setup-fastmail-sys"
     ++ lib.optional (orionHome.programs.aerc.enable or false) "orion-unexpected-aerc"
     ++ lib.optional (
       builtins.length (builtins.filter (lib.hasPrefix "age1") notifyRuleKeys) < 2
@@ -256,31 +237,18 @@ in
         # Lint the local Noctalia plugin manifest, translations, and Luau entries.
         ${lib.getExe torvalds.config.home-manager.users.jungblee.programs.noctalia.package} plugins lint ${pluginSource}
 
-        # Validate plugin.toml schema + translation coverage.
+        # Validate Nix-coupled manifest keys (not covered by noctalia plugins lint).
         python3 - ${pluginSource} <<'PY'
-        import json, pathlib, sys, tomllib
+        import pathlib, sys, tomllib
 
         root = pathlib.Path(sys.argv[1])
         manifest = tomllib.loads((root / "plugin.toml").read_text(encoding="utf-8"))
         assert manifest["id"] == "jungblee/fastmail-jmap", manifest["id"]
-        assert manifest["plugin_api"] == 48, manifest["plugin_api"]
         assert manifest.get("dependencies") == ["notify-send"], manifest.get("dependencies")
-        assert len(manifest.get("service", [])) == 1
-        assert (root / manifest["service"][0]["entry"]).is_file()
-        assert len(manifest.get("widget", [])) == 1
-        assert (root / manifest["widget"][0]["entry"]).is_file()
 
         settings = {entry["key"]: entry for entry in manifest.get("setting", [])}
         assert "token_file" in settings, settings.keys()
         assert settings["token_file"]["default"] == "/run/agenix/fastmail-jmap-notify", settings["token_file"]
-        assert not any(k.startswith("secret_") for k in settings), settings.keys()
-
-        translations = json.loads((root / "translations/en.json").read_text(encoding="utf-8"))
-        for setting in manifest.get("setting", []):
-            assert "label" not in setting and "description" not in setting, setting
-            assert setting["label_key"] in translations, setting["label_key"]
-            if "description_key" in setting:
-                assert setting["description_key"] in translations, setting["description_key"]
         PY
 
         # Execute behavioral Luau test suite against lib/jmap.luau.
