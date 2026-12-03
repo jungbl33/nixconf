@@ -179,6 +179,7 @@ in
     acceptTerms = true;
     defaults.email = lib.mkDefault acmeEmail;
     certs.${domain} = {
+      extraDomainNames = [ "*.${domain}" ];
       dnsProvider = lib.mkDefault "cloudflare";
       dnsResolver = lib.mkDefault "1.1.1.1:53";
       environmentFile = lib.mkIf (dnsSecretEnrollment != null) (lib.mkDefault secretPath);
@@ -190,6 +191,12 @@ in
   # unenrolled hosts or fresh installs switch and boot without failed units.
   systemd.services."acme-order-renew-${domain}".unitConfig.ConditionPathExists =
     lib.mkIf needsConditionGate secretPath;
+
+  # Trigger certificate ordering when a host switches from unenrolled to an
+  # agenix-backed environmentFile, since NixOS only watches the renew script.
+  systemd.services."acme-${domain}".restartTriggers = [
+    (toString (certConfig.environmentFile or ""))
+  ];
 
   services.caddy = {
     enable = true;

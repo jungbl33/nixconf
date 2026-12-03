@@ -28,6 +28,7 @@ let
       cfg = host.config;
       tailscaleInterface = cfg.services.tailscale.interfaceName;
       acmeCert = cfg.security.acme.certs.${domain} or null;
+      baseUnit = cfg.systemd.services."acme-${domain}" or null;
       renewUnit = cfg.systemd.services."acme-order-renew-${domain}" or null;
       caddy = cfg.services.caddy;
       caddyVhost = caddy.virtualHosts.${domain} or null;
@@ -65,6 +66,16 @@ let
           || (acmeCert.dnsResolver or null) != "1.1.1.1:53"
           || (acmeCert.group or null) != caddy.group
         ) "${name}-acme-cert-drifted"
+        ++ lib.optional (
+          acmeCert == null || !(builtins.elem "*.${domain}" (acmeCert.extraDomainNames or [ ]))
+        ) "${name}-acme-wildcard-san-missing"
+        ++ lib.optional (
+          acmeCert != null
+          && (
+            baseUnit == null
+            || !(builtins.elem (toString (acmeCert.environmentFile or "")) (baseUnit.restartTriggers or [ ]))
+          )
+        ) "${name}-acme-env-restart-trigger-missing"
         ++ lib.optional (
           acmeCert != null
           && ((acmeCert.environmentFile or null) == null || acmeCert.environmentFile == expectedSecretPath)
@@ -107,6 +118,8 @@ let
 
   torvaldsSecret = torvalds.config.age.secrets.tailscale-cloudflare-dns or null;
   torvaldsAcmeCert = torvalds.config.security.acme.certs."torvalds.tailscale.jungbl33.com" or null;
+  torvaldsT3Vhost =
+    torvalds.config.services.caddy.virtualHosts."t3.torvalds.tailscale.jungbl33.com" or null;
 
   failures =
     lib.concatMap (entry: entry.failures) hostChecks
@@ -117,7 +130,12 @@ let
     ) "torvalds-tailscale-secret-missing-or-permissive"
     ++ lib.optional (
       torvaldsAcmeCert == null || (torvaldsAcmeCert.environmentFile or null) != expectedSecretPath
-    ) "torvalds-acme-environment-file-mismatch";
+    ) "torvalds-acme-environment-file-mismatch"
+    ++ lib.optional (
+      torvaldsT3Vhost == null
+      || (torvaldsT3Vhost.useACMEHost or null) != "torvalds.tailscale.jungbl33.com"
+      || !(lib.hasInfix "reverse_proxy http://127.0.0.1:3773" (torvaldsT3Vhost.extraConfig or ""))
+    ) "torvalds-t3-vhost-drifted";
 in
 {
   tailscale-https-contract = pkgs.runCommand "tailscale-https-contract" { } ''
@@ -151,6 +169,9 @@ in
         ${lib.escapeShellArg (lib.getExe ageKeyPkg)} --help >/dev/null
       ''
     }
+    torvalds_caddy=${lib.escapeShellArg "${torvalds.config.services.caddy.configFile}"}
+    ${pkgs.gnugrep}/bin/grep -Fq -- "t3.torvalds.tailscale.jungbl33.com" "$torvalds_caddy"
+    ${pkgs.gnugrep}/bin/grep -Fq -- "reverse_proxy http://127.0.0.1:3773" "$torvalds_caddy"
     touch "$out"
   '';
 }

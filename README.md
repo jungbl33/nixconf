@@ -734,10 +734,13 @@ SSH access.
 ### Tailscale HTTPS (`*.tailscale.jungbl33.com`)
 
 `profiles/tailscale-https.nix` imports `agenix` and configures Tailscale-only
-HTTPS on each NixOS host (`<host>.tailscale.jungbl33.com`):
+HTTPS on each NixOS host (`<host>.tailscale.jungbl33.com` and wildcard
+`*.<host>.tailscale.jungbl33.com`):
 
-- `security.acme` obtains a Let's Encrypt certificate via Cloudflare DNS-01
-  (`1.1.1.1:53`) using an `agenix`-encrypted credential (`dnsSecretEnrollment` ->
+- `security.acme` obtains a Let's Encrypt certificate covering both
+  `<host>.tailscale.jungbl33.com` and `*.<host>.tailscale.jungbl33.com` via
+  Cloudflare DNS-01 (`1.1.1.1:53`, backed by wildcard `*.<host>.tailscale.jungbl33.com`
+  `A` records) using an `agenix`-encrypted credential (`dnsSecretEnrollment` ->
   `/run/agenix/tailscale-cloudflare-dns`). Unenrolled hosts without an explicit
   override gate `acme-order-renew-<host>.tailscale.jungbl33.com.service` with
   `ConditionPathExists` so switches and boots succeed cleanly before enrollment.
@@ -773,7 +776,11 @@ the independent administrator recovery key), pass `dnsSecretEnrollment` to
 
 To expose a local service behind `<host>.tailscale.jungbl33.com`, override
 `services.caddy.virtualHosts."<host>.tailscale.jungbl33.com".extraConfig` in that
-host or feature module (for example `reverse_proxy http://127.0.0.1:<port>`).
+host or feature module (for example `reverse_proxy http://127.0.0.1:<port>`). To
+split multiple services by subdomain, add virtual hosts for
+`<service>.<host>.tailscale.jungbl33.com` reusing
+`useACMEHost = "<host>.tailscale.jungbl33.com"` (for example, `torvalds` exposes
+`t3.torvalds.tailscale.jungbl33.com` -> `http://127.0.0.1:3773`).
 
 For Windows host `ritchie` (`ritchie.tailscale.jungbl33.com`), build or download
 Caddy with the `caddy-dns/cloudflare` plugin, supply
