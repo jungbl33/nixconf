@@ -18,6 +18,7 @@
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
       hostIdentityPath = "/etc/age/host.key";
+      t3ProxyPort = 3773;
       dnsSecretEnrollment = {
         file = ./tailscale-cloudflare-dns.age;
         recipients = (import ./tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;
@@ -81,13 +82,6 @@
         };
       };
     };
-  };
-
-  services.caddy.virtualHosts."t3.torvalds.tailscale.jungbl33.com" = {
-    useACMEHost = "torvalds.tailscale.jungbl33.com";
-    extraConfig = ''
-      reverse_proxy http://127.0.0.1:3773
-    '';
   };
 
   system.stateVersion = "26.05";

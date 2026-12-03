@@ -747,8 +747,10 @@ HTTPS on each NixOS host (`<host>.tailscale.jungbl33.com` and wildcard
 - Workstations (`neumann`, `torvalds`, `turing`) use a native `age` host identity
   at `/etc/age/host.key` (`age.identityPaths`) so `sshd` stays off on desktops
   and laptops; `orion` uses its SSH host key and `hosts/orion/aven.nix` secret.
-- `services.caddy` terminates TLS on TCP `443` with `auto_https disable_redirects`
-  and serves a `200` readiness response by default.
+- `services.caddy` terminates TLS on TCP `443` with `auto_https disable_redirects`,
+  serves a `200` readiness response on `<host>.tailscale.jungbl33.com`, and
+  when `t3ProxyPort` is set, proxies `t3.<host>.tailscale.jungbl33.com` to
+  `http://127.0.0.1:<t3ProxyPort>` (`39773` on `orion`, `3773` on workstations).
 - The firewall opens TCP `443` only on `tailscale0`, keeping ports `80` and
   `443` closed on public and LAN interfaces.
 
@@ -774,13 +776,13 @@ Then enroll `hosts/<host>/tailscale-cloudflare-dns.age` with rules in
 the independent administrator recovery key), pass `dnsSecretEnrollment` to
 `profiles/tailscale-https.nix` in `hosts/<host>/default.nix`, and run `nh os switch`.
 
-To expose a local service behind `<host>.tailscale.jungbl33.com`, override
+To expose another local service behind `<host>.tailscale.jungbl33.com`, override
 `services.caddy.virtualHosts."<host>.tailscale.jungbl33.com".extraConfig` in that
 host or feature module (for example `reverse_proxy http://127.0.0.1:<port>`). To
-split multiple services by subdomain, add virtual hosts for
+split additional services by subdomain, add virtual hosts for
 `<service>.<host>.tailscale.jungbl33.com` reusing
-`useACMEHost = "<host>.tailscale.jungbl33.com"` (for example, `torvalds` exposes
-`t3.torvalds.tailscale.jungbl33.com` -> `http://127.0.0.1:3773`).
+`useACMEHost = "<host>.tailscale.jungbl33.com"` (for example, `t3ProxyPort`
+exposes `t3.<host>.tailscale.jungbl33.com` across all four hosts).
 
 For Windows host `ritchie` (`ritchie.tailscale.jungbl33.com`), build or download
 Caddy with the `caddy-dns/cloudflare` plugin, supply

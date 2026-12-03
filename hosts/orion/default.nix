@@ -26,6 +26,7 @@
     ../../profiles/tailscale-client.nix
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
+      t3ProxyPort = 39773;
     })
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;

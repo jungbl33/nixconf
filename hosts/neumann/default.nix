@@ -18,6 +18,7 @@
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
       hostIdentityPath = "/etc/age/host.key";
+      t3ProxyPort = 3773;
     })
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;
