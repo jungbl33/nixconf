@@ -859,12 +859,17 @@ across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail
   upstream JMAP send issue `#572`; notifications remain owned by Noctalia).
 
 API tokens stay in `gnome-keyring` (unlocked automatically by `greetd` PAM) and
-are never stored in Nix. On each workstation, store two Fastmail API tokens once
-(read-only Mail scope for notifications, Mail + Submission scope for `aerc`):
+are never stored in Nix. On each workstation, run `host-setup fastmail`
+(`host-setup-fastmail`, with `--status`, `--force`, `--notify-only`, or
+`--mail-only`) once to store the two Fastmail API tokens (read-only Mail scope
+for notifications, Mail + Submission scope for `aerc`), or invoke `secret-tool`
+directly:
 
 ```nu
-secret-tool store --label="Fastmail JMAP Notify (me@jungbl33.com)" service fastmail scope mail-notify account me@jungbl33.com
-secret-tool store --label="Fastmail JMAP Mail (me@jungbl33.com)" service fastmail scope mail account me@jungbl33.com
+host-setup fastmail
+# Equivalent underlying secret-tool prompts:
+# secret-tool store --label="Fastmail JMAP Notify (me@jungbl33.com)" service fastmail scope mail-notify account me@jungbl33.com
+# secret-tool store --label="Fastmail JMAP Mail (me@jungbl33.com)" service fastmail scope mail account me@jungbl33.com
 ```
 
 ### Other workstation applications
