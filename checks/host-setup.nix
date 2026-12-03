@@ -104,11 +104,49 @@ let
         ${lib.escapeShellArg firstCmd} --help >/dev/null
         host-setup ${lib.escapeShellArg firstCmd} --help >/dev/null
         host-setup help ${lib.escapeShellArg firstShort} >/dev/null
+        help_flag_out="$(host-setup help --help)"
+        test "$help_flag_out" = "$help_out"
 
         if host-setup nonexistent-command >/dev/null 2>&1; then
           echo "${hostName}: host-setup accepted nonexistent-command" >&2
           exit 1
         fi
+
+        if host-setup-tailscale --bogus-flag >/dev/null 2>&1; then
+          echo "${hostName}: host-setup-tailscale accepted --bogus-flag" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+        ${lib.optionalString (hostName == "orion") ''
+          if host-setup-onepassword --bogus-flag >/dev/null 2>&1; then
+            echo "${hostName}: host-setup-onepassword accepted --bogus-flag" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 2
+          fi
+        ''}
+        ${lib.optionalString (hostName == "torvalds") ''
+          if host-setup-fingerprint --status --bogus >/dev/null 2>&1; then
+            echo "${hostName}: host-setup-fingerprint accepted --bogus" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 2
+          fi
+        ''}
+
+        # Execute-only (0111) scripts on PATH must not abort `host-setup` under set -e.
+        stub_dir="$PWD/unreadable-${hostName}"
+        ${pkgs.coreutils}/bin/mkdir -p "$stub_dir"
+        printf '#!/bin/sh\nexit 0\n' > "$stub_dir/host-setup-unreadable"
+        ${pkgs.coreutils}/bin/chmod 0111 "$stub_dir/host-setup-unreadable"
+        stub_out="$(PATH="$stub_dir:$PATH" host-setup)"
+        ${pkgs.coreutils}/bin/chmod 0644 "$stub_dir/host-setup-unreadable"
+        ${pkgs.coreutils}/bin/rm -rf "$stub_dir"
+        ${pkgs.gnugrep}/bin/grep -qE 'host-setup-unreadable[[:space:]]+\(no description\)' <<<"$stub_out"
       )
     '';
 in
