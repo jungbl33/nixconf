@@ -15,6 +15,7 @@
   stylixHomeModule,
   t3CodePackage,
   zenPackage,
+  agenixNixosModule,
 }:
 let
   userName = "jungblee";
@@ -68,6 +69,12 @@ in
         t3CodePackage
         userName
         ;
+    })
+    (import ./fastmail-secrets.nix {
+      inherit agenixNixosModule userName;
+      # Set enrollment once fastmail-jmap-{notify,mail}.age are encrypted with
+      # roles/jungblee-workstation/fastmail-agenix-rules.nix.
+      enrollment = null;
     })
   ];
 
