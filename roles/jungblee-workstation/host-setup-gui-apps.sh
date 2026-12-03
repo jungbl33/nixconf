@@ -91,7 +91,7 @@ app_is_initialized() {
 
 app_note() {
   case "$1" in
-    t3) printf 'Settings -> Environments -> Local environment OFF; sign in to T3 Connect; select Orion' ;;
+    t3) printf 'Sign in to T3 Connect; keep Local environment OFF when t3code.service runs' ;;
     zen) printf 'Sign in / sync Zen profile and enable 1Password extension' ;;
     obsidian) printf 'Sign in to Obsidian Sync and open SecondBrain' ;;
     fastmail) printf 'Sign in to Fastmail Desktop and disable in-app notifications (Noctalia owns alerts)' ;;
@@ -181,8 +181,9 @@ print_status_report() {
 }
 
 if [[ "$mode" == "status" ]]; then
-  print_status_report
-  exit $?
+  rc=0
+  print_status_report || rc=$?
+  exit "$rc"
 fi
 
 if [[ "$mode" == "launch" ]]; then

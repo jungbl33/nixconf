@@ -158,8 +158,9 @@ report_status() {
 }
 
 if [[ "$mode" == "status" ]]; then
-  report_status
-  exit $?
+  rc=0
+  report_status || rc=$?
+  exit "$rc"
 fi
 
 if [[ "$(id -u)" -eq 0 ]]; then
