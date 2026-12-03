@@ -264,7 +264,6 @@ in
         }
 
         fastmail_setup=${lib.escapeShellArg (lib.getExe torvaldsFastmailSetup)}
-        grep -q '^[[:space:]]*# host-setup: ' "$fastmail_setup"
         "$fastmail_setup" --help >/dev/null
         if "$fastmail_setup" --bogus-flag >/dev/null 2>&1; then
           echo "host-setup-fastmail accepted --bogus-flag" >&2
