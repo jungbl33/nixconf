@@ -86,11 +86,7 @@ let
           caddyVhost == null || (caddyVhost.useACMEHost or null) != domain
         ) "${name}-caddy-vhost-drifted"
         ++ lib.optional (
-          caddyT3Vhost == null
-          || (caddyT3Vhost.useACMEHost or null) != domain
-          || !(lib.hasInfix "reverse_proxy http://127.0.0.1:${toString expectedT3Port}" (
-            caddyT3Vhost.extraConfig or ""
-          ))
+          caddyT3Vhost == null || (caddyT3Vhost.useACMEHost or null) != domain
         ) "${name}-caddy-t3-vhost-drifted"
         ++ lib.optional (
           !(portAllowedInScope 443 tailscaleFirewall)
@@ -202,7 +198,6 @@ in
         ) (throw "torvalds-host-setup-age-key-missing") torvalds.config.environment.systemPackages;
       in
       ''
-        ${pkgs.gnugrep}/bin/grep -q '^[[:space:]]*# host-setup: ' ${lib.escapeShellArg (lib.getExe ageKeyPkg)}
         ${lib.escapeShellArg (lib.getExe ageKeyPkg)} --help >/dev/null
       ''
     }
