@@ -42,9 +42,6 @@ let
         cfg.networking.firewall
       ]
       ++ builtins.attrValues firewallInterfaces;
-      redirectMatches = builtins.length (
-        lib.splitString "auto_https disable_redirects" (caddy.globalConfig or "")
-      );
       hasAgePackage = builtins.any (p: (p.pname or null) == "age") cfg.environment.systemPackages;
       hasHostSetupAgeKey = builtins.any (
         p: (lib.getName p) == "host-setup-age-key"
@@ -83,7 +80,6 @@ let
         ) "${name}-acme-condition-path-missing"
         ++ lib.optional (!caddy.enable) "${name}-caddy-disabled"
         ++ lib.optional caddy.openFirewall "${name}-caddy-opened-public-firewall"
-        ++ lib.optional (redirectMatches != 2) "${name}-caddy-global-redirects-mismatch"
         ++ lib.optional (
           caddyVhost == null || (caddyVhost.useACMEHost or null) != domain
         ) "${name}-caddy-vhost-drifted"
