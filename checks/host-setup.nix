@@ -48,7 +48,12 @@ let
     assert builtins.all (hostName: hasCmd hostName "host-setup-tailscale") (builtins.attrNames hosts);
     assert builtins.all (hostName: hasCmd hostName "host-setup-onepassword") (builtins.attrNames hosts);
     assert builtins.all (hostName: hasCmd hostName "host-setup-ai") (builtins.attrNames hosts);
+    assert builtins.all (hostName: hasCmd hostName "host-setup-gh") (builtins.attrNames hosts);
     assert builtins.all (hostName: hasCmd hostName "host-setup-grok-bot") (builtins.attrNames hosts);
+    assert !hasCmd "orion" "host-setup-gui-apps";
+    assert hasCmd "neumann" "host-setup-gui-apps";
+    assert hasCmd "torvalds" "host-setup-gui-apps";
+    assert hasCmd "turing" "host-setup-gui-apps";
     assert
       hostSetupPkgOutPath "orion" "host-setup-onepassword"
       != hostSetupPkgOutPath "torvalds" "host-setup-onepassword";
@@ -141,7 +146,7 @@ let
           rc=$?
           test "$rc" -eq 2
         fi
-        for setup_cmd in host-setup-onepassword host-setup-ai host-setup-grok-bot; do
+        for setup_cmd in host-setup-onepassword host-setup-ai host-setup-gh host-setup-grok-bot; do
           if "$setup_cmd" --bogus-flag >/dev/null 2>&1; then
             echo "${hostName}: $setup_cmd accepted --bogus-flag" >&2
             exit 1
@@ -150,6 +155,29 @@ let
             test "$rc" -eq 2
           fi
         done
+        if host-setup-ai --agy --bogus-flag >/dev/null 2>&1; then
+          echo "${hostName}: host-setup-ai --agy accepted --bogus-flag" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+        if HOME="$PWD/empty-gh-${hostName}" host-setup-gh --status >/dev/null 2>&1; then
+          echo "${hostName}: host-setup-gh --status succeeded on empty HOME" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 1
+        fi
+        ${lib.optionalString (hostName != "orion") ''
+          if host-setup-gui-apps --bogus-flag >/dev/null 2>&1; then
+            echo "${hostName}: host-setup-gui-apps accepted --bogus-flag" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 2
+          fi
+        ''}
         if host-setup status --bogus >/dev/null 2>&1; then
           echo "${hostName}: host-setup status accepted --bogus" >&2
           exit 1
@@ -194,6 +222,23 @@ let
             test "$rc" -eq 1
           fi
           ${pkgs.coreutils}/bin/rm -rf "$grok_home"
+
+          gui_home="$PWD/gui-${hostName}"
+          ${pkgs.coreutils}/bin/mkdir -p "$gui_home/home" "$gui_home/config"
+          if HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null 2>&1; then
+            echo "${hostName}: host-setup-gui-apps --status succeeded on empty state" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 1
+          fi
+          ${pkgs.coreutils}/bin/mkdir -p \
+            "$gui_home/config/t3code-v2" \
+            "$gui_home/home/.zen" \
+            "$gui_home/config/obsidian" \
+            "$gui_home/config/Fastmail"
+          HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null
+          ${pkgs.coreutils}/bin/rm -rf "$gui_home"
         ''}
         ${lib.optionalString (hostName == "orion") ''
           grok_home="$PWD/grok-${hostName}"

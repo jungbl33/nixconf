@@ -29,8 +29,9 @@ these four stages to complete non-declarative setup on a new or recovered host:
    `host-setup <name> --status`), and run `host-setup <name>` (with `--help` for
    command flags and post-CLI notes).
 3. **Complete remaining GUI/external steps**: follow the chronological checklist in
-   [docs/onboarding.md](docs/onboarding.md) (1Password/Grok Bot GUI steps guided by
-   `host-setup`, `host-setup ai`, T3 desktop Local-environment toggle, Tailscale
+   [docs/onboarding.md](docs/onboarding.md) (`host-setup ai`, `host-setup gh`,
+   `host-setup onepassword` / `host-setup grok-bot` / `host-setup gui-apps`,
+   T3 desktop Local-environment toggle + `host-setup t3-link`, Tailscale
    exit-node approval, Torvalds BIOS/firmware, Exo checkout, and any active
    feature module post-steps).
 4. **Verify**: run `nu scripts/doctor.nu` in a fresh session and repair any

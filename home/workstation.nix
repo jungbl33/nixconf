@@ -35,6 +35,14 @@
           };
           text = builtins.readFile ../profiles/host-setup-grok-bot.sh;
         };
+        hostSetupGuiApps = pkgs.writeShellApplication {
+          name = "host-setup-gui-apps";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.procps
+          ];
+          text = builtins.readFile ../roles/jungblee-workstation/host-setup-gui-apps.sh;
+        };
       in
       {
         programs.obsidian = {
@@ -44,6 +52,7 @@
 
         home.packages = [
           hostSetupGrokBot
+          hostSetupGuiApps
         ]
         ++ (with pkgs; [
           # Orion client; Local environment remains the user's app preference.
