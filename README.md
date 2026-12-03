@@ -998,28 +998,30 @@ Submission scope for `aerc`), owned by `jungblee` (`0400`) and decrypted on boot
 using each workstation's `/etc/age/host.key` identity. Plaintext tokens never
 enter Nix or Git.
 
-To enroll or rotate tokens across workstations:
+To enroll, inspect, or rotate tokens across workstations:
 
 1. Bootstrap each workstation's identity key (`host-setup age-key`) and add
    its `age1...` public key to
-   [roles/jungblee-workstation/fastmail-agenix-rules.nix](roles/jungblee-workstation/fastmail-agenix-rules.nix).
-2. Create or rekey the encrypted `.age` files (stored alongside the rules file,
-   never as plaintext or placeholder values):
+   [roles/jungblee-workstation/fastmail-enrollment.nix](roles/jungblee-workstation/fastmail-enrollment.nix)
+   (imported by
+   [roles/jungblee-workstation/fastmail-agenix-rules.nix](roles/jungblee-workstation/fastmail-agenix-rules.nix)).
+2. Create, rekey, or verify the encrypted `.age` files with
+   `host-setup fastmail` (`host-setup-fastmail`, supporting `--status`, `--force`,
+   `--notify-only`, `--mail-only`, and `--rekey [-i <recovery.agekey>]`):
 
-   ```sh
-   cd roles/jungblee-workstation
-   RULES=./fastmail-agenix-rules.nix nix run ../..#agenix -- -e fastmail-jmap-notify.age
-   RULES=./fastmail-agenix-rules.nix nix run ../..#agenix -- -e fastmail-jmap-mail.age
-   # Later when adding hosts or rotating tokens with your recovery key:
-   RULES=./fastmail-agenix-rules.nix nix run ../..#agenix -- --rekey -i /path/to/recovery.agekey
+   ```nu
+   host-setup fastmail --status
+   host-setup fastmail
+   # Later when adding hosts or rotating tokens:
+   host-setup fastmail --rekey -i /path/to/recovery.agekey
    ```
 
-3. Set `enrollment` for `fastmail-secrets.nix` in
-   [roles/jungblee-workstation/default.nix](roles/jungblee-workstation/default.nix)
-   (listing enrolled host names, both `.age` files, and recipient keys), then run
-   `nh os switch`. Before a workstation is enrolled in `hosts`, switching and
-   booting remain clean and the Noctalia plugin stays in `waiting-token` / retry
-   mode without failing activation.
+3. Run `nh os switch`.
+   [roles/jungblee-workstation/fastmail-secrets.nix](roles/jungblee-workstation/fastmail-secrets.nix)
+   automatically activates decryption once both `.age` files exist alongside
+   `fastmail-enrollment.nix`. Before a workstation is enrolled (or before both
+   `.age` files exist), switching and booting remain clean and the Noctalia
+   plugin stays in `waiting-token` / retry mode without failing activation.
 
 ### Other workstation applications
 

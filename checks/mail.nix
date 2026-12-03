@@ -29,11 +29,15 @@ let
       agePkgs = builtins.filter (
         pkg: (pkg.pname or null) == "age"
       ) host.config.environment.systemPackages;
+      fastmailSetupPkgs = builtins.filter (
+        pkg: (lib.getName pkg) == "host-setup-fastmail"
+      ) host.config.environment.systemPackages;
     in
     {
       inherit
         agePkgs
         fastmailPkgs
+        fastmailSetupPkgs
         flectarPkgs
         home
         host
@@ -49,14 +53,16 @@ let
     else
       (builtins.head workstationPackages.torvalds.flectarPkgs).outPath;
 
+  notifyAgePath = ../roles/jungblee-workstation/fastmail-jmap-notify.age;
+  mailAgePath = ../roles/jungblee-workstation/fastmail-jmap-mail.age;
   rules = import ../roles/jungblee-workstation/fastmail-agenix-rules.nix;
   notifyRuleKeys = rules."fastmail-jmap-notify.age".publicKeys or [ ];
   mailRuleKeys = rules."fastmail-jmap-mail.age".publicKeys or [ ];
 
   testEnrollment = {
     hosts = [ "torvalds" ];
-    notifyFile = ./mail.nix;
-    mailFile = ./mail.nix;
+    notifyFile = if builtins.pathExists notifyAgePath then notifyAgePath else ./mail.nix;
+    mailFile = if builtins.pathExists mailAgePath then mailAgePath else ./mail.nix;
     notifyRecipients = notifyRuleKeys;
     mailRecipients = mailRuleKeys;
   };
@@ -148,6 +154,7 @@ let
       ) "${name}-flectar-mail-mismatch"
       ++ lib.optional (ws.libnotifyPkgs == [ ]) "${name}-libnotify-missing"
       ++ lib.optional (ws.agePkgs == [ ]) "${name}-age-package-missing"
+      ++ lib.optional (ws.fastmailSetupPkgs == [ ]) "${name}-host-setup-fastmail-missing"
       ++ lib.optional (
         sysCfg.age.identityPaths != [ "/etc/age/host.key" ]
       ) "${name}-age-identity-paths-drifted"
@@ -204,6 +211,9 @@ let
     ++ lib.optional (builtins.elem "fastmail-desktop" orionPkgNames) "orion-unexpected-fastmail-desktop"
     ++ lib.optional (builtins.elem "flectar-mail" orionPkgNames) "orion-unexpected-flectar-mail"
     ++ lib.optional (orionHome.programs.aerc.enable or false) "orion-unexpected-aerc"
+    ++ lib.optional (builtins.any (pkg: (lib.getName pkg) == "host-setup-fastmail") (
+      orion.config.environment.systemPackages ++ orionHome.home.packages
+    )) "orion-unexpected-host-setup-fastmail"
     ++ lib.optional (
       builtins.length (builtins.filter (lib.hasPrefix "age1") notifyRuleKeys) < 2
     ) "fastmail-notify-rules-missing-host-or-recovery-key"
@@ -236,12 +246,14 @@ let
 
   validatedNoctaliaConfig =
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
+  torvaldsFastmailSetup = builtins.head workstationPackages.torvalds.fastmailSetupPkgs;
 in
 {
   mail-contract =
     pkgs.runCommand "mail-contract"
       {
         nativeBuildInputs = [
+          pkgs.gnugrep
           pkgs.luau
           pkgs.python3
         ];
@@ -250,6 +262,31 @@ in
         ${
           if failures == [ ] then "" else throw "Mail contract failed: ${lib.concatStringsSep ", " failures}"
         }
+
+        fastmail_setup=${lib.escapeShellArg (lib.getExe torvaldsFastmailSetup)}
+        grep -q '^[[:space:]]*# host-setup: ' "$fastmail_setup"
+        "$fastmail_setup" --help >/dev/null
+        if "$fastmail_setup" --bogus-flag >/dev/null 2>&1; then
+          echo "host-setup-fastmail accepted --bogus-flag" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+        if "$fastmail_setup" --notify-only --mail-only >/dev/null 2>&1; then
+          echo "host-setup-fastmail accepted mutually exclusive token scopes" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+        if HOME="$TMPDIR/fastmail-home" NH_FLAKE="$TMPDIR/missing" "$fastmail_setup" --status >/dev/null 2>&1; then
+          echo "host-setup-fastmail --status succeeded without tokens" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 1
+        fi
 
         # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
         test -s ${validatedNoctaliaConfig}
