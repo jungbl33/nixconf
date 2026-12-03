@@ -28,26 +28,15 @@ let
       ;
   };
   hasPkgName = name: packages: builtins.any (p: (lib.getName p) == name) packages;
-  findT3LinkExe =
-    host:
+  findHostT3Exe =
+    pkgName: host:
     let
       pkg = lib.findFirst (
-        p: (lib.getName p) == "host-setup-t3-link"
+        p: (lib.getName p) == pkgName
       ) null host.config.home-manager.users.jungblee.home.packages;
     in
     if pkg == null then
-      throw "${host.config.networking.hostName} is missing host-setup-t3-link."
-    else
-      lib.getExe pkg;
-  findT3ConnectExe =
-    host:
-    let
-      pkg = lib.findFirst (
-        p: (lib.getName p) == "host-setup-t3-connect"
-      ) null host.config.home-manager.users.jungblee.home.packages;
-    in
-    if pkg == null then
-      throw "${host.config.networking.hostName} is missing host-setup-t3-connect."
+      throw "${host.config.networking.hostName} is missing ${pkgName}."
     else
       lib.getExe pkg;
 
@@ -658,73 +647,73 @@ in
     PY
     }
 
-    # Behavioral check of host-setup-t3-link (full on Torvalds, host wiring on Orion).
-    exercise_t3_link() {
-      local mode="$1"
-      local host_name="$2"
-      local exe="$3"
-      local port="$4"
-      local peers_json="$5"
-      local work="$PWD/t3-link-$host_name"
+    prepare_t3_link_harness() {
+      local work="$1"
+      local exe="$2"
+      local port="$3"
       mkdir -p "$work/stubs"
-
-      if [[ "$mode" == "full" ]]; then
-        "$exe" --help >/dev/null
-        for bad_args in "--bogus" "--strict" "--access invalid" "bogushost"; do
-          if "$exe" $bad_args >/dev/null 2>&1; then
-            echo "$host_name: host-setup-t3-link accepted $bad_args" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 2
-          fi
-        done
-      fi
-
       printf '#!%s\nprintf "active\\n"\n' ${lib.escapeShellArg pkgs.runtimeShell} > "$work/stubs/systemctl"
       printf '#!%s\nprintf "LISTEN 0 128 127.0.0.1:%s 0.0.0.0:*\\n"\n' \
         ${lib.escapeShellArg pkgs.runtimeShell} "$port" > "$work/stubs/ss"
       cp ${t3Stub} "$work/stubs/t3"
       chmod +x "$work/stubs/systemctl" "$work/stubs/ss" "$work/stubs/t3"
-
       patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-link"
+    }
 
-      printf '%s\n' "$peers_json" > "$work/all-reachable.json"
+    # Behavioral check of host-setup-t3-link (full on Torvalds).
+    (
+      exe=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-link" torvalds)}
+      work="$PWD/t3-link-torvalds"
+      "$exe" --help >/dev/null
+      for bad_args in "--bogus" "--strict" "--access invalid" "bogushost"; do
+        if "$exe" $bad_args >/dev/null 2>&1; then
+          echo "torvalds: host-setup-t3-link accepted $bad_args" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+      done
+
+      prepare_t3_link_harness "$work" "$exe" 3773
+
+      printf '%s\n' '[{"label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' > "$work/all-reachable.json"
       T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
 
-      if [[ "$mode" == "full" ]]; then
-        ${lib.getExe pkgs.jq} '.[0].status = "unreachable"' "$work/all-reachable.json" > "$work/one-offline.json"
-        T3_STUB_ENV_JSON="$work/one-offline.json" "$work/t3-link" --status >/dev/null
-        if T3_STUB_ENV_JSON="$work/one-offline.json" "$work/t3-link" --status --strict >/dev/null 2>&1; then
-          echo "$host_name: --status --strict succeeded with unreachable peer" >&2
-          exit 1
-        fi
+      ${lib.getExe pkgs.jq} '.[0].status = "unreachable"' "$work/all-reachable.json" > "$work/one-offline.json"
+      T3_STUB_ENV_JSON="$work/one-offline.json" "$work/t3-link" --status >/dev/null
+      if T3_STUB_ENV_JSON="$work/one-offline.json" "$work/t3-link" --status --strict >/dev/null 2>&1; then
+        echo "torvalds: --status --strict succeeded with unreachable peer" >&2
+        exit 1
+      fi
 
-        printf '[]\n' > "$work/empty.json"
-        if T3_STUB_ENV_JSON="$work/empty.json" "$work/t3-link" --status >/dev/null 2>&1; then
-          echo "$host_name: --status succeeded with missing peers" >&2
-          exit 1
-        fi
+      printf '[]\n' > "$work/empty.json"
+      if T3_STUB_ENV_JSON="$work/empty.json" "$work/t3-link" --status >/dev/null 2>&1; then
+        echo "torvalds: --status succeeded with missing peers" >&2
+        exit 1
       fi
 
       code_line="$("$work/t3-link" --code --label testpeer)"
-      test "$code_line" = "https://t3.''${host_name}.tailscale.jungbl33.com pair_stub_tok"
-    }
+      test "$code_line" = "https://t3.torvalds.tailscale.jungbl33.com pair_stub_tok"
+    )
 
-    exercise_t3_link full torvalds ${lib.escapeShellArg (findT3LinkExe torvalds)} 3773 \
-      '[{"label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]'
+    # Host wiring check of host-setup-t3-link on Orion (port 39773 and peers).
+    (
+      exe=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-link" orion)}
+      work="$PWD/t3-link-orion"
+      prepare_t3_link_harness "$work" "$exe" 39773
 
-    exercise_t3_link wiring orion ${lib.escapeShellArg (findT3LinkExe orion)} 39773 \
-      '[{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"torvalds","urls":["https://t3.torvalds.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]'
+      printf '%s\n' '[{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"torvalds","urls":["https://t3.torvalds.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' > "$work/all-reachable.json"
+      T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
 
-    exercise_t3_connect() {
-      local mode="$1"
-      local host_name="$2"
-      local exe="$3"
-      local state_dir_regex="$4"
-      local work="$PWD/t3-connect-$host_name"
+      code_line="$("$work/t3-link" --code --label testpeer)"
+      test "$code_line" = "https://t3.orion.tailscale.jungbl33.com pair_stub_tok"
+    )
+
+    prepare_t3_connect_harness() {
+      local work="$1"
+      local exe="$2"
       mkdir -p "$work/stubs"
-
       cat > "$work/stubs/systemctl" <<EOF
     #!${pkgs.runtimeShell}
     case "\$2" in
@@ -734,33 +723,36 @@ in
     EOF
       cp ${t3Stub} "$work/stubs/t3"
       chmod +x "$work/stubs/systemctl" "$work/stubs/t3"
-
       patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-connect"
-
       printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' > "$work/reachable.json"
       printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/unlinked.json"
+    }
 
-      if [[ "$mode" == "full" ]]; then
-        "$exe" --help >/dev/null
-        for bad_args in "--bogus" "--status --force" "--status --headless"; do
-          if "$exe" $bad_args >/dev/null 2>&1; then
-            echo "$host_name: host-setup-t3-connect accepted $bad_args" >&2
-            exit 1
-          else
-            rc=$?
-            test "$rc" -eq 2
-          fi
-        done
+    # Behavioral check of host-setup-t3-connect (full on Torvalds).
+    (
+      exe=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-connect" torvalds)}
+      work="$PWD/t3-connect-torvalds"
+      "$exe" --help >/dev/null
+      for bad_args in "--bogus" "--status --force" "--status --headless"; do
+        if "$exe" $bad_args >/dev/null 2>&1; then
+          echo "torvalds: host-setup-t3-connect accepted $bad_args" >&2
+          exit 1
+        else
+          rc=$?
+          test "$rc" -eq 2
+        fi
+      done
 
-        printf '{"desired":true,"authenticated":true,"linked":true,"revoked":true,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/revoked.json"
-        T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status >/dev/null
-        for failing in unlinked revoked; do
-          if T3_STUB_CONNECT_JSON="$work/$failing.json" "$work/t3-connect" --status >/dev/null 2>&1; then
-            echo "$host_name: --status succeeded for $failing state" >&2
-            exit 1
-          fi
-        done
-      fi
+      prepare_t3_connect_harness "$work" "$exe"
+
+      printf '{"desired":true,"authenticated":true,"linked":true,"revoked":true,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/revoked.json"
+      T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status >/dev/null
+      for failing in unlinked revoked; do
+        if T3_STUB_CONNECT_JSON="$work/$failing.json" "$work/t3-connect" --status >/dev/null 2>&1; then
+          echo "torvalds: --status succeeded for $failing state" >&2
+          exit 1
+        fi
+      done
 
       cp "$work/unlinked.json" "$work/state.json"
       T3_CONNECT_WAIT_SECS=1 \
@@ -768,12 +760,25 @@ in
         T3_STUB_CONNECT_AFTER_JSON="$work/reachable.json" \
         T3_STUB_CONNECT_LINK_LOG="$work/links.log" \
         "$work/t3-connect" >/dev/null
-      ${pkgs.gnugrep}/bin/grep -q "^connect link --base-dir ''${state_dir_regex}\$" "$work/links.log"
+      ${pkgs.gnugrep}/bin/grep -q '^connect link --base-dir /home/jungblee/\.t3$' "$work/links.log"
       ${pkgs.gnugrep}/bin/grep -q '^--user restart t3code\.service$' "$work/restarts.log"
-    }
+    )
 
-    exercise_t3_connect full torvalds ${lib.escapeShellArg (findT3ConnectExe torvalds)} '/home/jungblee/\.t3'
-    exercise_t3_connect wiring orion ${lib.escapeShellArg (findT3ConnectExe orion)} '/home/jungblee/\.local/state/t3code/orion'
+    # Host wiring check of host-setup-t3-connect on Orion (/home/jungblee/.local/state/t3code/orion).
+    (
+      exe=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-connect" orion)}
+      work="$PWD/t3-connect-orion"
+      prepare_t3_connect_harness "$work" "$exe"
+
+      cp "$work/unlinked.json" "$work/state.json"
+      T3_CONNECT_WAIT_SECS=1 \
+        T3_STUB_CONNECT_JSON="$work/state.json" \
+        T3_STUB_CONNECT_AFTER_JSON="$work/reachable.json" \
+        T3_STUB_CONNECT_LINK_LOG="$work/links.log" \
+        "$work/t3-connect" >/dev/null
+      ${pkgs.gnugrep}/bin/grep -q '^connect link --base-dir /home/jungblee/\.local/state/t3code/orion$' "$work/links.log"
+      ${pkgs.gnugrep}/bin/grep -q '^--user restart t3code\.service$' "$work/restarts.log"
+    )
 
     touch "$out"
   '';
