@@ -855,8 +855,8 @@ across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail
   enabling `html-inline-images = true`, with `w3m` for `text/html` preview and
   `xdg-open` (`:open`) for HTML, images, PDFs, and generic attachments.
 - **Flectar Mail (`roles/jungblee-workstation/flectar-mail.nix`)**: Custom
-  AppImage wrapper for the native Rust GUI (`v0.1.0-alpha.7`, alpha caveat:
-  upstream JMAP send issue `#572`; notifications remain owned by Noctalia).
+  AppImage wrapper for the native Rust GUI (alpha caveat: upstream JMAP send
+  issue `#572`; notifications remain owned by Noctalia).
 
 API tokens are provisioned via `agenix` onto `/run/agenix/fastmail-jmap-notify`
 (read-only Mail scope for Noctalia) and `/run/agenix/fastmail-jmap-mail` (Mail +
