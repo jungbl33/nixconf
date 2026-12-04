@@ -89,7 +89,7 @@ local function truncate(s, maxLen)
 	return string.sub(safe, 1, endByte - 1) .. "..."
 end
 
-function M.expandEventSourceUrl(templateUrl, pingSeconds)
+local function expandEventSourceUrl(templateUrl, pingSeconds)
 	if type(templateUrl) ~= "string" or templateUrl == "" then
 		return nil
 	end
@@ -102,7 +102,7 @@ function M.expandEventSourceUrl(templateUrl, pingSeconds)
 	return expanded
 end
 
-function M.formatSender(email)
+local function formatSender(email)
 	local fromList = email and email.from
 	if type(fromList) == "table" and #fromList > 0 then
 		local first = fromList[1]
@@ -119,8 +119,8 @@ function M.formatSender(email)
 	return "Fastmail"
 end
 
-function M.formatNotification(email)
-	local sender = M.formatSender(email)
+local function formatNotification(email)
+	local sender = formatSender(email)
 	local subject = collapseWhitespace((email and email.subject) or "")
 	if subject == "" then
 		subject = "(No subject)"
@@ -133,7 +133,7 @@ function M.formatNotification(email)
 	return sender, body
 end
 
-function M.filterNotifiableEmails(emails, inboxId, notifiedSet)
+local function filterNotifiableEmails(emails, inboxId, notifiedSet)
 	local matches = {}
 	if type(emails) ~= "table" or type(inboxId) ~= "string" or inboxId == "" then
 		return matches
@@ -158,7 +158,7 @@ function M.filterNotifiableEmails(emails, inboxId, notifiedSet)
 	return matches
 end
 
-function M.buildNotificationQueue(emails, maxPerSync, account)
+local function buildNotificationQueue(emails, maxPerSync, account)
 	local queue = {}
 	if type(emails) ~= "table" or #emails == 0 then
 		return queue
@@ -169,7 +169,7 @@ function M.buildNotificationQueue(emails, maxPerSync, account)
 
 	for i = 1, individualCount do
 		local email = emails[i]
-		local summary, body = M.formatNotification(email)
+		local summary, body = formatNotification(email)
 		table.insert(queue, {
 			summary = summary,
 			body = body,
@@ -683,7 +683,7 @@ function M.createService(host)
 	end
 
 	local function sendNotificationsSequentially(accountIdSnapshot, items, onDone)
-		local queue = M.buildNotificationQueue(items, cfg.maxNotificationsPerSync, cfg.account)
+		local queue = buildNotificationQueue(items, cfg.maxNotificationsPerSync, cfg.account)
 		if #queue == 0 then
 			onDone(true, 0)
 			return
@@ -904,7 +904,7 @@ function M.createService(host)
 			if total ~= nil then
 				runtime.unreadCount = total
 			end
-			local toNotify = M.filterNotifiableEmails(gData.list, inboxId, stateStore.getNotifiedSet())
+			local toNotify = filterNotifiableEmails(gData.list, inboxId, stateStore.getNotifiedSet())
 			deliverAndCommit(accountId, toNotify, gData.state, false, "fallback notification delivery failed")
 		end)
 	end
@@ -986,7 +986,7 @@ function M.createService(host)
 				return
 			end
 
-			local toNotify = M.filterNotifiableEmails(gData.list, inboxId, stateStore.getNotifiedSet())
+			local toNotify = filterNotifiableEmails(gData.list, inboxId, stateStore.getNotifiedSet())
 			deliverAndCommit(
 				accountId,
 				toNotify,
@@ -1001,7 +1001,7 @@ function M.createService(host)
 		if runtime.suspended or runtime.stream ~= nil or runtime.token == nil or runtime.session == nil then
 			return
 		end
-		local url = M.expandEventSourceUrl(runtime.session.eventSourceUrl, 300)
+		local url = expandEventSourceUrl(runtime.session.eventSourceUrl, 300)
 		if url == nil then
 			return
 		end

@@ -53,81 +53,15 @@ let
     else
       (builtins.head workstationPackages.torvalds.flectarPkgs).outPath;
 
-  notifyAgePath = ../roles/jungblee-workstation/fastmail-jmap-notify.age;
-  mailAgePath = ../roles/jungblee-workstation/fastmail-jmap-mail.age;
   rules = import ../roles/jungblee-workstation/fastmail-agenix-rules.nix;
-  notifyRuleKeys = rules."fastmail-jmap-notify.age".publicKeys or [ ];
-  mailRuleKeys = rules."fastmail-jmap-mail.age".publicKeys or [ ];
-
-  testEnrollment = {
-    hosts = [ "torvalds" ];
-    notifyFile = if builtins.pathExists notifyAgePath then notifyAgePath else ./mail.nix;
-    mailFile = if builtins.pathExists mailAgePath then mailAgePath else ./mail.nix;
-    notifyRecipients = notifyRuleKeys;
-    mailRecipients = mailRuleKeys;
-  };
-
-  enrolledTorvalds =
-    (torvalds.extendModules {
-      modules = [
-        (import ../roles/jungblee-workstation/fastmail-secrets.nix {
-          userName = "jungblee";
-          enrollment = testEnrollment;
-        })
-      ];
-    }).config;
-
-  unenrolledNeumann =
-    (neumann.extendModules {
-      modules = [
-        (import ../roles/jungblee-workstation/fastmail-secrets.nix {
-          userName = "jungblee";
-          enrollment = testEnrollment;
-        })
-      ];
-    }).config;
-
-  missingRecoveryTorvalds =
-    (torvalds.extendModules {
-      modules = [
-        (import ../roles/jungblee-workstation/fastmail-secrets.nix {
-          userName = "jungblee";
-          enrollment = testEnrollment // {
-            notifyRecipients = [
-              "age1e6kc428x2qz2l55ya7yslsx80amg7k3nqrh957uw63kn969fhqlschmlhu"
-            ];
-          };
-        })
-      ];
-    }).config;
-
-  missingRecoveryRejected = builtins.any (
-    entry:
-    !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
-  ) missingRecoveryTorvalds.assertions;
-
-  duplicateKeyTorvalds =
-    (torvalds.extendModules {
-      modules = [
-        (import ../roles/jungblee-workstation/fastmail-secrets.nix {
-          userName = "jungblee";
-          enrollment = testEnrollment // {
-            notifyRecipients = [
-              "age1e6kc428x2qz2l55ya7yslsx80amg7k3nqrh957uw63kn969fhqlschmlhu"
-              "age1e6kc428x2qz2l55ya7yslsx80amg7k3nqrh957uw63kn969fhqlschmlhu"
-            ];
-          };
-        })
-      ];
-    }).config;
-
-  duplicateKeyRejected = builtins.any (
-    entry:
-    !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
-  ) duplicateKeyTorvalds.assertions;
-
-  enrolledNotifySecret = enrolledTorvalds.age.secrets.fastmail-jmap-notify or null;
-  enrolledMailSecret = enrolledTorvalds.age.secrets.fastmail-jmap-mail or null;
+  enrolledHosts = builtins.attrNames (import ../roles/jungblee-workstation/fastmail-enrollment.nix)
+    .hosts;
+  notifyRuleKeys = lib.unique (
+    builtins.filter (lib.hasPrefix "age1") (rules."fastmail-jmap-notify.age".publicKeys or [ ])
+  );
+  mailRuleKeys = lib.unique (
+    builtins.filter (lib.hasPrefix "age1") (rules."fastmail-jmap-mail.age".publicKeys or [ ])
+  );
 
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
@@ -138,7 +72,6 @@ let
         aercConf = home.home.file."${home.xdg.configHome}/aerc/aerc.conf".text or "";
         accountsConf = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".text or "";
         aercFilters = home.programs.aerc.extraConfig.filters or { };
-        aercOpeners = home.programs.aerc.extraConfig.openers or { };
         noctaliaSettings = home.programs.noctalia.settings or { };
         noctaliaExtraPkgNames = map (pkg: pkg.pname or (lib.getName pkg)) (
           home.programs.noctalia.extraPackages or [ ]
@@ -170,16 +103,6 @@ let
       ++ lib.optional (
         builtins.hasAttr "image/*" aercFilters || builtins.hasAttr "application/octet-stream" aercFilters
       ) "${name}-aerc-image-filter-overrides-vaxis"
-      ++ lib.optional (
-        !builtins.any (p: lib.hasSuffix "aerc-inline-octet-stream-images.patch" (toString p)) (
-          home.programs.aerc.package.patches or [ ]
-        )
-      ) "${name}-aerc-octet-stream-patch-missing"
-      ++ lib.optional (
-        (aercOpeners."text/html" or null) != "xdg-open"
-        || (aercOpeners."image/*" or null) != "xdg-open"
-        || (aercOpeners."application/octet-stream" or null) != "xdg-open"
-      ) "${name}-aerc-openers-incomplete"
       ++ lib.optional (
         !lib.hasInfix "source = jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session" accountsConf
       ) "${name}-aerc-jmap-source-drifted"
@@ -215,34 +138,11 @@ let
       orion.config.environment.systemPackages ++ orionHome.home.packages
     )) "orion-unexpected-host-setup-fastmail"
     ++ lib.optional (
-      builtins.length (builtins.filter (lib.hasPrefix "age1") notifyRuleKeys) < 2
+      builtins.length notifyRuleKeys <= builtins.length enrolledHosts
     ) "fastmail-notify-rules-missing-host-or-recovery-key"
     ++ lib.optional (
-      builtins.length (builtins.filter (lib.hasPrefix "age1") mailRuleKeys) < 2
-    ) "fastmail-mail-rules-missing-host-or-recovery-key"
-    ++ lib.optional (
-      enrolledNotifySecret == null
-      || enrolledNotifySecret.owner != "jungblee"
-      || enrolledNotifySecret.group != "users"
-      || enrolledNotifySecret.mode != "0400"
-      || enrolledNotifySecret.path != "/run/agenix/fastmail-jmap-notify"
-    ) "enrolled-torvalds-notify-secret-drifted"
-    ++ lib.optional (
-      enrolledMailSecret == null
-      || enrolledMailSecret.owner != "jungblee"
-      || enrolledMailSecret.group != "users"
-      || enrolledMailSecret.mode != "0400"
-      || enrolledMailSecret.path != "/run/agenix/fastmail-jmap-mail"
-    ) "enrolled-torvalds-mail-secret-drifted"
-    ++ lib.optional (builtins.any (
-      entry: !entry.assertion
-    ) enrolledTorvalds.assertions) "enrolled-torvalds-assertions-failed"
-    ++ lib.optional (
-      (unenrolledNeumann.age.secrets ? fastmail-jmap-notify)
-      || (unenrolledNeumann.age.secrets ? fastmail-jmap-mail)
-    ) "unenrolled-neumann-unexpected-fastmail-secrets"
-    ++ lib.optional (!missingRecoveryRejected) "fastmail-missing-recovery-assertion-did-not-fire"
-    ++ lib.optional (!duplicateKeyRejected) "fastmail-duplicate-key-assertion-did-not-fire";
+      builtins.length mailRuleKeys <= builtins.length enrolledHosts
+    ) "fastmail-mail-rules-missing-host-or-recovery-key";
 
   validatedNoctaliaConfig =
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;

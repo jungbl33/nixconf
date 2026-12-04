@@ -449,14 +449,8 @@ end
 
 local jmap = require("./lib/jmap")
 
--- Test 1: RFC 6570 eventSourceUrl expansion
-assertEq(
-	jmap.expandEventSourceUrl("https://api.fastmail.com/jmap/event/?types={types}&closeafter={closeafter}&ping={ping}", 300),
-	"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
-	"eventSourceUrl expansion"
-)
-
--- Test 2: First-run bootstrap records state & unread count without spamming old mail, then SSE pushes real-time notifications
+-- Test 1 & 2: RFC 6570 eventSourceUrl expansion, first-run bootstrap without spamming old mail,
+-- and SSE real-time notifications
 do
 	local env = makeMockHost({})
 
@@ -537,6 +531,11 @@ do
 	local savedAfterBoot = json.decode(env.files["/mock-data/state.json"])
 	assertEq(savedAfterBoot.emailState, "s10", "persisted bootstrap emailState")
 	assert(env.getStream() ~= nil, "SSE stream opened after bootstrap")
+	assertEq(
+		env.getStream().req.url,
+		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
+		"eventSourceUrl expansion"
+	)
 
 	env.getStream().emitLine("event: state")
 	env.getStream().emitLine('data: {"@type":"StateChange","changed":{"u1234":{"Email":"s11"}}}')
@@ -1009,19 +1008,82 @@ end
 
 -- Test 12: max_notifications_per_sync = 1 emits 1 summary & UTF-8 truncation is codepoint-safe
 do
-	local queueOne = jmap.buildNotificationQueue({
-		makeEmail({ id = "e1", subject = "One" }),
-		makeEmail({ id = "e2", subject = "Two" }),
-	}, 1, "me@jungbl33.com")
-	assertEq(#queueOne, 1, "maxPerSync = 1 emits 1 summary notification, not 2")
-	assertEq(queueOne[1].body, "2 unread emails in Inbox", "maxPerSync = 1 summary text")
-	assertEq(#queueOne[1].ids, 2, "summary marks all email ids")
-
-	local koSender, koBody = jmap.formatNotification({
-		from = { { name = string.rep("가", 90) } },
-		subject = string.rep("한", 130),
-		preview = "ok \xff invalid utf8 byte tail " .. string.rep("🔥", 200),
+	local env = makeMockHost({
+		["/mock-data/state.json"] = json.encode({
+			version = 1,
+			accountId = "u1234",
+			inboxId = "mb-inbox",
+			emailState = "s70",
+		}),
+	}, {
+		config = { max_notifications_per_sync = 1 },
 	})
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		return jmapOk({
+			{ "Email/changes", { newState = "s71", hasMoreChanges = false, created = { "e1", "e2" } }, "c" },
+			{
+				"Email/get",
+				{
+					list = {
+						makeEmail({ id = "e1", subject = "One" }),
+						makeEmail({ id = "e2", subject = "Two" }),
+					},
+				},
+				"g",
+			},
+			{ "Email/query", { ids = { "e1", "e2" }, total = 2 }, "u" },
+		})
+	end)
+
+	local svc = jmap.createService(env.host)
+	svc.init()
+
+	assertEq(#env.notifications, 1, "maxPerSync = 1 emits 1 summary notification, not 2")
+	assertEq(env.notifications[1].body, "2 unread emails in Inbox", "maxPerSync = 1 summary text")
+	local saved = json.decode(env.files["/mock-data/state.json"])
+	assertEq(#saved.notifiedIds, 2, "summary marks all email ids")
+
+	local utf8Env = makeMockHost({
+		["/mock-data/state.json"] = json.encode({
+			version = 1,
+			accountId = "u1234",
+			inboxId = "mb-inbox",
+			emailState = "s70",
+		}),
+	})
+	utf8Env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		return jmapOk({
+			{ "Email/changes", { newState = "s71", hasMoreChanges = false, created = { "m-utf8" } }, "c" },
+			{
+				"Email/get",
+				{
+					list = {
+						makeEmail({
+							id = "m-utf8",
+							from = { { name = string.rep("가", 90) } },
+							subject = string.rep("한", 130),
+							preview = "ok \xff invalid utf8 byte tail " .. string.rep("🔥", 200),
+						}),
+					},
+				},
+				"g",
+			},
+			{ "Email/query", { ids = { "m-utf8" }, total = 1 }, "u" },
+		})
+	end)
+
+	local utf8Svc = jmap.createService(utf8Env.host)
+	utf8Svc.init()
+
+	assertEq(#utf8Env.notifications, 1, "utf8 notification delivered")
+	local koSender = utf8Env.notifications[1].summary
+	local koBody = utf8Env.notifications[1].body
 	assert(utf8.len(koSender) ~= nil, "truncated Korean sender is valid UTF-8")
 	assertEq(utf8.len(koSender), 80, "Korean sender capped at 80 codepoints")
 	assert(utf8.len(koBody) ~= nil, "sanitized + truncated body with emoji is valid UTF-8")
@@ -1031,12 +1093,13 @@ end
 -- Test 13: Duplicate/oversized notifiedIds on state.json load normalize without eviction drift,
 --          plus RFC 6570 {?types,closeafter,ping} expansion and CRLF (\r\n) SSE framing
 do
-	assertEq(
-		jmap.expandEventSourceUrl("https://api.fastmail.com/jmap/event/{?types,closeafter,ping}", 120),
-		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=120",
-		"RFC 6570 query expansion"
-	)
-
+	local querySessionJson = json.encode({
+		apiUrl = "https://api.fastmail.com/jmap/api/",
+		eventSourceUrl = "https://api.fastmail.com/jmap/event/{?types,closeafter,ping}",
+		primaryAccounts = {
+			["urn:ietf:params:jmap:mail"] = "u1234",
+		},
+	})
 	local loadedIds = { "id-dup", "id-dup" }
 	for i = 1, 505 do
 		table.insert(loadedIds, "id-" .. tostring(i))
@@ -1053,7 +1116,7 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return { ok = true, status = 200, body = querySessionJson }
 		end
 		return jmapOk({
 			{ "Email/changes", { newState = "s71", hasMoreChanges = false, created = {} }, "c" },
@@ -1064,6 +1127,13 @@ do
 
 	local svc = jmap.createService(env.host)
 	svc.init()
+
+	assert(env.getStream() ~= nil, "SSE stream opened with RFC 6570 query template")
+	assertEq(
+		env.getStream().req.url,
+		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
+		"RFC 6570 query expansion"
+	)
 
 	-- Emit CRLF-terminated SSE lines triggering s71
 	env.getStream().emitLine("event: state\r")
