@@ -479,14 +479,14 @@ there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
 Orion's T3 desktop owns the backend and native browser in its LightDM/Xfce
 session. It uses the persistent Default profile, encrypted login keyring, and
-the Codex and Antigravity providers. Use T3 Connect for normal access and SSH for administration
+the Codex, Antigravity, and Claude Code providers. Use T3 Connect for normal access and SSH for administration
 and recovery. See the [Orion T3 runbook](docs/t3-operations.md) for setup and
 recovery.
 
 The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
-authentication out of store, exposes Antigravity alongside Codex while disabling
-other T3 providers and provider updates, and projects the canonical SecondBrain
+authentication out of store, exposes Codex, Antigravity, and Claude Code while disabling
+provider updates, and projects the canonical SecondBrain
 stdio MCP through its current mutable checkout. Foreground TaskNotes lookup,
 typed mutation/receipt boundaries, and dependency rules are defined in
 [hosts/orion/t3/t3-conversation-adapter.md](hosts/orion/t3/t3-conversation-adapter.md);
@@ -533,20 +533,23 @@ Use the app as a client when doing work on Orion.
 1. Open **T3 Code (Beta)** from the desktop launcher, or run
    `t3code-desktop` in a terminal. Nix owns app updates; use the pinned package
    rather than the app's updater or a separate installer.
-2. For use as an Orion client, open **Settings → Environments** and switch off
-   **Local environment**. Upstream defaults this switch to **on**, so the first
-   app launch can start a local backend before you change it. Switching it off
-   restarts the app without a local server, agents or terminals; saved
-   connections and local history are retained. Nix leaves this mutable app
-   preference to the user. Enable it again only when local workstation work is
-   wanted; it is not needed for Orion work.
+2. Workstations run a persistent loopback `t3code.service` (`127.0.0.1:3773`)
+   whose `t3-workstation-prepare-runtime` pre-start step automatically writes
+   `localEnvironmentEnabled: false`, `serverExposureMode: "local-only"`, and
+   `tailscaleServeEnabled: false` to `~/.t3/userdata/desktop-settings.json` and
+   enables the pinned `codex`, `antigravity`, and `claudeAgent` providers in
+   `~/.t3/userdata/settings.json`. Leave **Local environment** off when using
+   the desktop app with Orion so it does not compete with `t3code.service` on
+   `~/.t3`.
 3. Sign in to the same **T3 Connect** account already linked to Orion and
-   choose the existing **Orion** environment in Environments. Do not run a new
-   `t3 connect` host setup on the workstation for this purpose. Open the existing
-   Orion project/thread: providers, Codex authentication, workspaces and active
-   agents remain on Orion. No Orion credential files need to be copied to
-   the workstation, and T3 Connect sign-in is separate from provider
-   authentication.
+   choose **Orion** (or another linked host) in Environments. To expose the
+   workstation's own `t3code.service` in T3 Connect, run `host-setup t3-connect`
+   (which uses `T3CODE_CLOUDFLARED_PATH`); for Tailscale HTTPS peer links, use
+   `host-setup t3-link` ([docs/t3-operations.md](docs/t3-operations.md)).
+   Opening an existing Orion project/thread keeps providers, Codex
+   authentication, workspaces, and active agents on Orion; no Orion credential
+   files need to be copied to the workstation, and T3 Connect sign-in is
+   separate from provider authentication.
 4. Open that thread's browser panel and select its existing **server** tab.
    Remote server tabs stream from Orion. If a new tab opened on the local
    desktop instead, use **Open in Orion's browser** when that runtime switch

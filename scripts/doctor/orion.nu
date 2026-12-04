@@ -517,32 +517,16 @@ def orion-t3-observations [] {
     observation "T3 Code loopback listener" "FAIL" "port 39773 is absent or has a non-loopback/additional listener"
   }
 
-  let t3_antigravity_check = (do {
-    let settings_path = ($t3_state | path join "userdata" "settings.json")
-    let settings_guard = (guarded-runtime-file-state $settings_path)
-    if $settings_guard.state == "absent" {
-      observation "T3 Antigravity provider" "UNPROVEN" "T3 settings.json is absent"
-    } else if $settings_guard.state == "unsafe" {
-      observation "T3 Antigravity provider" "FAIL" "T3 settings.json is not a regular non-symlink file"
-    } else {
-      let parsed = (parse-json-record (try { open --raw $settings_path } catch { "" }))
-      if not $parsed.ok {
-        observation "T3 Antigravity provider" "FAIL" "T3 settings.json is invalid JSON"
-      } else {
-        let enabled = try { $parsed.value.providerInstances.antigravity.enabled == true } catch { false }
-        let bin = try { $parsed.value.providerInstances.antigravity.config.binaryPath | into string } catch { "" }
-        if $enabled and ($bin | str starts-with "/nix/store/") and ((^test -x $bin | complete).exit_code == 0) {
-          observation "T3 Antigravity provider" "PASS" "providerInstances.antigravity is enabled with an executable Nix store binary"
-        } else {
-          observation "T3 Antigravity provider" "FAIL" "providerInstances.antigravity is disabled or lacks an executable Nix store binary"
-        }
-      }
-    }
-  })
+  let t3_providers_check = (
+    t3-providers-observation
+      "T3 providers"
+      ($t3_state | path join "userdata" "settings.json")
+      ["codex" "antigravity" "claudeAgent"]
+  )
 
   let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
 
-  [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_antigravity_check $t3_connect_check]
+  [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_providers_check $t3_connect_check]
 }
 
 def orion-observations [

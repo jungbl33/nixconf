@@ -309,6 +309,52 @@ def t3-connect-status-observation [name: string, state_dir: string] {
   }
 }
 
+def t3-invalid-providers [settings: record, required_providers: list<string>, executable_check: closure] {
+  let instances = (try { $settings.providerInstances? | default {} } catch { {} })
+  if not (($instances | describe) | str starts-with "record") {
+    return $required_providers
+  }
+  $required_providers | where { |provider|
+    let entry = ($instances | get -o $provider)
+    if ($entry == null) or not (($entry | describe) | str starts-with "record") {
+      true
+    } else {
+      let driver = (try { $entry.driver? | default "" | into string } catch { "" })
+      let enabled = (try { ($entry.enabled? | default false) == true } catch { false })
+      let bin = (try { $entry.config?.binaryPath? | default "" | into string } catch { "" })
+      let exe_ok = if ($bin | str starts-with "/nix/store/") {
+        try { (do $executable_check $bin) == true } catch { false }
+      } else {
+        false
+      }
+      not (($driver == $provider) and $enabled and $exe_ok)
+    }
+  }
+}
+
+def t3-providers-observation [name: string, settings_path: string, required_providers: list<string>] {
+  let guard = (guarded-runtime-file-state $settings_path)
+  if $guard.state == "absent" {
+    observation $name "UNPROVEN" "T3 settings.json is absent"
+  } else if $guard.state == "unsafe" {
+    observation $name "FAIL" "T3 settings.json is not a regular non-symlink file"
+  } else {
+    let parsed = (parse-json-record (try { open --raw $settings_path } catch { "" }))
+    if not $parsed.ok {
+      observation $name "FAIL" "T3 settings.json is invalid JSON"
+    } else {
+      let invalid = (t3-invalid-providers $parsed.value $required_providers { |bin|
+        (^test -x $bin | complete).exit_code == 0
+      })
+      if ($invalid | is-empty) {
+        observation $name "PASS" $"($required_providers | str join ', ') enabled with executable Nix store binaries"
+      } else {
+        observation $name "FAIL" $"invalid or disabled providers: ($invalid | str join ', ')"
+      }
+    }
+  }
+}
+
 def common-observations [
   target_host: string
   repo: string

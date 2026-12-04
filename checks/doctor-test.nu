@@ -433,4 +433,28 @@ def main [] {
   assert-true (not (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed)) "live projections reject mismatched background"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\""))) "live projections reject zed mismatch"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\""))) "live projections reject opaque transparency mismatch"
+
+  let valid_providers = {
+    providerInstances: {
+      codex: { driver: "codex", enabled: true, config: { binaryPath: "/nix/store/aaaa-codex/bin/codex" } }
+      antigravity: { driver: "antigravity", enabled: true, config: { binaryPath: "/nix/store/bbbb-agy/bin/agy" } }
+      claudeAgent: { driver: "claudeAgent", enabled: true, config: { binaryPath: "/nix/store/cccc-claude/bin/claude" } }
+    }
+  }
+  assert-true ((t3-invalid-providers $valid_providers ["codex" "antigravity" "claudeAgent"] { |bin| true }) | is-empty) "all t3 providers valid"
+  assert-eq (t3-invalid-providers ($valid_providers | reject providerInstances.claudeAgent) ["codex" "antigravity" "claudeAgent"] { |bin| true }) ["claudeAgent"] "missing claudeAgent flagged"
+  assert-eq (t3-invalid-providers ($valid_providers | upsert providerInstances.antigravity.enabled false) ["codex" "antigravity" "claudeAgent"] { |bin| true }) ["antigravity"] "disabled antigravity flagged"
+  assert-eq (t3-invalid-providers ($valid_providers | upsert providerInstances.codex.driver "other") ["codex" "antigravity" "claudeAgent"] { |bin| true }) ["codex"] "wrong driver flagged"
+  assert-eq (t3-invalid-providers ($valid_providers | upsert providerInstances.codex.config.binaryPath "/usr/bin/codex") ["codex" "antigravity" "claudeAgent"] { |bin| true }) ["codex"] "non-store binary flagged"
+  assert-eq (t3-invalid-providers $valid_providers ["codex" "antigravity" "claudeAgent"] { |bin| $bin != "/nix/store/cccc-claude/bin/claude" }) ["claudeAgent"] "failing exe check flagged"
+
+  let valid_ws_desktop = {
+    localEnvironmentEnabled: false
+    serverExposureMode: "local-only"
+    tailscaleServeEnabled: false
+  }
+  assert-true (t3-workstation-desktop-settings-valid $valid_ws_desktop) "workstation desktop settings valid"
+  assert-true (not (t3-workstation-desktop-settings-valid ($valid_ws_desktop | upsert localEnvironmentEnabled true))) "workstation localEnvironmentEnabled rejected"
+  assert-true (not (t3-workstation-desktop-settings-valid ($valid_ws_desktop | upsert serverExposureMode "tailscale-serve"))) "workstation tailscale-serve exposure rejected"
+  assert-true (not (t3-workstation-desktop-settings-valid ($valid_ws_desktop | upsert tailscaleServeEnabled true))) "workstation tailscaleServeEnabled rejected"
 }
