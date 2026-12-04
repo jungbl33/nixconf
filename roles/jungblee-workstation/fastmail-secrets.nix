@@ -1,8 +1,7 @@
 {
-  agenixNixosModule ? null,
+  agenixNixosModule,
   userName,
-  enrollment ? null,
-}@args:
+}:
 {
   config,
   lib,
@@ -25,8 +24,7 @@ let
       }
     else
       null;
-  effectiveEnrollment = if args ? enrollment then args.enrollment else autoEnrollment;
-  hostEnrolled = effectiveEnrollment != null && builtins.elem hostName effectiveEnrollment.hosts;
+  hostEnrolled = autoEnrollment != null && builtins.elem hostName autoEnrollment.hosts;
   mkSecret = file: {
     inherit file;
     owner = userName;
@@ -56,7 +54,7 @@ let
   };
 in
 {
-  imports = lib.optional (agenixNixosModule != null) agenixNixosModule;
+  imports = [ agenixNixosModule ];
 
   # Ensure age-keygen is available on workstations even when tailscale-https is absent.
   environment.systemPackages = [
@@ -72,18 +70,18 @@ in
     # Yield to host/profile identity configuration when both are composed.
     identityPaths = lib.mkDefault [ "/etc/age/host.key" ];
     secrets = lib.optionalAttrs hostEnrolled {
-      fastmail-jmap-notify = mkSecret effectiveEnrollment.notifyFile;
-      fastmail-jmap-mail = mkSecret effectiveEnrollment.mailFile;
+      fastmail-jmap-notify = mkSecret autoEnrollment.notifyFile;
+      fastmail-jmap-mail = mkSecret autoEnrollment.mailFile;
     };
   };
 
   assertions = [
     {
       assertion =
-        effectiveEnrollment == null
+        autoEnrollment == null
         || (
-          hasIndependentRecovery effectiveEnrollment.hosts effectiveEnrollment.notifyRecipients
-          && hasIndependentRecovery effectiveEnrollment.hosts effectiveEnrollment.mailRecipients
+          hasIndependentRecovery autoEnrollment.hosts autoEnrollment.notifyRecipients
+          && hasIndependentRecovery autoEnrollment.hosts autoEnrollment.mailRecipients
         );
       message = "Fastmail JMAP agenix enrollment requires an independent administrator age recovery recipient in addition to enrolled host keys.";
     }
