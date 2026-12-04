@@ -296,6 +296,43 @@ local function parseSseStateChange(eventType, rawData, accountId, decodeJson)
 	return nil
 end
 
+local function createSseFrameParser()
+	local sseEvent = ""
+	local sseData = {}
+
+	return function(rawLine)
+		if type(rawLine) ~= "string" then
+			return nil
+		end
+		local line = string.gsub(rawLine, "\r$", "")
+		if line == "" then
+			if #sseData == 0 then
+				sseEvent = ""
+				return nil
+			end
+			local frame = {
+				eventType = sseEvent,
+				rawData = table.concat(sseData, "\n"),
+			}
+			sseEvent = ""
+			sseData = {}
+			return frame
+		elseif string.sub(line, 1, 1) == ":" then
+			return {}
+		elseif string.sub(line, 1, 6) == "event:" then
+			sseEvent = trim(string.sub(line, 7))
+			return {}
+		elseif string.sub(line, 1, 5) == "data:" then
+			local payload = string.sub(line, 6)
+			if string.sub(payload, 1, 1) == " " then
+				payload = string.sub(payload, 2)
+			end
+			table.insert(sseData, payload)
+		end
+		return nil
+	end
+end
+
 local function createStateStore(host, log)
 	local state = {
 		accountId = nil,
@@ -315,7 +352,7 @@ local function createStateStore(host, log)
 		return dir .. "/state.json"
 	end
 
-	function store.rememberNotified(id)
+	local function rememberNotified(id)
 		if type(id) ~= "string" or id == "" or state.notifiedSet[id] then
 			return false
 		end
@@ -330,33 +367,7 @@ local function createStateStore(host, log)
 		return true
 	end
 
-	function store.load()
-		local path = stateFilePath()
-		if path == nil or not host.fileExists(path) then
-			return
-		end
-		local raw = host.readFile(path)
-		if type(raw) ~= "string" or raw == "" then
-			return
-		end
-		local decoded = host.json.decode(raw)
-		if type(decoded) ~= "table" then
-			log("ignoring unreadable persisted state json")
-			return
-		end
-		state.accountId = nonEmptyString(decoded.accountId)
-		state.inboxId = nonEmptyString(decoded.inboxId)
-		state.emailState = nonEmptyString(decoded.emailState)
-		state.notifiedIds = {}
-		state.notifiedSet = {}
-		if type(decoded.notifiedIds) == "table" then
-			for _, id in ipairs(decoded.notifiedIds) do
-				store.rememberNotified(id)
-			end
-		end
-	end
-
-	function store.save()
+	local function save()
 		local path = stateFilePath()
 		if path == nil then
 			return
@@ -388,6 +399,32 @@ local function createStateStore(host, log)
 		end
 	end
 
+	function store.load()
+		local path = stateFilePath()
+		if path == nil or not host.fileExists(path) then
+			return
+		end
+		local raw = host.readFile(path)
+		if type(raw) ~= "string" or raw == "" then
+			return
+		end
+		local decoded = host.json.decode(raw)
+		if type(decoded) ~= "table" then
+			log("ignoring unreadable persisted state json")
+			return
+		end
+		state.accountId = nonEmptyString(decoded.accountId)
+		state.inboxId = nonEmptyString(decoded.inboxId)
+		state.emailState = nonEmptyString(decoded.emailState)
+		state.notifiedIds = {}
+		state.notifiedSet = {}
+		if type(decoded.notifiedIds) == "table" then
+			for _, id in ipairs(decoded.notifiedIds) do
+				rememberNotified(id)
+			end
+		end
+	end
+
 	function store.resetForAccount(accountId)
 		if state.accountId ~= nil and state.accountId ~= accountId then
 			state.accountId = accountId
@@ -398,21 +435,8 @@ local function createStateStore(host, log)
 		end
 	end
 
-	function store.setMailbox(accountId, inboxId)
-		state.accountId = accountId
-		state.inboxId = inboxId
-	end
-
-	function store.setEmailState(emailState)
-		state.emailState = emailState
-	end
-
 	function store.needsBootstrap()
 		return state.inboxId == nil or state.emailState == nil
-	end
-
-	function store.getAccountId()
-		return state.accountId
 	end
 
 	function store.getInboxId()
@@ -423,8 +447,50 @@ local function createStateStore(host, log)
 		return state.emailState
 	end
 
-	function store.getNotifiedSet()
-		return state.notifiedSet
+	function store.isNotified(id)
+		return state.notifiedSet[id] == true
+	end
+
+	function store.filterUnnotified(emails, inboxId)
+		return filterNotifiableEmails(emails, inboxId, state.notifiedSet)
+	end
+
+	function store.recordDelivered(accountIdSnapshot, ids, persistNow)
+		if state.accountId ~= nil and state.accountId ~= accountIdSnapshot then
+			return 0
+		end
+		local count = 0
+		for _, id in ipairs(ids) do
+			rememberNotified(id)
+			count = count + 1
+		end
+		if persistNow and count > 0 then
+			save()
+		end
+		return count
+	end
+
+	function store.commitSyncState(newEmailState, hadDeliveries)
+		local stateAdvanced = newEmailState ~= nil and newEmailState ~= state.emailState
+		if stateAdvanced then
+			state.emailState = newEmailState
+		end
+		if stateAdvanced or hadDeliveries then
+			save()
+		end
+		return stateAdvanced
+	end
+
+	function store.commitBootstrap(accountId, inboxId, emailState, initialIds)
+		state.accountId = accountId
+		state.inboxId = inboxId
+		state.emailState = emailState
+		if type(initialIds) == "table" then
+			for _, id in ipairs(initialIds) do
+				rememberNotified(id)
+			end
+		end
+		save()
 	end
 
 	return store
@@ -444,14 +510,12 @@ function M.createService(host)
 	local runtime = {
 		token = nil,
 		session = nil,
-		syncPhase = "idle",
+		syncActive = false,
 		syncPending = false,
 		suspended = false,
 		followUpCount = 0,
 		opEpoch = 0,
-		streamSeq = 0,
-		activeStreamId = 0,
-		stream = nil,
+		activeStream = nil,
 		syncRetry = { step = 0, nextAtMs = 0 },
 		sseRetry = { step = 0, nextAtMs = 0 },
 		lastSyncAtMs = 0,
@@ -548,19 +612,19 @@ function M.createService(host)
 
 	local function bumpOpEpoch()
 		runtime.opEpoch = runtime.opEpoch + 1
-		runtime.syncPhase = "idle"
+		runtime.syncActive = false
 		runtime.syncPending = false
 		runtime.followUpCount = 0
 	end
 
 	local function stopStream()
-		runtime.activeStreamId = 0
-		if runtime.stream ~= nil then
-			local s = runtime.stream
-			runtime.stream = nil
-			if type(s.stop) == "function" then
-				s.stop()
-			end
+		local conn = runtime.activeStream
+		if conn == nil then
+			return
+		end
+		runtime.activeStream = nil
+		if conn.handle ~= nil and type(conn.handle.stop) == "function" then
+			conn.handle.stop()
 		end
 	end
 
@@ -572,24 +636,99 @@ function M.createService(host)
 		resetRetry(runtime.sseRetry)
 	end
 
-	local ensureReadyAndSync
-	local startSync
-	local openEventStream
+	local requestSync
+
+	local function openEventStream()
+		if runtime.suspended or runtime.activeStream ~= nil or runtime.token == nil or runtime.session == nil then
+			return
+		end
+		local url = expandEventSourceUrl(runtime.session.eventSourceUrl, 300)
+		if url == nil then
+			return
+		end
+
+		local conn = { handle = nil }
+		runtime.activeStream = conn
+		local feedSseLine = createSseFrameParser()
+
+		local function noteHealthyTraffic()
+			if runtime.sseRetry.step > 0 or runtime.sseRetry.nextAtMs > 0 then
+				resetRetry(runtime.sseRetry)
+			end
+			if runtime.status == "retrying" and runtime.syncRetry.nextAtMs == 0 then
+				setStatus("connected")
+			end
+		end
+
+		local handle = h.httpStream({
+			url = url,
+			headers = {
+				"Accept: text/event-stream",
+				"Authorization: Bearer " .. runtime.token,
+			},
+		}, function(rawLine)
+			if runtime.activeStream ~= conn then
+				return
+			end
+			local frame = feedSseLine(rawLine)
+			if frame == nil then
+				return
+			end
+			noteHealthyTraffic()
+			if frame.eventType ~= nil then
+				local accountId = runtime.session and runtime.session.accountId
+				local nextEmailState = parseSseStateChange(frame.eventType, frame.rawData, accountId, h.json.decode)
+				if nextEmailState ~= nil and nextEmailState ~= stateStore.getEmailState() then
+					requestSync("sse")
+				end
+			end
+		end, function(result)
+			if runtime.activeStream ~= conn then
+				return
+			end
+			runtime.activeStream = nil
+			if runtime.suspended then
+				return
+			end
+			local status = (type(result) == "table" and result.status) or 0
+			if status == 401 or status == 403 then
+				invalidateAuth()
+				scheduleSyncRetry("sse auth rejected (" .. tostring(status) .. ")")
+			else
+				scheduleSseRetry("sse closed (status=" .. tostring(status) .. ")")
+			end
+		end)
+
+		if runtime.activeStream ~= conn then
+			if handle ~= nil and type(handle.stop) == "function" then
+				handle.stop()
+			end
+			return
+		end
+		if handle == nil then
+			runtime.activeStream = nil
+			scheduleSseRetry("httpStream refused")
+		else
+			conn.handle = handle
+		end
+	end
 
 	local function finishSyncFailure(reason)
-		runtime.syncPhase = "idle"
+		runtime.syncActive = false
 		runtime.syncPending = false
 		runtime.followUpCount = 0
 		scheduleSyncRetry(reason or "sync failed")
 	end
 
 	local function finishSyncSuccess(hasMoreChanges, stateAdvanced)
-		runtime.syncPhase = "idle"
+		runtime.syncActive = false
 		runtime.lastSyncAtMs = h.nowMs()
 		resetRetry(runtime.syncRetry)
-		setStatus("connected")
+		if runtime.sseRetry.nextAtMs == 0 then
+			setStatus("connected")
+		end
 
-		if not runtime.suspended and runtime.stream == nil and runtime.sseRetry.nextAtMs == 0 then
+		if not runtime.suspended and runtime.activeStream == nil and runtime.sseRetry.nextAtMs == 0 then
 			openEventStream()
 		end
 
@@ -613,13 +752,13 @@ function M.createService(host)
 		end
 
 		runtime.followUpCount = runtime.followUpCount + 1
-		startSync("follow-up")
+		requestSync("follow-up")
 	end
 
 	local function requestJson(req, onDone)
 		local epoch = runtime.opEpoch
 		local accepted = h.http(req, function(res)
-			if epoch ~= runtime.opEpoch or runtime.suspended then
+			if epoch ~= runtime.opEpoch then
 				return
 			end
 			if type(res) ~= "table" or not res.ok then
@@ -695,7 +834,7 @@ function M.createService(host)
 		local allSucceeded = true
 
 		local function sendNext()
-			if epoch ~= runtime.opEpoch or runtime.suspended then
+			if epoch ~= runtime.opEpoch then
 				return
 			end
 			if index > #queue then
@@ -717,16 +856,14 @@ function M.createService(host)
 			}
 
 			local accepted = h.runAsync(argv, function(res)
-				local currentAcct = stateStore.getAccountId()
-				local sameAccount = currentAcct == nil or currentAcct == accountIdSnapshot
 				local succeeded = type(res) == "table" and res.exitCode == 0 and not res.timedOut
+				local stale = epoch ~= runtime.opEpoch
 
-				if succeeded and sameAccount then
-					for _, id in ipairs(item.ids) do
-						stateStore.rememberNotified(id)
-						deliveredCount = deliveredCount + 1
-					end
-				elseif not succeeded then
+				if succeeded then
+					-- Persist an already-displayed toast before dropping a superseded callback so
+					-- resuming or switching config never repeats it for the same account.
+					deliveredCount = deliveredCount + stateStore.recordDelivered(accountIdSnapshot, item.ids, stale)
+				else
 					allSucceeded = false
 					log(
 						"notify-send failed (exitCode="
@@ -737,12 +874,7 @@ function M.createService(host)
 					)
 				end
 
-				-- Persist an already-displayed toast before dropping a superseded callback so
-				-- resuming or switching config never repeats it for the same account.
-				if epoch ~= runtime.opEpoch or runtime.suspended then
-					if succeeded and sameAccount then
-						stateStore.save()
-					end
+				if stale then
 					return
 				end
 
@@ -761,21 +893,16 @@ function M.createService(host)
 
 	local function deliverAndCommit(accountIdSnapshot, toNotify, newState, hasMore, failReason)
 		local epoch = runtime.opEpoch
-		local prevState = stateStore.getEmailState()
 		sendNotificationsSequentially(accountIdSnapshot, toNotify, function(allDelivered, deliveredCount)
-			if epoch ~= runtime.opEpoch or runtime.suspended then
+			if epoch ~= runtime.opEpoch then
 				return
 			end
 			if allDelivered then
-				local stateAdvanced = newState ~= prevState
-				if stateAdvanced or deliveredCount > 0 then
-					stateStore.setEmailState(newState)
-					stateStore.save()
-				end
+				local stateAdvanced = stateStore.commitSyncState(newState, deliveredCount > 0)
 				finishSyncSuccess(hasMore, stateAdvanced)
 			else
 				if deliveredCount > 0 then
-					stateStore.save()
+					stateStore.commitSyncState(nil, true)
 				end
 				finishSyncFailure(failReason)
 			end
@@ -809,9 +936,8 @@ function M.createService(host)
 				return
 			end
 
-			stateStore.setMailbox(accountId, inboxId)
 			if stateStore.getEmailState() ~= nil then
-				stateStore.save()
+				stateStore.commitBootstrap(accountId, inboxId, stateStore.getEmailState(), nil)
 				finishSyncSuccess(true, true)
 				return
 			end
@@ -851,13 +977,8 @@ function M.createService(host)
 				if total ~= nil then
 					runtime.unreadCount = total
 				end
-				if type(qData) == "table" and type(qData.ids) == "table" then
-					for _, id in ipairs(qData.ids) do
-						stateStore.rememberNotified(id)
-					end
-				end
-				stateStore.setEmailState(gData.state)
-				stateStore.save()
+				local initialIds = (type(qData) == "table" and type(qData.ids) == "table") and qData.ids or nil
+				stateStore.commitBootstrap(accountId, inboxId, gData.state, initialIds)
 				log("bootstrapped state=" .. gData.state .. " unread=" .. tostring(runtime.unreadCount))
 				finishSyncSuccess(false, true)
 			end)
@@ -904,27 +1025,12 @@ function M.createService(host)
 			if total ~= nil then
 				runtime.unreadCount = total
 			end
-			local toNotify = filterNotifiableEmails(gData.list, inboxId, stateStore.getNotifiedSet())
+			local toNotify = stateStore.filterUnnotified(gData.list, inboxId)
 			deliverAndCommit(accountId, toNotify, gData.state, false, "fallback notification delivery failed")
 		end)
 	end
 
-	startSync = function(reason)
-		if runtime.suspended then
-			return
-		end
-		if runtime.syncPhase ~= "idle" then
-			runtime.syncPending = true
-			return
-		end
-		if runtime.token == nil or runtime.session == nil then
-			ensureReadyAndSync(reason)
-			return
-		end
-
-		runtime.syncPhase = "syncing"
-		runtime.syncPending = false
-
+	local function runJmapSync(reason)
 		local accountId = runtime.session.accountId
 		stateStore.resetForAccount(accountId)
 
@@ -986,7 +1092,7 @@ function M.createService(host)
 				return
 			end
 
-			local toNotify = filterNotifiableEmails(gData.list, inboxId, stateStore.getNotifiedSet())
+			local toNotify = stateStore.filterUnnotified(gData.list, inboxId)
 			deliverAndCommit(
 				accountId,
 				toNotify,
@@ -997,104 +1103,7 @@ function M.createService(host)
 		end)
 	end
 
-	openEventStream = function()
-		if runtime.suspended or runtime.stream ~= nil or runtime.token == nil or runtime.session == nil then
-			return
-		end
-		local url = expandEventSourceUrl(runtime.session.eventSourceUrl, 300)
-		if url == nil then
-			return
-		end
-
-		runtime.streamSeq = runtime.streamSeq + 1
-		local streamId = runtime.streamSeq
-		runtime.activeStreamId = streamId
-		local sseEvent = ""
-		local sseData = {}
-		local closed = false
-
-		local function noteHealthyTraffic()
-			if runtime.sseRetry.step > 0 or runtime.sseRetry.nextAtMs > 0 then
-				resetRetry(runtime.sseRetry)
-			end
-			if runtime.status == "retrying" and runtime.syncRetry.nextAtMs == 0 then
-				setStatus("connected")
-			end
-		end
-
-		local handle = h.httpStream({
-			url = url,
-			headers = {
-				"Accept: text/event-stream",
-				"Authorization: Bearer " .. runtime.token,
-			},
-		}, function(rawLine)
-			if closed or streamId ~= runtime.activeStreamId or runtime.suspended or type(rawLine) ~= "string" then
-				return
-			end
-			local line = string.gsub(rawLine, "\r$", "")
-			if line == "" then
-				if #sseData == 0 then
-					sseEvent = ""
-					return
-				end
-				local eventType = sseEvent
-				local rawData = table.concat(sseData, "\n")
-				sseEvent = ""
-				sseData = {}
-				noteHealthyTraffic()
-				local accountId = runtime.session and runtime.session.accountId
-				local nextEmailState = parseSseStateChange(eventType, rawData, accountId, h.json.decode)
-				if nextEmailState ~= nil and nextEmailState ~= stateStore.getEmailState() then
-					startSync("sse")
-				end
-			elseif string.sub(line, 1, 1) == ":" then
-				noteHealthyTraffic()
-			elseif string.sub(line, 1, 6) == "event:" then
-				sseEvent = trim(string.sub(line, 7))
-				noteHealthyTraffic()
-			elseif string.sub(line, 1, 5) == "data:" then
-				local payload = string.sub(line, 6)
-				if string.sub(payload, 1, 1) == " " then
-					payload = string.sub(payload, 2)
-				end
-				table.insert(sseData, payload)
-			end
-		end, function(result)
-			if closed or streamId ~= runtime.activeStreamId then
-				return
-			end
-			closed = true
-			runtime.activeStreamId = 0
-			runtime.stream = nil
-			if runtime.suspended then
-				return
-			end
-			local status = (type(result) == "table" and result.status) or 0
-			if status == 401 or status == 403 then
-				invalidateAuth()
-				scheduleSyncRetry("sse auth rejected (" .. tostring(status) .. ")")
-			else
-				scheduleSseRetry("sse closed (status=" .. tostring(status) .. ")")
-			end
-		end)
-
-		if handle == nil then
-			closed = true
-			if streamId == runtime.activeStreamId then
-				runtime.activeStreamId = 0
-			end
-			scheduleSseRetry("httpStream refused")
-		elseif not closed and streamId == runtime.activeStreamId then
-			runtime.stream = handle
-		end
-	end
-
 	local function fetchSession(reason)
-		if runtime.syncPhase ~= "idle" or runtime.token == nil then
-			return
-		end
-		runtime.syncPhase = "fetching-session"
 		requestJson({
 			url = cfg.sessionUrl,
 			method = "GET",
@@ -1113,8 +1122,7 @@ function M.createService(host)
 				return
 			end
 			runtime.session = parsed
-			runtime.syncPhase = "idle"
-			startSync(reason)
+			runJmapSync(reason)
 		end)
 	end
 
@@ -1129,11 +1137,11 @@ function M.createService(host)
 		return nonEmptyString(trim(raw))
 	end
 
-	ensureReadyAndSync = function(reason)
+	requestSync = function(reason)
 		if runtime.suspended then
 			return
 		end
-		if runtime.syncPhase ~= "idle" then
+		if runtime.syncActive then
 			runtime.syncPending = true
 			return
 		end
@@ -1145,11 +1153,13 @@ function M.createService(host)
 			end
 			runtime.token = token
 		end
+		runtime.syncActive = true
+		runtime.syncPending = false
 		if runtime.session == nil then
 			fetchSession(reason)
-			return
+		else
+			runJmapSync(reason)
 		end
-		startSync(reason)
 	end
 
 	local controller = {}
@@ -1167,11 +1177,11 @@ function M.createService(host)
 				if val ~= nil and val ~= lastSyncRequestToken then
 					lastSyncRequestToken = val
 					resetRetry(runtime.syncRetry)
-					ensureReadyAndSync("manual")
+					requestSync("manual")
 				end
 			end)
 		end
-		ensureReadyAndSync("startup")
+		requestSync("startup")
 	end
 
 	function controller.update()
@@ -1182,17 +1192,17 @@ function M.createService(host)
 		if runtime.syncRetry.nextAtMs > 0 then
 			if now >= runtime.syncRetry.nextAtMs then
 				runtime.syncRetry.nextAtMs = 0
-				ensureReadyAndSync("retry")
+				requestSync("retry")
 			end
 			return
 		end
 		if runtime.token ~= nil and runtime.session ~= nil then
-			if runtime.stream == nil and (runtime.sseRetry.nextAtMs == 0 or now >= runtime.sseRetry.nextAtMs) then
+			if runtime.activeStream == nil and (runtime.sseRetry.nextAtMs == 0 or now >= runtime.sseRetry.nextAtMs) then
 				runtime.sseRetry.nextAtMs = 0
 				openEventStream()
 			end
 			if runtime.lastSyncAtMs > 0 and (now - runtime.lastSyncAtMs) >= cfg.pollFallbackMs then
-				startSync("poll-fallback")
+				requestSync("poll-fallback")
 			end
 		end
 	end
@@ -1211,7 +1221,7 @@ function M.createService(host)
 		resetRetry(runtime.syncRetry)
 		resetRetry(runtime.sseRetry)
 		setStatus("resuming")
-		ensureReadyAndSync("resume")
+		requestSync("resume")
 	end
 
 	function controller.onConfigChanged()
@@ -1224,13 +1234,13 @@ function M.createService(host)
 		resetRetry(runtime.syncRetry)
 		resetRetry(runtime.sseRetry)
 		publishUiState()
-		ensureReadyAndSync("config-changed")
+		requestSync("config-changed")
 	end
 
 	function controller.onIpc(event)
 		if event == "sync" or event == "refresh" then
 			resetRetry(runtime.syncRetry)
-			ensureReadyAndSync("ipc")
+			requestSync("ipc")
 		end
 	end
 
