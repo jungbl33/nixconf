@@ -4,8 +4,7 @@
   pkgs,
 }:
 let
-  rexLogin = orion.config.services.rex.loginServer;
-  rexPort = rexLogin.tailscaleServe.httpsPort;
+  rexPort = 7297;
   firewallScopes = [
     orion.config.networking.firewall
   ]
@@ -15,27 +14,40 @@ let
     builtins.elem port (scope.allowedTCPPorts or [ ])
     || builtins.any (range: range.from <= port && port <= range.to) (scope.allowedTCPPortRanges or [ ]);
   expectedPrincipal = "tailscale:dlwjdqls0828@gmail.com";
-  accountNames = builtins.attrNames (rexLogin.accounts or { });
-  ownerPrincipals = rexLogin.accounts.jungblee.principals or [ ];
-  defaultAccountMap = rexLogin.defaults or { };
+  accountsText = orion.config.environment.etc."rex/accounts.jsonc".text or null;
+  accountsConfig = if accountsText == null then null else builtins.fromJSON accountsText;
+  loginUnit = orion.config.systemd.services."rex-login-server" or null;
+  loginExec = if loginUnit == null then "" else (loginUnit.serviceConfig.ExecStart or "");
+  serveUnit = orion.config.systemd.services."rex-tailscale-serve" or null;
+  serveExec = if serveUnit == null then "" else (serveUnit.serviceConfig.ExecStart or "");
   failures =
-    lib.optional (!rexLogin.enable) "rex-login-server-disabled"
-    ++ lib.optional (!rexLogin.tailscaleServe.enable) "rex-tailscale-serve-disabled"
-    ++ lib.optional (rexPort != 7297) "rex-https-port-drifted"
-    ++ lib.optional (lib.any (portAllowedInScope rexPort) firewallScopes) "rex-port-opened-in-firewall"
-    ++ lib.optional (accountNames != [ "jungblee" ]) "rex-unexpected-account-grant"
-    ++ lib.optional (ownerPrincipals != [ expectedPrincipal ]) "rex-owner-principal-drifted"
+    lib.optional (accountsConfig == null) "rex-accounts-file-missing"
     ++ lib.optional (
-      defaultAccountMap != {
-        ${expectedPrincipal} = "jungblee";
-      }
+      accountsConfig != null && builtins.attrNames (accountsConfig.accounts or { }) != [ "jungblee" ]
+    ) "rex-unexpected-account-grant"
+    ++ lib.optional (
+      accountsConfig != null
+      && (accountsConfig.accounts.jungblee.principals or [ ]) != [ expectedPrincipal ]
+    ) "rex-owner-principal-drifted"
+    ++ lib.optional (
+      accountsConfig != null
+      &&
+        (accountsConfig.defaults or { }) != {
+          ${expectedPrincipal} = "jungblee";
+        }
     ) "rex-default-principal-mapping-drifted"
     ++ lib.optional (
-      !(builtins.hasAttr "rex-login-server" orion.config.systemd.services)
-    ) "rex-login-server-unit-missing"
+      loginUnit == null
+      || !(lib.hasInfix "--accounts /etc/rex/accounts.jsonc" loginExec)
+      || !(lib.hasInfix "--extra-listen tailnet-serve:///run/rex/serve.sock" loginExec)
+    ) "rex-login-server-unit-drifted"
     ++ lib.optional (
-      !(builtins.hasAttr "rex-tailscale-serve" orion.config.systemd.services)
-    ) "rex-tailscale-serve-unit-missing";
+      serveUnit == null
+      || !(lib.hasInfix "tailscale serve" serveExec)
+      || !(lib.hasInfix "--https=${toString rexPort}" serveExec)
+      || !(lib.hasInfix "unix:/run/rex/serve.sock" serveExec)
+    ) "rex-tailscale-serve-unit-drifted"
+    ++ lib.optional (lib.any (portAllowedInScope rexPort) firewallScopes) "rex-port-opened-in-firewall";
 in
 {
   rex-contract = pkgs.runCommand "rex-contract" { } ''
