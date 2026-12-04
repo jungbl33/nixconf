@@ -28,6 +28,9 @@ let
   stableSshAgentSocket = "${homeDirectory}/.ssh/auth_sock";
   t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
+  codexModel = "gpt-6.2-sol";
+  codexReasoningEffort = "high";
+  codexHomeRelative = lib.removePrefix "${homeDirectory}/" codexHome;
 
   # The cached package supplies a Nix headless shell. Retain foreign ELF
   # support for other downloaded tools without altering that package.
@@ -96,8 +99,8 @@ let
     approvals_reviewer = "auto_review";
     check_for_update_on_startup = false;
     developer_instructions = builtins.readFile ./t3-conversation-adapter.md;
-    model = "gpt-6.2-sol";
-    model_reasoning_effort = "high";
+    model = codexModel;
+    model_reasoning_effort = codexReasoningEffort;
     sandbox_mode = "workspace-write";
 
     features.tool_call_mcp_elicitation = false;
@@ -154,12 +157,14 @@ let
       jq \
         --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
         --arg codex_home ${lib.escapeShellArg codexHome} \
+        --arg codex_model ${lib.escapeShellArg codexModel} \
+        --arg codex_reasoning_effort ${lib.escapeShellArg codexReasoningEffort} \
         '((. // {}) | del(.providers)) * {
           enableProviderUpdateChecks: false,
           textGenerationModelSelection: {
             instanceId: "codex",
-            model: "gpt-6.2-sol",
-            options: [{ id: "reasoningEffort", value: "high" }]
+            model: $codex_model,
+            options: [{ id: "reasoningEffort", value: $codex_reasoning_effort }]
           }
         } | .providerInstances = {
           codex: (
@@ -382,10 +387,9 @@ in
     { config, ... }:
     {
       home.file = {
-        ".local/state/codex/t3-orion/auth.json".source = config.lib.file.mkOutOfStoreSymlink codexAuth;
-        ".local/state/codex/t3-orion/config.toml".source = codexConfig;
-        ".local/state/codex/t3-orion/skills/tasknotes".source =
-          config.lib.file.mkOutOfStoreSymlink tasknotesSkill;
+        "${codexHomeRelative}/auth.json".source = config.lib.file.mkOutOfStoreSymlink codexAuth;
+        "${codexHomeRelative}/config.toml".source = codexConfig;
+        "${codexHomeRelative}/skills/tasknotes".source = config.lib.file.mkOutOfStoreSymlink tasknotesSkill;
       };
 
       home.packages = [

@@ -334,30 +334,31 @@ class V2ActivityReplayTests(unittest.TestCase):
             lock_path=self.lock, limit=limit,
         )
 
-    def bridge(self):
+    def bridge(self, capture=None):
         return BRIDGE.ActivityBridge(
             inbox=self.inbox, state_path=self.bridge_state,
-            capture=self.captured.append,
+            capture=capture or self.captured.append,
             clock=lambda: dt.datetime(2026, 10, 22, tzinfo=UTC),
         )
 
     def drain(self):
         # Recreate both readers between single-event pages, like timer runs.
-        while True:
+        for _ in range(100):
             report = self.export()
             self.bridge().drain_once()
             if not report.more_events:
-                break
+                return
+        self.fail("drain exceeded bound")
 
     def test_snapshots_and_replays_capture_one_exchange(self):
-        self.run_event("preparing", event_type="run.created")
-        question = self.message("question")
+        self.run_event("preparing", message_id="question", run_id="run-1", event_type="run.created")
+        question = self.message("question", run_id="run-1")
         self.insert("message.updated", question)
-        self.message("answer", "assistant", text="par", streaming=True)
-        self.message("answer", "assistant", text="partial", streaming=True)
-        answer = self.message("answer", "assistant", text="complete answer")
+        self.message("answer", "assistant", run_id="run-1", text="par", streaming=True)
+        self.message("answer", "assistant", run_id="run-1", text="partial", streaming=True)
+        answer = self.message("answer", "assistant", run_id="run-1", text="complete answer")
         self.insert("message.updated", answer)
-        self.run_event("completed")
+        self.run_event("completed", message_id="question", run_id="run-1")
         self.drain()
         self.assertEqual(len(self.captured), 1)
         self.assertEqual(
@@ -376,10 +377,10 @@ class V2ActivityReplayTests(unittest.TestCase):
         question = self.message("question", run_id=None)
         self.drain()
         self.assertEqual(len(self.captured), 0)
-        self.run_event("starting", event_type="run.created")
+        self.run_event("starting", message_id="question", run_id="run-1", event_type="run.created")
         self.insert("message.updated", {**question, "runId": "run-1"})
-        self.message("answer", "assistant")
-        self.run_event("completed")
+        self.message("answer", "assistant", run_id="run-1")
+        self.run_event("completed", message_id="question", run_id="run-1")
         self.drain()
         self.assertEqual(len(self.captured), 1)
         self.assertEqual(len(self.captured[0]["utterances"]), 2)
@@ -406,17 +407,17 @@ class V2ActivityReplayTests(unittest.TestCase):
         self.assertEqual(self.captured[0]["utterances"][0]["excerpt"], "real human message")
 
     def test_terminal_run_keeps_all_steering_messages(self):
-        self.message("question")
-        self.message("steering")
-        self.message("ambiguous answer", "assistant")
-        self.run_event("interrupted")
+        self.message("question", run_id="run-1")
+        self.message("steering", run_id="run-1")
+        self.message("ambiguous answer", "assistant", run_id="run-1")
+        self.run_event("interrupted", message_id="question", run_id="run-1")
         self.drain()
         self.assertEqual(len(self.captured), 2)
         self.assertTrue(all(len(item["utterances"]) == 1 for item in self.captured))
 
     def test_capture_failure_retries_same_identity(self):
-        self.message("question")
-        self.run_event("failed")
+        self.message("question", run_id="run-1")
+        self.run_event("failed", message_id="question", run_id="run-1")
         self.export(limit=512)
         attempted = []
 
@@ -424,8 +425,7 @@ class V2ActivityReplayTests(unittest.TestCase):
             attempted.append(payload)
             raise OSError("simulated lost ACK")
 
-        bridge = self.bridge()
-        bridge.capture = fail_after_write
+        bridge = self.bridge(capture=fail_after_write)
         with self.assertRaises(BRIDGE.CaptureDeferred):
             bridge.drain_once()
         self.drain()
@@ -463,6 +463,20 @@ class V2ActivityReplayTests(unittest.TestCase):
         self.connection.commit()
         with self.assertRaisesRegex(EXPORTER.ExportError, "ancestry changed"):
             self.export()
+
+    def test_midpage_projection_failure_leaves_inbox_and_cursor_untouched(self):
+        self.message("valid-first")
+        self.message("invalid-second", text=123)
+        with self.assertRaisesRegex(EXPORTER.ExportError, "payload.text must be a string"):
+            self.export(limit=10)
+        self.assertEqual(list(self.inbox.glob("*.json")), [])
+        self.assertFalse(self.state.exists())
+
+    def test_null_attachments_export_as_no_attachments(self):
+        self.message("question", run_id="run-1", attachments=None)
+        self.run_event("completed", message_id="question", run_id="run-1")
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
 
 
 if __name__ == "__main__":

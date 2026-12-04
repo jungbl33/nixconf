@@ -94,14 +94,9 @@ let
       output="$(mktemp "$runtime_dir/result.XXXXXX.json")"
       trap 'rm -f "$output"' EXIT
 
-      # A same-generation systemd retry must not spend another model turn just
-      # to rediscover an already verified final/reviewable daily receipt.  A
-      # missing, open, or pending receipt still enters the normal recovery
-      # workflow below.
-      existing_receipt=""
-      if existing_receipt="$(
+      get_conversation_receipt() {
         jq -cn \
-          --arg request_id "maintenance-preflight-$period" \
+          --arg request_id "$1" \
           --arg conversation_id "$conversation_id" \
           '{
             schema: "secondbrain.request.v1",
@@ -112,7 +107,14 @@ let
         | ${lib.escapeShellArg secondbrainExecutable} call \
             --vault-root ${lib.escapeShellArg vaultPath} \
             --state-root ${lib.escapeShellArg secondbrainState}
-      )"; then
+      }
+
+      # A same-generation systemd retry must not spend another model turn just
+      # to rediscover an already verified final/reviewable daily receipt.  A
+      # missing, open, or pending receipt still enters the normal recovery
+      # workflow below.
+      existing_receipt=""
+      if existing_receipt="$(get_conversation_receipt "maintenance-preflight-$period")"; then
         existing_state="$(printf '%s\n' "$existing_receipt" | jq -er '.result.state')"
         case "$existing_state" in
           no-op|reconciled)
@@ -163,20 +165,7 @@ let
         "$output" >/dev/null
       check_provider
 
-      receipt="$(
-        jq -cn \
-          --arg request_id "maintenance-receipt-$period" \
-          --arg conversation_id "$conversation_id" \
-          '{
-            schema: "secondbrain.request.v1",
-            request_id: $request_id,
-            operation: "conversation.get",
-            arguments: { conversation_id: $conversation_id }
-          }' \
-        | ${lib.escapeShellArg secondbrainExecutable} call \
-            --vault-root ${lib.escapeShellArg vaultPath} \
-            --state-root ${lib.escapeShellArg secondbrainState}
-      )"
+      receipt="$(get_conversation_receipt "maintenance-receipt-$period")"
       receipt_state="$(printf '%s\n' "$receipt" | jq -er '.result.state')"
       reported_state="$(jq -r '.receipt_state' "$output")"
       reported_status="$(jq -r '.status' "$output")"

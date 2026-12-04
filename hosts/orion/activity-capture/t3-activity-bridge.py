@@ -43,6 +43,13 @@ BOUND_PENDING_TIMEOUT = dt.timedelta(hours=12)
 JsonObject = dict[str, object]
 
 
+@dataclass(frozen=True)
+class InboxRecord:
+    event: JsonObject
+    surface_override: object
+    provider_override: object
+
+
 class PendingExchange(TypedDict):
     user_event_id: str
     thread_id: str
@@ -207,7 +214,7 @@ def _require_string(value: object, field: str) -> str:
     return value
 
 
-def _require_timestamp(value: object, field: str) -> str:
+def _parse_timestamp(value: object, field: str) -> dt.datetime:
     timestamp = _require_string(value, field)
     try:
         parsed = dt.datetime.fromisoformat(timestamp)
@@ -215,14 +222,11 @@ def _require_timestamp(value: object, field: str) -> str:
         raise BridgeDataError(f"{field} must be an ISO timestamp") from error
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise BridgeDataError(f"{field} must include a UTC offset")
-    return parsed.isoformat()
-
-
-def _timestamp_value(value: str) -> dt.datetime:
-    parsed = dt.datetime.fromisoformat(value)
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise BridgeDataError("stored timestamp must include a UTC offset")
     return parsed
+
+
+def _require_timestamp(value: object, field: str) -> str:
+    return _parse_timestamp(value, field).isoformat()
 
 
 def _require_private_directory(path: Path, label: str, *, create: bool) -> None:
@@ -281,7 +285,7 @@ def _read_private_text(path: Path, label: str, *, error_message: str) -> str:
         raise BridgeDataError(error_message) from error
 
 
-def _load_json_file(path: Path) -> JsonObject:
+def _load_json_file(path: Path) -> InboxRecord:
     try:
         raw = _read_private_text(
             path,
@@ -299,14 +303,22 @@ def _load_json_file(path: Path) -> JsonObject:
         event = dict(cast(JsonObject, nested))
         source = value.get("source")
         source_object = cast(JsonObject, source) if isinstance(source, dict) else None
-        for field in ("surface", "provider"):
-            supplied = value.get(field)
-            if supplied is None and source_object is not None:
-                supplied = source_object.get(field)
-            if supplied is not None:
-                event[f"_activity_{field}"] = supplied
-        return event
-    return value
+        surface_override = value.get("surface")
+        if surface_override is None and source_object is not None:
+            surface_override = source_object.get("surface")
+        provider_override = value.get("provider")
+        if provider_override is None and source_object is not None:
+            provider_override = source_object.get("provider")
+        return InboxRecord(
+            event=event,
+            surface_override=surface_override,
+            provider_override=provider_override,
+        )
+    return InboxRecord(
+        event=value,
+        surface_override=None,
+        provider_override=None,
+    )
 
 
 def _pending_from_json(value: object) -> PendingExchange:
@@ -332,7 +344,6 @@ def _pending_from_json(value: object) -> PendingExchange:
         or not isinstance(user_text, str)
         or not isinstance(assistant_text, str)
         or not isinstance(turn_requested, bool)
-        or (turn_id_value is not None and not isinstance(turn_id_value, str))
     ):
         raise BridgeDataError("pending exchange is malformed")
     parsed_message_ids: list[str] = []
@@ -355,10 +366,8 @@ def _pending_from_json(value: object) -> PendingExchange:
         ),
         "source_sequence": source_sequence,
         "occurred_at": _require_timestamp(item.get("occurred_at"), "occurred_at"),
-        "surface": _event_origin({"surface": item.get("surface")}, "surface", ""),
-        "provider": _event_origin(
-            {"provider": item.get("provider")}, "provider", ""
-        ),
+        "surface": _validate_origin(item.get("surface"), "surface"),
+        "provider": _validate_origin(item.get("provider"), "provider"),
         "user_text": user_text,
         "assistant_text": assistant_text,
         "assistant_message_ids": parsed_message_ids,
@@ -433,8 +442,6 @@ def _load_state(path: Path) -> BridgeState:
         pending[user_event_id] = parsed_pending
     active_turns: dict[str, str] = {}
     for thread_id, turn_id in cast(dict[object, object], active_turns_value).items():
-        if not isinstance(thread_id, str) or not isinstance(turn_id, str):
-            raise BridgeDataError("active turn mapping is malformed")
         active_turns[_require_string(thread_id, "active thread id")] = _require_string(
             turn_id, "active turn id"
         )
@@ -529,8 +536,7 @@ def _event_sequence(event: Mapping[str, object], path: Path) -> int:
     return sequence
 
 
-def _event_origin(event: Mapping[str, object], field: str, default: str) -> str:
-    value = event.get(f"_activity_{field}", event.get(field, default))
+def _validate_origin(value: object, field: str) -> str:
     if (
         not isinstance(value, str)
         or not value.strip()
@@ -548,6 +554,14 @@ def _event_origin(event: Mapping[str, object], field: str, default: str) -> str:
     return normalized
 
 
+def _record_origin(record: InboxRecord, field: str, default: str) -> str:
+    override = (
+        record.surface_override if field == "surface" else record.provider_override
+    )
+    value = override if override is not None else record.event.get(field, default)
+    return _validate_origin(value, field)
+
+
 @final
 class ActivityBridge:
     """One serialized, replay-safe drain of an immutable T3 event inbox."""
@@ -558,15 +572,17 @@ class ActivityBridge:
         inbox: Path,
         state_path: Path,
         capture: Capture,
+        lock_path: Path | None = None,
         surface: str = "t3",
         provider: str = "codex",
         clock: Clock = _now,
     ) -> None:
         self.inbox = inbox
         self.state_path = state_path
+        self.lock_path = lock_path or state_path.with_name(state_path.name + ".lock")
         self.capture = capture
-        self.surface = surface
-        self.provider = provider
+        self.surface = _validate_origin(surface, "surface")
+        self.provider = _validate_origin(provider, "provider")
         self.clock = clock
 
     def _capture_payload(self, pending: PendingExchange) -> JsonObject:
@@ -647,6 +663,16 @@ class ActivityBridge:
             "correction_of": None,
         }
 
+    @staticmethod
+    def _prune_active_turn(
+        state_value: BridgeState, thread_id: str, turn_id: str
+    ) -> None:
+        active_turns = state_value["active_turns"]
+        if active_turns.get(thread_id) != turn_id:
+            return
+        if not ActivityBridge._pending_for_turn(state_value, thread_id, turn_id):
+            _ = active_turns.pop(thread_id, None)
+
     def _finalize(self, state_value: BridgeState, user_event_id: str) -> None:
         pending_by_event = state_value["pending"]
         ready = state_value["ready"]
@@ -655,10 +681,7 @@ class ActivityBridge:
             return
         turn_id = pending["turn_id"]
         if turn_id is not None:
-            active_turns = state_value["active_turns"]
-            thread_id = pending["thread_id"]
-            if active_turns.get(thread_id) == turn_id:
-                _ = active_turns.pop(thread_id, None)
+            self._prune_active_turn(state_value, pending["thread_id"], turn_id)
         ready.append(self._capture_payload(pending))
 
     def _now_aware(self) -> dt.datetime:
@@ -670,12 +693,11 @@ class ActivityBridge:
         return now
 
     def _wait_frontier(self, value: object, field: str) -> str:
-        source = _require_timestamp(value, field)
-        observed_at = _timestamp_value(source)
+        observed_at = _parse_timestamp(value, field)
         admitted_at = self._now_aware()
         if admitted_at > observed_at:
             return admitted_at.isoformat(timespec="seconds")
-        return source
+        return observed_at.isoformat()
 
     def _observe(
         self,
@@ -683,9 +705,13 @@ class ActivityBridge:
         event: Mapping[str, object],
         payload: Mapping[str, object],
     ) -> None:
-        observed_value = payload.get("updatedAt", event.get("occurredAt"))
+        observed_value = payload.get("updatedAt")
+        if observed_value is None:
+            observed_value = event.get("occurredAt")
         observed = self._wait_frontier(observed_value, "observed_at")
-        if _timestamp_value(observed) > _timestamp_value(pending["last_observed_at"]):
+        if _parse_timestamp(observed, "observed_at") > _parse_timestamp(
+            pending["last_observed_at"], "last_observed_at"
+        ):
             pending["last_observed_at"] = observed
 
     @staticmethod
@@ -744,7 +770,7 @@ class ActivityBridge:
             if pending["turn_id"] is not None
             else UNBOUND_PENDING_TIMEOUT
         )
-        return _timestamp_value(pending["last_observed_at"]) + timeout
+        return _parse_timestamp(pending["last_observed_at"], "last_observed_at") + timeout
 
     def _finalize_expired(self, state_value: BridgeState) -> int:
         now = self._now_aware()
@@ -757,12 +783,31 @@ class ActivityBridge:
             self._finalize(state_value, event_id)
         return len(expired)
 
+    def _user_event_identity(
+        self, record: InboxRecord
+    ) -> tuple[str, str, str] | None:
+        event = record.event
+        if event.get("type") != "thread.message-sent":
+            return None
+        payload_value = event.get("payload")
+        if not isinstance(payload_value, dict):
+            raise BridgeDataError("event payload must be an object")
+        payload = cast(JsonObject, payload_value)
+        if payload.get("role") != "user":
+            return None
+        event_id = _require_string(event.get("eventId"), "eventId")
+        surface = _record_origin(record, "surface", self.surface)
+        return event_id, surface, _activity_identity(surface, "event", event_id)
+
     def _apply_event(
         self,
         state_value: BridgeState,
-        event: JsonObject,
+        record: InboxRecord,
         sequence: int,
+        *,
+        user_identity: tuple[str, str, str] | None,
     ) -> None:
+        event = record.event
         event_type = event.get("type")
         payload_value = event.get("payload")
         if not isinstance(payload_value, dict):
@@ -782,13 +827,19 @@ class ActivityBridge:
                 payload.get("userMessageId"), "payload.userMessageId"
             )
             status = _require_string(payload.get("status"), "payload.status")
+            rebound_from: set[str] = set()
             for pending in pending_by_event.values():
                 if pending["thread_id"] != thread_id:
                     continue
                 if pending["user_message_id"] == message_id:
+                    previous_turn_id = pending["turn_id"]
+                    if previous_turn_id is not None and previous_turn_id != run_id:
+                        rebound_from.add(previous_turn_id)
                     pending["turn_id"] = run_id
                 if pending["turn_id"] == run_id:
                     self._observe(pending, event, payload)
+            for previous_turn_id in rebound_from:
+                self._prune_active_turn(state_value, thread_id, previous_turn_id)
             if status in {"completed", "interrupted", "failed", "cancelled", "rolled_back"}:
                 # Steering can put several human messages in one V2 run.
                 # Preserve every utterance, without guessing which ambiguous
@@ -842,7 +893,7 @@ class ActivityBridge:
             )
             provider_value = session.get("providerName")
             provider = (
-                _event_origin({"provider": provider_value}, "provider", self.provider)
+                _validate_origin(provider_value, "provider")
                 if provider_value is not None
                 else None
             )
@@ -878,7 +929,9 @@ class ActivityBridge:
         thread_id = _require_string(payload.get("threadId"), "payload.threadId")
         role = payload.get("role")
         if role == "user":
-            event_id = _require_string(event.get("eventId"), "eventId")
+            if user_identity is None:
+                raise BridgeDataError("user event identity is missing")
+            event_id, surface, activity_event_id = user_identity
             message_id = _require_string(payload.get("messageId"), "payload.messageId")
             occurred_at = payload.get("createdAt")
             if occurred_at is None:
@@ -889,15 +942,13 @@ class ActivityBridge:
             attachment_count, attachment_summaries = _attachment_metadata(
                 payload.get("attachments")
             )
-            if event_id in pending_by_event:
-                raise BridgeDataError("duplicate pending user event identity")
-            surface = _event_origin(event, "surface", self.surface)
-            provider = _event_origin(event, "provider", self.provider)
-            normalized_occurred_at = _require_timestamp(occurred_at, "occurred_at")
-            activity_event_id = _activity_identity(surface, "event", event_id)
             manifest = state_value["source_manifest"]
-            if activity_event_id not in manifest and len(manifest) >= MAX_SOURCE_MANIFEST:
+            if event_id in pending_by_event or activity_event_id in manifest:
+                raise BridgeDataError("duplicate active event identity")
+            if len(manifest) >= MAX_SOURCE_MANIFEST:
                 raise BridgeDataError("source manifest reached its 512-event audit bound")
+            provider = _record_origin(record, "provider", self.provider)
+            normalized_occurred_at = _require_timestamp(occurred_at, "occurred_at")
             new_pending: PendingExchange = {
                 "user_event_id": event_id,
                 "thread_id": thread_id,
@@ -967,13 +1018,8 @@ class ActivityBridge:
             except BridgeDataError:
                 raise
             except CaptureDeferred:
-                # The payload reached the durable queue before this call.  Its
-                # stable activity ID makes the next invocation idempotent even
-                # if the remote write succeeded immediately before a crash.
-                _atomic_state_write(self.state_path, state_value)
                 raise
             except Exception as error:
-                _atomic_state_write(self.state_path, state_value)
                 raise CaptureDeferred(str(error)) from error
             captured_payload = ready.pop(0)
             event_id = _require_string(
@@ -992,9 +1038,12 @@ class ActivityBridge:
         _require_private_directory(
             self.state_path.parent, "bridge state parent", create=True
         )
-        lock_path = self.state_path.with_name(self.state_path.name + ".lock")
+        if self.lock_path.parent != self.state_path.parent:
+            _require_private_directory(
+                self.lock_path.parent, "bridge state lock parent", create=True
+            )
         lock_descriptor = os.open(
-            lock_path,
+            self.lock_path,
             os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW,
             0o600,
         )
@@ -1005,32 +1054,24 @@ class ActivityBridge:
         finally:
             os.close(lock_descriptor)
 
-    def _prospective_manifest_id(self, event: Mapping[str, object]) -> str | None:
-        if event.get("type") != "thread.message-sent":
-            return None
-        payload_value = event.get("payload")
-        if not isinstance(payload_value, dict):
-            raise BridgeDataError("event payload must be an object")
-        payload = cast(JsonObject, payload_value)
-        if payload.get("role") != "user":
-            return None
-        event_id = _require_string(event.get("eventId"), "eventId")
-        surface = _event_origin(event, "surface", self.surface)
-        return _activity_identity(surface, "event", event_id)
-
     def _prepare_state(self, state_value: BridgeState) -> tuple[int, int, bool]:
-        loaded: list[tuple[int, Path, JsonObject]] = []
+        loaded: list[tuple[int, Path, InboxRecord]] = []
         for path in self.inbox.glob("*.json"):
-            event = _load_json_file(path)
-            loaded.append((_event_sequence(event, path), path, event))
+            record = _load_json_file(path)
+            loaded.append((_event_sequence(record.event, path), path, record))
         loaded.sort(key=lambda item: (item[0], item[1].name))
 
         processed = 0
         more_input = False
+        unlink_paths: list[Path] = []
         seen_batch: dict[int, str] = {}
-        for sequence, path, event in loaded:
+        for sequence, path, record in loaded:
             fingerprint = json.dumps(
-                event,
+                {
+                    "event": record.event,
+                    "surface": record.surface_override,
+                    "provider": record.provider_override,
+                },
                 ensure_ascii=False,
                 allow_nan=False,
                 sort_keys=True,
@@ -1042,31 +1083,33 @@ class ActivityBridge:
                     f"conflicting inbox entries share sequence {sequence}"
                 )
             seen_batch[sequence] = fingerprint
-            last_sequence = state_value["last_sequence"]
-            if sequence > last_sequence:
-                prospective_id = self._prospective_manifest_id(event)
+            if sequence > state_value["last_sequence"]:
+                user_identity = self._user_event_identity(record)
                 manifest = state_value["source_manifest"]
-                if (
-                    prospective_id is not None
-                    and prospective_id not in manifest
-                    and len(manifest) >= MAX_SOURCE_MANIFEST
-                ):
-                    more_input = True
-                    break
-                self._apply_event(state_value, event, sequence)
+                if user_identity is not None:
+                    _, _, activity_event_id = user_identity
+                    if activity_event_id in manifest:
+                        raise BridgeDataError("duplicate active event identity")
+                    if len(manifest) >= MAX_SOURCE_MANIFEST:
+                        more_input = True
+                        break
+                self._apply_event(
+                    state_value, record, sequence, user_identity=user_identity
+                )
                 state_value["last_sequence"] = sequence
-                _atomic_state_write(self.state_path, state_value)
                 processed += 1
-            # A replayed file is safe to remove because a state with an
-            # equal/later cursor is already durable.
+            unlink_paths.append(path)
+
+        expired = self._finalize_expired(state_value)
+        if processed > 0 or expired > 0 or not self.state_path.exists():
+            _atomic_state_write(self.state_path, state_value)
+        # Unlink only after the updated cursor is durably renamed onto disk;
+        # a crash before that leaves state untouched and inbox intact.
+        for path in unlink_paths:
             try:
                 path.unlink()
             except FileNotFoundError:
                 pass
-
-        expired = self._finalize_expired(state_value)
-        if expired > 0 or not self.state_path.exists():
-            _atomic_state_write(self.state_path, state_value)
         return processed, expired, more_input
 
     def _inspection(
@@ -1218,6 +1261,7 @@ class SecondBrainCliCapture:
 class CliNamespace(argparse.Namespace):
     inbox: Path
     state: Path
+    lock: Path | None
     secondbrain_cli: Path
     vault_root: Path
     secondbrain_state_root: Path
@@ -1229,6 +1273,7 @@ class CliNamespace(argparse.Namespace):
         super().__init__()
         self.inbox = Path()
         self.state = Path()
+        self.lock = None
         self.secondbrain_cli = Path()
         self.vault_root = Path()
         self.secondbrain_state_root = Path()
@@ -1243,6 +1288,7 @@ def _parse_args(argv: list[str] | None) -> CliNamespace:
     )
     _ = parser.add_argument("--inbox", required=True, type=Path)
     _ = parser.add_argument("--state", required=True, type=Path)
+    _ = parser.add_argument("--lock", type=Path, default=None)
     _ = parser.add_argument("--secondbrain-cli", required=True, type=Path)
     _ = parser.add_argument("--vault-root", required=True, type=Path)
     _ = parser.add_argument("--secondbrain-state-root", required=True, type=Path)
@@ -1263,14 +1309,15 @@ def main(argv: list[str] | None = None) -> int:
         vault_root=args.vault_root,
         state_root=args.secondbrain_state_root,
     )
-    bridge = ActivityBridge(
-        inbox=args.inbox,
-        state_path=args.state,
-        capture=capture,
-        surface=args.surface,
-        provider=args.provider,
-    )
     try:
+        bridge = ActivityBridge(
+            inbox=args.inbox,
+            state_path=args.state,
+            lock_path=args.lock,
+            capture=capture,
+            surface=args.surface,
+            provider=args.provider,
+        )
         if args.mode == "prepare":
             payload: JsonObject = asdict(bridge.prepare_once())
         elif args.mode == "capture":

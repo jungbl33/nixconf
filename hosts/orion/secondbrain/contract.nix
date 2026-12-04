@@ -76,7 +76,7 @@ in
   tasknotesSkill = "${vaultPath}/.agents/skills/tasknotes";
   secondbrainExecutable = "${vaultPath}/secondbrain";
   secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
-  maintenancePrompt = "${vaultPath}/Extras/SecondBrain/maintenance-prompt.md";
+  maintenancePrompt = "${vaultPath}/${maintenancePromptBlob.path}";
   t3State = "${homeDirectory}/.local/state/t3code/orion";
   codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
   conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
@@ -89,7 +89,10 @@ in
   t3Blobs = coreBlobs ++ t3ExtraBlobs;
 
   mkCheckBlobLines =
-    blobs: lib.concatMapStringsSep "\n" (blob: "check_blob ${blob.path} ${blob.sha1}") blobs;
+    blobs:
+    lib.concatMapStringsSep "\n" (
+      blob: "check_blob ${lib.escapeShellArg blob.path} ${lib.escapeShellArg blob.sha1}"
+    ) blobs;
 
   checkBlobHelper = ''
     check_blob() {

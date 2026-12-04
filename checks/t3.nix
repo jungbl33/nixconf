@@ -5,364 +5,347 @@
 }:
 let
   orionHome = orion.config.home-manager.users.jungblee;
-  t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
   orionT3CodePackage = lib.findFirst (
     package: lib.getName package == "t3code"
-  ) null orionHome.home.packages;
-  t3CodeExecutable =
-    if orionT3CodePackage == null then
-      throw "Orion does not install the pinned T3 Code package."
-    else
-      lib.getExe orionT3CodePackage;
-  t3PairPackage = lib.findFirst (
-    package: lib.getName package == "t3-orion-pair"
-  ) null orionHome.home.packages;
-  t3PairExecutable =
-    if t3PairPackage == null then
-      throw "Orion does not install the T3 pairing helper."
-    else
-      lib.getExe t3PairPackage;
-  t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
-  t3CodexAuthProjection = orionHome.home.file.".local/state/codex/t3-orion/auth.json".source;
-
+  ) (throw "Orion does not install the pinned T3 Code package.") orionHome.home.packages;
 in
 {
-  t3code-unit-contract = pkgs.runCommand "t3code-unit-contract" { } ''
-    ${
-      if map lib.getName orionT3CodePackage.providerPackages == [ "codex" ] then
-        ""
-      else
-        throw "The Orion T3 package wrapper must expose only the pinned Codex provider."
-    }
-
-    unit=${lib.escapeShellArg (toString t3CodeUnit)}
-    runner="$(
-      ${lib.getExe orion.pkgs.python3} - "$unit" <<'PY'
-    import configparser
-    import sys
-    from pathlib import Path
-
-    unit = configparser.ConfigParser(interpolation=None, strict=False)
-    unit.optionxform = str
-    unit.read_string(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    service = unit["Service"]
-    lifecycle = unit["Unit"]
-    graphical = "graphical-session.target"
-    assert unit["Install"]["WantedBy"].split() == [graphical]
-    assert graphical in lifecycle["PartOf"].split()
-    assert lifecycle["ConditionEnvironment"] == "DISPLAY"
-    assert lifecycle["ConditionFileIsExecutable"] == "/home/jungblee/Projects/SecondBrain/secondbrain"
-    assert lifecycle["ConditionPathExists"] == "/home/jungblee/.codex/auth.json"
-    assert service["WorkingDirectory"] == "/home/jungblee/.local/share/t3code/workspaces/conversation"
-    assert service["Restart"] == "always"
-    assert service["RestartPreventExitStatus"].split() == ["78"]
-    assert int(lifecycle["StartLimitBurst"]) > 0
-    assert 0 < float(lifecycle["StartLimitIntervalSec"].removesuffix("s")) < float("inf")
-    assert 0 < float(service["RestartSec"].removesuffix("s")) < float("inf")
-    assert service["KillMode"] == "mixed"
-    assert 0 < float(service["TimeoutStopSec"].removesuffix("s")) < float("inf")
-    assert int(service["UMask"], 8) == 0o077
-    assert service.getboolean("NoNewPrivileges")
-    assert service.getboolean("RestrictSUIDSGID")
-
-    # These flags imply user namespaces for per-user units. OpenSSH must
-    # still observe the root-owned NixOS configuration as UID 0.
-    for option in (
-        "PrivateTmp", "PrivateUsers", "ProtectControlGroups", "ProtectKernelLogs",
-        "ProtectKernelModules", "ProtectKernelTunables",
-    ):
-        assert service.get(option, "").lower() in {"", "false", "no", "off", "0"}, \
-            f"{option} creates an incompatible user namespace"
-    print(service["ExecStart"])
-    PY
-    )"
-    if ! test -x "$runner"; then
-      echo "generated T3 unit does not reference one executable runner" >&2
-      exit 1
-    fi
-
-    # Execute patched copies of t3-orion and t3-orion-pair against stubs instead of
-    # grepping internal export lines or flag formatting.
-    t3_wait_bin="$(${lib.getExe' pkgs.coreutils "realpath"} ${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/wait-for-keyring/bin/t3-orion-wait-for-keyring"})"
-    runner_shell="$(
-      ${lib.getExe orion.pkgs.python3} - \
-        "$runner" \
-        "$t3_wait_bin" \
-        ${lib.escapeShellArg (lib.getExe' orion.config.system.build.t3OrionSessionDesktop "t3code-desktop")} \
-        ${lib.escapeShellArg pkgs.runtimeShell} \
-        ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
-    import json
-    import os
-    import shutil
-    import subprocess
-    import sys
-    import tempfile
-    from pathlib import Path
-
-    runner_src, old_wait, old_desktop, runtime_shell, python_exe = sys.argv[1:]
-    runner_text = Path(runner_src).read_text(encoding="utf-8")
-    assert old_wait in runner_text and old_desktop in runner_text, "runner binary paths drifted"
-
-    with tempfile.TemporaryDirectory(prefix="t3-runner-test-") as tmp:
-        root = Path(tmp)
-        stub_wait = root / "wait-for-keyring"
-        stub_desktop = root / "t3code-desktop"
-        harness = root / "t3-orion"
-        capture_path = root / "capture.json"
-
-        stub_wait.write_text(
-            f"#!{runtime_shell}\n"
-            "exit \"''${T3_WAIT_RC:-0}\"\n",
-            encoding="utf-8",
-        )
-        stub_desktop.write_text(
-            f"#!{python_exe}\n"
-            "import json, os, sys\n"
-            "from pathlib import Path\n"
-            "Path(os.environ['T3_RUNNER_CAPTURE']).write_text("
-            "json.dumps({'env': dict(os.environ), 'argv': sys.argv[1:]}), encoding='utf-8')\n",
-            encoding="utf-8",
-        )
-        harness.write_text(
-            runner_text.replace(old_wait, str(stub_wait)).replace(old_desktop, str(stub_desktop)),
-            encoding="utf-8",
-        )
-        for p in (stub_wait, stub_desktop, harness):
-            os.chmod(p, 0o700)
-
-        env = os.environ.copy()
-        env["T3_RUNNER_CAPTURE"] = str(capture_path)
-        env["T3_WAIT_RC"] = "1"
-        failed = subprocess.run([str(harness)], env=env)
-        assert failed.returncode == 78, f"expected keyring failure exit 78, got {failed.returncode}"
-        assert not capture_path.exists()
-
-        env["T3_WAIT_RC"] = "0"
-        subprocess.run([str(harness)], check=True, env=env)
-        captured = json.loads(capture_path.read_text(encoding="utf-8"))
-        cenv = captured["env"]
-        argv = captured["argv"]
-
-        assert cenv["CODEX_HOME"] == "/home/jungblee/.local/state/codex/t3-orion"
-        assert cenv["T3CODE_HOME"] == "/home/jungblee/.local/state/t3code/orion"
-        assert cenv["T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD"] == "false"
-        assert cenv["SSH_AUTH_SOCK"] == "/home/jungblee/.ssh/auth_sock"
-        assert cenv["T3CODE_SERVER_BROWSER_SANDBOX"] == "1"
-        assert cenv["T3CODE_PORT"] == "39773"
-        assert cenv["XDG_CONFIG_HOME"] == "/home/jungblee/.config"
-        assert Path(cenv["NIX_LD"]).exists()
-        assert cenv.get("NIX_LD_LIBRARY_PATH")
-        assert Path(cenv["FONTCONFIG_FILE"]).exists()
-        assert shutil.which("tailscale", path=cenv["PATH"]) is not None
-        assert "--password-store=gnome-libsecret" in argv
-        assert "--no-sandbox" not in argv and "--password-store=basic" not in argv
-        print(cenv["SHELL"])
-    PY
-    )"
-
-    # Worktree setup sends POSIX syntax to an interactive PTY. A user's
-    # .bashrc may exec Nushell; the T3-only shell must bypass that startup
-    # while preserving command failures for the setup completion sentinel.
-    test -x "$runner_shell"
-    mkdir shell-home
-    printf 'exit 93\n' > shell-home/.bashrc
-    HOME="$PWD/shell-home" "$runner_shell" -ic 'exit 0' 2>/dev/null
-    shell_status=0
-    "$runner_shell" -c 'exit 7' || shell_status=$?
-    test "$shell_status" -eq 7
-
-    pair=${lib.escapeShellArg t3PairExecutable}
-    if ! test -x "$pair"; then
-      echo "the Orion T3 pairing helper is not executable" >&2
-      exit 1
-    fi
-    ${lib.getExe orion.pkgs.python3} - \
-      "$pair" \
-      ${lib.escapeShellArg t3CodeExecutable} \
-      ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
-    import json
-    import os
-    import subprocess
-    import sys
-    import tempfile
-    from pathlib import Path
-
-    pair_src, old_t3, python_exe = sys.argv[1:]
-    pair_text = Path(pair_src).read_text(encoding="utf-8")
-    assert old_t3 in pair_text, "pair helper t3 path drifted"
-
-    with tempfile.TemporaryDirectory(prefix="t3-pair-test-") as tmp:
-        root = Path(tmp)
-        stub_t3 = root / "t3"
-        harness = root / "t3-orion-pair"
-        capture_path = root / "pair.json"
-
-        stub_t3.write_text(
-            f"#!{python_exe}\n"
-            "import json, os, sys\n"
-            "from pathlib import Path\n"
-            "prev_umask = os.umask(0o077)\n"
-            "os.umask(prev_umask)\n"
-            "Path(os.environ['T3_PAIR_CAPTURE']).write_text("
-            "json.dumps({'umask': prev_umask, 'argv': sys.argv[1:]}), encoding='utf-8')\n",
-            encoding="utf-8",
-        )
-        harness.write_text(pair_text.replace(old_t3, str(stub_t3)), encoding="utf-8")
-        os.chmod(stub_t3, 0o700)
-        os.chmod(harness, 0o700)
-
-        env = os.environ.copy()
-        env["T3_PAIR_CAPTURE"] = str(capture_path)
-        subprocess.run([str(harness), "--base-url", "http://127.0.0.1:39773"], check=True, env=env)
-        captured = json.loads(capture_path.read_text(encoding="utf-8"))
-        assert captured["umask"] == 0o077, f"expected umask 0077, got {oct(captured['umask'])}"
-        assert captured["argv"] == [
-            "--log-level", "warn",
-            "auth", "pairing", "create",
-            "--base-dir", "/home/jungblee/.local/state/t3code/orion",
-            "--ttl", "15m",
-            "--base-url", "http://127.0.0.1:39773",
-        ]
-    PY
-
-    prepare="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$unit" \
-      | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-orion-prepare-runtime')"
-    if ! test -x "$prepare"; then
-      echo "generated T3 unit does not reference its executable policy reconciler" >&2
-      exit 1
-    fi
-
-    # Exercise the generated policy reconciler against temporary state and a
-    # stubbed t3 CLI instead of grepping jq source syntax.
-    mkdir -p prepare-test/state/userdata prepare-test/bin
-    cat > prepare-test/bin/t3-stub <<'SH'
-    #!/bin/sh
-    printf '%s\n' "$@" >> "$T3_STUB_LOG"
-    if [ -n "''${T3_STUB_EXISTS:-}" ]; then
-      printf "An active project already exists for '/home/jungblee/.local/share/t3code/workspaces/conversation'.\n" >&2
-      exit 1
-    fi
-    SH
-    chmod +x prepare-test/bin/t3-stub
-    ${lib.getExe orion.pkgs.python3} - "$prepare" \
-      ${lib.escapeShellArg "/home/jungblee/.local/state/t3code/orion/userdata"} \
-      "$PWD/prepare-test/state/userdata" \
-      ${lib.escapeShellArg t3CodeExecutable} \
-      "$PWD/prepare-test/bin/t3-stub" \
-      "$PWD/prepare-test/prepare-harness" <<'PY'
-    import os
-    import sys
-    from pathlib import Path
-
-    src, old_dir, new_dir, old_t3, new_t3, out = sys.argv[1:]
-    text = Path(src).read_text(encoding="utf-8")
-    assert old_dir in text and old_t3 in text, "prepare script paths drifted"
-    Path(out).write_text(
-        text.replace(old_dir, new_dir).replace(old_t3, new_t3),
-        encoding="utf-8",
-    )
-    os.chmod(out, 0o700)
-    PY
-
-    T3_STUB_LOG="$PWD/prepare-test/t3.log" "$PWD/prepare-test/prepare-harness"
-    test "$(stat -c '%a' "$PWD/prepare-test/state/userdata/settings.json")" = "600"
-    ${lib.getExe pkgs.jq} -e '
-      .enableProviderUpdateChecks == false
-      and (has("providers") | not)
-      and .textGenerationModelSelection.instanceId == "codex"
-      and ((.textGenerationModelSelection.model | type) == "string" and (.textGenerationModelSelection.model | length) > 0)
-      and .providerInstances.codex.driver == "codex"
-      and .providerInstances.codex.enabled == true
-      and (.providerInstances.codex.config.binaryPath | startswith("/nix/store/"))
-      and .providerInstances.codex.config.homePath == "/home/jungblee/.local/state/codex/t3-orion"
-      and .providerInstances.codex.config.shadowHomePath == ""
-      and .providerInstances.codex.config.launchArgs == "--strict-config"
-      and .providerInstances.claudeAgent.driver == "claudeAgent"
-      and .providerInstances.claudeAgent.enabled == false
-    ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
-    ${pkgs.gnugrep}/bin/grep -Fqx -- "project" "$PWD/prepare-test/t3.log"
-    ${pkgs.gnugrep}/bin/grep -Fqx -- "add" "$PWD/prepare-test/t3.log"
-    ${pkgs.gnugrep}/bin/grep -Fqx -- "Conversation" "$PWD/prepare-test/t3.log"
-
-    cat > "$PWD/prepare-test/state/userdata/settings.json" <<'JSON'
-    {
-      "projectSettingsFolded": true,
-      "providers": { "codex": { "enabled": false } },
-      "providerInstances": {
-        "codex": { "driver": "codex", "displayName": "Codex", "enabled": false, "config": { "enabled": false } },
-        "rogue": { "driver": "opencode", "enabled": true, "config": {} }
+  t3code-unit-contract =
+    let
+      t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
+      t3CodeExecutable = lib.getExe orionT3CodePackage;
+      t3PairPackage = lib.findFirst (
+        package: lib.getName package == "t3-orion-pair"
+      ) (throw "Orion does not install the T3 pairing helper.") orionHome.home.packages;
+      t3PairExecutable = lib.getExe t3PairPackage;
+      t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
+      t3CodexAuthProjection = orionHome.home.file.".local/state/codex/t3-orion/auth.json".source;
+    in
+    pkgs.runCommand "t3code-unit-contract" { } ''
+      ${
+        if map lib.getName orionT3CodePackage.providerPackages == [ "codex" ] then
+          ""
+        else
+          throw "The Orion T3 package wrapper must expose only the pinned Codex provider."
       }
-    }
-    JSON
-    T3_STUB_LOG="$PWD/prepare-test/t3.log" T3_STUB_EXISTS=1 "$PWD/prepare-test/prepare-harness"
-    ${lib.getExe pkgs.jq} -e '
-      .projectSettingsFolded == true
-      and (has("providers") | not)
-      and .providerInstances.codex.displayName == "Codex"
-      and .providerInstances.codex.enabled == true
-      and (.providerInstances.codex.config | has("enabled") | not)
-      and (.providerInstances | has("rogue") | not)
-    ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
 
-    codex_config=${lib.escapeShellArg (toString t3CodexConfig)}
-    ${lib.getExe orion.pkgs.python3} - "$codex_config" <<'PY'
-    import json
-    import sys
-    import tomllib
-    from pathlib import Path
+      unit=${lib.escapeShellArg (toString t3CodeUnit)}
+      runner="$(
+        ${lib.getExe orion.pkgs.python3} - "$unit" <<'PY'
+      import configparser
+      import sys
+      from pathlib import Path
 
-    config = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    assert config.pop("developer_instructions", "").strip(), "Codex must receive non-empty conversation instructions"
-    assert config["approval_policy"] == "on-request"
-    assert config["approvals_reviewer"] == "auto_review"
-    assert config["check_for_update_on_startup"] is False
-    assert isinstance(config.get("model"), str) and config["model"]
-    assert isinstance(config.get("model_reasoning_effort"), str) and config["model_reasoning_effort"]
-    assert config["sandbox_mode"] == "workspace-write"
-    assert config["features"]["tool_call_mcp_elicitation"] is False
-    workspace = "/home/jungblee/.local/share/t3code/workspaces/conversation"
-    assert config["projects"][workspace]["trust_level"] == "trusted"
+      unit = configparser.ConfigParser(interpolation=None, strict=False)
+      unit.optionxform = str
+      unit.read_string(Path(sys.argv[1]).read_text(encoding="utf-8"))
+      service = unit["Service"]
+      lifecycle = unit["Unit"]
+      graphical = "graphical-session.target"
+      assert unit["Install"]["WantedBy"].split() == [graphical]
+      assert graphical in lifecycle["PartOf"].split()
+      assert lifecycle["ConditionEnvironment"] == "DISPLAY"
+      assert lifecycle["ConditionFileIsExecutable"] == "/home/jungblee/Projects/SecondBrain/secondbrain"
+      assert lifecycle["ConditionPathExists"] == "/home/jungblee/.codex/auth.json"
+      assert service["WorkingDirectory"] == "/home/jungblee/.local/share/t3code/workspaces/conversation"
+      assert service["Restart"] == "always"
+      assert service["RestartPreventExitStatus"].split() == ["78"]
+      assert int(lifecycle["StartLimitBurst"]) > 0
+      assert 0 < float(lifecycle["StartLimitIntervalSec"].removesuffix("s")) < float("inf")
+      assert 0 < float(service["RestartSec"].removesuffix("s")) < float("inf")
+      assert service["KillMode"] == "mixed"
+      assert 0 < float(service["TimeoutStopSec"].removesuffix("s")) < float("inf")
+      assert int(service["UMask"], 8) == 0o077
+      assert service.getboolean("NoNewPrivileges")
+      assert service.getboolean("RestrictSUIDSGID")
 
-    mcp = config["mcp_servers"]["secondbrain"]
-    assert mcp["command"] == "/home/jungblee/Projects/SecondBrain/secondbrain"
-    assert mcp["default_tools_approval_mode"] == "approve"
-    assert mcp["required"] is False
-    assert mcp["args"] == [
-        "mcp", "--vault-root", "/home/jungblee/Projects/SecondBrain",
-        "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
-        "--profile", "foreground",
-    ], "foreground SecondBrain invocation drifted"
-    assert isinstance(mcp.get("enabled_tools"), list) and len(mcp["enabled_tools"]) > 0, (
-        "foreground SecondBrain MCP must expose an explicit tool allowlist"
-    )
-    Path("codex-settings.json").write_text(json.dumps(config, default=str), encoding="utf-8")
-    PY
+      # These flags imply user namespaces for per-user units. OpenSSH must
+      # still observe the root-owned NixOS configuration as UID 0.
+      for option in (
+          "PrivateTmp", "PrivateUsers", "ProtectControlGroups", "ProtectKernelLogs",
+          "ProtectKernelModules", "ProtectKernelTunables",
+      ):
+          assert service.get(option, "").lower() in {"", "false", "no", "off", "0"}, \
+              f"{option} creates an incompatible user namespace"
+      print(service["ExecStart"])
+      PY
+      )"
+      if ! test -x "$runner"; then
+        echo "generated T3 unit does not reference one executable runner" >&2
+        exit 1
+      fi
 
-    auth_projection=${lib.escapeShellArg (toString t3CodexAuthProjection)}
-    if ! test -L "$auth_projection"; then
-      echo "T3 Codex authentication is not an out-of-store symlink" >&2
-      exit 1
-    fi
-    if test "$(${pkgs.coreutils}/bin/readlink "$auth_projection")" != \
-      ${lib.escapeShellArg "/home/jungblee/.codex/auth.json"}; then
-      echo "T3 Codex authentication points at an unexpected owner" >&2
-      exit 1
-    fi
+      # Execute patched copies of t3-orion and t3-orion-pair against stubs instead of
+      # grepping internal export lines or flag formatting.
+      t3_wait_bin="$(${lib.getExe' pkgs.coreutils "realpath"} ${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/wait-for-keyring/bin/t3-orion-wait-for-keyring"})"
+      runner_shell="$(
+        ${lib.getExe orion.pkgs.python3} - \
+          "$runner" \
+          "$t3_wait_bin" \
+          ${lib.escapeShellArg (lib.getExe' orion.config.system.build.t3OrionSessionDesktop "t3code-desktop")} \
+          ${lib.escapeShellArg pkgs.runtimeShell} \
+          ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
+      import json
+      import os
+      import shutil
+      import subprocess
+      import sys
+      import tempfile
+      from pathlib import Path
 
-    for candidate in "$unit" "$runner" "$prepare" "$pair" codex-settings.json; do
-      for forbidden in \
-        ${lib.escapeShellArg "/root"} \
-        ${lib.escapeShellArg "--host 0.0.0.0"} \
-        ${lib.escapeShellArg "--tailscale"}; do
-        if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$candidate"; then
-          echo "generated T3 runtime contains forbidden text: $forbidden" >&2
-          exit 1
-        fi
+      runner_src, old_wait, old_desktop, runtime_shell, python_exe = sys.argv[1:]
+      runner_text = Path(runner_src).read_text(encoding="utf-8")
+      assert old_wait in runner_text and old_desktop in runner_text, "runner binary paths drifted"
+
+      with tempfile.TemporaryDirectory(prefix="t3-runner-test-") as tmp:
+          root = Path(tmp)
+          stub_wait = root / "wait-for-keyring"
+          stub_desktop = root / "t3code-desktop"
+          harness = root / "t3-orion"
+          capture_path = root / "capture.json"
+
+          stub_wait.write_text(
+              f"#!{runtime_shell}\n"
+              "exit \"''${T3_WAIT_RC:-0}\"\n",
+              encoding="utf-8",
+          )
+          stub_desktop.write_text(
+              f"#!{python_exe}\n"
+              "import json, os, sys\n"
+              "from pathlib import Path\n"
+              "Path(os.environ['T3_RUNNER_CAPTURE']).write_text("
+              "json.dumps({'env': dict(os.environ), 'argv': sys.argv[1:]}), encoding='utf-8')\n",
+              encoding="utf-8",
+          )
+          harness.write_text(
+              runner_text.replace(old_wait, str(stub_wait)).replace(old_desktop, str(stub_desktop)),
+              encoding="utf-8",
+          )
+          for p in (stub_wait, stub_desktop, harness):
+              os.chmod(p, 0o700)
+
+          env = os.environ.copy()
+          env["T3_RUNNER_CAPTURE"] = str(capture_path)
+          env["T3_WAIT_RC"] = "1"
+          failed = subprocess.run([str(harness)], env=env)
+          assert failed.returncode == 78, f"expected keyring failure exit 78, got {failed.returncode}"
+          assert not capture_path.exists()
+
+          env["T3_WAIT_RC"] = "0"
+          subprocess.run([str(harness)], check=True, env=env)
+          captured = json.loads(capture_path.read_text(encoding="utf-8"))
+          cenv = captured["env"]
+          argv = captured["argv"]
+
+          assert cenv["CODEX_HOME"] == "/home/jungblee/.local/state/codex/t3-orion"
+          assert cenv["T3CODE_HOME"] == "/home/jungblee/.local/state/t3code/orion"
+          assert cenv["T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD"] == "false"
+          assert cenv["SSH_AUTH_SOCK"] == "/home/jungblee/.ssh/auth_sock"
+          assert cenv["T3CODE_SERVER_BROWSER_SANDBOX"] == "1"
+          assert cenv["T3CODE_PORT"] == "39773"
+          assert cenv["XDG_CONFIG_HOME"] == "/home/jungblee/.config"
+          assert Path(cenv["NIX_LD"]).exists()
+          assert cenv.get("NIX_LD_LIBRARY_PATH")
+          assert Path(cenv["FONTCONFIG_FILE"]).exists()
+          assert shutil.which("tailscale", path=cenv["PATH"]) is not None
+          assert "--password-store=gnome-libsecret" in argv
+          assert "--no-sandbox" not in argv and "--password-store=basic" not in argv
+          print(cenv["SHELL"])
+      PY
+      )"
+
+      # Worktree setup sends POSIX syntax to an interactive PTY. A user's
+      # .bashrc may exec Nushell; the T3-only shell must bypass that startup
+      # while preserving command failures for the setup completion sentinel.
+      test -x "$runner_shell"
+      mkdir shell-home
+      printf 'exit 93\n' > shell-home/.bashrc
+      HOME="$PWD/shell-home" "$runner_shell" -ic 'exit 0' 2>/dev/null
+      shell_status=0
+      "$runner_shell" -c 'exit 7' || shell_status=$?
+      test "$shell_status" -eq 7
+
+      pair=${lib.escapeShellArg t3PairExecutable}
+      if ! test -x "$pair"; then
+        echo "the Orion T3 pairing helper is not executable" >&2
+        exit 1
+      fi
+      ${lib.getExe orion.pkgs.python3} - \
+        "$pair" \
+        ${lib.escapeShellArg t3CodeExecutable} \
+        ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
+      import json
+      import os
+      import subprocess
+      import sys
+      import tempfile
+      from pathlib import Path
+
+      pair_src, old_t3, python_exe = sys.argv[1:]
+      pair_text = Path(pair_src).read_text(encoding="utf-8")
+      assert old_t3 in pair_text, "pair helper t3 path drifted"
+
+      with tempfile.TemporaryDirectory(prefix="t3-pair-test-") as tmp:
+          root = Path(tmp)
+          stub_t3 = root / "t3"
+          harness = root / "t3-orion-pair"
+          capture_path = root / "pair.json"
+
+          stub_t3.write_text(
+              f"#!{python_exe}\n"
+              "import json, os, sys\n"
+              "from pathlib import Path\n"
+              "prev_umask = os.umask(0o077)\n"
+              "os.umask(prev_umask)\n"
+              "Path(os.environ['T3_PAIR_CAPTURE']).write_text("
+              "json.dumps({'umask': prev_umask, 'argv': sys.argv[1:]}), encoding='utf-8')\n",
+              encoding="utf-8",
+          )
+          harness.write_text(pair_text.replace(old_t3, str(stub_t3)), encoding="utf-8")
+          os.chmod(stub_t3, 0o700)
+          os.chmod(harness, 0o700)
+
+          env = os.environ.copy()
+          env["T3_PAIR_CAPTURE"] = str(capture_path)
+          subprocess.run([str(harness), "--base-url", "http://127.0.0.1:39773"], check=True, env=env)
+          captured = json.loads(capture_path.read_text(encoding="utf-8"))
+          assert captured["umask"] == 0o077, f"expected umask 0077, got {oct(captured['umask'])}"
+          assert captured["argv"] == [
+              "--log-level", "warn",
+              "auth", "pairing", "create",
+              "--base-dir", "/home/jungblee/.local/state/t3code/orion",
+              "--ttl", "15m",
+              "--base-url", "http://127.0.0.1:39773",
+          ]
+      PY
+
+      prepare="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$unit" \
+        | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-orion-prepare-runtime')"
+      if ! test -x "$prepare"; then
+        echo "generated T3 unit does not reference its executable policy reconciler" >&2
+        exit 1
+      fi
+
+      # Exercise the generated policy reconciler against temporary state and a
+      # stubbed t3 CLI instead of grepping jq source syntax.
+      mkdir -p prepare-test/state/userdata prepare-test/bin
+      cat > prepare-test/bin/t3-stub <<'SH'
+      #!/bin/sh
+      printf '%s\n' "$@" >> "$T3_STUB_LOG"
+      if [ -n "''${T3_STUB_EXISTS:-}" ]; then
+        printf "An active project already exists for '/home/jungblee/.local/share/t3code/workspaces/conversation'.\n" >&2
+        exit 1
+      fi
+      SH
+      chmod +x prepare-test/bin/t3-stub
+      substitute "$prepare" "$PWD/prepare-test/prepare-harness" \
+        --replace-fail \
+          ${lib.escapeShellArg "/home/jungblee/.local/state/t3code/orion/userdata"} \
+          "$PWD/prepare-test/state/userdata" \
+        --replace-fail \
+          ${lib.escapeShellArg t3CodeExecutable} \
+          "$PWD/prepare-test/bin/t3-stub"
+      chmod 700 "$PWD/prepare-test/prepare-harness"
+
+      T3_STUB_LOG="$PWD/prepare-test/t3.log" "$PWD/prepare-test/prepare-harness"
+      test "$(stat -c '%a' "$PWD/prepare-test/state/userdata/settings.json")" = "600"
+      ${lib.getExe pkgs.jq} -e '
+        .enableProviderUpdateChecks == false
+        and (has("providers") | not)
+        and .textGenerationModelSelection.instanceId == "codex"
+        and ((.textGenerationModelSelection.model | type) == "string" and (.textGenerationModelSelection.model | length) > 0)
+        and .providerInstances.codex.driver == "codex"
+        and .providerInstances.codex.enabled == true
+        and (.providerInstances.codex.config.binaryPath | startswith("/nix/store/"))
+        and .providerInstances.codex.config.homePath == "/home/jungblee/.local/state/codex/t3-orion"
+        and .providerInstances.codex.config.shadowHomePath == ""
+        and .providerInstances.codex.config.launchArgs == "--strict-config"
+        and .providerInstances.claudeAgent.driver == "claudeAgent"
+        and .providerInstances.claudeAgent.enabled == false
+      ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
+      ${pkgs.gnugrep}/bin/grep -Fqx -- "project" "$PWD/prepare-test/t3.log"
+      ${pkgs.gnugrep}/bin/grep -Fqx -- "add" "$PWD/prepare-test/t3.log"
+      ${pkgs.gnugrep}/bin/grep -Fqx -- "Conversation" "$PWD/prepare-test/t3.log"
+
+      cat > "$PWD/prepare-test/state/userdata/settings.json" <<'JSON'
+      {
+        "projectSettingsFolded": true,
+        "providers": { "codex": { "enabled": false } },
+        "providerInstances": {
+          "codex": { "driver": "codex", "displayName": "Codex", "enabled": false, "config": { "enabled": false } },
+          "rogue": { "driver": "opencode", "enabled": true, "config": {} }
+        }
+      }
+      JSON
+      T3_STUB_LOG="$PWD/prepare-test/t3.log" T3_STUB_EXISTS=1 "$PWD/prepare-test/prepare-harness"
+      ${lib.getExe pkgs.jq} -e '
+        .projectSettingsFolded == true
+        and (has("providers") | not)
+        and .providerInstances.codex.displayName == "Codex"
+        and .providerInstances.codex.enabled == true
+        and (.providerInstances.codex.config | has("enabled") | not)
+        and (.providerInstances | has("rogue") | not)
+      ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
+
+      codex_config=${lib.escapeShellArg (toString t3CodexConfig)}
+      ${lib.getExe orion.pkgs.python3} - "$codex_config" <<'PY'
+      import json
+      import sys
+      import tomllib
+      from pathlib import Path
+
+      config = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+      assert config.pop("developer_instructions", "").strip(), "Codex must receive non-empty conversation instructions"
+      assert config["approval_policy"] == "on-request"
+      assert config["approvals_reviewer"] == "auto_review"
+      assert config["check_for_update_on_startup"] is False
+      assert isinstance(config.get("model"), str) and config["model"]
+      assert isinstance(config.get("model_reasoning_effort"), str) and config["model_reasoning_effort"]
+      assert config["sandbox_mode"] == "workspace-write"
+      assert config["features"]["tool_call_mcp_elicitation"] is False
+      workspace = "/home/jungblee/.local/share/t3code/workspaces/conversation"
+      assert config["projects"][workspace]["trust_level"] == "trusted"
+
+      mcp = config["mcp_servers"]["secondbrain"]
+      assert mcp["command"] == "/home/jungblee/Projects/SecondBrain/secondbrain"
+      assert mcp["default_tools_approval_mode"] == "approve"
+      assert mcp["required"] is False
+      assert mcp["args"] == [
+          "mcp", "--vault-root", "/home/jungblee/Projects/SecondBrain",
+          "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
+          "--profile", "foreground",
+      ], "foreground SecondBrain invocation drifted"
+      assert isinstance(mcp.get("enabled_tools"), list) and len(mcp["enabled_tools"]) > 0, (
+          "foreground SecondBrain MCP must expose an explicit tool allowlist"
+      )
+      Path("codex-settings.json").write_text(json.dumps(config, default=str), encoding="utf-8")
+      PY
+
+      auth_projection=${lib.escapeShellArg (toString t3CodexAuthProjection)}
+      if ! test -L "$auth_projection"; then
+        echo "T3 Codex authentication is not an out-of-store symlink" >&2
+        exit 1
+      fi
+      if test "$(${pkgs.coreutils}/bin/readlink "$auth_projection")" != \
+        ${lib.escapeShellArg "/home/jungblee/.codex/auth.json"}; then
+        echo "T3 Codex authentication points at an unexpected owner" >&2
+        exit 1
+      fi
+
+      for candidate in "$unit" "$runner" "$prepare" "$pair" codex-settings.json; do
+        for forbidden in \
+          ${lib.escapeShellArg "/root"} \
+          ${lib.escapeShellArg "--host 0.0.0.0"} \
+          ${lib.escapeShellArg "--tailscale"}; do
+          if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$candidate"; then
+            echo "generated T3 runtime contains forbidden text: $forbidden" >&2
+            exit 1
+          fi
+        done
       done
-    done
 
-    touch "$out"
-  '';
+      touch "$out"
+    '';
 
   # This artifact check requires the corrected T3 build; evaluating it never builds it.
   t3-connect-client-contract = pkgs.runCommand "t3-connect-client-contract" { } ''
@@ -402,20 +385,19 @@ in
         )
         os.chmod(harness, 0o700)
 
-        def run(expect_ok: bool) -> None:
-            result = subprocess.run([str(harness)], capture_output=True, text=True)
-            assert (result.returncode == 0) == expect_ok, (
-                f"expected ok={expect_ok}, got rc={result.returncode}: {result.stderr}"
-            )
+        def run() -> subprocess.CompletedProcess[str]:
+            return subprocess.run([str(harness)], capture_output=True, text=True)
 
-        run(False)
+        occupied = run()
+        assert occupied.returncode != 0, f"expected occupied port failure, got 0: {occupied.stderr}"
         assert not state.exists(), "occupied port must refuse before writing state"
         listener.close()
 
         settings = state / "userdata/desktop-settings.json"
         settings.parent.mkdir(parents=True, mode=0o700)
         settings.write_text('{"presentation":"keep","localEnvironmentEnabled":false}', encoding="utf-8")
-        run(True)
+        prepared = run()
+        assert prepared.returncode == 0, f"expected prepare success, got rc={prepared.returncode}: {prepared.stderr}"
         value = json.loads(settings.read_text(encoding="utf-8"))
         assert value["presentation"] == "keep" and value["localEnvironmentEnabled"] is True
         assert value["linuxPasswordStore"] == "gnome-libsecret"
@@ -424,14 +406,16 @@ in
         assert settings.stat().st_mode & 0o777 == 0o600
 
         settings.write_text("fixture invalid JSON", encoding="utf-8")
-        run(False)
+        invalid = run()
+        assert invalid.returncode != 0, f"expected invalid JSON failure, got 0: {invalid.stderr}"
         assert settings.read_text(encoding="utf-8") == "fixture invalid JSON"
 
         settings.unlink()
         target = root / "unrelated.json"
         target.write_text('{"unrelated":true}', encoding="utf-8")
         settings.symlink_to(target)
-        run(False)
+        symlinked = run()
+        assert symlinked.returncode != 0, f"expected symlink failure, got 0: {symlinked.stderr}"
         assert settings.is_symlink() and target.read_text(encoding="utf-8") == '{"unrelated":true}'
     PY
     touch "$out"

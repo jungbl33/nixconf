@@ -201,7 +201,7 @@ def _load_state(path: Path) -> ExportState:
         or not isinstance(sequence, int)
         or isinstance(sequence, bool)
         or sequence < 0
-        or (event_id is not None and not isinstance(event_id, str))
+        or (event_id is not None and (not isinstance(event_id, str) or not event_id))
         or (sequence == 0) != (event_id is None)
     ):
         raise ExportError("export cursor is malformed")
@@ -261,7 +261,7 @@ def _project_payload(event_type: str, raw: JsonObject) -> JsonObject:
         if not isinstance(text, str):
             raise ExportError("payload.text must be a string")
         payload["text"] = text[:MAX_TEXT_CHARS]
-        if "attachments" in raw:
+        if raw.get("attachments") is not None:
             payload["attachments"] = _project_attachments(
                 raw.get("attachments")
             )
@@ -492,14 +492,16 @@ def export_events(
             )
 
         snapshot = _read_snapshot(database, state, limit)
+        projected: list[tuple[int, str]] = []
         for row in snapshot.rows:
             event = _project_event(row)
             sequence = cast(int, event["sequence"])
-            _install_event(
-                inbox / f"{sequence:020d}.json",
-                _serialize({"contractVersion": 1, "event": event}),
+            projected.append(
+                (sequence, _serialize({"contractVersion": 1, "event": event}))
             )
-        if snapshot.rows:
+        for sequence, payload in projected:
+            _install_event(inbox / f"{sequence:020d}.json", payload)
+        if projected:
             _fsync_directory(inbox)
 
         if snapshot.through_sequence != state["sequence"]:

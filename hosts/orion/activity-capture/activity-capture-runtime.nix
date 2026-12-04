@@ -22,6 +22,15 @@ let
   activityExportState = "${activityRuntime}/export-state.json";
   activityBridgeState = "${activityRuntime}/bridge-state.json";
   activityTransportLock = "${activityBridgeState}.lock";
+  activityBatchCapacity = 512;
+  inspectionValidJq = ''
+    .schema == "t3.activity-bridge-inspection.v1"
+    and (.capture_actionable | type == "boolean")
+    and (.more_input | type == "boolean")
+    and (.ready_count | type == "number")
+    and (.ready_count | floor) == .ready_count
+    and .ready_count >= 0
+  '';
 
   secretaryPrompt = ./weekly-secretary-synthesis.md;
   secretaryMcpArgs = builtins.toJSON [
@@ -95,6 +104,7 @@ let
       exec ${lib.getExe pkgs.python3} ${./t3-activity-bridge.py} \
         --inbox ${lib.escapeShellArg activityInbox} \
         --state ${lib.escapeShellArg activityBridgeState} \
+        --lock ${lib.escapeShellArg activityTransportLock} \
         --secondbrain-cli ${lib.escapeShellArg secondbrainExecutable} \
         --vault-root ${lib.escapeShellArg vaultPath} \
         --secondbrain-state-root ${lib.escapeShellArg secondbrainState} \
@@ -116,7 +126,7 @@ let
         --inbox ${lib.escapeShellArg activityInbox} \
         --state ${lib.escapeShellArg activityExportState} \
         --lock ${lib.escapeShellArg activityTransportLock} \
-        --limit 512
+        --limit ${toString activityBatchCapacity}
     '';
   };
 
@@ -135,16 +145,11 @@ let
       inspection="$(cat)"
       printf '%s\n' "$inspection" \
         | jq -e \
-            '.schema == "t3.activity-bridge-inspection.v1"
+            '(${inspectionValidJq})
              and (.manifest_complete | type == "boolean")
-             and (.more_input | type == "boolean")
              and (.more_input == (.manifest_complete | not))
-             and .manifest_capacity == 512
+             and .manifest_capacity == ${toString activityBatchCapacity}
              and (.has_work | type == "boolean")
-             and (.capture_actionable | type == "boolean")
-             and (.ready_count | type == "number")
-             and (.ready_count | floor) == .ready_count
-             and .ready_count >= 0
              and (.capture_actionable == (.ready_count > 0))
              and (.source_events | type == "array")
              and .source_event_count == (.source_events | length)
@@ -217,17 +222,10 @@ let
         # false. The batch remains present until each typed capture ACK.
         pre_inspection="$(${lib.getExe activityBridge} --mode prepare)"
         printf '%s\n' "$pre_inspection" \
-          | jq -e \
-              '.schema == "t3.activity-bridge-inspection.v1"
-               and (.capture_actionable | type == "boolean")
-               and (.more_input | type == "boolean")
-               and (.ready_count | type == "number")
-               and (.ready_count | floor) == .ready_count
-               and .ready_count >= 0' \
-            >/dev/null
-        capture_actionable="$(printf '%s\n' "$pre_inspection" \
-          | jq -r '.capture_actionable')"
-        more_input="$(printf '%s\n' "$pre_inspection" | jq -r '.more_input')"
+          | jq -e '${inspectionValidJq}' >/dev/null
+        action_flags="$(printf '%s\n' "$pre_inspection" \
+          | jq -r '[(.capture_actionable | tostring), (.more_input | tostring)] | join(" ")')"
+        read -r capture_actionable more_input <<<"$action_flags"
 
         if test "$capture_actionable" = false && test "$more_input" = false; then
           # Streaming deltas only update private reconstruction state. Avoid
@@ -277,9 +275,9 @@ let
                     | select(type == "number" and floor == . and . >= 0)')"
         captured_total=$((captured_total + captured_this))
         batch_count=$((batch_count + 1))
-        post_more_input="$(printf '%s\n' "$post_inspection" | jq -r '.more_input')"
-        post_actionable="$(printf '%s\n' "$post_inspection" \
-          | jq -r '.capture_actionable')"
+        post_action_flags="$(printf '%s\n' "$post_inspection" \
+          | jq -r '[(.more_input | tostring), (.capture_actionable | tostring)] | join(" ")')"
+        read -r post_more_input post_actionable <<<"$post_action_flags"
 
         if test "$post_more_input" = false && test "$post_actionable" = false; then
           jq -cn \
@@ -341,7 +339,6 @@ let
     name = "secondbrain-weekly-secretary";
     runtimeInputs = [
       pkgs.coreutils
-      pkgs.gnused
       pkgs.jq
     ];
     text = ''
@@ -355,8 +352,9 @@ let
       test ! -L ${lib.escapeShellArg secretaryPrompt}
 
       now="$(date --iso-8601=seconds)"
-      current_owner="Logs/$(date +%G)/W$(date +%V).md"
-      previous_owner="Logs/$(date --date='7 days ago' +%G)/W$(date --date='7 days ago' +%V).md"
+      current_owner="$(date --date="$now" '+Logs/%G/W%V.md')"
+      previous_owner="$(date --date="$now - 7 days" '+Logs/%G/W%V.md')"
+      attention_limit=32
       dirty_owners=()
       review_owners=()
 
@@ -402,9 +400,10 @@ let
             --argjson audit "$pre_audit" \
             --arg current "$current_owner" \
             --arg previous "$previous_owner" \
+            --argjson limit "$attention_limit" \
             '($audit.result.attention_owners | unique | sort) as $attention
-             | (if ($attention | length) > 32
-                then $attention[-32:] else $attention end) as $selected
+             | (if ($attention | length) > $limit
+                then $attention[-$limit:] else $attention end) as $selected
              | ($audit.result.capture_gap_owners | unique) as $gaps
              | ($audit.result.synthesis_stale_owners | unique) as $stale
              | [$gaps[] | select(. as $owner | $selected | index($owner))] as $capture_gaps
@@ -413,9 +412,9 @@ let
                    | $selected | index($owner))] + [$previous, $current]
                    | unique | sort) - $capture_gaps),
                  capture_gaps: $capture_gaps,
-                 omitted: ([$audit.result.attention_owner_count - 32, 0] | max),
+                 omitted: ([$audit.result.attention_owner_count - $limit, 0] | max),
                  truncated: ($audit.result.attention_owners_truncated
-                   or $audit.result.attention_owner_count > 32)
+                   or $audit.result.attention_owner_count > $limit)
                }')"
       owners_json="$(printf '%s\n' "$owner_inventory" | jq -c '.owners')"
       attention_truncated="$(printf '%s\n' "$owner_inventory" | jq -r '.truncated')"
@@ -437,7 +436,7 @@ let
           fi
         fi
         if printf '%s\n' "$activity" \
-          | jq -e '.result.exists == true and (.result.diagnostics | length > 0)' \
+          | jq -e '.result.diagnostics | length > 0' \
             >/dev/null; then
           review_owners+=("$owner")
         elif printf '%s\n' "$activity" \
@@ -458,19 +457,28 @@ let
         else
           review_json="$(printf '%s\n' "''${review_owners[@]}" \
             | jq -Rsc 'split("\n") | map(select(length > 0))')"
-          jq -cn --argjson review "$review_json" --argjson omitted "$omitted_attention_count" '{
+          jq -cn \
+            --argjson review "$review_json" \
+            --argjson omitted "$omitted_attention_count" \
+            --argjson truncated "$attention_truncated" \
+            --argjson limit "$attention_limit" '{
             status: "needs-review",
             processed_owners: [],
             summary: (
               if (($review | length) > 0 and $omitted > 0) then
                 "Weekly diagnostics require review for " + ($review | join(", "))
-                + "; the 32-owner attention bound also omitted "
+                + "; the " + ($limit | tostring) + "-owner attention bound also omitted "
                 + ($omitted | tostring) + " older attention owner(s)."
+              elif (($review | length) > 0 and $truncated) then
+                "Weekly diagnostics require review for " + ($review | join(", "))
+                + "; upstream activity audit truncated attention owners."
               elif (($review | length) > 0) then
                 "Weekly diagnostics require review for " + ($review | join(", ")) + "."
-              else
-                "The weekly scan is clean, but the 32-owner attention bound omitted "
+              elif ($omitted > 0) then
+                "The weekly scan is clean, but the " + ($limit | tostring) + "-owner attention bound omitted "
                 + ($omitted | tostring) + " older attention owner(s)."
+              else
+                "The weekly scan is clean, but upstream activity audit truncated attention owners."
               end
             )
           }'
@@ -480,12 +488,17 @@ let
 
       dirty_owners_json="$(printf '%s\n' "''${dirty_owners[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
       review_owners_json="$(printf '%s\n' "''${review_owners[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
-      prompt="$(sed \
-        -e "s|@@NOW@@|$now|g" \
-        -e "s|@@OWNERS_JSON@@|$dirty_owners_json|g" \
-        -e "s|@@REVIEW_OWNERS_JSON@@|$review_owners_json|g" \
-        -e "s|@@ATTENTION_TRUNCATED@@|$attention_truncated|g" \
-        -e "s|@@OMITTED_ATTENTION_COUNT@@|$omitted_attention_count|g" \
+      prompt="$(jq -Rs \
+        --arg now "$now" \
+        --arg owners_json "$dirty_owners_json" \
+        --arg review_owners_json "$review_owners_json" \
+        --arg truncated "$attention_truncated" \
+        --arg omitted "$omitted_attention_count" \
+        'split("@@NOW@@") | join($now)
+         | split("@@OWNERS_JSON@@") | join($owners_json)
+         | split("@@REVIEW_OWNERS_JSON@@") | join($review_owners_json)
+         | split("@@ATTENTION_TRUNCATED@@") | join($truncated)
+         | split("@@OMITTED_ATTENTION_COUNT@@") | join($omitted)' \
         ${lib.escapeShellArg secretaryPrompt})"
 
       runtime_dir="''${XDG_RUNTIME_DIR:?}/secondbrain-weekly-secretary"

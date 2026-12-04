@@ -143,50 +143,116 @@ def message_event(
     }
 
 
-def lifecycle_event(
+def _occurred_at(sequence: int) -> str:
+    return (
+        dt.datetime(2026, 8, 30, tzinfo=KST) + dt.timedelta(minutes=sequence)
+    ).isoformat()
+
+
+def _thread_event(
     sequence: int,
     event_id: str,
     event_type: str,
+    payload: dict[str, object],
     *,
     thread_id: str = "thread-1",
-    message_id: str | None = None,
-    turn_id: str | None = None,
-    status: str | None = None,
-    provider_name: str = "codex",
 ) -> dict[str, object]:
-    occurred_at = (
-        dt.datetime(2026, 8, 30, tzinfo=KST) + dt.timedelta(minutes=sequence)
-    ).isoformat()
-    payload: dict[str, object] = {"threadId": thread_id}
-    if event_type == "thread.turn-start-requested":
-        if message_id is None:
-            raise ValueError("turn start requires message_id")
-        payload.update({"messageId": message_id, "createdAt": occurred_at})
-    elif event_type == "thread.session-set":
-        if status is None:
-            raise ValueError("session event requires status")
-        payload["session"] = {
-            "threadId": thread_id,
-            "status": status,
-            "providerName": provider_name,
-            "activeTurnId": turn_id,
-            "updatedAt": occurred_at,
-        }
-    elif event_type == "thread.turn-interrupt-requested":
-        payload.update({"turnId": turn_id, "createdAt": occurred_at})
-    elif event_type == "thread.settled":
-        payload.update({"settledAt": occurred_at, "updatedAt": occurred_at})
-    else:
-        raise ValueError(f"unsupported lifecycle event {event_type}")
     return {
         "sequence": sequence,
         "eventId": event_id,
         "aggregateKind": "thread",
         "aggregateId": thread_id,
-        "occurredAt": occurred_at,
+        "occurredAt": _occurred_at(sequence),
         "type": event_type,
         "payload": payload,
     }
+
+
+def turn_start_event(
+    sequence: int,
+    event_id: str,
+    *,
+    message_id: str,
+    thread_id: str = "thread-1",
+) -> dict[str, object]:
+    return _thread_event(
+        sequence,
+        event_id,
+        "thread.turn-start-requested",
+        {
+            "threadId": thread_id,
+            "messageId": message_id,
+            "createdAt": _occurred_at(sequence),
+        },
+        thread_id=thread_id,
+    )
+
+
+def session_set_event(
+    sequence: int,
+    event_id: str,
+    *,
+    status: str,
+    turn_id: str | None = None,
+    thread_id: str = "thread-1",
+    provider_name: str = "codex",
+) -> dict[str, object]:
+    return _thread_event(
+        sequence,
+        event_id,
+        "thread.session-set",
+        {
+            "threadId": thread_id,
+            "session": {
+                "threadId": thread_id,
+                "status": status,
+                "providerName": provider_name,
+                "activeTurnId": turn_id,
+                "updatedAt": _occurred_at(sequence),
+            },
+        },
+        thread_id=thread_id,
+    )
+
+
+def turn_interrupt_event(
+    sequence: int,
+    event_id: str,
+    *,
+    turn_id: str | None = None,
+    thread_id: str = "thread-1",
+) -> dict[str, object]:
+    return _thread_event(
+        sequence,
+        event_id,
+        "thread.turn-interrupt-requested",
+        {
+            "threadId": thread_id,
+            "turnId": turn_id,
+            "createdAt": _occurred_at(sequence),
+        },
+        thread_id=thread_id,
+    )
+
+
+def thread_settled_event(
+    sequence: int,
+    event_id: str,
+    *,
+    thread_id: str = "thread-1",
+) -> dict[str, object]:
+    occurred_at = _occurred_at(sequence)
+    return _thread_event(
+        sequence,
+        event_id,
+        "thread.settled",
+        {
+            "threadId": thread_id,
+            "settledAt": occurred_at,
+            "updatedAt": occurred_at,
+        },
+        thread_id=thread_id,
+    )
 
 
 class ActivityBridgeTests(unittest.TestCase):
@@ -244,16 +310,14 @@ class ActivityBridgeTests(unittest.TestCase):
                     streaming=False,
                     message_id="message-user-report",
                 ),
-                lifecycle_event(
+                turn_start_event(
                     2,
                     "event-start-report",
-                    "thread.turn-start-requested",
                     message_id="message-user-report",
                 ),
-                lifecycle_event(
+                session_set_event(
                     3,
                     "event-running-report",
-                    "thread.session-set",
                     turn_id="turn-report",
                     status="running",
                 ),
@@ -266,10 +330,9 @@ class ActivityBridgeTests(unittest.TestCase):
                     message_id="message-assistant-report",
                     turn_id="turn-report",
                 ),
-                lifecycle_event(
+                session_set_event(
                     5,
                     "event-ready-report",
-                    "thread.session-set",
                     status="ready",
                 ),
             ]
@@ -306,16 +369,14 @@ class ActivityBridgeTests(unittest.TestCase):
                     streaming=False,
                     message_id="message-user",
                 ),
-                lifecycle_event(
+                turn_start_event(
                     2,
                     "event-start",
-                    "thread.turn-start-requested",
                     message_id="message-user",
                 ),
-                lifecycle_event(
+                session_set_event(
                     3,
                     "event-running",
-                    "thread.session-set",
                     turn_id="turn-1",
                     status="running",
                     provider_name="future-codex-provider",
@@ -347,10 +408,9 @@ class ActivityBridgeTests(unittest.TestCase):
                     message_id="message-assistant",
                     turn_id="turn-1",
                 ),
-                lifecycle_event(
+                session_set_event(
                     7,
                     "event-ready",
-                    "thread.session-set",
                     status="ready",
                     provider_name="future-codex-provider",
                 ),
@@ -462,17 +522,15 @@ class ActivityBridgeTests(unittest.TestCase):
                     message_id="message-a",
                     thread_id="thread-a",
                 ),
-                lifecycle_event(
+                turn_start_event(
                     2,
                     "start-a",
-                    "thread.turn-start-requested",
                     thread_id="thread-a",
                     message_id="message-a",
                 ),
-                lifecycle_event(
+                session_set_event(
                     3,
                     "running-a",
-                    "thread.session-set",
                     thread_id="thread-a",
                     turn_id="turn-a",
                     status="running",
@@ -486,17 +544,15 @@ class ActivityBridgeTests(unittest.TestCase):
                     message_id="message-b",
                     thread_id="thread-b",
                 ),
-                lifecycle_event(
+                turn_start_event(
                     5,
                     "start-b",
-                    "thread.turn-start-requested",
                     thread_id="thread-b",
                     message_id="message-b",
                 ),
-                lifecycle_event(
+                session_set_event(
                     6,
                     "running-b",
-                    "thread.session-set",
                     thread_id="thread-b",
                     turn_id="turn-b",
                     status="running",
@@ -520,24 +576,21 @@ class ActivityBridgeTests(unittest.TestCase):
                     message_id="message-c",
                     thread_id="thread-a",
                 ),
-                lifecycle_event(
+                turn_start_event(
                     9,
                     "start-c",
-                    "thread.turn-start-requested",
                     thread_id="thread-a",
                     message_id="message-c",
                 ),
-                lifecycle_event(
+                turn_interrupt_event(
                     10,
                     "interrupt-a",
-                    "thread.turn-interrupt-requested",
                     thread_id="thread-a",
                     turn_id="turn-a",
                 ),
-                lifecycle_event(
+                session_set_event(
                     11,
                     "running-c",
-                    "thread.session-set",
                     thread_id="thread-a",
                     turn_id="turn-c",
                     status="running",
@@ -572,17 +625,15 @@ class ActivityBridgeTests(unittest.TestCase):
                     thread_id="thread-b",
                     turn_id="turn-b",
                 ),
-                lifecycle_event(
+                session_set_event(
                     15,
                     "ready-b",
-                    "thread.session-set",
                     thread_id="thread-b",
                     status="ready",
                 ),
-                lifecycle_event(
+                session_set_event(
                     16,
                     "ready-c",
-                    "thread.session-set",
                     thread_id="thread-a",
                     status="ready",
                 ),
@@ -636,11 +687,7 @@ class ActivityBridgeTests(unittest.TestCase):
                         }
                     ],
                 ),
-                lifecycle_event(
-                    2,
-                    "settled-attachment",
-                    "thread.settled",
-                ),
+                thread_settled_event(2, "settled-attachment"),
             ]
             for event in events:
                 write_private_json(inbox / f"{event['sequence']}.json", event)
@@ -724,16 +771,14 @@ class ActivityBridgeTests(unittest.TestCase):
             self.assertEqual(first.ready_count, 0)
 
             following_page = [
-                lifecycle_event(
+                turn_start_event(
                     2,
                     "historical-start",
-                    "thread.turn-start-requested",
                     message_id="historical-message",
                 ),
-                lifecycle_event(
+                session_set_event(
                     3,
                     "historical-running",
-                    "thread.session-set",
                     turn_id="historical-turn",
                     status="running",
                 ),
@@ -746,10 +791,9 @@ class ActivityBridgeTests(unittest.TestCase):
                     message_id="historical-answer-message",
                     turn_id="historical-turn",
                 ),
-                lifecycle_event(
+                session_set_event(
                     5,
                     "historical-ready",
-                    "thread.session-set",
                     status="ready",
                 ),
             ]
@@ -765,6 +809,168 @@ class ActivityBridgeTests(unittest.TestCase):
             self.assertEqual(
                 utterances(captured[0])[1]["excerpt"], "과거 응답"
             )
+
+    def test_rejects_duplicate_active_event_identity_in_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=lambda _payload: None,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            write_private_json(
+                inbox / "1.json",
+                {
+                    "surface": "a:event:b",
+                    "event": message_event(
+                        1, "c", role="user", text="first", streaming=False, message_id="m1"
+                    ),
+                },
+            )
+            write_private_json(inbox / "2.json", thread_settled_event(2, "settle"))
+            prepared = bridge.prepare_once()
+            self.assertEqual(prepared.ready_count, 1)
+
+            write_private_json(
+                inbox / "3.json",
+                {
+                    "surface": "a",
+                    "event": message_event(
+                        3, "b:event:c", role="user", text="dup", streaming=False, message_id="m2"
+                    ),
+                },
+            )
+            with self.assertRaisesRegex(BRIDGE.BridgeDataError, "duplicate active event identity"):
+                _ = bridge.prepare_once()
+            self.assertEqual(bridge.inspect_once().ready_count, 1)
+
+    def test_observe_falls_back_when_updated_at_is_null(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            captured: list[dict[str, object]] = []
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=captured.append,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            null_updated = session_set_event(
+                3, "running-null", turn_id="turn-null", status="running"
+            )
+            payload = dict(null_updated["payload"])  # type: ignore[arg-type]
+            payload["updatedAt"] = None
+            null_updated["payload"] = payload
+            events = [
+                message_event(
+                    1, "u-null", role="user", text="질문", streaming=False, message_id="m-null"
+                ),
+                turn_start_event(2, "s-null", message_id="m-null"),
+                null_updated,
+                thread_settled_event(4, "settle-null"),
+            ]
+            for event in events:
+                write_private_json(inbox / f"{event['sequence']}.json", event)
+
+            report = bridge.drain_once()
+            self.assertEqual(report.captured_exchanges, 1)
+
+    def test_active_turn_rebinding_and_steered_sibling_preserve_invariant(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            clock_now = [dt.datetime(2026, 8, 30, 1, 0, tzinfo=KST)]
+            captured: list[dict[str, object]] = []
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=captured.append,
+                clock=lambda: clock_now[0],
+            )
+            write_private_json(
+                inbox / "1.json",
+                message_event(
+                    1, "u1", role="user", text="first", streaming=False, message_id="m1"
+                ),
+            )
+            write_private_json(inbox / "2.json", turn_start_event(2, "s1", message_id="m1"))
+            write_private_json(
+                inbox / "3.json",
+                session_set_event(3, "run1", turn_id="turn-1", status="running"),
+            )
+            _ = bridge.prepare_once()
+
+            write_private_json(
+                inbox / "4.json",
+                _thread_event(
+                    4,
+                    "rebind-u1",
+                    "run.updated",
+                    {
+                        "id": "turn-2",
+                        "threadId": "thread-1",
+                        "userMessageId": "m1",
+                        "status": "running",
+                    },
+                ),
+            )
+            _ = bridge.prepare_once()
+            self.assertEqual(bridge.inspect_once().pending_exchanges, 1)
+
+            clock_now[0] = dt.datetime(2026, 8, 30, 10, 0, tzinfo=KST)
+            write_private_json(
+                inbox / "5.json",
+                message_event(
+                    5, "u2", role="user", text="second", streaming=False, message_id="m2"
+                ),
+            )
+            write_private_json(inbox / "6.json", turn_start_event(6, "s2", message_id="m2"))
+            write_private_json(
+                inbox / "7.json",
+                session_set_event(7, "run2", turn_id="turn-2", status="running"),
+            )
+            _ = bridge.prepare_once()
+
+            clock_now[0] = dt.datetime(2026, 8, 30, 14, 0, tzinfo=KST)
+            expired = bridge.prepare_once()
+            self.assertEqual(expired.expired_finalized, 1)
+            self.assertEqual(bridge.inspect_once().pending_exchanges, 1)
+
+    def test_malformed_inbox_event_does_not_commit_earlier_files_in_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=lambda _payload: None,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            write_private_json(
+                inbox / "1.json",
+                message_event(
+                    1, "u1", role="user", text="valid", streaming=False, message_id="m1"
+                ),
+            )
+            write_private_json(
+                inbox / "2.json",
+                {"sequence": 2, "eventId": "bad", "type": "thread.settled", "payload": "not-an-object"},
+            )
+            with self.assertRaises(BRIDGE.BridgeDataError):
+                _ = bridge.prepare_once()
+            self.assertFalse(state.exists())
+            self.assertTrue((inbox / "1.json").exists())
+            self.assertTrue((inbox / "2.json").exists())
 
 
 if __name__ == "__main__":

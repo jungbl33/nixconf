@@ -47,11 +47,13 @@ def main() -> int:
         )
         return result.unpack()
 
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if len(sys.argv) > 2:
+        print("Usage: unlock-keyring.py [credential-file]", file=sys.stderr)
+        return 1
+
     try:
         # region Connect to the existing bus with a bounded handshake
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        if len(sys.argv) > 2:
-            raise ValueError
         address = os.environ["DBUS_SESSION_BUS_ADDRESS"]
         cancellable = Gio.Cancellable()
         timeout = threading.Timer(5, cancellable.cancel)
@@ -147,7 +149,11 @@ def main() -> int:
                     or metadata.st_size > 4097
                 ):
                     raise ValueError
-                password.extend(os.read(descriptor, 4098))
+                while len(password) <= 4097:
+                    chunk = os.read(descriptor, 4098 - len(password))
+                    if not chunk:
+                        break
+                    password.extend(chunk)
             finally:
                 os.close(descriptor)
         else:
@@ -169,12 +175,15 @@ def main() -> int:
 
         # region Unlock one existing collection without changing its identity
         failure = "The existing login keyring could not be unlocked."
-        (_, session) = call(
+        (_, candidate_session) = call(
             owner, service_path, service_interface, "OpenSession",
             GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))),
         )
-        if not session.startswith("/org/freedesktop/secrets/session/"):
+        if not isinstance(candidate_session, str) or not candidate_session.startswith(
+            "/org/freedesktop/secrets/session/"
+        ):
             raise ValueError
+        session = candidate_session
         call(
             owner,
             service_path,
