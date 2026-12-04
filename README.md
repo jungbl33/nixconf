@@ -969,25 +969,27 @@ and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonligh
 `exp/fastmail` adds Fastmail JMAP (`me@jungbl33.com`, `https://api.fastmail.com/jmap/session`)
 across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail.nix):
 
-- **Noctalia JMAP notification plugin (`jungblee/fastmail-jmap`)**: Deployed to
-  `~/.local/share/noctalia/plugins/fastmail-jmap/` (keeping Noctalia's built-in
-  `official`, `community`, and `local` plugin sources intact). Its `[[service]]`
-  uses `noctalia.httpStream()` for real-time JMAP SSE push, `Email/changes` with
-  `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()` catch-up, and
-  persistent `state.json` under `noctalia.pluginDataDir()`. Notifications are
-  delivered via `notify-send` (`libnotify`) so they enter Noctalia's encrypted
-  notification history (`notification_history.enc`) rather than toast-only
-  `noctalia.notify()`; state advances only after delivery succeeds. An optional
-  `jungblee/fastmail-jmap:inbox` bar widget displays unread count.
+- **Noctalia JMAP notification & inbox panel plugin (`jungblee/fastmail-jmap`)**:
+  Deployed to `~/.local/share/noctalia/plugins/fastmail-jmap/` (keeping Noctalia's
+  built-in `official`, `community`, and `local` plugin sources intact). Its
+  `[[service]]` uses `noctalia.httpStream()` for real-time JMAP SSE push,
+  `Email/changes` with `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()`
+  catch-up, and persistent `state.json` under `noctalia.pluginDataDir()`.
+  Notifications use native clickable `noctalia.notify()` toasts (`plugin_api = 56`)
+  that launch directly into the message via `aerc-open-mail` (`:view-uid`); state
+  advances only after delivery succeeds. Clicking the `jungblee/fastmail-jmap:inbox`
+  bar widget toggles `jungblee/fastmail-jmap:inbox-panel`, an attached popup
+  showing unread Inbox mail with inline JMAP text/HTML body previews and direct
+  **Open in aerc** handoff.
 - **Fastmail Desktop (`pkgs.fastmail-desktop`)**: Official GUI client. Disable
   in-app desktop notifications so Noctalia remains the single notification owner.
 - **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
-  leaving `image/*` and `application/octet-stream` unset in `[filters]` with a
-  small patch ([aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch))
-  so Vaxis renders standard, GIF, and mislabeled `application/octet-stream` image
-  attachments natively over Ghostty's Kitty Graphics Protocol at full resolution,
-  enabling `html-inline-images = true`, with `w3m` for `text/html` preview and
-  `xdg-open` (`:open`) for HTML, images, PDFs, and generic attachments.
+  leaving `image/*` and `application/octet-stream` unset in `[filters]` with two
+  focused patches: [aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch)
+  for native Vaxis/Kitty Graphics Protocol image attachments and
+  [aerc-view-uid.patch](home/apps/aerc-view-uid.patch) adding a global `:view-uid`
+  command invoked over IPC by [aerc-open-mail.py](home/apps/aerc-open-mail.py)
+  (paired with `w3m` HTML preview and `xdg-open` `:open`).
 - **Flectar Mail (`roles/jungblee-workstation/flectar-mail.nix`)**: Custom
   AppImage wrapper for the native Rust GUI (alpha caveat: upstream JMAP send
   issue `#572`; notifications remain owned by Noctalia).

@@ -275,29 +275,16 @@ local function makeMockHost(initialFiles, opts)
 	local watchers = {}
 	local logs = {}
 	local notifications = {}
+	local ranAsync = {}
+	local toggledPanels = {}
 	local pendingHttp = {}
-	local pendingNotify = {}
 	local activeStream = nil
-	local notifyBehavior = function(_argv)
-		return { exitCode = 0, stdout = "", stderr = "", timedOut = false }
-	end
+	local notifyBehavior = function(_title, _body, _options) end
 	local httpHandler = nil
 	local streamFactory = nil
 	local streamOpens = 0
 	local streamStops = 0
 	local httpCount = 0
-
-	local function runNotify(argv, cb)
-		local res = notifyBehavior(argv)
-		if res.exitCode == 0 and not res.timedOut then
-			table.insert(notifications, {
-				summary = argv[#argv - 1],
-				body = argv[#argv],
-				argv = argv,
-			})
-		end
-		cb(res)
-	end
 
 	local host = {
 		json = json,
@@ -346,15 +333,20 @@ local function makeMockHost(initialFiles, opts)
 			files[from] = nil
 			return true
 		end,
-		runAsync = function(argv, cb)
-			if argv[1] ~= "notify-send" then
-				error("unexpected runAsync: " .. tostring(argv[1]))
-			end
-			if opts and opts.deferNotify then
-				table.insert(pendingNotify, { argv = argv, cb = cb })
-				return true
-			end
-			runNotify(argv, cb)
+		notify = function(title, body, options)
+			notifyBehavior(title, body, options)
+			table.insert(notifications, {
+				title = title,
+				summary = title,
+				body = body,
+				options = options,
+			})
+		end,
+		togglePanel = function(panelId)
+			table.insert(toggledPanels, panelId)
+		end,
+		runAsync = function(argv)
+			table.insert(ranAsync, argv)
 			return true
 		end,
 		http = function(req, cb)
@@ -410,6 +402,8 @@ local function makeMockHost(initialFiles, opts)
 		sharedState = sharedState,
 		logs = logs,
 		notifications = notifications,
+		ranAsync = ranAsync,
+		toggledPanels = toggledPanels,
 		advanceMs = function(ms)
 			clockMs = clockMs + ms
 		end,
@@ -436,14 +430,6 @@ local function makeMockHost(initialFiles, opts)
 		end,
 		pendingHttpCount = function()
 			return #pendingHttp
-		end,
-		flushNextNotify = function()
-			local item = table.remove(pendingNotify, 1)
-			assert(item ~= nil, "expected pending notify-send")
-			runNotify(item.argv, item.cb)
-		end,
-		pendingNotifyCount = function()
-			return #pendingNotify
 		end,
 		getStream = function()
 			return activeStream
@@ -554,9 +540,12 @@ do
 	assertEq(#env.notifications, 1, "only unread Inbox mail notified")
 	assertEq(env.notifications[1].summary, "Alice", "sender summary")
 	assertEq(env.notifications[1].body, "Welcome to Fastmail\nHello from JMAP", "subject + preview body")
+	assertEq(env.notifications[1].options.actions[1].id, "default", "clickable toast default action")
+	assertEq(env.notifications[1].options.onAction, "onNotificationAction", "toast action callback")
+	assertEq(env.notifications[1].options.context, "m-new", "toast action context holds email id")
 	assertEq(env.sharedState.unread_count, 2, "updated unread count")
 	local savedAfterSse = json.decode(env.files["/mock-data/state.json"])
-	assertEq(savedAfterSse.emailState, "s11", "persisted emailState after notify-send succeeded")
+	assertEq(savedAfterSse.emailState, "s11", "persisted emailState after notify succeeded")
 end
 
 -- Test 3: Delivery failure does NOT advance emailState, and retry does NOT duplicate already-delivered mail
@@ -597,12 +586,11 @@ do
 	end)
 
 	local calls = 0
-	env.setNotifyBehavior(function(_argv)
+	env.setNotifyBehavior(function(_title, _body, _options)
 		calls = calls + 1
 		if calls == 2 then
-			return { exitCode = 1, stdout = "", stderr = "dbus temporarily busy", timedOut = false }
+			error("notification overlay unavailable")
 		end
-		return { exitCode = 0, stdout = "", stderr = "", timedOut = false }
 	end)
 
 	local svc = jmap.createService(env.host)
@@ -611,7 +599,7 @@ do
 	assertEq(#env.notifications, 1, "first email delivered before second failed")
 	assertEq(env.notifications[1].summary, "a@example.com", "first email sender")
 	local savedPartial = json.decode(env.files["/mock-data/state.json"])
-	assertEq(savedPartial.emailState, "s20", "state must not advance when notify-send fails")
+	assertEq(savedPartial.emailState, "s20", "state must not advance when notify fails")
 
 	env.advanceMs(3000)
 	svc.update()
@@ -879,11 +867,11 @@ do
 	assertEq(opensAt3s, 2, "SSE backoff grew to 5s rather than resetting to 2s")
 end
 
--- Test 10: Deferred HTTP / notify-send across onSuspend/onResume & onConfigChanged reject stale callbacks cleanly
+-- Test 10: Deferred HTTP across onSuspend/onResume & onConfigChanged rejects stale callbacks cleanly
 do
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s60"),
-	}, { deferHttp = true, deferNotify = true })
+	}, { deferHttp = true })
 
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
@@ -897,7 +885,7 @@ do
 					list = {
 						makeEmail({
 							id = "m-race",
-							subject = "Async toast",
+							subject = "Async race",
 							from = { { name = "Race" } },
 						}),
 					},
@@ -926,32 +914,29 @@ do
 	assertEq(env.sharedState.status, "suspended", "stale session response ignored while suspended")
 	assertEq(env.pendingHttpCount(), 0, "stale session response did not start sync")
 
-	-- Resume -> session GET #2 + Email/changes + pending notify-send for m-race
+	-- Resume -> session GET #2 + config change while Email/changes #2 is in flight
 	svc.onResume()
 	env.flushNextHttp() -- session #2
-	env.flushNextHttp() -- Email/changes #2
-	assertEq(env.pendingNotifyCount(), 1, "notify-send queued")
+	assertEq(env.pendingHttpCount(), 1, "Email/changes #2 queued")
 
-	-- Simulate config change altering token_file while notify-send is in flight -> must NOT crash on nil session/token
 	local filesUpdated = "/run/agenix/fastmail-jmap-notify-v2"
 	env.files[filesUpdated] = "fmu1-new-cfg-token\n"
 	env.setConfigValue("token_file", filesUpdated)
 	svc.onConfigChanged()
-	assertEq(env.pendingHttpCount(), 1, "onConfigChanged started fresh session fetch")
+	assertEq(env.pendingHttpCount(), 2, "onConfigChanged queued fresh session fetch alongside in-flight changes")
 
-	-- Flush old notify-send callback: toast WAS displayed so m-race is persisted to prevent duplicate,
-	-- while stale finishSyncSuccess must NOT clobber the active config-changed sync!
-	env.flushNextNotify()
+	-- Flush stale Email/changes #2: epoch changed so stale response is discarded cleanly
+	env.flushNextHttp()
 	local savedAfterRace = json.decode(env.files["/mock-data/state.json"])
-	assertEq(savedAfterRace.notifiedIds[1], "m-race", "delivered toast recorded even after epoch change")
-	assertEq(savedAfterRace.emailState, "s60", "stale notify callback did not prematurely advance emailState")
+	assertEq(savedAfterRace.emailState, "s60", "stale Email/changes response rejected after epoch change")
+	assertEq(#env.notifications, 0, "stale response did not emit notifications")
 
 	-- Complete fresh session + Email/changes under new config cleanly
 	env.flushNextHttp()
 	env.flushNextHttp()
 	local savedFinal = json.decode(env.files["/mock-data/state.json"])
-	assertEq(savedFinal.emailState, "s61", "new config sync completed cleanly without duplicate toast")
-	assertEq(#env.notifications, 1, "m-race notified exactly once")
+	assertEq(savedFinal.emailState, "s61", "new config sync completed cleanly without duplicate notification")
+	assertEq(#env.notifications, 1, "m-race notified once under current epoch")
 end
 
 -- Test 11: hasMoreChanges pagination cap terminates cleanly at MAX_FOLLOW_UP_SYNCS
@@ -1011,6 +996,7 @@ do
 
 	assertEq(#env.notifications, 1, "maxPerSync = 1 emits 1 summary notification, not 2")
 	assertEq(env.notifications[1].body, "2 unread emails in Inbox", "maxPerSync = 1 summary text")
+	assertEq(env.notifications[1].options.context, "__inbox__", "summary notification targets inbox panel")
 	local saved = json.decode(env.files["/mock-data/state.json"])
 	assertEq(#saved.notifiedIds, 2, "summary marks all email ids")
 end
@@ -1257,6 +1243,271 @@ do
 	assertEq(stops, 1, "returned handle stopped immediately after synchronous suspend")
 	assert(env.getStream() == nil, "no active stream left after reentrant suspend")
 	assertEq(env.sharedState.status, "suspended", "status remains suspended")
+end
+
+-- Test 16: unread_emails populates newest-first across bootstrap, delta (u+ug), fallback, and clears at 0
+do
+	local env = makeMockHost({})
+	local phase = "bootstrap"
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		local payload = json.decode(req.body)
+		local firstMethod = payload.methodCalls[1][1]
+		if firstMethod == "Mailbox/get" then
+			return jmapOk({
+				{ "Mailbox/get", { list = { { id = "mb-inbox", name = "Inbox", role = "inbox" } } }, "mb" },
+			})
+		elseif firstMethod == "Email/query" and phase == "bootstrap" then
+			return jmapOk({
+				{ "Email/query", { ids = { "b-new", "b-old" }, total = 2 }, "q" },
+				{
+					"Email/get",
+					{
+						state = "s100",
+						list = {
+							makeEmail({
+								id = "b-old",
+								subject = "Older Boot",
+								from = { { name = "Older" } },
+								preview = "p-old",
+								receivedAt = "2026-12-01T01:00:00Z",
+							}),
+							makeEmail({
+								id = "b-new",
+								subject = "Newer Boot",
+								from = { { name = "Newer" } },
+								preview = "p-new",
+								receivedAt = "2026-12-01T02:00:00Z",
+							}),
+						},
+					},
+					"g",
+				},
+			})
+		elseif firstMethod == "Email/changes" and phase == "delta" then
+			return jmapOk({
+				{ "Email/changes", { newState = "s101", hasMoreChanges = false, created = { "b-top" } }, "c" },
+				{
+					"Email/get",
+					{
+						list = {
+							makeEmail({
+								id = "b-top",
+								subject = "Top Mail",
+								from = { { name = "Top" } },
+								preview = "p-top",
+								receivedAt = "2026-12-01T03:00:00Z",
+							}),
+						},
+					},
+					"g",
+				},
+				{ "Email/query", { ids = { "b-top", "b-new" }, total = 2 }, "u" },
+				{
+					"Email/get",
+					{
+						list = {
+							makeEmail({
+								id = "b-new",
+								subject = "Newer Boot",
+								from = { { name = "Newer" } },
+								preview = "p-new",
+								receivedAt = "2026-12-01T02:00:00Z",
+							}),
+							makeEmail({
+								id = "b-top",
+								subject = "Top Mail",
+								from = { { name = "Top" } },
+								preview = "p-top",
+								receivedAt = "2026-12-01T03:00:00Z",
+							}),
+						},
+					},
+					"ug",
+				},
+			})
+		elseif firstMethod == "Email/changes" and phase == "clear" then
+			return jmapOk({
+				{ "Email/changes", { newState = "s102", hasMoreChanges = false, created = {} }, "c" },
+				{ "Email/get", { list = {} }, "g" },
+				{ "Email/query", { ids = {}, total = 0 }, "u" },
+				{ "Email/get", { list = {} }, "ug" },
+			})
+		end
+		error("unexpected method in test 16: " .. tostring(firstMethod))
+	end)
+
+	local svc = jmap.createService(env.host)
+	svc.init()
+
+	assertEq(#env.sharedState.unread_emails, 2, "bootstrap populated unread_emails")
+	assertEq(env.sharedState.unread_emails[1].id, "b-new", "bootstrap preserves Email/query newest-first order")
+	assertEq(env.sharedState.unread_emails[1].sender, "Newer", "formatted sender in unread_emails")
+	assertEq(env.sharedState.unread_emails[2].id, "b-old", "second unread item matches query order")
+
+	phase = "delta"
+	svc.onIpc("sync")
+	assertEq(#env.sharedState.unread_emails, 2, "delta u+ug updated unread_emails")
+	assertEq(env.sharedState.unread_emails[1].id, "b-top", "newest delta email placed first")
+	assertEq(env.sharedState.unread_emails[2].id, "b-new", "remaining unread item kept in query order")
+
+	phase = "clear"
+	svc.onIpc("sync")
+	assertEq(#env.sharedState.unread_emails, 0, "unread_emails cleared when unread total drops to 0")
+end
+
+-- Test 17: body_request inline extraction, HTML sanitization, caching, stale drop, and error handling
+do
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s200"),
+	}, { deferHttp = true })
+
+	local failBody = false
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		local payload = json.decode(req.body)
+		local firstMethod = payload.methodCalls[1][1]
+		if firstMethod == "Email/changes" then
+			return jmapOk({
+				{ "Email/changes", { newState = "s200", hasMoreChanges = false, created = {} }, "c" },
+				{ "Email/get", { list = {} }, "g" },
+				{ "Email/query", { ids = {}, total = 0 }, "u" },
+				{ "Email/get", { list = {} }, "ug" },
+			})
+		elseif firstMethod == "Email/get" then
+			local targetId = payload.methodCalls[1][2].ids[1]
+			if failBody then
+				return { ok = false, status = 500, body = "" }
+			end
+			if targetId == "m-plain" then
+				return jmapOk({
+					{
+						"Email/get",
+						{
+							list = {
+								{
+									id = "m-plain",
+									subject = "Plain Subject",
+									from = { { name = "Sender One", email = "one@example.com" } },
+									to = { { name = "Jungblee", email = "me@jungbl33.com" } },
+									receivedAt = "2026-12-01T10:00:00Z",
+									textBody = { { partId = "p1", type = "text/plain" } },
+									bodyValues = {
+										p1 = { value = "Hello plain\r\nLine two" },
+									},
+								},
+							},
+						},
+						"body",
+					},
+				})
+			elseif targetId == "m-html" then
+				return jmapOk({
+					{
+						"Email/get",
+						{
+							list = {
+								{
+									id = "m-html",
+									subject = "HTML Subject",
+									from = { { email = "html@example.com" } },
+									receivedAt = "2026-12-01T11:00:00Z",
+									htmlBody = { { partId = "h1", type = "text/html" } },
+									bodyValues = {
+										h1 = {
+											value = "<style>body{display:none}</style><p>Hello&nbsp;<b>World</b> &amp; &lt;tag&gt;</p><p>It&#39;s clean</p>",
+										},
+									},
+								},
+							},
+						},
+						"body",
+					},
+				})
+			end
+		end
+		error("unexpected body test request")
+	end)
+
+	local svc = jmap.createService(env.host)
+	svc.init()
+	env.flushNextHttp() -- session
+	env.flushNextHttp() -- startup sync
+
+	local callsBeforeBody = env.httpCalls()
+
+	-- Request plain text body and verify extraction + caching
+	env.host.state.set("body_request", { id = "m-plain", requestedAt = 1 })
+	assertEq(env.sharedState.email_body.status, "loading", "publishes loading before http completes")
+	env.flushNextHttp()
+	assertEq(env.sharedState.email_body.status, "ready", "plain body loaded")
+	assertEq(env.sharedState.email_body.text, "Hello plain\nLine two", "normalizes CRLF plain text body")
+	assertEq(env.sharedState.email_body.to, "Jungblee <me@jungbl33.com>", "formats recipient header")
+	assertEq(env.httpCalls(), callsBeforeBody + 1, "one HTTP call for uncached m-plain")
+
+	-- Switching away to HTML then back to m-plain serves cache with 0 extra HTTP requests
+	env.host.state.set("body_request", { id = "m-html", requestedAt = 2 })
+	env.flushNextHttp()
+	assertEq(env.sharedState.email_body.status, "ready", "html body loaded")
+	assertEq(env.sharedState.email_body.text, "Hello World & <tag>\n\nIt's clean", "strips style/tags and decodes entities once")
+
+	local callsBeforeCached = env.httpCalls()
+	env.host.state.set("body_request", { id = "m-plain", requestedAt = 3 })
+	assertEq(env.httpCalls(), callsBeforeCached, "cached m-plain emits no HTTP request")
+	assertEq(env.sharedState.email_body.id, "m-plain", "cached email_body restored")
+	assertEq(env.sharedState.email_body.text, "Hello plain\nLine two", "cached body text intact")
+
+	-- Switching selection mid-flight drops stale response; HTTP errors publish error state cleanly
+	env.host.state.set("body_request", { id = "m-stale", requestedAt = 4 })
+	env.host.state.set("body_request", { id = "m-err", requestedAt = 5 })
+	env.flushNextHttp({
+		ok = true,
+		status = 200,
+		body = json.encode({
+			methodResponses = {
+				{ "Email/get", { list = { { id = "m-stale", preview = "stale" } } }, "body" },
+			},
+		}),
+	})
+	assertEq(env.sharedState.email_body.id, "m-err", "stale response for m-stale dropped while waiting for m-err")
+	failBody = true
+	env.flushNextHttp()
+	assertEq(env.sharedState.email_body.id, "m-err", "error state targets active email")
+	assertEq(env.sharedState.email_body.status, "error", "HTTP failure publishes body error status")
+end
+
+-- Test 18: onNotificationAction dispatches aerc-open-mail or opens inbox panel
+do
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s210"),
+	})
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		return jmapOk({
+			{ "Email/changes", { newState = "s210", hasMoreChanges = false, created = {} }, "c" },
+			{ "Email/get", { list = {} }, "g" },
+			{ "Email/query", { ids = {}, total = 0 }, "u" },
+			{ "Email/get", { list = {} }, "ug" },
+		})
+	end)
+
+	local svc = jmap.createService(env.host)
+	svc.init()
+
+	svc.onNotificationAction("default", "m-clicked-1")
+	assertEq(#env.ranAsync, 1, "email click action runs open_command")
+	assertEq(env.ranAsync[1][1], "aerc-open-mail", "uses configured default aerc-open-mail command")
+	assertEq(env.ranAsync[1][2], "m-clicked-1", "passes JMAP email ID to aerc-open-mail")
+
+	svc.onNotificationAction("default", "__inbox__")
+	assertEq(#env.toggledPanels, 1, "summary toast opens inbox panel")
+	assertEq(env.toggledPanels[1], "jungblee/fastmail-jmap:inbox-panel", "targets exact inbox-panel ID")
 end
 
 print("FASTMAIL_JMAP_LUAU_TESTS_PASSED")

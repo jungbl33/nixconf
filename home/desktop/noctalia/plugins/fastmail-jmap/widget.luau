@@ -1,6 +1,9 @@
 --!nonstrict
 
+local PANEL_ID = "jungblee/fastmail-jmap:inbox-panel"
+
 local unreadCount = noctalia.state.get("unread_count")
+local unreadEmails = noctalia.state.get("unread_emails")
 local status = noctalia.state.get("status") or "starting"
 local account = noctalia.state.get("account") or noctalia.getConfig("account") or "me@jungbl33.com"
 
@@ -16,15 +19,24 @@ local function render()
 		barWidget.setGlyphColor("on_surface")
 	end
 
-	barWidget.setTooltip({
+	local rows = {
 		{ key = "Fastmail", value = account },
 		{ key = "Unread", value = type(unreadCount) == "number" and tostring(unreadCount) or "—" },
 		{ key = "Status", value = tostring(status) },
-	})
+	}
+	if count > 0 and type(unreadEmails) == "table" and #unreadEmails > 0 and type(unreadEmails[1].subject) == "string" then
+		table.insert(rows, { key = "Latest", value = unreadEmails[1].subject })
+	end
+	barWidget.setTooltip(rows)
 end
 
 noctalia.state.watch("unread_count", function(value)
 	unreadCount = value
+	render()
+end)
+
+noctalia.state.watch("unread_emails", function(value)
+	unreadEmails = value
 	render()
 end)
 
@@ -43,10 +55,7 @@ end)
 render()
 
 function onClick()
-	local cmd = noctalia.getConfig("open_command")
-	if type(cmd) == "string" and cmd ~= "" then
-		noctalia.runAsync({ cmd })
-	end
+	noctalia.togglePanel(PANEL_ID)
 end
 
 function onRightClick()
