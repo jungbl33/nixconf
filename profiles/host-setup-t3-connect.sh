@@ -124,7 +124,7 @@ print_status() {
 }
 
 restart_and_wait() {
-  local wait_secs="${T3_CONNECT_WAIT_SECS:-15}"
+  local wait_secs=15
   local i=0 json=""
 
   printf 'Restarting t3code.service to activate T3 Connect...\n'

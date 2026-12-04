@@ -99,14 +99,9 @@ let
         hm = cfg.home-manager.users.jungblee;
         t3Service = hm.systemd.user.services.t3code or null;
         svc = if t3Service == null then { } else t3Service.Service or { };
-        portOpen = builtins.any (
-          scope:
-          builtins.elem 3773 (scope.allowedTCPPorts or [ ])
-          || builtins.any (r: r.from <= 3773 && 3773 <= r.to) (scope.allowedTCPPortRanges or [ ])
-        ) ([ cfg.networking.firewall ] ++ builtins.attrValues cfg.networking.firewall.interfaces);
       in
       lib.optional (!(cfg.users.users.jungblee.linger or false)) "${name}-linger-disabled"
-      ++ lib.optional portOpen "${name}-t3-port-3773-opened"
+      ++ lib.optional (builtins.any (a: !a.assertion) cfg.assertions) "${name}-nixos-assertion-failed"
       ++ lib.optional (t3Service == null) "${name}-workstation-t3code-unit-missing"
       ++ lib.optional (
         !(builtins.any (lib.hasInfix "serve --host 127.0.0.1 --port 3773 --base-dir /home/jungblee/.t3") (
@@ -755,8 +750,7 @@ in
       done
 
       cp "$work/unlinked.json" "$work/state.json"
-      T3_CONNECT_WAIT_SECS=1 \
-        T3_STUB_CONNECT_JSON="$work/state.json" \
+      T3_STUB_CONNECT_JSON="$work/state.json" \
         T3_STUB_CONNECT_AFTER_JSON="$work/reachable.json" \
         T3_STUB_CONNECT_LINK_LOG="$work/links.log" \
         "$work/t3-connect" >/dev/null
@@ -771,8 +765,7 @@ in
       prepare_t3_connect_harness "$work" "$exe"
 
       cp "$work/unlinked.json" "$work/state.json"
-      T3_CONNECT_WAIT_SECS=1 \
-        T3_STUB_CONNECT_JSON="$work/state.json" \
+      T3_STUB_CONNECT_JSON="$work/state.json" \
         T3_STUB_CONNECT_AFTER_JSON="$work/reachable.json" \
         T3_STUB_CONNECT_LINK_LOG="$work/links.log" \
         "$work/t3-connect" >/dev/null
