@@ -212,13 +212,13 @@ let
         agy_home="$PWD/agy-torvalds"
         ${pkgs.coreutils}/bin/mkdir -p "$agy_home/home" "$agy_home/bin"
         expect_exit 1 "torvalds: host-setup-ai --agy --status (unauthenticated)" \
-          ${pkgs.coreutils}/bin/env HOME="$agy_home/home" T3CODE_HOME_OVERRIDE="$agy_home/t3" host-setup-ai --agy --status
+          ${pkgs.coreutils}/bin/env HOME="$agy_home/home" host-setup-ai --agy --status
         printf '#!%s\n[ "$1" = "usage" ] && exit 0\nexit 1\n' \
           ${lib.escapeShellArg pkgs.runtimeShell} > "$agy_home/bin/agy"
         ${pkgs.coreutils}/bin/chmod +x "$agy_home/bin/agy"
-        ${pkgs.coreutils}/bin/mkdir -p "$agy_home/t3/userdata/providers/antigravity/inst1/antigravity-acp"
-        printf 'tok\n' > "$agy_home/t3/userdata/providers/antigravity/inst1/antigravity-acp/antigravity-oauth-token"
-        HOME="$agy_home/home" PATH="$agy_home/bin:${torvaldsBin}/bin" T3CODE_HOME_OVERRIDE="$agy_home/t3" \
+        ${pkgs.coreutils}/bin/mkdir -p "$agy_home/home/.t3/userdata/providers/antigravity/inst1/antigravity-acp"
+        printf 'tok\n' > "$agy_home/home/.t3/userdata/providers/antigravity/inst1/antigravity-acp/antigravity-oauth-token"
+        HOME="$agy_home/home" PATH="$agy_home/bin:${torvaldsBin}/bin" \
           host-setup-ai --agy --status >/dev/null
         ${pkgs.coreutils}/bin/rm -rf "$agy_home"
 

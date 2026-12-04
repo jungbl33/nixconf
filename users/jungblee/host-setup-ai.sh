@@ -71,9 +71,7 @@ if [[ "$mode" == "status" && "$force" == "true" ]]; then
   exit 2
 fi
 
-if [[ -n "${T3CODE_HOME_OVERRIDE:-}" ]]; then
-  t3_state_dir="$T3CODE_HOME_OVERRIDE"
-elif [[ "$(uname -n)" == "orion" ]]; then
+if [[ "$(uname -n)" == "orion" ]]; then
   t3_state_dir="$HOME/.local/state/t3code/orion"
 else
   t3_state_dir="$HOME/.t3"
