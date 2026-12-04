@@ -67,7 +67,7 @@ in
   wayland.windowManager.niri.settings = {
     spawn-at-startup = [
       [ noctalia ]
-      [ (toString themeProtocol.applyCommunityThemes) ]
+      [ (lib.getExe themeProtocol.applyCommunityThemes) ]
       [ niriusd ]
     ];
   };

@@ -7,8 +7,10 @@
 let
   protocol = import ./protocol.nix { inherit config lib pkgs; };
   inherit (protocol)
+    batConfigPath
     communityCacheInspector
     communityThemeIds
+    fastfetchConfigPath
     publishThemeApplyReceipt
     stagedReceiptPath
     ;
@@ -37,8 +39,8 @@ let
       builtins.attrValues config.home.file
     );
   mutableCommunityRoots = [
-    "${config.xdg.configHome}/bat/config"
-    "${config.xdg.configHome}/fastfetch/config.jsonc"
+    batConfigPath
+    fastfetchConfigPath
     "${config.xdg.configHome}/lazygit/config.yml"
     "${config.xdg.configHome}/yazi/theme.toml"
   ];
@@ -62,7 +64,7 @@ in
           enabled = true;
           input_path = ./apply-receipt.json;
           output_path = stagedReceiptPath;
-          post_hook = toString publishThemeApplyReceipt;
+          post_hook = lib.getExe publishThemeApplyReceipt;
           # Community templates run before the user-template batch. Within that
           # batch this receipt publishes last, after every projection and hook.
           index = 1100;

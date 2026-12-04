@@ -1,6 +1,7 @@
 import argparse
 from collections.abc import Iterator
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import io
 import json
@@ -82,22 +83,30 @@ def file_md5(path: Path) -> str:
     return digest.hexdigest()
 
 
-def parse_catalog(root: Path) -> tuple[bool, bool, dict[str, object], set[str]]:
+@dataclass(frozen=True)
+class Catalog:
+    observed: bool
+    valid: bool
+    entries: dict[str, dict[str, object]]
+    duplicates: set[str]
+
+
+def parse_catalog(root: Path) -> Catalog:
     catalog_path = root / "catalog.json"
     observed = catalog_path.is_symlink() or catalog_path.exists()
     if root.is_symlink() or catalog_path.is_symlink() or not catalog_path.is_file():
-        return observed, False, {}, set()
+        return Catalog(observed=observed, valid=False, entries={}, duplicates=set())
 
     try:
         catalog = json.loads(read_regular_bytes(catalog_path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return True, False, {}, set()
+        return Catalog(observed=True, valid=False, entries={}, duplicates=set())
 
     rows = catalog.get("templates") if isinstance(catalog, dict) else catalog
     if not isinstance(rows, list):
-        return True, False, {}, set()
+        return Catalog(observed=True, valid=False, entries={}, duplicates=set())
 
-    entries: dict[str, object] = {}
+    entries: dict[str, dict[str, object]] = {}
     duplicates: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
@@ -109,7 +118,7 @@ def parse_catalog(root: Path) -> tuple[bool, bool, dict[str, object], set[str]]:
             duplicates.add(template_id)
             continue
         entries[template_id] = row
-    return True, True, entries, duplicates
+    return Catalog(observed=True, valid=True, entries=entries, duplicates=duplicates)
 
 
 def cache_observed(template_root: Path) -> bool:
@@ -131,12 +140,11 @@ def catalog_files(files: object) -> list[tuple[str, str]]:
     for item in files:
         if not isinstance(item, dict):
             raise TypeError("invalid_catalog_file")
-        name = item.get("name")
+        raw_name = item.get("name")
         expected = item.get("md5")
-        safe_relative_path(name)
+        name = safe_relative_path(raw_name).as_posix()
         if (
-            not isinstance(name, str)
-            or name in seen
+            name in seen
             or not isinstance(expected, str)
             or not MD5_RE.fullmatch(expected)
         ):
@@ -155,9 +163,13 @@ def inspect_manifest(
         return False, "manifest_not_catalogued"
     try:
         manifest_path = safe_regular_path(template_root, "template.toml")
-        manifest = tomllib.loads(read_regular_bytes(manifest_path).decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError, tomllib.TOMLDecodeError):
+        manifest_bytes = read_regular_bytes(manifest_path)
+    except (OSError, ValueError):
         return False, "manifest_dependency_missing"
+    try:
+        manifest = tomllib.loads(manifest_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False, "manifest_invalid"
 
     catalog = manifest.get("catalog")
     templates = manifest.get("templates")
@@ -175,12 +187,14 @@ def inspect_manifest(
         if not isinstance(entry, dict):
             return False, "manifest_invalid"
 
-        modes = entry.get("input_path_modes")
-        if (
-            isinstance(modes, dict)
-            and isinstance(modes.get("dark"), str)
-            and isinstance(modes.get("light"), str)
-        ):
+        if "input_path_modes" in entry:
+            modes = entry["input_path_modes"]
+            if (
+                not isinstance(modes, dict)
+                or not isinstance(modes.get("dark"), str)
+                or not isinstance(modes.get("light"), str)
+            ):
+                return False, "manifest_invalid"
             dependency_paths.extend((modes["dark"], modes["light"]))
         elif "input_path" in entry:
             dependency_paths.append(entry["input_path"])
@@ -197,30 +211,30 @@ def inspect_manifest(
             if not isinstance(command, str) or not command:
                 return False, "manifest_invalid"
             references = CONFIG_DIR_REFERENCE_RE.findall(command)
-            if "config_dir" in command and not references:
+            if len(references) != command.count("config_dir"):
                 return False, "manifest_invalid"
             dependency_paths.extend(references)
 
-    try:
-        for dependency in dependency_paths:
+    for dependency in dependency_paths:
+        try:
             relative = safe_relative_path(dependency).as_posix()
-            if relative not in catalog_file_names:
-                return False, "manifest_dependency_not_catalogued"
+        except ValueError:
+            return False, "manifest_invalid"
+        if relative not in catalog_file_names:
+            return False, "manifest_dependency_not_catalogued"
+        try:
             safe_regular_path(template_root, relative)
-    except (OSError, TypeError, ValueError):
-        return False, "manifest_dependency_missing"
+        except OSError:
+            return False, "manifest_dependency_missing"
     return True, ""
 
 
 def inspect_id(
     root: Path,
     template_id: str,
-    catalog_observed: bool,
-    catalog_valid: bool,
-    entries: dict[str, object],
-    duplicates: set[str],
-) -> dict:
-    state = {
+    catalog: Catalog,
+) -> dict[str, object]:
+    state: dict[str, object] = {
         "id": template_id,
         "observed": False,
         "rerender_ready": False,
@@ -229,7 +243,7 @@ def inspect_id(
         "bytes_current": False,
         "current": False,
         "content_fingerprint": "",
-        "reason": "cache_unobserved",
+        "reason": "",
     }
 
     if not safe_template_id(template_id):
@@ -237,23 +251,21 @@ def inspect_id(
         return state
     template_root = root / template_id
     state["observed"] = cache_observed(template_root)
-    if not catalog_observed:
+    if not catalog.observed:
         state["reason"] = "catalog_unobserved"
         return state
-    if not catalog_valid:
+    if not catalog.valid:
         state["reason"] = "catalog_invalid"
         return state
-    if template_id not in entries:
+    if template_id not in catalog.entries:
         state["reason"] = "catalog_entry_absent"
         return state
-    if template_id in duplicates:
+    if template_id in catalog.duplicates:
         state["reason"] = "catalog_entry_ambiguous"
         return state
 
     try:
-        catalog_entry = entries[template_id]
-        if not isinstance(catalog_entry, dict):
-            raise TypeError("invalid_catalog_entry")
+        catalog_entry = catalog.entries[template_id]
         # Pinned Noctalia supports inline catalog topology, but this inspector
         # cannot prove that its generated template.toml matches that topology.
         # Refuse to call it current instead of silently reusing a files-only
@@ -305,7 +317,7 @@ def inspect_id(
         ValueError,
         json.JSONDecodeError,
     ):
-        state["reason"] = "metadata_not_current"
+        pass
 
     try:
         for name, expected in files:
@@ -314,22 +326,22 @@ def inspect_id(
                 raise ValueError("stale cached bytes")
         state["bytes_current"] = True
     except (OSError, ValueError):
-        if state["metadata_current"]:
-            state["reason"] = "bytes_not_current"
+        pass
 
-    state["current"] = all(
-        state[field]
-        for field in (
-            "rerender_ready",
-            "catalog_current",
-            "metadata_current",
-            "bytes_current",
-        )
+    state["current"] = (
+        state["rerender_ready"]
+        and state["catalog_current"]
+        and state["metadata_current"]
+        and state["bytes_current"]
     )
     if state["current"]:
         state["reason"] = "current"
     elif not state["rerender_ready"]:
         state["reason"] = manifest_reason
+    elif not state["metadata_current"]:
+        state["reason"] = "metadata_not_current"
+    else:
+        state["reason"] = "bytes_not_current"
     return state
 
 
@@ -342,18 +354,8 @@ def main() -> int:
     parser.add_argument("ids", nargs="*")
     args = parser.parse_args()
 
-    catalog_observed, catalog_valid, entries, duplicates = parse_catalog(args.root)
-    states = [
-        inspect_id(
-            args.root,
-            template_id,
-            catalog_observed,
-            catalog_valid,
-            entries,
-            duplicates,
-        )
-        for template_id in args.ids
-    ]
+    catalog = parse_catalog(args.root)
+    states = [inspect_id(args.root, template_id, catalog) for template_id in args.ids]
     observed_ids = [state["id"] for state in states if state["observed"]]
     ready_ids = [state["id"] for state in states if state["rerender_ready"]]
     current_ids = [state["id"] for state in states if state["current"]]
@@ -361,8 +363,8 @@ def main() -> int:
     if args.as_json:
         report = {
             "version": 1,
-            "catalog_observed": catalog_observed,
-            "catalog_valid": catalog_valid,
+            "catalog_observed": catalog.observed,
+            "catalog_valid": catalog.valid,
             "selected_ids": args.ids,
             "observed_ids": observed_ids,
             "ready_ids": ready_ids,
