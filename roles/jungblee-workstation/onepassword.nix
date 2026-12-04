@@ -15,7 +15,6 @@ let
     name = "host-setup-onepassword";
     runtimeInputs = [
       pkgs.coreutils
-      pkgs.gnugrep
       pkgs.jq
       pkgs.openssh
       pkgs.procps

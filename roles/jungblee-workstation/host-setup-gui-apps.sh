@@ -17,6 +17,54 @@ App names:
 EOF
 }
 
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+app_is_initialized() {
+  case "$1" in
+    t3) [[ -d "$config_home/t3code-v2" ]] ;;
+    zen) [[ -d "$config_home/zen" || -d "$HOME/.zen" ]] ;;
+    obsidian) [[ -d "$config_home/obsidian" ]] ;;
+    fastmail) [[ -d "$config_home/com.fastmail.Fastmail" || -d "$config_home/Fastmail" ]] ;;
+    flectar) [[ -d "$data_home/flectar-mail" || -d "$config_home/flectar-mail" ]] ;;
+    vesktop) [[ -d "$config_home/vesktop" ]] ;;
+    steam) [[ -d "$data_home/Steam" ]] ;;
+    ritchie) [[ -d "$config_home/Moonlight Game Streaming Project" || -d "$data_home/remmina" ]] ;;
+    sober) [[ -d "$HOME/.var/app/org.vinegarhq.Sober" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+app_note() {
+  case "$1" in
+    t3) printf 'Sign in to T3 Connect; keep Local environment OFF when t3code.service runs' ;;
+    zen) printf 'Sign in / sync Zen profile and enable 1Password extension' ;;
+    obsidian) printf 'Sign in to Obsidian Sync and open SecondBrain' ;;
+    fastmail) printf 'Sign in to Fastmail Desktop and disable in-app notifications (Noctalia owns alerts)' ;;
+    flectar) printf 'Optional JMAP GUI; keep notifications off' ;;
+    vesktop) printf 'Sign in to Discord account' ;;
+    steam) printf 'Sign in to Steam' ;;
+    ritchie) printf 'Pair Moonlight PIN or save Ritchie RDP credentials in Remmina (ritchie-rdp)' ;;
+    sober) printf 'Launch Sober, keep Automatic Roblox install, and sign in to Roblox' ;;
+    *) return 1 ;;
+  esac
+}
+
+app_launch_cmd() {
+  case "$1" in
+    t3) printf 't3code-desktop' ;;
+    zen) printf 'zen' ;;
+    obsidian) printf 'obsidian' ;;
+    fastmail) printf 'fastmail' ;;
+    flectar) printf 'flectar-mail' ;;
+    vesktop) printf 'vesktop' ;;
+    steam) printf 'steam' ;;
+    ritchie) printf 'moonlight' ;;
+    sober) printf 'flatpak run org.vinegarhq.Sober' ;;
+    *) return 1 ;;
+  esac
+}
+
 mode="guide"
 target_apps=()
 
@@ -63,54 +111,6 @@ if [[ "$mode" != "guide" && ${#target_apps[@]} -gt 0 ]]; then
   printf 'host-setup-gui-apps: app names cannot be combined with --status or --launch\n' >&2
   exit 2
 fi
-
-config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
-data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-
-app_is_initialized() {
-  case "$1" in
-    t3) [[ -d "$config_home/t3code-v2" ]] ;;
-    zen) [[ -d "$HOME/.zen" ]] ;;
-    obsidian) [[ -d "$config_home/obsidian" ]] ;;
-    fastmail) [[ -d "$config_home/Fastmail" ]] ;;
-    flectar) [[ -d "$data_home/flectar-mail" || -d "$config_home/flectar-mail" ]] ;;
-    vesktop) [[ -d "$config_home/vesktop" ]] ;;
-    steam) [[ -d "$data_home/Steam" ]] ;;
-    ritchie) [[ -d "$config_home/Moonlight Game Streaming Project" || -d "$data_home/remmina" ]] ;;
-    sober) [[ -d "$HOME/.var/app/org.vinegarhq.Sober" ]] ;;
-    *) return 1 ;;
-  esac
-}
-
-app_note() {
-  case "$1" in
-    t3) printf 'Sign in to T3 Connect; keep Local environment OFF when t3code.service runs' ;;
-    zen) printf 'Sign in / sync Zen profile and enable 1Password extension' ;;
-    obsidian) printf 'Sign in to Obsidian Sync and open SecondBrain' ;;
-    fastmail) printf 'Sign in to Fastmail Desktop and disable in-app notifications (Noctalia owns alerts)' ;;
-    flectar) printf 'Optional JMAP GUI; keep notifications off' ;;
-    vesktop) printf 'Sign in to Discord account' ;;
-    steam) printf 'Sign in to Steam' ;;
-    ritchie) printf 'Pair Moonlight PIN or save Ritchie RDP credentials in Remmina (ritchie-rdp)' ;;
-    sober) printf 'Launch Sober, keep Automatic Roblox install, and sign in to Roblox' ;;
-    *) return 1 ;;
-  esac
-}
-
-app_launch_cmd() {
-  case "$1" in
-    t3) printf 't3code-desktop' ;;
-    zen) printf 'zen' ;;
-    obsidian) printf 'obsidian' ;;
-    fastmail) printf 'fastmail' ;;
-    flectar) printf 'flectar-mail' ;;
-    vesktop) printf 'vesktop' ;;
-    steam) printf 'steam' ;;
-    ritchie) printf 'moonlight' ;;
-    sober) printf 'flatpak run org.vinegarhq.Sober' ;;
-    *) return 1 ;;
-  esac
-}
 
 core_apps=(t3 zen obsidian)
 if command -v fastmail >/dev/null 2>&1; then

@@ -83,6 +83,66 @@ let
     };
   hostBins = lib.mapAttrs (hostName: _: hostBinFor hostName) hosts;
 
+  mockSshAgentPy = pkgs.writeText "mock-ssh-agent.py" ''
+    import base64
+    import os
+    import socket
+    import struct
+    import sys
+
+    sock_path, ready_path, key_spec, comment, mode = sys.argv[1:6]
+    _key_type, key_b64 = key_spec.split()[:2]
+    blob = bytearray(base64.b64decode(key_b64))
+    if mode == "mismatch":
+        blob[-1] ^= 0x01
+    blob_bytes = bytes(blob)
+    comment_bytes = comment.encode("utf-8")
+
+    def pack_str(data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + data
+
+    def recv_exact(conn: socket.socket, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                return b""
+            buf.extend(chunk)
+        return bytes(buf)
+
+    answer = pack_str(bytes([12]) + struct.pack(">I", 1) + pack_str(blob_bytes) + pack_str(comment_bytes))
+
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(8)
+    with open(ready_path, "w", encoding="utf-8"):
+        pass
+
+    while True:
+        conn, _ = srv.accept()
+        with conn:
+            while True:
+                hdr = recv_exact(conn, 4)
+                if not hdr:
+                    break
+                msg_len = struct.unpack(">I", hdr)[0]
+                payload = recv_exact(conn, msg_len)
+                if len(payload) < msg_len:
+                    break
+                if payload[:1] == b"\x0b":
+                    conn.sendall(answer)
+                else:
+                    conn.sendall(pack_str(bytes([5])))
+  '';
+
+  mockOpStub = pkgs.writeShellScriptBin "op" ''
+    if [ "''${1:-}" = "account" ]; then
+      printf '[{"shorthand":"-","url":"https://my.1password.com","email":"test@example.com"}]\n'
+      exit 0
+    fi
+    exit 1
+  '';
+
   mkHostCheck =
     hostName:
     let
@@ -250,6 +310,54 @@ let
         expect_exit 1 "torvalds: host-setup-onepassword --status (empty HOME)" \
           host-setup-onepassword --status
 
+        expected_signing_key=${lib.escapeShellArg torvalds.config.home-manager.users.jungblee.programs.jujutsu.settings.signing.key}
+        op_ws="$PWD/onepassword-torvalds"
+        ${pkgs.coreutils}/bin/mkdir -p "$op_ws"
+
+        run_onepassword_agent_case() {
+          local case_dir="$op_ws/$1" mode="$2" expected_rc="$3" check_exposed="$4"
+          local agent_pid="" actual=0 status_out=""
+          (
+            set -euo pipefail
+            trap 'if [ -n "$agent_pid" ]; then kill "$agent_pid" 2>/dev/null || true; wait "$agent_pid" 2>/dev/null || true; fi' EXIT
+            ${pkgs.coreutils}/bin/mkdir -p "$case_dir/home/.1password"
+            ${pkgs.python3}/bin/python3 ${mockSshAgentPy} \
+              "$case_dir/home/.1password/agent.sock" \
+              "$case_dir/ready" \
+              "$expected_signing_key" \
+              "git signing key" \
+              "$mode" &
+            agent_pid=$!
+            i=0
+            while [ ! -f "$case_dir/ready" ]; do
+              if ! kill -0 "$agent_pid" 2>/dev/null; then
+                echo "mock ssh agent exited early for $mode" >&2
+                exit 1
+              fi
+              i=$((i + 1))
+              if [ "$i" -ge 100 ]; then
+                echo "timed out waiting for mock ssh agent ($mode)" >&2
+                exit 1
+              fi
+              ${pkgs.coreutils}/bin/sleep 0.05
+            done
+            status_out="$(HOME="$case_dir/home" PATH="${mockOpStub}/bin:${torvaldsBin}/bin" host-setup-onepassword --status 2>&1)" || actual=$?
+            if [ "$actual" -ne "$expected_rc" ]; then
+              echo "torvalds: host-setup-onepassword --status ($mode) expected exit $expected_rc, got $actual: $status_out" >&2
+              exit 1
+            fi
+            if [ "$check_exposed" = "true" ]; then
+              ${pkgs.gnugrep}/bin/grep -Fq -- 'JJ signing key:   exposed' <<<"$status_out"
+            else
+              ${pkgs.gnugrep}/bin/grep -Fq -- 'JJ signing key:   not exposed by 1Password agent' <<<"$status_out"
+            fi
+          )
+        }
+
+        run_onepassword_agent_case "exact" "exact" 0 "true"
+        run_onepassword_agent_case "mismatch" "mismatch" 1 "false"
+        ${pkgs.coreutils}/bin/rm -rf "$op_ws"
+
         grok_ws="$PWD/grok-torvalds"
         ${pkgs.coreutils}/bin/mkdir -p "$grok_ws/config/Grok Bot" "$grok_ws/home/.grokbot"
         expect_exit 1 "torvalds: host-setup-grok-bot --status (empty)" \
@@ -277,10 +385,14 @@ let
           ${pkgs.coreutils}/bin/env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status
         ${pkgs.coreutils}/bin/mkdir -p \
           "$gui_home/config/t3code-v2" \
-          "$gui_home/home/.zen" \
+          "$gui_home/config/zen" \
           "$gui_home/config/obsidian" \
-          "$gui_home/config/Fastmail"
+          "$gui_home/config/com.fastmail.Fastmail"
         HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null
+        HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" \
+          host-setup-gui-apps zen >/dev/null
+        expect_exit 2 "torvalds: host-setup-gui-apps bogus-app" \
+          host-setup-gui-apps bogus-app
         ${pkgs.coreutils}/bin/rm -rf "$gui_home"
       )
     '';

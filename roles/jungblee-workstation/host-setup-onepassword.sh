@@ -49,13 +49,28 @@ if [[ "$mode" == "status" && "$force" == "true" ]]; then
   exit 2
 fi
 
+expected_key_type=""
+expected_key_blob=""
+read -r expected_key_type expected_key_blob _ <<<"$EXPECTED_SIGNING_KEY" || true
+
+agent_has_signing_key() {
+  local agent_socket="$1"
+  local key_type="" key_blob=""
+  while read -r key_type key_blob _; do
+    if [[ -n "$expected_key_type" && -n "$expected_key_blob" && "$key_type" == "$expected_key_type" && "$key_blob" == "$expected_key_blob" ]]; then
+      return 0
+    fi
+  done < <(SSH_AUTH_SOCK="$agent_socket" ssh-add -L </dev/null 2>/dev/null || true)
+  return 1
+}
+
 check_status() {
   local ok=0
   local agent_socket="${HOME}/.1password/agent.sock"
 
   if [[ -S "$agent_socket" ]]; then
     printf 'SSH agent socket: live (%s)\n' "$agent_socket"
-    if SSH_AUTH_SOCK="$agent_socket" ssh-add -L </dev/null 2>/dev/null | grep -Fqx -- "$EXPECTED_SIGNING_KEY"; then
+    if agent_has_signing_key "$agent_socket"; then
       printf 'JJ signing key:   exposed\n'
     else
       printf 'JJ signing key:   not exposed by 1Password agent\n'
