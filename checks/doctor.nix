@@ -283,6 +283,61 @@ pkgs.runCommand "nixconf-doctor-syntax"
         if $uninitialized.status != "UNPROVEN" { exit 1 }
         if $missing.status != "FAIL" { exit 1 }
 
+        let connect_reachable = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 0,
+          stdout: ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: { status: "reachable" } } | to json),
+          stderr: ""
+        })
+        let connect_publish_only = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 0,
+          stdout: ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "publish-only", reachability: null } | to json),
+          stderr: ""
+        })
+        let connect_revoked = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 0,
+          stdout: ({ desired: true, authenticated: true, linked: true, revoked: true, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json),
+          stderr: ""
+        })
+        let connect_disabled = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 0,
+          stdout: ({ desired: false, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json),
+          stderr: ""
+        })
+        let connect_no_relay = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 0,
+          stdout: ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "missing" }, linkMode: "managed", reachability: { status: "reachable" } } | to json),
+          stderr: ""
+        })
+        let connect_invalid_json = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 0,
+          stdout: "not-json",
+          stderr: ""
+        })
+        let connect_unlinked = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 0,
+          stdout: ({ desired: false, authenticated: false, linked: false, revoked: false, relayUrl: null, relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json),
+          stderr: ""
+        })
+        let connect_unreachable = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 0,
+          stdout: ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: { status: "unreachable" } } | to json),
+          stderr: ""
+        })
+        let connect_nonzero = (t3-connect-observation-from-result "T3 Connect" {
+          exit_code: 1,
+          stdout: "",
+          stderr: "t3 error"
+        })
+        if $connect_reachable.status != "PASS" { exit 1 }
+        if $connect_publish_only.status != "PASS" { exit 1 }
+        if $connect_revoked.status != "FAIL" { exit 1 }
+        if $connect_disabled.status != "FAIL" { exit 1 }
+        if $connect_no_relay.status != "FAIL" { exit 1 }
+        if $connect_invalid_json.status != "FAIL" { exit 1 }
+        if $connect_unlinked.status != "UNPROVEN" { exit 1 }
+        if $connect_unreachable.status != "UNPROVEN" { exit 1 }
+        if $connect_nonzero.status != "UNPROVEN" { exit 1 }
+
         let yazi = (open --raw "${yaziFlavorFixture}")
         let tmtheme = (open --raw "${tmThemeFixture}")
         let vesktop = (open --raw "${vesktopFixture}")

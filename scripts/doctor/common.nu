@@ -273,6 +273,56 @@ def result-exit-code [checks: list<record>] {
   }
 }
 
+def t3-connect-observation-from-result [name: string, result: record] {
+  if $result.exit_code != 0 {
+    return (observation $name "UNPROVEN" (command-detail $result))
+  }
+
+  let parsed = (parse-json-record $result.stdout)
+  if not $parsed.ok {
+    return (observation $name "FAIL" "t3 connect status --json returned invalid JSON")
+  }
+
+  let value = $parsed.value
+  let desired = (try { ($value.desired? | default false) == true } catch { false })
+  let authenticated = (try { ($value.authenticated? | default false) == true } catch { false })
+  let linked = (try { ($value.linked? | default false) == true } catch { false })
+  let revoked = (try { ($value.revoked? | default false) == true } catch { false })
+  let relay_url = (try { $value.relayUrl? | default "" | into string } catch { "" })
+  let relay_client = (try { $value.relayClient?.status? | default "unknown" | into string } catch { "unknown" })
+  let link_mode = (try { $value.linkMode? | default "unknown" | into string } catch { "unknown" })
+  let reachability = (try { $value.reachability?.status? | default "none" | into string } catch { "none" })
+
+  if $revoked {
+    observation $name "FAIL" "T3 Connect link is revoked"
+  } else if (not $desired) and ($authenticated or $linked) {
+    observation $name "FAIL" "T3 Connect exposure is disabled"
+  } else if (not $authenticated) or (not $linked) {
+    let detail = if $desired {
+      $"T3 Connect link is incomplete: desired=true, authenticated=($authenticated), linked=($linked)"
+    } else {
+      $"T3 Connect is not linked: desired=false, authenticated=($authenticated), linked=($linked)"
+    }
+    observation $name "UNPROVEN" $detail
+  } else if $relay_client != "available" {
+    observation $name "FAIL" $"T3 Connect relay client is unavailable: status=($relay_client)"
+  } else if ($reachability == "reachable") or ($link_mode == "publish-only") {
+    let summary = $"mode=($link_mode), reachability=($reachability)"
+    let detail = if ($relay_url | is-not-empty) { $"($relay_url), ($summary)" } else { $summary }
+    observation $name "PASS" $detail
+  } else {
+    observation $name "UNPROVEN" $"T3 Connect reachability=($reachability), mode=($link_mode)"
+  }
+}
+
+def t3-connect-status-observation [name: string, state_dir: string] {
+  if not (external-command-exists "t3") {
+    observation $name "UNPROVEN" "t3 CLI is absent from PATH"
+  } else {
+    t3-connect-observation-from-result $name (^t3 connect status --base-dir $state_dir --json | complete)
+  }
+}
+
 def common-observations [
   target_host: string
   repo: string

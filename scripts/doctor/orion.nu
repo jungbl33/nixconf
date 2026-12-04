@@ -560,26 +560,7 @@ def orion-observations [
     observation "T3 Code loopback listener" "FAIL" "port 39773 is absent or has a non-loopback/additional listener"
   }
 
-  let t3_connect_check = if not (external-command-exists "t3") {
-    observation "T3 Connect" "UNPROVEN" "t3 CLI is absent from PATH"
-  } else {
-    let connect = (^t3 connect status --base-dir $t3_state | complete)
-    let connect_lines = ($connect.stdout | lines | where { |line| $line | str trim | is-not-empty })
-    let summary_line = if ($connect_lines | is-empty) {
-      command-detail $connect
-    } else {
-      $connect_lines | last | str trim
-    }
-    if $connect.exit_code != 0 {
-      observation "T3 Connect" "UNPROVEN" (command-detail $connect)
-    } else if ($connect.stdout | str contains "Exposure: enabled") and ($connect.stdout | str contains "Tunnel connected") {
-      observation "T3 Connect" "PASS" $summary_line
-    } else if ($connect.stdout | str contains "Exposure: disabled") {
-      observation "T3 Connect" "FAIL" "T3 Connect exposure is disabled"
-    } else {
-      observation "T3 Connect" "UNPROVEN" $summary_line
-    }
-  }
+  let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
 
   let scheduled_units = [
     "secondbrain-activity-capture.timer"
