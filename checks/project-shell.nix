@@ -26,28 +26,36 @@ let
     }
   ];
 
-  direnvContract =
-    home:
-    home.programs.direnv.enable
-    && home.programs.direnv.nix-direnv.enable
-    && home.programs.direnv.enableNushellIntegration
-    && !home.programs.direnv.enableBashIntegration
-    && !home.programs.direnv.enableFishIntegration
-    && !home.programs.direnv.enableZshIntegration;
-
-  results = map (entry: {
-    label = "${entry.name} Nushell-only nix-direnv integration";
-    assertion = direnvContract entry.host.config.home-manager.users.jungblee;
-  }) hosts;
-  failed = map (result: result.label) (builtins.filter (result: !result.assertion) results);
+  hostConfigs = map (
+    entry:
+    let
+      home = entry.host.config.home-manager.users.jungblee;
+    in
+    {
+      inherit (entry) name;
+      nuConf = home.home.file."${home.xdg.configHome}/nushell/config.nu".source;
+      bashrc = home.home.file.".bashrc".source;
+      direnvLib = home.home.file."${home.xdg.configHome}/direnv/lib/hm-nix-direnv.sh".source;
+    }
+  ) hosts;
 in
 pkgs.runCommand "project-shell-contract" { nativeBuildInputs = [ pkgs.gitMinimal ]; } ''
-  ${
-    if failed == [ ] then
-      ""
-    else
-      throw "Project-shell contracts failed: ${lib.concatStringsSep ", " failed}"
-  }
+  ${lib.concatMapStringsSep "\n" (entry: ''
+    if ! test -s ${lib.escapeShellArg (toString entry.direnvLib)}; then
+      echo "${entry.name} is missing nix-direnv library hook" >&2
+      exit 1
+    fi
+    if ! ${pkgs.gnugrep}/bin/grep -Fq -- '/bin/direnv export json' \
+      ${lib.escapeShellArg (toString entry.nuConf)}; then
+      echo "${entry.name} Nushell config is missing direnv pre_prompt hook" >&2
+      exit 1
+    fi
+    if ${pkgs.gnugrep}/bin/grep -Fq -- 'direnv hook' \
+      ${lib.escapeShellArg (toString entry.bashrc)}; then
+      echo "${entry.name} Bash config unexpectedly enables direnv hook" >&2
+      exit 1
+    fi
+  '') hostConfigs}
   cp ${../.gitignore} .gitignore
   git init --quiet
   if ! git -c core.excludesFile=/dev/null check-ignore --quiet -- .direnv/cache; then

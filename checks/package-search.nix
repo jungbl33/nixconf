@@ -29,6 +29,19 @@ let
   orionSystemPackageNames = map packageName orion.config.environment.systemPackages;
   hasPackagePrefix = prefix: names: lib.any (name: lib.hasPrefix prefix name) names;
 
+  workstationConfigs = map (
+    { name, host }:
+    let
+      home = host.config.home-manager.users.jungblee;
+    in
+    {
+      inherit name;
+      nuConf = home.home.file."${home.xdg.configHome}/nushell/config.nu".source;
+      bashrc = home.home.file.".bashrc".source;
+    }
+  ) workstations;
+  orionNuConf = orionHome.home.file."${orionHome.xdg.configHome}/nushell/config.nu".source;
+
   workstationResults =
     { name, host }:
     let
@@ -37,22 +50,6 @@ let
       systemPackageNames = map packageName host.config.environment.systemPackages;
     in
     [
-      {
-        label = "${name} nix-index database integration";
-        assertion = home.programs.nix-index.enable && home.programs.nix-index-database.comma.enable;
-      }
-      {
-        label = "${name} Nushell-only command-not-found integration";
-        assertion =
-          home.programs.nix-index.enableNushellIntegration
-          && !home.programs.nix-index.enableBashIntegration
-          && !home.programs.nix-index.enableFishIntegration
-          && !home.programs.nix-index.enableZshIntegration;
-      }
-      {
-        label = "${name} comma cache policy";
-        assertion = home.home.sessionVariables.COMMA_CACHING == "1";
-      }
       {
         label = "${name} database-wrapped package ownership";
         assertion =
@@ -69,9 +66,7 @@ let
     {
       label = "Orion package-search exclusion";
       assertion =
-        !(orionHome.programs.nix-index.enable or false)
-        && !(orionHome.home.sessionVariables ? COMMA_CACHING)
-        && !hasPackagePrefix "nix-index-with-" orionPackageNames
+        !hasPackagePrefix "nix-index-with-" orionPackageNames
         && !hasPackagePrefix "comma-with-db" orionPackageNames
         && !builtins.elem "nix-index" orionPackageNames
         && !builtins.elem "comma" orionPackageNames
@@ -88,5 +83,22 @@ pkgs.runCommand "package-search-contract" { } ''
     else
       throw "Package-search contracts failed: ${lib.concatStringsSep ", " failed}"
   }
+  ${lib.concatMapStringsSep "\n" (ws: ''
+    if ! ${pkgs.gnugrep}/bin/grep -Eq 'nix-index-with-full-db.*/etc/profile\.d/command-not-found\.nu' \
+      ${lib.escapeShellArg (toString ws.nuConf)}; then
+      echo "${ws.name} Nushell config must load nix-index command-not-found hook" >&2
+      exit 1
+    fi
+    if ${pkgs.gnugrep}/bin/grep -Fq -- 'command_not_found_handle' \
+      ${lib.escapeShellArg (toString ws.bashrc)}; then
+      echo "${ws.name} Bash config unexpectedly enables nix-index command-not-found" >&2
+      exit 1
+    fi
+  '') workstationConfigs}
+  if ${pkgs.gnugrep}/bin/grep -Eq 'command-not-found\.nu|nix-index' \
+    ${lib.escapeShellArg (toString orionNuConf)}; then
+    echo "Orion Nushell config unexpectedly includes nix-index" >&2
+    exit 1
+  fi
   touch "$out"
 ''

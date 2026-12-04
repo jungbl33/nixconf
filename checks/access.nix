@@ -35,15 +35,28 @@ let
           home:
           workstationClientPaths (workstationClientPackages home)
           == workstationClientPaths referenceWorkstationClients
-          &&
-            (home.xdg.mimeApps.defaultApplications."x-scheme-handler/grokbot" or [ ]) == [ "grok-bot.desktop" ]
-          && (home.xdg.mimeApps.defaultApplications."x-scheme-handler/sand" or [ ]) == [ "grok-bot.desktop" ]
+          && (home.xdg.configFile."mimeapps.list".enable or false)
         )
         [
           neumannHome
           torvaldsHome
           turingHome
         ];
+
+  workstationMimeappsFiles = [
+    {
+      name = "neumann";
+      file = neumannHome.xdg.configFile."mimeapps.list".source;
+    }
+    {
+      name = "torvalds";
+      file = torvaldsHome.xdg.configFile."mimeapps.list".source;
+    }
+    {
+      name = "turing";
+      file = turingHome.xdg.configFile."mimeapps.list".source;
+    }
+  ];
 
   ritchieRdpClient =
     name: home:
@@ -181,8 +194,18 @@ in
       if workstationClientsAgree then
         ""
       else
-        throw "Neumann, Torvalds, and Turing must share one T3 desktop, Grok Bot, and Moonlight client with Grok callbacks."
+        throw "Neumann, Torvalds, and Turing must share one T3 desktop, Grok Bot, and Moonlight client with generated mimeapps."
     }
+    ${lib.concatMapStringsSep "\n" (entry: ''
+      for expected in \
+        'x-scheme-handler/grokbot=grok-bot.desktop' \
+        'x-scheme-handler/sand=grok-bot.desktop'; do
+        if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" ${lib.escapeShellArg (toString entry.file)}; then
+          echo "generated mimeapps.list on ${entry.name} is missing: $expected" >&2
+          exit 1
+        fi
+      done
+    '') workstationMimeappsFiles}
     touch "$out"
   '';
 

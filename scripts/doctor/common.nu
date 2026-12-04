@@ -273,7 +273,12 @@ def result-exit-code [checks: list<record>] {
   }
 }
 
-def t3-connect-observation-from-result [name: string, result: record] {
+def t3-connect-status-observation [name: string, state_dir: string] {
+  if not (external-command-exists "t3") {
+    return (observation $name "UNPROVEN" "t3 CLI is absent from PATH")
+  }
+
+  let result = (^t3 connect status --base-dir $state_dir --json | complete)
   if $result.exit_code != 0 {
     return (observation $name "UNPROVEN" (command-detail $result))
   }
@@ -312,14 +317,6 @@ def t3-connect-observation-from-result [name: string, result: record] {
     observation $name "PASS" $detail
   } else {
     observation $name "UNPROVEN" $"T3 Connect reachability=($reachability), mode=($link_mode)"
-  }
-}
-
-def t3-connect-status-observation [name: string, state_dir: string] {
-  if not (external-command-exists "t3") {
-    observation $name "UNPROVEN" "t3 CLI is absent from PATH"
-  } else {
-    t3-connect-observation-from-result $name (^t3 connect status --base-dir $state_dir --json | complete)
   }
 }
 

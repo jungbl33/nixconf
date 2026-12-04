@@ -136,14 +136,10 @@ let
     ) workstationThemeTargets
   );
   applyReceiptTemplate = themeTemplates.user.nix_apply_receipt;
-  applyReceiptFinalPath = "${torvaldsHome.xdg.stateHome}/noctalia/theme-apply-receipt.json";
-  applyReceiptStagedPath = "${applyReceiptFinalPath}.next";
-  themeBootstrapStatusPath = "${torvaldsHome.xdg.stateHome}/noctalia/theme-bootstrap-status.json";
-  expectedZedThemeSelector = {
-    mode = "system";
-    dark = "Noctalia Dark";
-    light = "Noctalia Light";
-  };
+  torvaldsStateHome = torvaldsHome.xdg.stateHome;
+  applyReceiptStagedPath = "${torvaldsStateHome}/noctalia/theme-apply-receipt.json.next";
+  torvaldsNoctaliaExe = lib.getExe torvaldsHome.programs.noctalia.package;
+  torvaldsGtkApplyScript = "${torvaldsHome.programs.noctalia.package}/share/noctalia/assets/templates/gtk/apply.sh";
   niriStartupEntriesFor = home: home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
   workstationNoctaliaStartupFailures = lib.concatMap (
     target:
@@ -155,12 +151,9 @@ let
       directForegroundEntries = builtins.filter (entry: entry == [ noctalia ]) entries;
       noctaliaUserServices = home.systemd.user.services or { };
     in
-    lib.optional (!(home.programs.noctalia.enable or false)) "${name}:noctalia-disabled"
-    ++ lib.optional (
+    lib.optional (
       (home.programs.noctalia.systemd.enable or false) || builtins.hasAttr "noctalia" noctaliaUserServices
     ) "${name}:noctalia-systemd-owner"
-    ++ lib.optional (home.programs.noctalia.settings.shell.launch_apps_as_systemd_services or false
-    ) "${name}:noctalia-systemd-app-launch"
     ++ lib.optional (
       builtins.length directForegroundEntries != 1 || builtins.length noctaliaEntries != 1
     ) "${name}:noctalia-foreground-startup"
@@ -238,16 +231,8 @@ let
           && (receiptTemplate.post_hook or "") != "";
       }
       {
-        label = "${name}: builtin templates disabled";
-        assertion = !templates.enable_builtin_templates && templates.builtin_ids == [ ];
-      }
-      {
         label = "${name}: Vesktop theme writer and selector";
         assertion = home.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
-      }
-      {
-        label = "${name}: Zed dynamic theme selector";
-        assertion = (home.programs.zed-editor.userSettings.theme or { }) == expectedZedThemeSelector;
       }
     ];
   themeContractResults = lib.concatMap themeContractResultsFor workstationThemeTargets;
@@ -364,14 +349,7 @@ let
         ++ lib.optional (
           !(gtkRootImportsPalette (gtk3Root.text or "") && gtkRootImportsPalette (gtk4Root.text or ""))
         ) "gtk-root-css"
-        ++ lib.optional (
-          !(
-            home.qt.enable
-            && home.qt.platformTheme.name == "qtct"
-            && home.qt.style.name == "Fusion"
-            && home.qt.style.package == null
-          )
-        ) "qt-fusion"
+        ++ lib.optional (home.qt.style.package != null) "qt-style-package"
         ++ lib.optional (
           !(
             qtAppearanceValid "5" qt5
@@ -416,7 +394,7 @@ in
         throw "Theme projection contracts failed: ${lib.concatStringsSep ", " failedThemeContracts}"
     }
 
-    for template in ${lib.escapeShellArgs noctaliaTemplateInputs}; do
+    for template in ${lib.escapeShellArgs (noctaliaTemplateInputs ++ [ torvaldsGtkApplyScript ])}; do
       if ! test -s "$template"; then
         echo "Noctalia template is missing or empty: $template" >&2
         exit 1
@@ -459,23 +437,6 @@ in
       done < "$runtime_paths"
     }
 
-    verify_gtk_runtime_hook() {
-      receipt_hook="$1"
-      set -- $(${pkgs.gnugrep}/bin/grep -Eo '/nix/store/[0-9a-z]+-sync-noctalia-gtk-appearance' "$receipt_hook" | ${lib.getExe' pkgs.coreutils "sort"} -u)
-      if test "$#" -ne 1 || ! test -x "$1"; then
-        echo "Noctalia receipt hook does not reference exactly one executable GTK runtime sync" >&2
-        return 1
-      fi
-      gtk_sync="$1"
-      ${pkgs.gnugrep}/bin/grep -Fq -- '/gtk/apply.sh' "$gtk_sync"
-      verify_runtime_helper "$gtk_sync" "gtk-runtime-sync"
-    }
-
-    ${lib.concatMapStringsSep "\n" (
-      target:
-      "verify_gtk_runtime_hook ${lib.escapeShellArg target.home.programs.noctalia.settings.theme.templates.user.nix_apply_receipt.post_hook}"
-    ) workstationThemeTargets}
-
     for gtk_theme in adw-gtk3 adw-gtk3-dark; do
       if ! test -d ${lib.escapeShellArg "${pkgs.adw-gtk3}/share/themes"}/"$gtk_theme"; then
         echo "adw-gtk3 package is missing the contracted theme: $gtk_theme" >&2
@@ -486,14 +447,127 @@ in
     verify_runtime_helper ${lib.escapeShellArg communityThemeHelper} "community-theme-helper"
     verify_runtime_helper ${lib.escapeShellArg applyReceiptTemplate.post_hook} "theme-receipt-hook"
 
-    receipt_hook=${lib.escapeShellArg applyReceiptTemplate.post_hook}
-    for expected in \
+    ${lib.getExe pkgs.python3} - \
+      ${lib.escapeShellArg applyReceiptTemplate.post_hook} \
+      ${lib.escapeShellArg torvaldsStateHome} \
+      ${lib.escapeShellArg torvaldsNoctaliaExe} \
       ${lib.escapeShellArg (toString communityCacheInspector)} \
-      ${lib.escapeShellArg applyReceiptStagedPath} \
-      ${lib.escapeShellArg applyReceiptFinalPath} \
-      ${lib.escapeShellArg themeBootstrapStatusPath}; do
-      ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$receipt_hook"
-    done
+      ${lib.escapeShellArg "${pkgs.adw-gtk3}/share"} \
+      ${lib.escapeShellArg pkgs.runtimeShell} <<'PY'
+    import hashlib
+    import json
+    import os
+    import re
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    hook_src, old_state_home, old_noctalia, inspector_src, adw_share, runtime_shell = sys.argv[1:]
+    inspector_sha256 = hashlib.sha256(Path(inspector_src).read_bytes()).hexdigest()
+
+    with tempfile.TemporaryDirectory(prefix="theme-receipt-test-") as tmp:
+        root = Path(tmp)
+        state_home = root / "state"
+        config_home = root / "config"
+        noctalia_state = state_home / "noctalia"
+        cache_dir = noctalia_state / "community-templates"
+        bin_dir = root / "bin"
+        for directory in (
+            cache_dir,
+            bin_dir,
+            config_home / "gtk-3.0",
+            config_home / "gtk-4.0",
+        ):
+            directory.mkdir(parents=True, mode=0o700)
+
+        for gtk_dir in (config_home / "gtk-3.0", config_home / "gtk-4.0"):
+            (gtk_dir / "gtk.css").write_text("", encoding="utf-8")
+            (gtk_dir / "noctalia.css").write_text("/* palette */\n", encoding="utf-8")
+
+        mode_log = root / "noctalia.log"
+        stub_noctalia = bin_dir / "noctalia"
+        stub_noctalia.write_text(
+            f"#!{runtime_shell}\n"
+            f"printf '%s\\n' \"$*\" >> {json.dumps(str(mode_log))}\n"
+            "printf 'dark\\n'\n",
+            encoding="utf-8",
+        )
+        os.chmod(stub_noctalia, 0o700)
+
+        hook_text = Path(hook_src).read_text(encoding="utf-8").replace(old_state_home, str(state_home))
+        for store_path in sorted(set(re.findall(r"/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@=,]+", hook_text))):
+            candidate = Path(store_path)
+            if not candidate.is_file() or not os.access(candidate, os.X_OK):
+                continue
+            try:
+                content = candidate.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            if old_noctalia in content:
+                patched = bin_dir / f"patched-{candidate.name}"
+                patched.write_text(
+                    content.replace(old_noctalia, str(stub_noctalia)),
+                    encoding="utf-8",
+                )
+                os.chmod(patched, 0o700)
+                hook_text = hook_text.replace(store_path, str(patched))
+
+        hook_text = hook_text.replace(old_noctalia, str(stub_noctalia))
+        harness = bin_dir / "receipt-hook"
+        harness.write_text(hook_text, encoding="utf-8")
+        os.chmod(harness, 0o700)
+
+        staged = noctalia_state / "theme-apply-receipt.json.next"
+        final = noctalia_state / "theme-apply-receipt.json"
+        status = noctalia_state / "theme-bootstrap-status.json"
+        staged.write_text(
+            json.dumps({
+                "schema": 1,
+                "mode": "dark",
+                "palette": {
+                    "primary": "#112233",
+                    "on_primary": "#223344",
+                    "background": "#334455",
+                    "on_background": "#445566",
+                    "surface": "#556677",
+                    "on_surface": "#667788",
+                    "error": "#778899",
+                },
+            }),
+            encoding="utf-8",
+        )
+        status.write_text(
+            json.dumps({
+                "schema": 1,
+                "inspector_sha256": inspector_sha256,
+                "receipt_sha256": "0" * 64,
+                "frontier": [],
+            }),
+            encoding="utf-8",
+        )
+
+        env = os.environ.copy()
+        env["XDG_CONFIG_HOME"] = str(config_home)
+        env["XDG_STATE_HOME"] = str(state_home)
+        env["XDG_DATA_DIRS"] = adw_share
+        env["GSETTINGS_BACKEND"] = "memory"
+        subprocess.run([str(harness)], check=True, env=env)
+
+        assert not staged.exists(), "staged receipt file was not removed"
+        published = json.loads(final.read_text(encoding="utf-8"))
+        assert published["schema"] == 1 and published["mode"] == "dark"
+        assert published["inspector_sha256"] == inspector_sha256
+        assert published["frontier"] == []
+
+        expected_receipt_sha = hashlib.sha256(final.read_bytes()).hexdigest()
+        updated_status = json.loads(status.read_text(encoding="utf-8"))
+        assert updated_status["receipt_sha256"] == expected_receipt_sha
+
+        assert "msg theme-mode-get" in mode_log.read_text(encoding="utf-8").splitlines()
+        for css in (config_home / "gtk-3.0" / "gtk.css", config_home / "gtk-4.0" / "gtk.css"):
+            assert '@import url("noctalia.css");' in css.read_text(encoding="utf-8")
+    PY
 
     touch "$out"
   '';

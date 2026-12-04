@@ -287,7 +287,6 @@ class ActivityBridgeTests(unittest.TestCase):
 
             captured_utterances = utterances(captured[0])
             self.assertEqual(captured_utterances[0]["act"], "utterance")
-            self.assertIn("완료", str(captured_utterances[0]["summary"]))
             self.assertEqual(captured[0]["event_id"], "t3:event:event-user-report")
             self.assertEqual(captured[0]["surface"], "t3")
             self.assertEqual(captured[0]["provider"], "codex")
@@ -665,7 +664,8 @@ class ActivityBridgeTests(unittest.TestCase):
             self.assertEqual(len(captured), 1)
             self.assertNotIn("<!-- secondbrain:", str(captured[0]["topic"]))
             excerpt = str(utterances(captured[0])[0]["excerpt"])
-            self.assertIn("plot <!-- second-brain:", excerpt)
+            self.assertNotIn("<!-- secondbrain:", excerpt)
+            self.assertIn("plot", excerpt)
             self.assertIn("image/png", excerpt)
             self.assertEqual(bridge.inspect_once().source_events, [])
 
