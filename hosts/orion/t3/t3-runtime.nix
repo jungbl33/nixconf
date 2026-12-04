@@ -72,12 +72,8 @@ let
     includes = [ "${pkgs.fontconfig.out}/etc/fonts/conf.d" ];
   };
 
-  # T3's worktree setup runner sends a POSIX completion sentinel to its PTY.
-  # The human interactive Bash startup execs Nushell, which cannot parse it.
-  # Keep only T3's terminal shell in Bash; project environments are explicit.
-  t3Shell = pkgs.writeShellScriptBin "bash" ''
-    exec ${lib.getExe pkgs.bashInteractive} --norc "$@"
-  '';
+  # Project environments and shells live under the shared t3Setup bundle; keep only
+  # Orion's conversation adapter config, runtime policy, and graphical session local here.
 
   conversationTools = [
     "secondbrain_context"
@@ -144,20 +140,11 @@ let
       settings_file="$settings_dir/settings.json"
 
       install -d -m 0700 "$settings_dir"
-      temporary="$(mktemp "$settings_dir/.settings.json.XXXXXX")"
-      trap 'rm -f "$temporary"' EXIT
+      ${t3Setup.writeCheckedJsonFile}
 
-      if test -e "$settings_file" || test -L "$settings_file"; then
-        test -f "$settings_file"
-        test ! -L "$settings_file"
-        test -O "$settings_file"
-        jq -e 'type == "object"' "$settings_file" >/dev/null
-        input=("$settings_file")
-      else
-        input=(--null-input)
-      fi
-
-      jq \
+      # $codex, $codex_home, $codex_model, $codex_reasoning_effort, $agy, and $claude are jq --arg variables.
+      # shellcheck disable=SC2016
+      write_checked_json_file "$settings_file" \
         --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
         --arg codex_home ${lib.escapeShellArg codexHome} \
         --arg codex_model ${lib.escapeShellArg codexModel} \
@@ -197,11 +184,7 @@ let
             | .enabled = true
             | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
           )
-        }' "''${input[@]}" >"$temporary"
-
-      chmod 0600 "$temporary"
-      mv -f "$temporary" "$settings_file"
-      trap - EXIT
+        }'
 
       # The pinned CLI has no project-list command. Its exact already-exists
       # result is the only idempotent success alternative to a new Project.
@@ -314,7 +297,7 @@ let
     export SSH_AUTH_SOCK=${lib.escapeShellArg stableSshAgentSocket}
     export PATH=${lib.escapeShellArg providerPath}
     export PYTHONUTF8=1
-    export SHELL=${lib.escapeShellArg (lib.getExe t3Shell)}
+    export SHELL=${lib.escapeShellArg (lib.getExe t3Setup.shell)}
     export NIX_LD=${lib.escapeShellArg pkgs.stdenv.cc.bintools.dynamicLinker}
     export NIX_LD_LIBRARY_PATH=${lib.escapeShellArg browserLibraryPath}
     export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
@@ -373,16 +356,7 @@ in
         keyringEnrollment == null || builtins.any (lib.hasPrefix "age1") keyringEnrollment.recipients;
       message = "Orion's automatic keyring unlock requires an independent administrator age recovery recipient.";
     }
-    {
-      assertion = builtins.all (
-        scope:
-        !(builtins.elem listenPort (scope.allowedTCPPorts or [ ]))
-        && !(builtins.any (range: range.from <= listenPort && listenPort <= range.to) (
-          scope.allowedTCPPortRanges or [ ]
-        ))
-      ) ([ config.networking.firewall ] ++ builtins.attrValues config.networking.firewall.interfaces);
-      message = "Orion's T3 port must remain closed; Connect and SSH use its loopback backend.";
-    }
+    (t3Setup.mkClosedPortAssertion config "Orion's T3 port must remain closed; Connect and SSH use its loopback backend.")
   ];
 
   # Small review/build targets; none activates the graphical session or T3.

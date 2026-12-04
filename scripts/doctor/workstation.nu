@@ -123,18 +123,16 @@ def workstation-t3-observations [] {
     and ($t3_service.sub == "running")
   )
 
-  let t3_socket = if (command-exists "ss") {
-    ^ss -H --tcp --listening --numeric "sport = :3773" | complete
+  let t3_listener = if $t3_running {
+    loopback-tcp-listener-state 3773
   } else {
-    { exit_code: 127, stdout: "", stderr: "ss is unavailable" }
+    null
   }
-  let t3_listener_lines = ($t3_socket.stdout | lines | where { |line| $line | str trim | is-not-empty })
-  let t3_loopback_lines = ($t3_listener_lines | where { |line| $line =~ '^\s*LISTEN\s+\d+\s+\d+\s+127\.0\.0\.1:3773\s+' })
   let t3_listener_check = if not $t3_running {
     observation "T3 Code loopback listener" "UNPROVEN" "t3code.service is not running"
-  } else if ($t3_socket.exit_code != 0) or (($t3_socket.stderr | str trim | is-not-empty) and ($t3_listener_lines | is-empty)) {
-    observation "T3 Code loopback listener" "UNPROVEN" (command-detail $t3_socket)
-  } else if (($t3_listener_lines | length) == 1) and (($t3_loopback_lines | length) == 1) {
+  } else if not $t3_listener.observable {
+    observation "T3 Code loopback listener" "UNPROVEN" $t3_listener.detail
+  } else if $t3_listener.loopback_only {
     observation "T3 Code loopback listener" "PASS" "port 3773 listens only on 127.0.0.1"
   } else {
     observation "T3 Code loopback listener" "FAIL" "port 3773 is absent or has a non-loopback/additional listener"
@@ -161,7 +159,7 @@ def workstation-t3-observations [] {
     t3-providers-observation
       "T3 providers"
       ($t3_state | path join "userdata" "settings.json")
-      ["codex" "antigravity" "claudeAgent"]
+      $t3_required_providers
   )
   let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
 

@@ -1,6 +1,7 @@
 # Shared doctor observation primitives and fleet-wide checks.
 
 const known_hosts = ["neumann" "orion" "torvalds" "turing"]
+const t3_required_providers = ["codex" "antigravity" "claudeAgent"]
 
 def observation [name: string, status: string, detail: string] {
   {

@@ -17,7 +17,53 @@ let
     "torvalds"
     "turing"
   ];
-  peers = builtins.filter (h: h != hostName) fleetHosts;
+  peers =
+    assert builtins.elem hostName fleetHosts;
+    builtins.filter (h: h != hostName) fleetHosts;
+
+  # T3's worktree setup runner sends a POSIX completion sentinel to its PTY.
+  # User interactive rc hooks (e.g., exec nu) break that sentinel; keep T3's shell in Bash.
+  shell = pkgs.writeShellScriptBin "bash" ''
+    exec ${lib.getExe pkgs.bashInteractive} --norc "$@"
+  '';
+
+  mkClosedPortAssertion = config: message: {
+    assertion = builtins.all (
+      scope:
+      !(builtins.elem listenPort (scope.allowedTCPPorts or [ ]))
+      && !(builtins.any (range: range.from <= listenPort && listenPort <= range.to) (
+        scope.allowedTCPPortRanges or [ ]
+      ))
+    ) ([ config.networking.firewall ] ++ builtins.attrValues config.networking.firewall.interfaces);
+    inherit message;
+  };
+
+  writeCheckedJsonFile = ''
+    write_checked_json_file() {
+      local target="$1"
+      shift
+      local target_dir="" temporary=""
+      local -a input
+      target_dir="$(dirname "$target")"
+
+      if test -e "$target" || test -L "$target"; then
+        if ! test -f "$target" || test -L "$target" || ! test -O "$target"; then
+          printf 'T3 JSON target %s must be an owned regular file, never a symlink.\n' "$target" >&2
+          return 1
+        fi
+        jq -e 'type == "object"' "$target" >/dev/null
+        input=("$target")
+      else
+        input=(--null-input)
+      fi
+
+      temporary="$(mktemp "$target_dir/.''${target##*/}.XXXXXX")"
+      if ! jq "$@" "''${input[@]}" >"$temporary" || ! chmod 0600 "$temporary" || ! mv -f "$temporary" "$target"; then
+        rm -f "$temporary"
+        return 1
+      fi
+    }
+  '';
 
   hostSetupT3Link = pkgs.writeShellApplication {
     name = "host-setup-t3-link";
@@ -60,7 +106,12 @@ let
   };
 in
 {
-  inherit cloudflaredPath;
+  inherit
+    cloudflaredPath
+    mkClosedPortAssertion
+    shell
+    writeCheckedJsonFile
+    ;
   packages = [
     hostSetupT3Link
     hostSetupT3Connect

@@ -521,7 +521,7 @@ def orion-t3-observations [] {
     t3-providers-observation
       "T3 providers"
       ($t3_state | path join "userdata" "settings.json")
-      ["codex" "antigravity" "claudeAgent"]
+      $t3_required_providers
   )
 
   let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)

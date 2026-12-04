@@ -59,9 +59,9 @@ set_mode() {
 }
 
 require_value() {
-  local flag="$1" count="$2"
-  if [[ "$count" -lt 2 ]]; then
-    printf 'host-setup-t3-link: missing value for %s\n' "$flag" >&2
+  local flag="$1" count="$2" value="${3-}"
+  if [[ "$count" -lt 2 || -z "$value" ]]; then
+    printf 'host-setup-t3-link: missing or empty value for %s\n' "$flag" >&2
     exit 2
   fi
 }
@@ -79,8 +79,11 @@ mode="setup"
 strict=false
 force=false
 ttl="15m"
+ttl_set=false
 label="t3-link"
+label_set=false
 access="full-access"
+access_set=false
 from_path=""
 unlink_peer=""
 target_peers=()
@@ -108,18 +111,21 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --ttl)
-      require_value "--ttl" "$#"
+      require_value "--ttl" "$#" "${2-}"
       ttl="$2"
+      ttl_set=true
       shift 2
       ;;
     --label)
-      require_value "--label" "$#"
+      require_value "--label" "$#" "${2-}"
       label="$2"
+      label_set=true
       shift 2
       ;;
     --access)
-      require_value "--access" "$#"
+      require_value "--access" "$#" "${2-}"
       access="$2"
+      access_set=true
       if ! valid_access "$access"; then
         printf 'host-setup-t3-link: invalid --access mode: %s\n' "$access" >&2
         exit 2
@@ -127,13 +133,13 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --from)
-      require_value "--from" "$#"
+      require_value "--from" "$#" "${2-}"
       set_mode "from" "--from"
       from_path="$2"
       shift 2
       ;;
     --unlink)
-      require_value "--unlink" "$#"
+      require_value "--unlink" "$#" "${2-}"
       set_mode "unlink" "--unlink"
       unlink_peer="$2"
       shift 2
@@ -158,6 +164,18 @@ if [[ "$strict" == "true" && "$mode" != "status" ]]; then
   printf 'host-setup-t3-link: --strict is only valid with --status\n' >&2
   exit 2
 fi
+if [[ "$force" == "true" && "$mode" != "setup" ]]; then
+  printf 'host-setup-t3-link: --force is only valid in default link mode\n' >&2
+  exit 2
+fi
+if [[ ( "$ttl_set" == "true" || "$label_set" == "true" ) && "$mode" != "code" ]]; then
+  printf 'host-setup-t3-link: --ttl and --label are only valid with --code\n' >&2
+  exit 2
+fi
+if [[ "$access_set" == "true" && "$mode" != "setup" && "$mode" != "from" ]]; then
+  printf 'host-setup-t3-link: --access is only valid in default link mode or with --from\n' >&2
+  exit 2
+fi
 if [[ "$mode" != "setup" && ${#target_peers[@]} -gt 0 ]]; then
   printf 'host-setup-t3-link: positional peers can only be used in default link mode\n' >&2
   exit 2
@@ -169,13 +187,15 @@ fi
 
 list_links_json() {
   local json=""
-  if json="$("$T3_BIN" --log-level error environment list --base-dir "$T3_STATE" --json 2>/dev/null || true)" \
-    && [[ -n "$json" ]] \
-    && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$json"; then
-    printf '%s\n' "$json"
-  else
-    printf '[]\n'
+  if ! json="$("$T3_BIN" --log-level error environment list --base-dir "$T3_STATE" --json)"; then
+    printf 'host-setup-t3-link: failed to query peer environment links\n' >&2
+    return 1
   fi
+  if [[ -z "$json" ]] || ! jq -e 'type == "array"' >/dev/null <<<"$json"; then
+    printf 'host-setup-t3-link: t3 environment list returned invalid JSON\n' >&2
+    return 1
+  fi
+  printf '%s\n' "$json"
 }
 
 find_peer_entry_json() {
@@ -225,7 +245,10 @@ run_status() {
   printf 'Peer environment links:\n'
 
   local links_json=""
-  links_json="$(list_links_json)"
+  if ! links_json="$(list_links_json)"; then
+    printf '  [UNOBSERVABLE] peer environment link state unavailable\n'
+    return 1
+  fi
   local peer="" entry="" p_status="" p_access="" p_expires=""
   for peer in $PEERS; do
     entry="$(find_peer_entry_json "$links_json" "$peer")"
@@ -292,7 +315,9 @@ if [[ "$mode" == "from" ]]; then
 fi
 
 if [[ "$mode" == "unlink" ]]; then
-  links_json="$(list_links_json)"
+  if ! links_json="$(list_links_json)"; then
+    exit 1
+  fi
   entry="$(find_peer_entry_json "$links_json" "$unlink_peer")"
   if [[ -z "$entry" ]]; then
     printf "Peer '%s' is not currently linked.\n" "$unlink_peer"
@@ -314,12 +339,15 @@ if [[ ${#target_peers[@]} -eq 0 ]]; then
   done
 fi
 
-links_json="$(list_links_json)"
+if ! links_json="$(list_links_json)"; then
+  exit 1
+fi
 skipped_any=false
 
 for peer in "${target_peers[@]}"; do
   target_url="$(peer_url "$peer")"
   entry="$(find_peer_entry_json "$links_json" "$peer")"
+  existing_env_id=""
   if [[ -n "$entry" ]]; then
     p_status="$(jq -r '.status // "unknown"' <<<"$entry")"
     env_id="$(jq -r '.environmentId // ""' <<<"$entry")"
@@ -327,26 +355,31 @@ for peer in "${target_peers[@]}"; do
       printf 'Peer %s is already linked (%s; use --force to re-link).\n' "$peer" "$p_status"
       continue
     fi
-    if [[ -n "$env_id" ]]; then
-      "$T3_BIN" --log-level warn environment unlink --base-dir "$T3_STATE" "$env_id" >/dev/null 2>&1 || true
-    fi
+    existing_env_id="$env_id"
   fi
 
-  linked_peer=false
+  resolved_code=""
   if [[ "$peer" == "orion" && "$HOST_NAME" != "orion" ]]; then
     printf 'Attempting automatic pairing code mint on Orion over SSH...\n'
     ssh_out=""
-    if ssh_out="$(ssh -o BatchMode=yes -o ConnectTimeout=5 orion \
-      "PATH=\"/etc/profiles/per-user/${USER_NAME}/bin:\$PATH\" host-setup-t3-link --code --label '${HOST_NAME}'" 2>/dev/null)"; then
-      auto_code="${ssh_out##*[[:space:]]}"
-      if [[ -n "$auto_code" ]]; then
-        link_peer_with_code "$target_url" "$auto_code"
-        linked_peer=true
+    ssh_rc=0
+    ssh_out="$(ssh -o BatchMode=yes -o ConnectTimeout=5 orion \
+      "PATH=\"/etc/profiles/per-user/${USER_NAME}/bin:\$PATH\" host-setup-t3-link --code --label '${HOST_NAME}'")" || ssh_rc=$?
+    if [[ "$ssh_rc" -eq 0 ]]; then
+      minted_url=""
+      auto_code=""
+      read -r minted_url auto_code <<<"$ssh_out"
+      if [[ -n "$minted_url" && -n "$auto_code" ]]; then
+        resolved_code="$auto_code"
+      else
+        printf 'host-setup-t3-link: unexpected Orion pairing output: %s\n' "$ssh_out" >&2
       fi
+    else
+      printf 'host-setup-t3-link: automatic Orion pairing mint failed (exit %s); falling back to manual paste.\n' "$ssh_rc" >&2
     fi
   fi
 
-  if [[ "$linked_peer" == "false" ]]; then
+  if [[ -z "$resolved_code" ]]; then
     printf '\nOn %s, mint a pairing code with:\n  host-setup t3-link --code --label %s\n' "$peer" "$HOST_NAME"
     if [[ -t 0 ]]; then
       pasted=""
@@ -355,8 +388,7 @@ for peer in "${target_peers[@]}"; do
       pasted="${pasted#"${pasted%%[![:space:]]*}"}"
       pasted="${pasted%"${pasted##*[![:space:]]}"}"
       if [[ -n "$pasted" ]]; then
-        code="${pasted##*[[:space:]]}"
-        link_peer_with_code "$target_url" "$code"
+        resolved_code="${pasted##*[[:space:]]}"
       else
         printf 'Skipped %s.\n' "$peer"
         skipped_any=true
@@ -365,6 +397,13 @@ for peer in "${target_peers[@]}"; do
       printf "Non-interactive input; run interactively or pass 'host-setup t3-link --from -'.\n"
       skipped_any=true
     fi
+  fi
+
+  if [[ -n "$resolved_code" ]]; then
+    if [[ -n "$existing_env_id" ]]; then
+      "$T3_BIN" --log-level warn environment unlink --base-dir "$T3_STATE" "$existing_env_id" >/dev/null 2>&1 || true
+    fi
+    link_peer_with_code "$target_url" "$resolved_code"
   fi
 done
 

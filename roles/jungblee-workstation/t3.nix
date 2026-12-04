@@ -30,12 +30,6 @@ let
       ;
   };
 
-  # T3's worktree setup runner sends a POSIX completion sentinel to its PTY.
-  # Keep T3's non-interactive shell in Bash so user shell rc hooks do not hijack it.
-  t3Shell = pkgs.writeShellScriptBin "bash" ''
-    exec ${lib.getExe pkgs.bashInteractive} --norc "$@"
-  '';
-
   t3WorkstationPrepare = pkgs.writeShellApplication {
     name = "t3-workstation-prepare-runtime";
     runtimeInputs = [
@@ -48,34 +42,11 @@ let
       desktop_settings_file="$settings_dir/desktop-settings.json"
 
       install -d -m 0700 "$settings_dir"
-      tmp_file=""
-      trap 'rm -f "$tmp_file"' EXIT
-
-      write_json_file() {
-        local target="$1"
-        shift
-        local -a input
-
-        if test -e "$target" || test -L "$target"; then
-          test -f "$target"
-          test ! -L "$target"
-          test -O "$target"
-          jq -e 'type == "object"' "$target" >/dev/null
-          input=("$target")
-        else
-          input=(--null-input)
-        fi
-
-        tmp_file="$(mktemp "$settings_dir/.''${target##*/}.XXXXXX")"
-        jq "$@" "''${input[@]}" >"$tmp_file"
-        chmod 0600 "$tmp_file"
-        mv -f "$tmp_file" "$target"
-        tmp_file=""
-      }
+      ${t3Setup.writeCheckedJsonFile}
 
       # $codex, $agy, and $claude are jq --arg variables, not shell expansions.
       # shellcheck disable=SC2016
-      write_json_file "$settings_file" \
+      write_checked_json_file "$settings_file" \
         --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
         --arg agy ${lib.escapeShellArg (lib.getExe antigravityPackage)} \
         --arg claude ${lib.escapeShellArg (lib.getExe claudeCodePackage)} \
@@ -102,14 +73,12 @@ let
           )
         })'
 
-      write_json_file "$desktop_settings_file" \
+      write_checked_json_file "$desktop_settings_file" \
         '(. // {}) * {
           localEnvironmentEnabled: false,
           serverExposureMode: "local-only",
           tailscaleServeEnabled: false
         }'
-
-      trap - EXIT
     '';
   };
 in
@@ -121,16 +90,7 @@ in
   # Caddy proxies t3.<host>.tailscale.jungbl33.com to 127.0.0.1:3773; never open
   # the loopback T3 port directly in any firewall scope.
   assertions = [
-    {
-      assertion = builtins.all (
-        scope:
-        !(builtins.elem listenPort (scope.allowedTCPPorts or [ ]))
-        && !(builtins.any (range: range.from <= listenPort && listenPort <= range.to) (
-          scope.allowedTCPPortRanges or [ ]
-        ))
-      ) ([ config.networking.firewall ] ++ builtins.attrValues config.networking.firewall.interfaces);
-      message = "Workstation T3 loopback port must remain closed; Caddy proxies it over Tailscale HTTPS.";
-    }
+    (t3Setup.mkClosedPortAssertion config "Workstation T3 loopback port must remain closed; Caddy proxies it over Tailscale HTTPS.")
   ];
 
   home-manager.users.${userName} = {
@@ -160,7 +120,7 @@ in
           "T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false"
           "T3CODE_CLOUDFLARED_PATH=${t3Setup.cloudflaredPath}"
           "SSH_AUTH_SOCK=${homeDirectory}/.1password/agent.sock"
-          "SHELL=${lib.getExe t3Shell}"
+          "SHELL=${lib.getExe t3Setup.shell}"
           "PATH=${homeDirectory}/.local/bin:/run/wrappers/bin:/etc/profiles/per-user/${userName}/bin:/run/current-system/sw/bin"
         ];
         WorkingDirectory = homeDirectory;
