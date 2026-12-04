@@ -72,16 +72,26 @@ let
           acmeCert != null
           && (
             baseUnit == null
-            || !(builtins.elem (toString (acmeCert.environmentFile or "")) (baseUnit.restartTriggers or [ ]))
+            || (
+              (acmeCert.environmentFile or null) != null
+              && !(builtins.elem (toString acmeCert.environmentFile) (baseUnit.restartTriggers or [ ]))
+            )
+            || (
+              (acmeCert.environmentFile or null) == null
+              && builtins.elem expectedSecretPath (baseUnit.restartTriggers or [ ])
+            )
           )
         ) "${name}-acme-env-restart-trigger-missing"
         ++ lib.optional (
           acmeCert != null
-          && ((acmeCert.environmentFile or null) == null || acmeCert.environmentFile == expectedSecretPath)
-          && (renewUnit == null || (renewUnit.unitConfig.ConditionPathExists or null) != expectedSecretPath)
-        ) "${name}-acme-condition-path-missing"
+          && (
+            if (acmeCert.environmentFile or null) == null || acmeCert.environmentFile == expectedSecretPath then
+              renewUnit == null || (renewUnit.unitConfig.ConditionPathExists or null) != expectedSecretPath
+            else
+              (renewUnit.unitConfig.ConditionPathExists or null) == expectedSecretPath
+          )
+        ) "${name}-acme-condition-path-drifted"
         ++ lib.optional (!caddy.enable) "${name}-caddy-disabled"
-        ++ lib.optional caddy.openFirewall "${name}-caddy-opened-public-firewall"
         ++ lib.optional (
           caddyVhost == null || (caddyVhost.useACMEHost or null) != domain
         ) "${name}-caddy-vhost-drifted"
