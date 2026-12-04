@@ -45,12 +45,24 @@ def t3-port-absent-from-serve [config: any] {
 }
 
 def tailscale-funnel-disabled [config: any] {
-  let funnel_entries = try { $config.AllowFunnel | transpose host_port enabled } catch { [] }
-  let foreground_entries = try { $config.Foreground | transpose session config } catch { [] }
-  (
-    ($funnel_entries | all { |entry| $entry.enabled != true })
-    and ($foreground_entries | all { |entry| tailscale-funnel-disabled $entry.config })
-  )
+  try {
+    let allow_funnel = ($config.AllowFunnel? | default {})
+    let foreground = ($config.Foreground? | default {})
+    if not ([$config $allow_funnel $foreground] | all { |value|
+      ($value | describe) | str starts-with "record"
+    }) {
+      false
+    } else {
+      let funnel_ok = ($allow_funnel | transpose host_port enabled | all { |entry|
+        (($entry.enabled | describe) == "bool") and (not $entry.enabled)
+      })
+      $funnel_ok and ($foreground | transpose session config | all { |entry|
+        tailscale-funnel-disabled $entry.config
+      })
+    }
+  } catch {
+    false
+  }
 }
 
 def parse-tailscale-serve-config [text: string] {
@@ -66,7 +78,7 @@ def parse-tailscale-serve-config [text: string] {
 def orion-tailscale-exposure-observations [] {
   # Persistent Serve state can outlive NixOS units. Check that loopback T3
   # (port 39773) is never exposed through Serve and Funnel remains disabled.
-  let serve_status = if (external-command-exists "tailscale") {
+  let serve_status = if (command-exists "tailscale") {
     ^tailscale serve status --json | complete
   } else {
     { exit_code: 127, stdout: "", stderr: "tailscale is unavailable" }
@@ -85,8 +97,10 @@ def orion-tailscale-exposure-observations [] {
   } else {
     observation "T3 Code Serve isolation" "FAIL" "persistent Serve state exposes port 39773 or its shape is unreadable"
   }
-  let funnel_check = if not $parsed_serve.ok {
+  let funnel_check = if $serve_status.exit_code != 0 {
     observation "Tailscale Funnel absence" "UNPROVEN" "the Serve configuration is unavailable"
+  } else if not $parsed_serve.ok {
+    observation "Tailscale Funnel absence" "FAIL" "tailscale serve status returned malformed JSON"
   } else if (tailscale-funnel-disabled $parsed_serve.value) {
     observation "Tailscale Funnel absence" "PASS" "no enabled AllowFunnel entry is present"
   } else {
@@ -170,40 +184,7 @@ def t3-runner-process-valid [executable: string, argv: list<string>] {
   }
 }
 
-def orion-observations [
-  uid: string
-  config_home: string
-  expected_signing_key: string
-] {
-  let ssh_context = (($env.SSH_CONNECTION? | default "") | is-not-empty)
-  let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
-  let forwarded_agent_check = if not $ssh_context {
-    observation "Forwarded SSH agent" "UNPROVEN" "not running inside an SSH connection"
-  } else if ($agent_socket | is-empty) or not (is-socket $agent_socket) {
-    observation "Forwarded SSH agent" "FAIL" "SSH connection has no live agent socket"
-  } else {
-    let keys = if (command-exists "ssh-add") {
-      if (command-exists "timeout") {
-        ^timeout 3 ssh-add -L | complete
-      } else {
-        ^ssh-add -L | complete
-      }
-    } else {
-      { exit_code: 127, stdout: "", stderr: "ssh-add is absent from PATH" }
-    }
-    if ($expected_signing_key | is-empty) {
-      observation "Forwarded SSH agent" "UNPROVEN" "effective JJ signing key is unavailable"
-    } else if ($keys.exit_code == 0) and ($keys.stdout | str contains $expected_signing_key) {
-      observation "Forwarded SSH agent" "PASS" "expected public key is exposed in SSH context"
-    } else if $keys.exit_code == 0 {
-      observation "Forwarded SSH agent" "FAIL" "forwarded agent lacks the expected public key"
-    } else if $keys.exit_code == 124 {
-      observation "Forwarded SSH agent" "UNPROVEN" "forwarded agent did not respond within 3s"
-    } else {
-      observation "Forwarded SSH agent" "UNPROVEN" (command-detail $keys)
-    }
-  }
-
+def orion-obsidian-sync-observations [uid: string, config_home: string] {
   let ob_available = (command-exists "ob")
   let ob_check = if not $ob_available {
     observation "Obsidian Headless executable" "UNPROVEN" "ob is not installed in mutable operator state"
@@ -250,7 +231,7 @@ def orion-observations [
   let configured_vault_paths = if $local_vaults_parse.ok {
     $local_vaults_parse.vaults
     | each { |vault|
-        if "path" in (config-columns $vault) {
+        if (($vault | describe) | str starts-with "record") and ("path" in ($vault | columns)) and (($vault.path | describe) == "string") and ($vault.path | is-not-empty) {
           try { $vault.path | path expand } catch { "" }
         } else {
           ""
@@ -274,16 +255,15 @@ def orion-observations [
 
   let vault_status_results = if $local_vaults_parse.ok {
     $local_vaults_parse.vaults | each { |vault|
-      let columns = (config-columns $vault)
-      if not ("path" in $columns) {
+      if not ((($vault | describe) | str starts-with "record") and ("path" in ($vault | columns))) {
         { ok: false, reason: "local vault entry lacks a path" }
       } else {
         let result = (^ob sync-status --path $vault.path --json | complete)
         if $result.exit_code != 0 {
           { ok: false, reason: "status command failed" }
         } else {
-          let parsed = try { { ok: true, value: ($result.stdout | from json) } } catch { { ok: false, value: {} } }
-          let status_columns = (config-columns $parsed.value)
+          let parsed = (parse-json-record $result.stdout)
+          let status_columns = ($parsed.value | columns)
           {
             ok: ($parsed.ok and ("vaultId" in $status_columns) and ("vaultPath" in $status_columns))
             reason: (if $parsed.ok { "status JSON observed" } else { "invalid status JSON" })
@@ -317,21 +297,7 @@ def orion-observations [
     and $expected_vault_configured
   )
 
-  let linger_result = if (command-exists "loginctl") and ($uid | is-not-empty) {
-    ^loginctl show-user $uid --property=Linger --value | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "loginctl or numeric user ID is unavailable" }
-  }
-  let linger_value = ($linger_result.stdout | str trim | str downcase)
-  let linger_check = if $linger_result.exit_code != 0 {
-    observation "Orion user-manager persistence" "UNPROVEN" "login linger state is unobservable"
-  } else if $linger_value == "yes" {
-    observation "Orion user-manager persistence" "PASS" "the user manager is enabled independently of SSH login sessions"
-  } else {
-    observation "Orion user-manager persistence" "FAIL" "login linger is not enabled"
-  }
-
-  let sync_service = (user-service-state "obsidian-sync.service")
+  let sync_service = (systemd-unit-state --user "obsidian-sync.service")
   let main_pid = $sync_service.main_pid
   let service_running = (
     $sync_service.observable
@@ -341,7 +307,7 @@ def orion-observations [
     and ($main_pid > 0)
   )
 
-  let process_table = if (external-command-exists "ps") {
+  let process_table = if (command-exists "ps") {
     ^ps -u $uid -o pid=,ppid=,args= | complete
   } else {
     { exit_code: 127, stdout: "", stderr: "ps is unavailable" }
@@ -396,7 +362,8 @@ def orion-observations [
     $service_processes
     | where { |process|
         (
-          (try { ($process.sync_path | path expand) == $expected_vault_path } catch { false })
+          ($process.sync_path | str starts-with "/")
+          and (try { ($process.sync_path | path expand) == $expected_vault_path } catch { false })
           and ($process.cwd == $expected_vault_path)
         )
       }
@@ -409,7 +376,7 @@ def orion-observations [
     observation "Obsidian sync service" "UNPROVEN" "the user service state is unobservable"
   } else if $sync_service.load != "loaded" {
     observation "Obsidian sync service" "FAIL" "the declared user service is not loaded"
-  } else if ($sync_service.active == "failed") or ($sync_service.service_result == "failed") {
+  } else if (service-state-failed $sync_service) {
     observation "Obsidian sync service" "FAIL" "the user service reports a failed result"
   } else if not $service_running {
     observation "Obsidian sync service" "FAIL" $"the user service is ($sync_service.active)/($sync_service.sub), not active/running"
@@ -423,12 +390,16 @@ def orion-observations [
     observation "Obsidian sync service" "FAIL" "the service process, explicit vault path, or working directory differs from the contract"
   }
 
+  [$ob_check $login_check $vaults_check $vault_status_check $sync_process_check]
+}
+
+def orion-t3-observations [] {
   let t3_state = ($env.HOME | path join ".local" "state" "t3code" "orion")
   let t3_codex_home = ($env.HOME | path join ".local" "state" "codex" "t3-orion")
   let t3_secondbrain_state = ($env.HOME | path join ".local" "state" "secondbrain" "orion-v1")
   let t3_workspace = ($env.HOME | path join ".local" "share" "t3code" "workspaces" "conversation")
 
-  let t3_service = (user-service-state "t3code.service")
+  let t3_service = (systemd-unit-state --user "t3code.service")
   let t3_pid = $t3_service.main_pid
   let t3_running = (
     $t3_service.observable
@@ -470,7 +441,7 @@ def orion-observations [
     observation "T3 Code user service" "UNPROVEN" "the user service state is unobservable"
   } else if $t3_service.load != "loaded" {
     observation "T3 Code user service" "FAIL" "the declared user service is not loaded"
-  } else if ($t3_service.active == "failed") or ($t3_service.service_result == "failed") {
+  } else if (service-state-failed $t3_service) {
     if $t3_service.exec_main_status == 78 {
       observation "T3 Code user service" "FAIL" "the user service failed with exit 78 (invalid keyring bootstrap credential)"
     } else {
@@ -501,7 +472,7 @@ def orion-observations [
     { role: "SecondBrain state", path: $t3_secondbrain_state }
     { role: "conversation workspace", path: $t3_workspace }
   ]
-  let t3_root_states = if (external-command-exists "stat") {
+  let t3_root_states = if (command-exists "stat") {
     $t3_roots | each { |root|
       let stat_result = (^stat -c '%F:%a' $root.path | complete)
       $root | merge {
@@ -519,7 +490,7 @@ def orion-observations [
     | where ok == false
     | each { |root| $root.role }
   )
-  let t3_state_roots_check = if not (external-command-exists "stat") {
+  let t3_state_roots_check = if not (command-exists "stat") {
     observation "T3 Code private state roots" "UNPROVEN" "stat is unavailable"
   } else if ($t3_bad_roots | is-empty) {
     observation "T3 Code private state roots" "PASS" "all four runtime roots are non-symlink directories with mode 0700"
@@ -527,40 +498,80 @@ def orion-observations [
     observation "T3 Code private state roots" "FAIL" $"invalid roots: ($t3_bad_roots | str join ', ')"
   }
 
-  let t3_socket = if (external-command-exists "ss") {
-    ^ss -H --tcp --listening --numeric "sport = :39773" | complete
+  let t3_listener = if $t3_running {
+    loopback-tcp-listener-state 39773
   } else {
-    { exit_code: 127, stdout: "", stderr: "ss is unavailable" }
+    null
   }
-  let t3_listener_lines = (
-    $t3_socket.stdout
-    | lines
-    | where { |line| $line | str trim | is-not-empty }
-  )
-  let t3_loopback_lines = (
-    $t3_listener_lines
-    | where { |line|
-        $line =~ '^\s*LISTEN\s+\d+\s+\d+\s+127\.0\.0\.1:39773\s+'
-      }
-  )
   let t3_listener_check = if not $t3_running {
     observation "T3 Code loopback listener" "UNPROVEN" "the service is not running"
-  } else if (
-    ($t3_socket.exit_code != 0)
-    or (($t3_socket.stderr | str trim | is-not-empty) and ($t3_listener_lines | is-empty))
-  ) {
-    observation "T3 Code loopback listener" "UNPROVEN" (command-detail $t3_socket)
-  } else if $t3_waiting and ($t3_listener_lines | is-empty) {
+  } else if not $t3_listener.observable {
+    observation "T3 Code loopback listener" "UNPROVEN" $t3_listener.detail
+  } else if $t3_waiting and ($t3_listener.listener_count == 0) {
     observation "T3 Code loopback listener" "UNPROVEN" "the runner has not reached Electron and port 39773 is not ready"
   } else if $t3_waiting {
     observation "T3 Code loopback listener" "FAIL" "port 39773 is occupied while the declared service is still in its startup runner"
-  } else if (($t3_listener_lines | length) == 1) and (($t3_loopback_lines | length) == 1) {
+  } else if $t3_listener.loopback_only {
     observation "T3 Code loopback listener" "PASS" "port 39773 listens only on 127.0.0.1"
   } else {
     observation "T3 Code loopback listener" "FAIL" "port 39773 is absent or has a non-loopback/additional listener"
   }
 
   let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
+
+  [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_connect_check]
+}
+
+def orion-observations [
+  uid: string
+  config_home: string
+  expected_signing_key: string
+] {
+  let ssh_context = (($env.SSH_CONNECTION? | default "") | is-not-empty)
+  let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
+  let forwarded_agent_check = if not $ssh_context {
+    observation "Forwarded SSH agent" "UNPROVEN" "not running inside an SSH connection"
+  } else if ($agent_socket | is-empty) or not (is-socket $agent_socket) {
+    observation "Forwarded SSH agent" "FAIL" "SSH connection has no live agent socket"
+  } else {
+    let keys = if (command-exists "ssh-add") {
+      if (command-exists "timeout") {
+        ^timeout 3 ssh-add -L | complete
+      } else {
+        ^ssh-add -L | complete
+      }
+    } else {
+      { exit_code: 127, stdout: "", stderr: "ssh-add is absent from PATH" }
+    }
+    if ($expected_signing_key | is-empty) {
+      observation "Forwarded SSH agent" "UNPROVEN" "effective JJ signing key is unavailable"
+    } else if ($keys.exit_code == 0) and ($keys.stdout | str contains $expected_signing_key) {
+      observation "Forwarded SSH agent" "PASS" "expected public key is exposed in SSH context"
+    } else if $keys.exit_code == 0 {
+      observation "Forwarded SSH agent" "FAIL" "forwarded agent lacks the expected public key"
+    } else if $keys.exit_code == 124 {
+      observation "Forwarded SSH agent" "UNPROVEN" "forwarded agent did not respond within 3s"
+    } else {
+      observation "Forwarded SSH agent" "UNPROVEN" (command-detail $keys)
+    }
+  }
+
+  let linger_result = if (command-exists "loginctl") and ($uid | is-not-empty) {
+    ^loginctl show-user $uid --property=Linger --value | complete
+  } else {
+    { exit_code: 127, stdout: "", stderr: "loginctl or numeric user ID is unavailable" }
+  }
+  let linger_value = ($linger_result.stdout | str trim | str downcase)
+  let linger_check = if $linger_result.exit_code != 0 {
+    observation "Orion user-manager persistence" "UNPROVEN" "login linger state is unobservable"
+  } else if $linger_value == "yes" {
+    observation "Orion user-manager persistence" "PASS" "the user manager is enabled independently of SSH login sessions"
+  } else {
+    observation "Orion user-manager persistence" "FAIL" "login linger is not enabled"
+  }
+
+  let obsidian_sync_checks = (orion-obsidian-sync-observations $uid $config_home)
+  let t3_checks = (orion-t3-observations)
 
   let scheduled_units = [
     "secondbrain-activity-capture.timer"
@@ -570,7 +581,7 @@ def orion-observations [
   ]
   let scheduled_unit_checks = (
     $scheduled_units | each { |unit|
-      let state = (user-service-state $unit)
+      let state = (systemd-unit-state --user $unit)
       { unit: $unit, check: (service-state-observation $unit $state ["waiting" "running"]) }
     }
   )
@@ -585,19 +596,13 @@ def orion-observations [
     observation "SecondBrain scheduled triggers" "PASS" $"all ($scheduled_units | length) declared timer and path triggers are active"
   }
 
-  [
-    $forwarded_agent_check
-    $ob_check
-    $login_check
-    $vaults_check
-    $vault_status_check
-    $linger_check
-    $sync_process_check
-    $t3_service_check
-    $t3_process_check
-    $t3_state_roots_check
-    $t3_listener_check
-    $t3_connect_check
-    $secondbrain_timers_check
-  ] ++ (orion-tailscale-exposure-observations)
+  (
+    [$forwarded_agent_check]
+    ++ ($obsidian_sync_checks | slice 0..3)
+    ++ [$linger_check]
+    ++ [$obsidian_sync_checks.4]
+    ++ $t3_checks
+    ++ [$secondbrain_timers_check]
+    ++ (orion-tailscale-exposure-observations)
+  )
 }

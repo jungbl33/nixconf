@@ -1,0 +1,441 @@
+# Pure unit tests for doctor helpers, executed with `-I scripts`.
+
+source doctor/common.nu
+source doctor/theme.nu
+source doctor/workstation.nu
+source doctor/orion.nu
+
+def assert-true [cond: bool, label: string] {
+  if not $cond {
+    error make { msg: $"doctor-test assertion failed: [($label)]" }
+  }
+}
+
+def assert-eq [actual: any, expected: any, label: string] {
+  if $actual != $expected {
+    error make {
+      msg: $"doctor-test assertion failed: [($label)] expected ($expected | to nuon), got ($actual | to nuon)"
+    }
+  }
+}
+
+def main [] {
+  let process = (parse-process-row "   385713    1035 node ob sync --continuous")
+  assert-eq $process.pid 385713 "process pid"
+  assert-eq $process.ppid 1035 "process ppid"
+  assert-eq $process.command "node ob sync --continuous" "process command"
+  let invalid_processes = (["not a process row"] | each { |line| parse-process-row $line } | compact)
+  assert-true ($invalid_processes | is-empty) "invalid process rows filtered"
+
+  let electron = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-electron-unwrapped-44.9.3/libexec/electron/electron"
+  let desktop = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-t3code-0.1.7-desktop/libexec/t3code/apps/desktop"
+  let native_argv = [$electron "--password-store=gnome-libsecret" $desktop]
+  assert-true (t3-native-process-valid $electron $native_argv) "native t3 process valid"
+  assert-true (t3-native-process-valid $electron ($native_argv ++ ["--enable-features=UseOzonePlatform"])) "native t3 process valid with ozone"
+  assert-true (t3-native-process-valid $electron [($native_argv | str join " ")]) "native t3 process valid joined argv"
+  let invalid_native_processes = [
+    { executable: "/tmp/electron", argv: ["/tmp/electron" "--password-store=gnome-libsecret" $desktop] }
+    { executable: $electron, argv: [$electron "--password-store=basic" $desktop] }
+    { executable: $electron, argv: [$electron $desktop] }
+    { executable: $electron, argv: [$electron "--password-store=gnome-libsecret" "/tmp/apps/desktop"] }
+    { executable: $electron, argv: ($native_argv ++ ["--no-sandbox"]) }
+    { executable: $electron, argv: ["node" "bin.mjs" "--mode" "web"] }
+    { executable: $electron, argv: [] }
+  ]
+  assert-true (not ($invalid_native_processes | any { |row| t3-native-process-valid $row.executable $row.argv })) "invalid native t3 processes rejected"
+
+  let bash = "/nix/store/cccccccccccccccccccccccccccccccc-bash-5.3p9/bin/bash"
+  let runner = "/nix/store/dddddddddddddddddddddddddddddddd-t3-orion"
+  assert-true (t3-runner-process-valid $bash [$bash $runner]) "t3 runner process valid"
+  assert-true (not (t3-runner-process-valid $bash [$bash "/tmp/t3-orion"])) "t3 runner outside store rejected"
+  assert-true (not (t3-runner-process-valid $electron $native_argv)) "native process not accepted as runner"
+
+  let pass = (observation "pass" "PASS" "fixture")
+  let skip = (observation "skip" "SKIP" "fixture")
+  let fail = (observation "fail" "FAIL" "fixture")
+  let unproven = (observation "unproven" "UNPROVEN" "fixture")
+  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed() & mine()\"" "--config" "git.sign-on-push=false"]).status "PASS" "jj signing pass"
+  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"none()\"" "--config" "git.sign-on-push=true"]).status "FAIL" "jj signing disabled fail"
+  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed()\""]).status "FAIL" "jj signing broadened fail"
+  assert-eq (jj-publication-signing-observation ["--config-file" "/nonexistent/nixconf-jj-config"]).status "UNPROVEN" "jj signing unreadable unproven"
+
+  assert-eq (guarded-runtime-file-state $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "broken link unsafe"
+  assert-eq (guarded-runtime-file-state $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "missing path absent"
+  assert-eq (guarded-runtime-file-state $env.NIXCONF_GTK_SETTINGS_FIXTURE).state "file" "regular file state"
+
+  let gtk_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_FIXTURE { |text| gtk-settings-valid $text })
+  assert-true ($gtk_rendered.exists and $gtk_rendered.readable and $gtk_rendered.ok) "inspect-rendered-file accepts regular file"
+  let gtk_symlink_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_LINK { |text| gtk-settings-valid $text })
+  assert-true ($gtk_symlink_rendered.exists and (not $gtk_symlink_rendered.readable) and (not $gtk_symlink_rendered.ok)) "inspect-rendered-file rejects symlink"
+  let missing_rendered = (inspect-rendered-file $env.NIXCONF_MISSING_RUNTIME_PATH { |text| true })
+  assert-true ((not $missing_rendered.exists) and (not $missing_rendered.ok)) "inspect-rendered-file absent file"
+
+  let gtk_store_inspection = (inspect-store-projection
+    $env.NIXCONF_GTK_SETTINGS_LINK
+    { |text| gtk-settings-valid $text })
+  assert-true $gtk_store_inspection.ok "store projection symlink accepted"
+  assert-eq (store-backed-selector-observation "fixture" [$gtk_store_inspection]).status "PASS" "store selector pass"
+  let unlinked_store_inspection = (inspect-store-projection
+    $env.NIXCONF_GTK_SETTINGS_FIXTURE
+    { |text| gtk-settings-valid $text })
+  assert-true (not $unlinked_store_inspection.ok) "unlinked store file rejected as projection"
+  let missing_store_inspection = (inspect-store-projection
+    $env.NIXCONF_MISSING_RUNTIME_PATH
+    { |text| gtk-settings-valid $text })
+  assert-eq (store-backed-selector-observation "fixture" [$missing_store_inspection]).status "FAIL" "missing store selector fail"
+
+  assert-eq (result-exit-code [$pass $skip]) 0 "exit code pass/skip"
+  assert-eq (result-exit-code [$pass $unproven]) 2 "exit code unproven"
+  assert-eq (result-exit-code [$pass $fail $unproven]) 1 "exit code fail"
+
+  assert-true (service-state-failed { active: "activating", service_result: "exit-code" }) "activating exit-code service_result is failed"
+  assert-true (service-state-failed { active: "failed", service_result: "success" }) "active=failed is failed"
+  assert-true (not (service-state-failed { active: "active", service_result: "success" })) "active/success is not failed"
+  assert-true (not (service-state-failed { active: "inactive", service_result: "" })) "inactive empty result is not failed"
+
+  assert-true (helix-health-confirms-tools "nixd: /bin/nixd\nnixfmt: /bin/nixfmt") "helix health confirms tools"
+  assert-true (not (helix-health-confirms-tools "nixd: not found\nnixfmt: not found")) "helix health rejects missing tools"
+  assert-true (not (has-enrolled-fingerprint "no fingers enrolled")) "no fingerprint"
+  assert-true (has-enrolled-fingerprint "- #0: right-index-finger") "enrolled fingerprint"
+  assert-eq (explicit-sync-path ["ob" "sync" "--continuous"]) "" "sync path empty"
+  assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--continuous"]) "/vault" "sync path separate arg"
+  assert-eq (explicit-sync-path ["node" "cli.js" "sync" "--path=/vault" "--continuous"]) "/vault" "sync path equals arg"
+
+  let orion_serve = {
+    TCP: { "7297": { HTTPS: true } }
+    Web: { "orion.example.ts.net:7297": { Handlers: {
+      "/": { Proxy: "unix:/run/rex/serve.sock" }
+    } } }
+  }
+  assert-true (t3-port-absent-from-serve {}) "empty serve has no t3 port"
+  assert-true (t3-port-absent-from-serve $orion_serve) "orion serve has no t3 port"
+  let old_root = { Web: { "orion.example.ts.net:443": { Handlers: {
+    "/": { Proxy: "http://127.0.0.1:39773" }
+  } } } }
+  assert-true (not (t3-port-absent-from-serve $old_root)) "top-level serve with t3 port rejected"
+  assert-true (not (t3-port-absent-from-serve { Foreground: { fixture: $old_root } })) "foreground serve with t3 port rejected"
+  assert-true (tailscale-funnel-disabled $orion_serve) "tailscale funnel disabled"
+  let top_level_funnel = ($orion_serve | upsert AllowFunnel { "orion.example.ts.net:443": true })
+  assert-true (not (tailscale-funnel-disabled $top_level_funnel)) "top-level funnel rejected"
+  let foreground_funnel = ($orion_serve | upsert Foreground {
+    "session-1": { AllowFunnel: { "orion.example.ts.net:443": true } }
+  })
+  assert-true (not (tailscale-funnel-disabled $foreground_funnel)) "foreground funnel rejected"
+  assert-true (not (tailscale-funnel-disabled "bad")) "malformed scalar serve config fails closed"
+  assert-true (not (tailscale-funnel-disabled { AllowFunnel: "bad" })) "malformed AllowFunnel fails closed"
+  assert-true (not (tailscale-funnel-disabled { Foreground: { s1: "bad" } })) "malformed Foreground session fails closed"
+  assert-true (not (tailscale-funnel-disabled { AllowFunnel: { "orion.example.ts.net:443": "false" } })) "non-bool AllowFunnel value fails closed"
+
+  let absent = [{ exists: false, ok: false }]
+  assert-eq (rendered-projection-observation "theme" false $absent).status "UNPROVEN" "uninitialized rendered projection"
+  assert-eq (rendered-projection-observation "theme" true $absent).status "FAIL" "initialized missing rendered projection"
+
+  let empty_bin = ($env.PWD | path join "doctor-no-t3-bin")
+  let missing_t3_cli = (with-env { PATH: $empty_bin } {
+    t3-connect-status-observation "T3 Connect" ($env.PWD | path join "t3-state")
+  })
+  assert-eq $missing_t3_cli.status "UNPROVEN" "missing t3 cli"
+
+  let stub_bin = ($env.PWD | path join "doctor-t3-stub-bin")
+  let argv_log = ($env.PWD | path join "doctor-t3-argv.log")
+  let t3_dir = ($env.PWD | path join "doctor-t3-state")
+  let run_connect = { |out, err, rc|
+    with-env {
+      PATH: $"($stub_bin):($env.PATH)"
+      DOCTOR_T3_ARGV_LOG: $argv_log
+      DOCTOR_T3_OUT: $out
+      DOCTOR_T3_ERR: $err
+      DOCTOR_T3_RC: ($rc | into string)
+    } {
+      t3-connect-status-observation "T3 Connect" $t3_dir
+    }
+  }
+
+  let connect_reachable = (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: { status: "reachable" } } | to json) "" 0)
+  assert-eq $connect_reachable.status "PASS" "connect reachable pass"
+  assert-eq (open --raw $argv_log | str trim) $"connect status --base-dir ($t3_dir) --json" "connect argv"
+  assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "publish-only", reachability: null } | to json) "" 0).status "PASS" "connect publish-only pass"
+  assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: true, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json) "" 0).status "FAIL" "connect revoked fail"
+  assert-eq (do $run_connect ({ desired: false, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json) "" 0).status "FAIL" "connect undesired linked fail"
+  assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "missing" }, linkMode: "managed", reachability: { status: "reachable" } } | to json) "" 0).status "FAIL" "connect relay missing fail"
+  assert-eq (do $run_connect "not-json" "" 0).status "FAIL" "connect invalid json fail"
+  assert-eq (do $run_connect ({ desired: false, authenticated: false, linked: false, revoked: false, relayUrl: null, relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json) "" 0).status "UNPROVEN" "connect unlinked unproven"
+  assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: { status: "unreachable" } } | to json) "" 0).status "UNPROVEN" "connect unreachable unproven"
+  assert-eq (do $run_connect "" "t3 error" 1).status "UNPROVEN" "connect exit nonzero unproven"
+
+  let yazi = "[mgr]\ncwd = { fg = \"#112233\" }\n[status]\noverall = { fg = \"#223344\" }\n[mode]\nnormal_main = { bg = \"#334455\" }\n[input]\nborder = { fg = \"#445566\" }\n[tabs]\nactive = { bg = \"#556677\" }\n"
+  let tmtheme = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>name</key><string>Noctalia</string>\n  <key>semanticClass</key><string>theme.noctalia</string>\n  <key>settings</key><array><dict><key>settings</key><dict>\n    <key>background</key><string>#112233</string>\n  </dict></dict></array>\n</dict></plist>\n"
+  let vesktop = "/** @name Noctalia Midnight */\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { --font: \"\"; }\n:root {\n  --text-0: #112233;\n  --text-1: #445566;\n  --bg-4: #556677;\n  --accent-1: #334455;\n}\n"
+  let marker_only = "/** @name Noctalia Midnight */\n"
+  let commented_vesktop = "/*\n@name Noctalia Midnight\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { }\n:root {\n  --text-0: #112233;\n  --bg-4: #223344;\n  --accent-1: #334455;\n}\n*/\n"
+  let zen_chrome = "@media (prefers-color-scheme: dark) {\n  * {\n    --base: #112233;\n    --primary: #223344;\n  }\n}\n@media (prefers-color-scheme: light) {\n  * {\n    --base: #334455;\n    --primary: #445566;\n  }\n}\n:root { --zen-primary-color: var(--primary) !important; }\n#navigator-toolbox,\n#zen-tabbox-wrapper { background: var(--base); }\n"
+  let zen_content = "@media (prefers-color-scheme: dark) {\n  * {\n    --base: #112233;\n    --primary: #223344;\n  }\n}\n@media (prefers-color-scheme: light) {\n  * {\n    --base: #334455;\n    --primary: #445566;\n  }\n}\n@-moz-document url-prefix(\"about:\") {\n  :root { --in-content-page-background: var(--overlay) !important; }\n}\n"
+  let obsidian = ".theme-dark{\n  --background-primary: #112233;\n  --text-normal: #223344;\n  --interactive-accent: #334455;\n}\n.theme-light {\n  --background-primary: #445566;\n  --text-normal: #556677;\n  --interactive-accent: #667788;\n}\n"
+  let zed = ({
+    name: "Noctalia"
+    themes: [
+      { name: "Noctalia Dark", appearance: "dark", style: { background: "#112233" } }
+      { name: "Noctalia Light", appearance: "light", style: { background: "#223344" } }
+      { name: "Noctalia Dark Transparent", appearance: "dark", style: { background: "#112233B6" } }
+      { name: "Noctalia Light Transparent", appearance: "light", style: { background: "#223344B6" } }
+    ]
+  } | to json)
+  let zed_incomplete = '{"themes":[{"name":"Noctalia Dark","appearance":"dark","style":{"background":"#112233"}}]}'
+  let lazygit_valid = "gui:\n  theme:\n    activeBorderColor:\n      - \"#112233\"\n    inactiveBorderColor:\n      - \"#223344\"\n    searchingActiveBorderColor:\n      - \"#334455\"\n    defaultFgColor:\n      - \"#445566\"\n"
+  let lazygit_non_string = ($lazygit_valid | str replace '"#112233"' '123')
+
+  assert-true (yazi-flavor-toml-valid $yazi) "yazi valid"
+  assert-true (tmtheme-valid $tmtheme) "tmtheme valid"
+  assert-true (vesktop-css-valid $vesktop) "vesktop valid"
+  assert-true (not (vesktop-css-valid $marker_only)) "vesktop marker only invalid"
+  assert-true (not (vesktop-css-valid $commented_vesktop)) "vesktop commented invalid"
+  assert-true (not (vesktop-css-valid ($vesktop | str replace "@import url" "/* unterminated\n@import url"))) "vesktop unterminated comment invalid"
+  assert-true (not (vesktop-css-valid ($vesktop + "\n:root {\n  --accent-1: #000000;\n}"))) "vesktop duplicate root override invalid"
+  assert-true (zen-chrome-css-valid $zen_chrome) "zen chrome valid"
+  assert-true (not (zen-chrome-css-valid $zen_content)) "zen content rejected as chrome"
+  assert-true (not (zen-chrome-css-valid ($zen_chrome + "\n:root {\n  --primary: #000000;\n}"))) "zen chrome duplicate root invalid"
+  assert-true (zen-content-css-valid $zen_content) "zen content valid"
+  assert-true (not (zen-content-css-valid $zen_chrome)) "zen chrome rejected as content"
+  assert-true (obsidian-css-valid $obsidian) "obsidian valid"
+  assert-true (not (obsidian-css-valid "/* Obsidian theme snippet generated by noctalia */")) "obsidian stub invalid"
+  assert-true (not (obsidian-css-valid ($obsidian + "\n.theme-dark {\n  --interactive-accent: #000000;\n}"))) "obsidian override invalid"
+  assert-true (zed-theme-json-valid $zed) "zed valid"
+  assert-true (not (zed-theme-json-valid $zed_incomplete)) "zed incomplete invalid"
+  assert-true (not (zed-theme-json-valid ($zed | str replace "#112233B6" "#112233XX"))) "zed invalid hex rejected"
+  for bad_zed in ["7" "\"x\"" "[]" "null" '{"themes": 123}'] {
+    assert-true (not (zed-theme-json-valid $bad_zed)) $"zed non-record/non-list rejected: ($bad_zed)"
+  }
+  assert-true (lazygit-theme-yaml-valid $lazygit_valid) "lazygit yaml valid"
+  assert-true (not (lazygit-theme-yaml-valid $lazygit_non_string)) "lazygit non-string color rejected"
+  assert-true (not (lazygit-theme-yaml-valid "7")) "lazygit scalar yaml rejected"
+  assert-true (resolved-template-text "# : Icons {{{\n") "yazi brace comment resolved"
+  assert-true (not (resolved-template-text "color = \"{{ colors.primary.default.hex }}\"\n")) "unresolved template rejected"
+
+  assert-true (bat-theme-selector-valid "--theme=noctalia\n") "bat selector valid"
+  assert-true (not (bat-theme-selector-valid "--theme=noctalia\n--theme=TwoDark\n")) "bat conflicting selector invalid"
+  assert-true (not (bat-theme-selector-valid "--theme TwoDark\n--theme=noctalia\n")) "bat space selector invalid"
+  assert-true (bat-theme-selector-valid "# --theme=ignored\n--theme=noctalia\n") "bat comment ignored"
+
+  let true_pref = "user_pref(\"devtools.chrome.enabled\", true);"
+  let competing_prefs = $true_pref + "\n" + "user_pref(\"devtools.chrome.enabled\", false);"
+  let spaced_competitor = $true_pref + "\n" + "user_pref ( \"devtools.chrome.enabled\", false);"
+  let commented_pref = "/*\n" + $true_pref + "\n*/"
+  assert-true (zen-user-pref-valid $true_pref "devtools.chrome.enabled") "zen user pref valid"
+  assert-true (not (zen-user-pref-valid $competing_prefs "devtools.chrome.enabled")) "zen competing pref invalid"
+  assert-true (not (zen-user-pref-valid $spaced_competitor "devtools.chrome.enabled")) "zen spaced competing pref invalid"
+  assert-true (not (zen-user-pref-valid $commented_pref "devtools.chrome.enabled")) "zen commented pref invalid"
+  assert-true (not (zen-user-pref-valid ("/* unterminated\n" + $true_pref) "devtools.chrome.enabled")) "zen unterminated comment invalid"
+  assert-eq (exact-trimmed-line-count "@import \"leaf.css\";\n@import \"leaf.css\";" "@import \"leaf.css\";") 2 "exact line count 2"
+  assert-eq (exact-trimmed-line-count "/*\n@import \"leaf.css\";\n*/" "@import \"leaf.css\";") 0 "exact line count commented"
+
+  let nudge_theme = { logo: { color: { "1": "#646464", "2": "#123456" } }, display: { color: "#123456" } }
+  let nudge_root = { logo: { color: { "1": "#636464", "2": "#123456" } }, display: { color: "#123456" } }
+  assert-true (fastfetch-theme-applied $nudge_root $nudge_theme) "fastfetch nudge matches"
+  assert-true (not (fastfetch-theme-applied $nudge_theme $nudge_theme)) "fastfetch un-nudged fails"
+
+  let fastfetch_theme_path = ($env.PWD | path join "fastfetch-theme.jsonc")
+  let fastfetch_root_path = ($env.PWD | path join "fastfetch-root.jsonc")
+  let fastfetch_jsonc_path = ($env.PWD | path join "fastfetch-invalid.jsonc")
+  ({
+    logo: { color: { "1": "#fff59b", "2": "#c8a0dc" } }
+    display: {
+      color: { keys: "#112233", title: "#223344" }
+      percent: { color: { green: "#334455", yellow: "#445566", red: "#556677" } }
+    }
+  } | to json) | save --force $fastfetch_theme_path
+  ({
+    logo: { color: { "1": "#fff563", "2": "#c863dc" } }
+    display: {
+      color: { keys: "#112233", title: "#223344" }
+      percent: { color: { green: "#334455", yellow: "#445566", red: "#556677" } }
+    }
+    modules: ["title"]
+  } | to json) | save --force $fastfetch_root_path
+  "{ \"logo\": {}, // JSONC is deliberately outside the hook contract\n  \"display\": {} }\n" | save --force $fastfetch_jsonc_path
+
+  let fastfetch_theme = (strict-json-object-inspection $fastfetch_theme_path)
+  let fastfetch_root = (strict-json-object-inspection $fastfetch_root_path)
+  let fastfetch_jsonc = (strict-json-object-inspection $fastfetch_jsonc_path)
+  assert-true ($fastfetch_theme.ok and (fastfetch-theme-record-valid $fastfetch_theme.value)) "fastfetch theme json valid"
+  assert-true ($fastfetch_root.ok and (fastfetch-theme-applied $fastfetch_root.value $fastfetch_theme.value)) "fastfetch root matches theme"
+  assert-true (not (fastfetch-theme-applied $fastfetch_theme.value $fastfetch_theme.value)) "fastfetch un-nudged root rejected"
+  assert-true (not $fastfetch_jsonc.ok) "fastfetch jsonc rejected"
+
+  let cache_unobserved = (community-cache-observation {
+    ok: true, reason: "", catalog_observed: false, catalog_valid: false,
+    states: [{ id: "bat", observed: false, current: false }]
+  })
+  let cache_drift = (community-cache-observation {
+    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
+    states: [{ id: "bat", observed: true, current: false }]
+  })
+  let cache_current = (community-cache-observation {
+    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
+    states: [{ id: "bat", observed: true, current: true }]
+  })
+  let cache_invalid_catalog = (community-cache-observation {
+    ok: true, reason: "", catalog_observed: true, catalog_valid: false,
+    states: [{ id: "bat", observed: false, current: false }]
+  })
+  let cache_missing_catalog_entry = (community-cache-observation {
+    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
+    states: [{ id: "bat", observed: false, current: false, reason: "catalog_entry_absent" }]
+  })
+  let cache_not_downloaded = (community-cache-observation {
+    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
+    states: [{ id: "bat", observed: false, current: false, reason: "manifest_dependency_missing" }]
+  })
+  assert-eq $cache_unobserved.status "UNPROVEN" "cache unobserved"
+  assert-eq $cache_drift.status "FAIL" "cache drift"
+  assert-eq $cache_current.status "PASS" "cache current"
+  assert-eq $cache_invalid_catalog.status "FAIL" "cache invalid catalog"
+  assert-eq $cache_missing_catalog_entry.status "FAIL" "cache missing catalog entry"
+  assert-eq $cache_not_downloaded.status "UNPROVEN" "cache not downloaded"
+
+  let declared_inventory = ($env.NIXCONF_COMMUNITY_INVENTORY | from json)
+  assert-eq $noctalia_community_template_ids $declared_inventory "community inventory sync"
+
+  let helper_report = (community-cache-inspection
+    $env.NIXCONF_COMMUNITY_CACHE_INSPECTOR
+    "/nonexistent/nixconf-doctor-community-cache"
+    $noctalia_community_template_ids
+  )
+  assert-true $helper_report.ok "community cache helper ok"
+  assert-true (not $helper_report.catalog_observed) "missing dir reports unobserved catalog"
+  assert-eq ($helper_report.states | length) ($noctalia_community_template_ids | length) "community cache helper state count"
+
+  let btop = "theme[main_bg]=\"#112233\"\ntheme[main_fg]=\"#223344\"\ntheme[title]=\"#334455\"\n"
+  let ghostty = ((0..15 | each { |index| $"palette = ($index)=#112233" }) | append [
+    "background = #112233" "foreground = #223344"
+    "cursor-color = #334455" "cursor-text = #445566"
+  ] | str join "\n")
+  let gtk = "@define-color accent_color #112233;\n@define-color window_bg_color #223344;\n@define-color window_fg_color #334455;\n"
+  let helix = "[palette]\nprimary = \"#112233\"\nbackground = \"#223344\"\nerror = \"#334455\"\nonSurface = \"#445566\"\n"
+  let niri = "layout {\n focus-ring {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n border {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n}\n"
+  let qt = "[ColorScheme]\nactive_colors=#112233, #223344\ndisabled_colors=#112233, #223344\ninactive_colors=#112233, #223344\n"
+  let gtk_settings = (open --raw $env.NIXCONF_GTK_SETTINGS_FIXTURE)
+  let gtk_root_css = "/* Home Manager owns this selector. */\n@import url(\"noctalia.css\");\n"
+  let qt5_color_path = "/home/jungblee/.config/qt5ct/colors/noctalia.conf"
+  let qt6_color_path = "/home/jungblee/.config/qt6ct/colors/noctalia.conf"
+  let qt5_settings = $"[Appearance]\ncolor_scheme_path=($qt5_color_path)\ncustom_palette=true\nicon_theme=WhiteSur\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\nfixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"\ngeneral=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n"
+  let qt6_settings = $"[Appearance]\ncolor_scheme_path=($qt6_color_path)\ncustom_palette=true\nicon_theme=WhiteSur\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\nfixed=\"Sarasa Term J,12,-1,5,400,0,0,0,0,0,0,0,0,0,100,1\"\ngeneral=\"Sarasa Gothic J,12,-1,5,400,0,0,0,0,0,0,0,0,0,100,1\"\n"
+  let starship = {
+    palette: "noctalia"
+    palettes: { noctalia: {
+      blue: "#112233", red: "#112233", green: "#112233", yellow: "#112233",
+      cyan: "#112233", magenta: "#112233", white: "#112233", black: "#112233",
+      text: "#112233", base: "#112233"
+    } }
+  }
+
+  assert-true (btop-theme-valid $btop) "btop valid"
+  assert-true (ghostty-theme-valid $ghostty) "ghostty valid"
+  assert-true (gtk-theme-valid $gtk) "gtk valid"
+  assert-true (gtk-settings-valid $gtk_settings) "gtk settings valid"
+  assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-theme-name=adw-gtk3\n"))) "gtk settings rejects theme override"
+  assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-application-prefer-dark-theme=true\n"))) "gtk settings rejects dark-theme override"
+  assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-interface-color-scheme=2\n"))) "gtk settings rejects color-scheme override"
+  assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-icon-theme-name=WhiteSur\n"))) "gtk settings rejects duplicate key"
+  assert-true (not (gtk-settings-valid ($gtk_settings + "not-an-assignment\n"))) "gtk settings rejects non-assignment"
+  assert-true (gtk-root-css-valid $gtk_root_css) "gtk root css valid"
+  assert-true (gtk-root-css-valid "@import url( noctalia.css );\n") "gtk root css url spaces valid"
+  assert-true (gtk-root-css-valid "@import \"noctalia.css\";\n") "gtk root css double quotes valid"
+  assert-true (gtk-root-css-valid ("@import " + (char single_quote) + "noctalia.css" + (char single_quote) + ";")) "gtk root css single quotes valid"
+  assert-true (not (gtk-root-css-valid "@import \"another.css\";")) "gtk root css wrong target rejected"
+  assert-true (not (gtk-root-css-valid "")) "gtk root css empty rejected"
+  assert-true (not (gtk-root-css-valid ($gtk_root_css + "@import url(\"noctalia.css\");\n"))) "gtk root css duplicate rejected"
+  assert-true (not (gtk-root-css-valid ($gtk_root_css + "window { color: red; }\n"))) "gtk root css extra rules rejected"
+  assert-true (helix-theme-valid $helix) "helix valid"
+  assert-true (niri-theme-valid $niri) "niri valid"
+  assert-true (qt-theme-valid $qt) "qt valid"
+  assert-true (qtct-settings-valid $qt5_settings $qt5_color_path 5) "qt5ct valid"
+  assert-true (qtct-settings-valid $qt6_settings $qt6_color_path 6) "qt6ct valid"
+  assert-true (qtct-settings-valid ($qt6_settings | str replace "J,12," "J,12.0,") $qt6_color_path 6) "qt6ct decimal font size valid"
+  assert-true (not (qtct-settings-valid ($qt6_settings | str replace "J,12," "J,10,") $qt6_color_path 6)) "qt6ct wrong font size invalid"
+  assert-true (not (qtct-settings-valid ($qt6_settings | str replace "400,0,0,0,0,0,0,0,0,0,100,1" "400,0,0,0,0,0") $qt6_color_path 6)) "qt6ct truncated font tuple invalid"
+  assert-true (not (qtct-settings-valid ($qt6_settings | str replace ",12,-1," ",12,24,") $qt6_color_path 6)) "qt6ct bad pixel size invalid"
+  assert-true (not (qtct-settings-valid ($qt6_settings | str replace "100,1\"" "100,1,Bold\"") $qt6_color_path 6)) "qt6ct extra style invalid"
+  assert-true (not (qtct-settings-valid ($qt5_settings | str replace "style=Fusion" "style=kvantum") $qt5_color_path 5)) "qt5ct wrong style invalid"
+  assert-true (not (qtct-settings-valid ($qt5_settings | str replace "custom_palette=true" "custom_palette=false") $qt5_color_path 5)) "qt5ct custom_palette false invalid"
+  assert-true (not (qtct-settings-valid ($qt5_settings | str replace "icon_theme=WhiteSur" "icon_theme=Adwaita") $qt5_color_path 5)) "qt5ct wrong icon_theme invalid"
+  assert-true (not (qtct-settings-valid ($qt5_settings | str replace "standard_dialogs=xdgdesktopportal" "standard_dialogs=default") $qt5_color_path 5)) "qt5ct wrong dialogs invalid"
+  assert-true (not (qtct-settings-valid ($qt5_settings | str replace "fixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"" "fixed=\"monospace,12,-1,5,50,0,0,0,0,0\"") $qt5_color_path 5)) "qt5ct wrong fixed font invalid"
+  assert-true (not (qtct-settings-valid ($qt5_settings | str replace "general=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n" "") $qt5_color_path 5)) "qt5ct missing general font invalid"
+  assert-true (not (qtct-settings-valid $qt5_settings $qt6_color_path 5)) "qt5ct cross-version color path invalid"
+  assert-true (not (qtct-settings-valid ($qt5_settings | str replace "style=Fusion\n\n[Fonts]" "style=Fusion\nstyle=Fusion\n\n[Fonts]") $qt5_color_path 5)) "qt5ct duplicate key invalid"
+
+  assert-true (starship-theme-valid $starship) "starship valid"
+  for bad_starship in [7 "x" [] null { palettes: { noctalia: 123 } }] {
+    assert-true (not (starship-theme-valid $bad_starship)) $"starship malformed value rejected: ($bad_starship | to nuon)"
+  }
+
+  assert-true (not (btop-theme-valid "")) "btop empty rejected"
+  assert-true (not (ghostty-theme-valid "")) "ghostty empty rejected"
+  assert-true (not (gtk-theme-valid "")) "gtk empty rejected"
+  assert-true (not (helix-theme-valid "")) "helix empty rejected"
+  assert-true (not (niri-theme-valid "")) "niri empty rejected"
+  assert-true (not (qt-theme-valid "")) "qt empty rejected"
+  assert-true (not (btop-theme-valid ($btop + "# {{ colors.primary.default.hex }}\n"))) "btop unresolved rejected"
+  assert-true (not (ghostty-theme-valid ($ghostty + "\n# {{ colors.primary.default.hex }}\n"))) "ghostty unresolved rejected"
+  assert-true (not (gtk-theme-valid ($gtk + "/* {{ colors.primary.default.hex }} */\n"))) "gtk unresolved rejected"
+  assert-true (not (helix-theme-valid ($helix + "# {{ colors.primary.default.hex }}\n"))) "helix unresolved rejected"
+  assert-true (not (niri-theme-valid ($niri + "// {{ colors.primary.default.hex }}\n"))) "niri unresolved rejected"
+  assert-true (not (qt-theme-valid ($qt + "# {{ colors.primary.default.hex }}\n"))) "qt unresolved rejected"
+
+  let quote = (char single_quote)
+  let dark_theme_result = { exit_code: 0, stdout: $"($quote)adw-gtk3-dark($quote)\n", stderr: "" }
+  let dark_scheme_result = { exit_code: 0, stdout: $"($quote)prefer-dark($quote)\n", stderr: "" }
+  let light_theme_result = { exit_code: 0, stdout: $"($quote)adw-gtk3($quote)\n", stderr: "" }
+  let light_scheme_result = { exit_code: 0, stdout: $"($quote)prefer-light($quote)\n", stderr: "" }
+  let failed_gsettings = { exit_code: 1, stdout: "", stderr: "D-Bus unavailable" }
+  assert-eq (gtk-appearance-observation "active" true "dark" $dark_theme_result $dark_scheme_result).status "PASS" "gtk dark pass"
+  assert-eq (gtk-appearance-observation "active" true "light" $light_theme_result $light_scheme_result).status "PASS" "gtk light pass"
+  assert-eq (gtk-appearance-observation "active" true "dark" $light_theme_result $dark_scheme_result).status "FAIL" "gtk mismatch fail"
+  assert-eq (gtk-appearance-observation "inactive" true "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk inactive unproven"
+  assert-eq (gtk-appearance-observation "unobservable" true "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk unobservable unproven"
+  assert-eq (gtk-appearance-observation "active" false "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk missing cmd unproven"
+  assert-eq (gtk-appearance-observation "active" true "dark" $failed_gsettings $dark_scheme_result).status "UNPROVEN" "gtk failed cmd unproven"
+
+  let valid_receipt = {
+    schema: 1
+    mode: "dark"
+    inspector_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    frontier: ["bat:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+    palette: {
+      primary: "#112233", on_primary: "#223344",
+      background: "#334455", on_background: "#445566",
+      surface: "#556677", on_surface: "#667788", error: "#778899"
+    }
+  }
+  assert-true (theme-apply-receipt-valid $valid_receipt) "receipt valid"
+  assert-true (not (theme-apply-receipt-valid ($valid_receipt | upsert palette.error "unresolved"))) "receipt unresolved color invalid"
+  assert-true (not (theme-apply-receipt-valid ($valid_receipt | upsert palette "bad"))) "receipt non-record palette invalid"
+  for bad_receipt in [7 "x" [] null] {
+    assert-true (not (theme-apply-receipt-valid $bad_receipt)) $"receipt scalar/list rejected: ($bad_receipt | to nuon)"
+  }
+
+  let valid_bootstrap_status = {
+    schema: 1
+    inspector_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    receipt_sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    frontier: ["bat:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+  }
+  assert-true (theme-bootstrap-status-valid $valid_bootstrap_status) "bootstrap status valid"
+  assert-true (not (theme-bootstrap-status-valid ($valid_bootstrap_status | upsert receipt_sha256 "stale"))) "bootstrap stale hash invalid"
+  assert-true (not (theme-bootstrap-status-valid ($valid_bootstrap_status | upsert receipt_sha256 7))) "bootstrap numeric hash invalid"
+  for bad_bootstrap in [7 "x" [] null] {
+    assert-true (not (theme-bootstrap-status-valid $bad_bootstrap)) $"bootstrap scalar/list rejected: ($bad_bootstrap | to nuon)"
+  }
+
+  let projection_receipt = (
+    $valid_receipt
+    | upsert palette.primary "#334455"
+    | upsert palette.background "#112233"
+    | upsert palette.on_background "#445566"
+    | upsert palette.surface "#556677"
+  )
+  assert-true (live-theme-projections-match-receipt $projection_receipt $vesktop $zed) "live projections match receipt"
+  assert-true (not (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed)) "live projections reject mismatched background"
+  assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\""))) "live projections reject zed mismatch"
+  assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\""))) "live projections reject opaque transparency mismatch"
+}

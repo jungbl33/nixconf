@@ -185,7 +185,9 @@ def lazygit-theme-yaml-valid [text: string] {
     (
       $parsed.ok
       and (($colors | length) == 4)
-      and ($colors | all { |color| $color =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$' })
+      and ($colors | all { |color|
+        (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+      })
     )
   }
 }
@@ -194,39 +196,41 @@ def zed-theme-json-valid [text: string] {
   if not (resolved-template-text $text) {
     false
   } else {
-    let parsed = try { { ok: true, value: ($text | from json) } } catch { { ok: false, value: {} } }
-    let themes = try { $parsed.value.themes } catch { [] }
-    let dark = ($themes | where name == "Noctalia Dark")
-    let light = ($themes | where name == "Noctalia Light")
-    let dark_transparent = ($themes | where name == "Noctalia Dark Transparent")
-    let light_transparent = ($themes | where name == "Noctalia Light Transparent")
-    let dark_ok = try { (
-      (($dark | length) == 1)
-      and (($dark | first).appearance == "dark")
-      and (($dark | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
-    )
-    } catch {
+    let parsed = (parse-json-record $text)
+    let themes = try { $parsed.value.themes } catch { null }
+    if not $parsed.ok or not (($themes | describe) =~ '^(list|table)') {
       false
+    } else {
+      let dark = try { $themes | where name == "Noctalia Dark" } catch { [] }
+      let light = try { $themes | where name == "Noctalia Light" } catch { [] }
+      let dark_transparent = try { $themes | where name == "Noctalia Dark Transparent" } catch { [] }
+      let light_transparent = try { $themes | where name == "Noctalia Light Transparent" } catch { [] }
+      let dark_ok = try { (
+        (($dark | length) == 1)
+        and (($dark | first).appearance == "dark")
+        and (($dark | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+      ) } catch {
+        false
+      }
+      let light_ok = try { (
+        (($light | length) == 1)
+        and (($light | first).appearance == "light")
+        and (($light | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+      ) } catch {
+        false
+      }
+      let transparent_ok = try { (
+        (($dark_transparent | length) == 1)
+        and (($dark_transparent | first).appearance == "dark")
+        and (($dark_transparent | first).style.background =~ '^#[0-9A-Fa-f]{8}$')
+        and (($light_transparent | length) == 1)
+        and (($light_transparent | first).appearance == "light")
+        and (($light_transparent | first).style.background =~ '^#[0-9A-Fa-f]{8}$')
+      ) } catch {
+        false
+      }
+      (($themes | length) == 4) and $dark_ok and $light_ok and $transparent_ok
     }
-    let light_ok = try { (
-      (($light | length) == 1)
-      and (($light | first).appearance == "light")
-      and (($light | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
-    )
-    } catch {
-      false
-    }
-    let transparent_ok = try { (
-      (($dark_transparent | length) == 1)
-      and (($dark_transparent | first).appearance == "dark")
-      and (($dark_transparent | first).style.background =~ '^#[0-9A-Fa-f]{8}$')
-      and (($light_transparent | length) == 1)
-      and (($light_transparent | first).appearance == "light")
-      and (($light_transparent | first).style.background =~ '^#[0-9A-Fa-f]{8}$')
-    ) } catch {
-      false
-    }
-    $parsed.ok and (($themes | length) == 4) and $dark_ok and $light_ok and $transparent_ok
   }
 }
 
@@ -287,13 +291,15 @@ def fastfetch-theme-record-valid [theme: record] {
 
 def inspect-rendered-file [path: string, validator: closure] {
   if not ($path | path exists) {
-    { exists: false, ok: false }
+    { exists: false, readable: false, text: "", ok: false }
   } else if (($path | path type) != "file") {
-    { exists: true, ok: false }
+    { exists: true, readable: false, text: "", ok: false }
   } else {
     let text = try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
     {
       exists: true
+      readable: $text.ok
+      text: $text.value
       ok: ($text.ok and (try { do $validator $text.value } catch { false }))
     }
   }
@@ -330,7 +336,7 @@ def strict-json-object-inspection [path: string] {
     { exists: false, ok: false, value: {} }
   } else if (($path | path type) != "file") {
     { exists: true, ok: false, value: {} }
-  } else if not (external-command-exists "jq") {
+  } else if not (command-exists "jq") {
     { exists: true, ok: false, value: {} }
   } else {
     let strict = (^jq -e 'type == "object"' $path | complete)
@@ -449,7 +455,7 @@ def community-cache-inspection [
   root: string
   ids: list<string>
 ] {
-  if not (external-command-exists "python3") {
+  if not (command-exists "python3") {
     { ok: false, reason: "python3 is absent", catalog_observed: false, catalog_valid: false, states: [] }
   } else if not ($helper | path exists) {
     { ok: false, reason: "the installed community cache inspector is absent", catalog_observed: false, catalog_valid: false, states: [] }
@@ -458,8 +464,10 @@ def community-cache-inspection [
     if $result.exit_code != 0 {
       { ok: false, reason: "the installed community cache inspector failed", catalog_observed: false, catalog_valid: false, states: [] }
     } else {
-      let parsed = try { { ok: true, value: ($result.stdout | from json) } } catch { { ok: false, value: {} } }
-      let reported_ids = try { $parsed.value.ids } catch { [] }
+      let parsed = (parse-json-record $result.stdout)
+      let reported_raw = try { $parsed.value.ids } catch { null }
+      let reported_is_list = (($reported_raw | describe) =~ '^(list|table)')
+      let reported_ids = if $reported_is_list { $reported_raw } else { [] }
       let selected_ids = try { $parsed.value.selected_ids } catch { [] }
       let catalog_observed = try { $parsed.value.catalog_observed } catch { false }
       let catalog_valid = try { $parsed.value.catalog_valid } catch { false }
@@ -515,6 +523,7 @@ def community-cache-inspection [
       let state_ids = ($states | get id)
       let shape_ok = (
         $parsed.ok
+        and $reported_is_list
         and (($parsed.value.version? | default 0) == 1)
         and ($selected_ids == $ids)
         and ($state_ids == $ids)
@@ -608,6 +617,9 @@ def theme-frontier-valid [frontier: any] {
 }
 
 def theme-apply-receipt-valid [value: any] {
+  if not (($value | describe) | str starts-with "record") {
+    return false
+  }
   let mode = try { $value.mode | into string } catch { "" }
   let inspector_sha256 = try { $value.inspector_sha256 } catch { null }
   let colors = try {
@@ -637,6 +649,9 @@ def theme-apply-receipt-valid [value: any] {
 }
 
 def theme-bootstrap-status-valid [value: any] {
+  if not (($value | describe) | str starts-with "record") {
+    return false
+  }
   let frontier = try { $value.frontier } catch { null }
   let inspector_sha256 = try { $value.inspector_sha256 } catch { null }
   let receipt_sha256 = try { $value.receipt_sha256 } catch { null }
@@ -830,6 +845,9 @@ def gtk-appearance-observation [
 }
 
 def starship-theme-valid [value: any] {
+  if not (($value | describe) | str starts-with "record") {
+    return false
+  }
   let palette = try { $value.palettes.noctalia } catch { {} }
   let colors = try {
     [

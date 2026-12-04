@@ -46,9 +46,10 @@ def parse-json-record [text: string] {
   } else {
     try {
       let value = ($text | from json)
+      let is_record = (($value | describe) | str starts-with "record")
       {
-        ok: (($value | describe) | str starts-with "record")
-        value: $value
+        ok: $is_record
+        value: (if $is_record { $value } else { {} })
       }
     } catch {
       { ok: false, value: {} }
@@ -56,7 +57,7 @@ def parse-json-record [text: string] {
   }
 }
 
-def system-service-state [unit: string] {
+def systemd-unit-state [unit: string, --user] {
   if not (command-exists "systemctl") {
     {
       observable: false
@@ -65,14 +66,19 @@ def system-service-state [unit: string] {
       active: ""
       sub: ""
       service_result: ""
+      main_pid: 0
+      exec_main_status: 0
     }
   } else {
+    let scope_args = if $user { ["--user"] } else { [] }
     let result = (
-      ^systemctl show $unit \
-        --property=LoadState \
-        --property=ActiveState \
-        --property=SubState \
-        --property=Result \
+      ^systemctl ...$scope_args show $unit
+        --property=LoadState
+        --property=ActiveState
+        --property=SubState
+        --property=MainPID
+        --property=Result
+        --property=ExecMainStatus
       | complete
     )
     let properties = ($result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$')
@@ -86,50 +92,14 @@ def system-service-state [unit: string] {
       active: (try { $properties | where key == "ActiveState" | first | get value } catch { "" })
       sub: (try { $properties | where key == "SubState" | first | get value } catch { "" })
       service_result: (try { $properties | where key == "Result" | first | get value } catch { "" })
-    }
-  }
-}
-
-def user-service-state [unit: string] {
-  if not (command-exists "systemctl") {
-    {
-      observable: false
-      detail: "systemctl is absent from PATH"
-      load: ""
-      active: ""
-      sub: ""
-      service_result: ""
-      main_pid: 0
-      exec_main_status: 0
-    }
-  } else {
-    let result = (
-      ^systemctl --user show $unit \
-        --property=LoadState \
-        --property=ActiveState \
-        --property=SubState \
-        --property=MainPID \
-        --property=Result \
-        --property=ExecMainStatus \
-      | complete
-    )
-    let properties = if $result.exit_code == 0 {
-      $result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$'
-    } else {
-      []
-    }
-    let load = try { $properties | where key == "LoadState" | first | get value } catch { "" }
-    {
-      observable: ($result.exit_code == 0)
-      detail: (command-detail $result)
-      load: $load
-      active: (try { $properties | where key == "ActiveState" | first | get value } catch { "" })
-      sub: (try { $properties | where key == "SubState" | first | get value } catch { "" })
-      service_result: (try { $properties | where key == "Result" | first | get value } catch { "" })
       main_pid: (try { $properties | where key == "MainPID" | first | get value | into int } catch { 0 })
       exec_main_status: (try { $properties | where key == "ExecMainStatus" | first | get value | into int } catch { 0 })
     }
   }
+}
+
+def service-state-failed [state: record] {
+  ($state.active == "failed") or ($state.service_result not-in ["" "success"])
 }
 
 def service-state-observation [name: string, state: record, accepted_substates: list<string>] {
@@ -137,7 +107,7 @@ def service-state-observation [name: string, state: record, accepted_substates: 
     observation $name "UNPROVEN" $state.detail
   } else if $state.load != "loaded" {
     observation $name "FAIL" $"($state.load)/($state.active)/($state.sub); the declared unit is not loaded"
-  } else if ($state.active == "failed") or ($state.service_result == "failed") {
+  } else if (service-state-failed $state) {
     observation $name "FAIL" $"($state.active)/($state.sub), Result=($state.service_result)"
   } else if ($state.active == "active") and ($state.sub in $accepted_substates) {
     observation $name "PASS" $"($state.active)/($state.sub)"
@@ -146,12 +116,39 @@ def service-state-observation [name: string, state: record, accepted_substates: 
   }
 }
 
+def loopback-tcp-listener-state [port: int] {
+  let socket = if (command-exists "ss") {
+    ^ss -H --tcp --listening --numeric $"sport = :($port)" | complete
+  } else {
+    { exit_code: 127, stdout: "", stderr: "ss is unavailable" }
+  }
+  let listener_lines = (
+    $socket.stdout
+    | lines
+    | where { |line| $line | str trim | is-not-empty }
+  )
+  let loopback_pattern = ('^\s*LISTEN\s+\d+\s+\d+\s+127\.0\.0\.1:' + ($port | into string) + '\s+')
+  let loopback_lines = (
+    $listener_lines
+    | where { |line| $line =~ $loopback_pattern }
+  )
+  {
+    observable: (not (
+      ($socket.exit_code != 0)
+      or (($socket.stderr | str trim | is-not-empty) and ($listener_lines | is-empty))
+    ))
+    detail: (command-detail $socket)
+    listener_count: ($listener_lines | length)
+    loopback_only: ((($listener_lines | length) == 1) and (($loopback_lines | length) == 1))
+  }
+}
+
 def tailscale-observations [target_host: string] {
-  let daemon_state = (system-service-state "tailscaled.service")
+  let daemon_state = (systemd-unit-state "tailscaled.service")
   let daemon_check = (
     service-state-observation "Tailscale daemon" $daemon_state ["running"]
   )
-  let status_result = if (external-command-exists "tailscale") {
+  let status_result = if (command-exists "tailscale") {
     ^tailscale status --json | complete
   } else {
     { exit_code: 127, stdout: "", stderr: "tailscale is absent from PATH" }
@@ -163,7 +160,7 @@ def tailscale-observations [target_host: string] {
     ""
   }
   let status_detail = (command-detail $status_result)
-  let backend_check = if not (external-command-exists "tailscale") {
+  let backend_check = if not (command-exists "tailscale") {
     observation "Tailscale backend" "FAIL" "tailscale is absent from PATH"
   } else if not $parsed_status.ok {
     if $status_result.exit_code == 0 {
@@ -210,10 +207,6 @@ def tailscale-observations [target_host: string] {
 }
 
 def command-exists [name: string] {
-  not (which $name | is-empty)
-}
-
-def external-command-exists [name: string] {
   which --all $name | any { |entry| $entry.type == "external" }
 }
 
@@ -226,10 +219,6 @@ def is-socket [path: string] {
 def short-hostname [] {
   let hostname = (sys host | get hostname | str downcase | str trim)
   $hostname | split row "." | first
-}
-
-def config-columns [value: any] {
-  try { $value | columns } catch { [] }
 }
 
 def helix-health-confirms-tools [health: string] {
@@ -274,7 +263,7 @@ def result-exit-code [checks: list<record>] {
 }
 
 def t3-connect-status-observation [name: string, state_dir: string] {
-  if not (external-command-exists "t3") {
+  if not (command-exists "t3") {
     return (observation $name "UNPROVEN" "t3 CLI is absent from PATH")
   }
 
@@ -375,7 +364,7 @@ def common-observations [
   let jj_metadata = ($repo | path join ".jj")
   let ownership_check = if ($repo | is-empty) or not ($repo | path exists) {
     observation "Repository metadata ownership" "UNPROVEN" "repository is unavailable"
-  } else if not (external-command-exists "find") {
+  } else if not (command-exists "find") {
     observation "Repository metadata ownership" "UNPROVEN" "find is absent from PATH"
   } else {
     let existing_metadata = [$git_metadata $jj_metadata] | where { |path| $path | path exists }
