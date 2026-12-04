@@ -1,5 +1,6 @@
 {
   appearance,
+  niriPackage,
   niriWindowRules,
   config,
   lib,
@@ -10,16 +11,44 @@ let
   noctaliaTemplateDirectory = "${config.programs.noctalia.package}/share/noctalia/assets/templates";
   brightnessctl = lib.getExe pkgs.brightnessctl;
   ghostty = lib.getExe config.programs.ghostty.package;
+  niriusPackage = pkgs.nirius.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./nirius-scratchpad-id-and-hide.patch ];
+  });
+  niriusd = lib.getExe' niriusPackage "niriusd";
+  niriFloatCtl =
+    pkgs.runCommand "niri-float-ctl"
+      {
+        nativeBuildInputs = [
+          pkgs.gcc
+          pkgs.pkg-config
+        ];
+        buildInputs = [ pkgs.jansson ];
+      }
+      ''
+        mkdir -p "$out/bin"
+        cc -O2 -std=c11 -Wall -Wextra -Werror \
+          ${./niri-float-ctl.c} \
+          $(pkg-config --cflags --libs jansson) -lm \
+          -o "$out/bin/niri-float-ctl"
+      '';
+  niriFloatCtlBin = lib.getExe' niriFloatCtl "niri-float-ctl";
   noctalia = lib.getExe config.programs.noctalia.package;
   playerctl = lib.getExe pkgs.playerctl;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
   yazi = lib.getExe config.programs.yazi.package;
 in
 {
+  home.packages = [
+    niriFloatCtl
+    niriusPackage
+  ];
+
   wayland.windowManager.niri = {
     enable = true;
+    package = niriPackage;
 
     settings = {
+      spawn-at-startup = [ [ niriusd ] ];
       cursor = {
         xcursor-theme = appearance.cursor.name;
         xcursor-size = appearance.cursor.size;
@@ -230,6 +259,9 @@ in
           "session"
           "lock-and-suspend"
         ];
+        Mod = {
+          release.toggle-overview = [ ];
+        };
         "Mod+Tab" = {
           _props.repeat = false;
           toggle-overview = [ ];
@@ -298,6 +330,25 @@ in
             "set-mute"
             "@DEFAULT_AUDIO_SOURCE@"
             "toggle"
+          ];
+        };
+        "Mod+V" = {
+          _props = {
+            repeat = false;
+            "allow-when-locked" = true;
+            hotkey-overlay-title = "Push-to-talk (hold to unmute mic)";
+          };
+          press.spawn = [
+            wpctl
+            "set-mute"
+            "@DEFAULT_AUDIO_SOURCE@"
+            "0"
+          ];
+          release.spawn = [
+            wpctl
+            "set-mute"
+            "@DEFAULT_AUDIO_SOURCE@"
+            "1"
           ];
         };
         XF86MonBrightnessUp = {
@@ -439,8 +490,24 @@ in
           move-window-to-tiling = [ ];
         };
         "Mod+Ctrl+I" = {
-          _props.repeat = false;
-          move-window-to-floating = [ ];
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Float window with default size and cascade";
+          };
+          spawn = [
+            niriFloatCtlBin
+            "float"
+          ];
+        };
+        "Mod+Shift+I" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Hide or restore all floating windows";
+          };
+          spawn = [
+            niriFloatCtlBin
+            "toggle-hide"
+          ];
         };
         "Mod+Ctrl+Left".move-column-to-monitor-left = [ ];
         "Mod+Ctrl+Right".move-column-to-monitor-right = [ ];

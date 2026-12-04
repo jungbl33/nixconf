@@ -1,4 +1,8 @@
-{ pkgs, cosmicSource }:
+{
+  pkgs,
+  cosmicSource,
+  niriPackage ? pkgs.niri,
+}:
 let
   python = pkgs.python3.withPackages (ps: [
     ps.lark
@@ -9,7 +13,7 @@ pkgs.runCommand "niri-community-window-rules"
   {
     nativeBuildInputs = [
       python
-      pkgs.niri
+      niriPackage
     ];
     meta.license = pkgs.lib.licenses.gpl3Only;
   }

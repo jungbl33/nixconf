@@ -131,7 +131,13 @@ window after activation.
 Niri imports the released [COSMIC floating exceptions](https://github.com/pop-os/cosmic-comp/blob/master/data/tiling-exceptions.ron)
 from the pinned Nixpkgs source. These rules affect placement only. Includes are
 applied in order, so a later local rule can set `open-floating false` to tile
-a matching app. Firefox and Zen picture-in-picture use the rules above.
+a matching app. Firefox and Zen picture-in-picture use the rules above. Manually
+floating a window (`Super+Ctrl+I`) runs `niri-float-ctl` to give first-time
+floating windows a default `60% × 70%` size, stagger placement away from existing
+floating windows on the same workspace, and register the window with `niriusd`
+(skipping PiP windows). `Super+Shift+I` hides or restores all floating windows on
+the current workspace in one keypress via `niriusd` (preserving focus on tiling
+and keeping browser PiP visible).
 
 An input update can change the imported matches. Inspect the generated KDL with
 `nix build --no-link --print-out-paths .#checks.x86_64-linux.niri-window-rules`.
@@ -159,7 +165,8 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | `1..9,0` | Focus the indexed workspace |
 | `Ctrl+H/L` | Move the column left/right, or move the floating window left/right |
 | `Ctrl+J/K` | Move the window down/up within its column, then to the adjacent workspace at the edge. Floating windows move down/up on screen |
-| `Ctrl+U/I` | Send the selected window to the tiling/floating layer |
+| `Ctrl+U/I` | Send the selected window to tiling, or float it (`60% × 70%` first-float default size + non-overlapping cascade + scratchpad registration) |
+| `Shift+I` | Hide or restore all floating windows on the current workspace via `niriusd` (excluding browser PiP) |
 | `Alt+J/K` | Transfer the whole column, or floating window, to the adjacent workspace and follow |
 | `Alt+Shift+J/K` | Transfer only the selected window (tiled or floating) to the adjacent workspace and follow |
 | `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
@@ -177,8 +184,9 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | `T` | Toggle the column's vertical split/tab display without changing membership |
 | `F`, `Shift+F`, `M` | Toggle full column width, fullscreen, or ordinary window maximization |
 | `C` | Center the view on the tiled column, or center the floating window's position |
-| `Tab`, `Space` | Toggle overview or launcher |
+| `Super` (release alone), `Tab`, `Space` | Toggle overview (tapping Super alone or Super+Tab) or launcher |
 | `Enter`, `E`, `B`, `Q` | Open a terminal, file manager, browser, or close the selected window |
+| `V` (hold) | Push-to-talk: unmute the default audio source while held and mute on release (`allow-when-locked`) |
 | `S`, `,` | Toggle control center or shell settings |
 | `Escape`, `Shift+Escape` | Lock, or lock and suspend |
 | `Shift+/` (`?`) | Show native shortcut help |
@@ -191,8 +199,11 @@ opens an unrelated recent-window switcher. Print / Ctrl+Print / Alt+Print retain
 region / screen / window capture. Device keys retain volume, brightness, and
 playback control. Launches, closes, toggles, layer switches, column membership
 edits, preset cycles, and captures do not repeat while held; directional
-navigation, rearrangement, and size increments do. Overview on release of Super
-alone remains deferred.
+navigation, rearrangement, and size increments do. Workstations track
+`niri-unstable` from `niri-nix` (`26.04-unstable-2026-11-28`) for animated
+cross-workspace window movement, bare-`Super` release overview, guaranteed
+press/release binds (`Super+V` push-to-talk), and the `GlobalShortcuts` portal
+via `xdg-desktop-portal-gnome`.
 
 A group is a Niri column; browser tabs are a different object. Membership edits
 and tab display do nothing to floating windows. Width is shared by a tiled

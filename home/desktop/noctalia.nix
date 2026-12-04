@@ -6,7 +6,6 @@
 }:
 let
   noctalia = lib.getExe config.programs.noctalia.package;
-  niriusd = "${pkgs.nirius}/bin/niriusd";
   themeProtocol = import ./theme/protocol.nix { inherit config lib pkgs; };
 in
 {
@@ -62,13 +61,12 @@ in
     };
   };
 
-  # Keep startup ordering of the shell, its independent maintenance worker,
-  # and the compositor helper identical to the existing session.
+  # Keep startup ordering of the shell and its independent maintenance worker
+  # explicit; Niri owns compositor-helper startup (`niriusd`) in `./niri.nix`.
   wayland.windowManager.niri.settings = {
     spawn-at-startup = [
       [ noctalia ]
       [ (lib.getExe themeProtocol.applyCommunityThemes) ]
-      [ niriusd ]
     ];
   };
 

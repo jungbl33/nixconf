@@ -1,0 +1,69 @@
+--- a/src/cmds.rs
++++ b/src/cmds.rs
+@@ -128,6 +128,9 @@
+             help = "Toggle scratchpad state without moving the window"
+         )]
+         no_move: bool,
++        #[clap(long, help = "Toggle scratchpad state of this exact window id")]
++        #[serde(default)]
++        id: Option<u64>,
+     },
+     /// Shows a window from the scratchpad or moves it back to the scratchpad
+     /// if the current window is a scratchpad window.  Repeated invocations
+@@ -148,6 +151,9 @@
+     /// if current window is a scratchpad window.
+     ScratchpadShowAll,
+ 
++    /// Moves all scratchpad windows back to the scratchpad workspace.
++    ScratchpadHideAll,
++
+     /// Lists all scratchpad windows.
+     ListScratchpad,
+ }
+@@ -319,11 +325,13 @@
+         NiriusCmd::ScratchpadToggle {
+             match_opts,
+             no_move,
+-        } => scratchpad_toggle(match_opts, *no_move),
++            id,
++        } => scratchpad_toggle(match_opts, *no_move, *id),
+         NiriusCmd::ScratchpadShow { match_opts, id } => {
+             scratchpad_show(match_opts, *id)
+         }
+         NiriusCmd::ScratchpadShowAll => scratchpad_show_all(),
++        NiriusCmd::ScratchpadHideAll => scratchpad_move(),
+         NiriusCmd::ListScratchpad => list_scratchpad(),
+     }
+ }
+@@ -822,19 +830,22 @@
+ fn scratchpad_toggle(
+     match_opts: &MatchOptions,
+     no_move: bool,
++    id: Option<u64>,
+ ) -> Result<String, String> {
+     let mut state = STATE.write().expect("Could not write() STATE.");
+     let matcher = WindowMatcher::new(match_opts, &state)?;
+ 
+-    if let Some(window_id) = if match_opts.is_empty() {
+-        state.get_focused_win_id()
+-    } else {
+-        state
+-            .all_windows
+-            .iter()
+-            .find(|w| matcher.matches(w, &state.all_workspaces))
+-            .map(|w| w.id)
+-    } {
++    if let Some(window_id) = id.or_else(|| {
++        if match_opts.is_empty() {
++            state.get_focused_win_id()
++        } else {
++            state
++                .all_windows
++                .iter()
++                .find(|w| matcher.matches(w, &state.all_workspaces))
++                .map(|w| w.id)
++        }
++    }) {
+         if toggle_vec_membership(window_id, &mut state.scratchpad_win_ids) {
+             drop(state);
+ 
