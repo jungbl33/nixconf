@@ -39,8 +39,8 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --vault)
-      if [[ $# -lt 2 ]]; then
-        printf 'host-setup-obsidian-sync: missing value for --vault\n' >&2
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        printf 'host-setup-obsidian-sync: missing or empty value for --vault\n' >&2
         exit 2
       fi
       vault_ref="$2"
@@ -53,6 +53,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$mode" == "status" && ( "$upgrade" == "true" || "$force" == "true" || -n "$vault_ref" ) ]]; then
+  printf 'host-setup-obsidian-sync: --status cannot be combined with --upgrade, --force, or --vault\n' >&2
+  exit 2
+fi
 
 check_prereqs() {
   local ok=0
@@ -91,7 +96,7 @@ if [[ "$mode" == "status" ]]; then
 fi
 
 if [[ "$(id -u)" -eq 0 ]]; then
-  printf 'host-setup-obsidian-sync: run as jungblee without sudo so ~/.local and %s stay user-owned.\n' "$VAULT_PATH" >&2
+  printf 'host-setup-obsidian-sync: run as %s without sudo so ~/.local and %s stay user-owned.\n' "$USER_NAME" "$VAULT_PATH" >&2
   exit 1
 fi
 

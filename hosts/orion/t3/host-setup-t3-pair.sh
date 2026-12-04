@@ -18,34 +18,45 @@ Recovery pairing steps:
 EOF
 }
 
-if [[ $# -gt 0 ]]; then
-  case "$1" in
-    -h|--help)
-      if [[ $# -gt 1 ]]; then
-        printf 'host-setup-t3-pair: unexpected arguments with %s\n' "$1" >&2
-        usage >&2
-        exit 2
-      fi
-      usage
-      exit 0
-      ;;
-    --status)
-      if [[ $# -gt 1 ]]; then
-        printf 'host-setup-t3-pair: unexpected arguments with --status\n' >&2
-        usage >&2
-        exit 2
-      fi
-      rc=0
-      if ! systemctl --user is-active --quiet t3code.service; then
-        rc=1
-      fi
-      systemctl --user status t3code.service --no-pager || true
-      "$T3_BIN" connect status --base-dir "$T3_STATE" || true
-      printf '\nSSH forward command from workstation:\n'
-      printf '  ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s orion\n' "$LISTEN_PORT" "$LISTEN_PORT"
-      exit "$rc"
-      ;;
+want_help=false
+want_status=false
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) want_help=true ;;
+    --status) want_status=true ;;
   esac
+done
+
+if [[ "$want_help" == "true" ]]; then
+  if [[ $# -gt 1 ]]; then
+    printf 'host-setup-t3-pair: unexpected arguments with -h/--help\n' >&2
+    usage >&2
+    exit 2
+  fi
+  usage
+  exit 0
+fi
+
+if [[ "$want_status" == "true" ]]; then
+  if [[ $# -gt 1 ]]; then
+    printf 'host-setup-t3-pair: --status cannot be combined with other arguments\n' >&2
+    usage >&2
+    exit 2
+  fi
+  rc=0
+  if ! systemctl --user is-active --quiet t3code.service; then
+    rc=1
+  fi
+  systemctl --user status t3code.service --no-pager || true
+  "$T3_BIN" connect status --base-dir "$T3_STATE" || true
+  printf '\nSSH forward command from workstation:\n'
+  printf '  ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s orion\n' "$LISTEN_PORT" "$LISTEN_PORT"
+  exit "$rc"
+fi
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  printf 'host-setup-t3-pair: run as %s without sudo so pairing state stays user-owned.\n' "$USER_NAME" >&2
+  exit 1
 fi
 
 has_base_url=false

@@ -71,11 +71,7 @@ if [[ "$mode" == "status" && "$force" == "true" ]]; then
   exit 2
 fi
 
-if [[ "$(uname -n)" == "orion" ]]; then
-  t3_state_dir="$HOME/.local/state/t3code/orion"
-else
-  t3_state_dir="$HOME/.t3"
-fi
+t3_state_dir="$HOME/$T3_STATE_REL"
 
 codex_ok() {
   "$CODEX_BIN" login status </dev/null >/dev/null 2>&1

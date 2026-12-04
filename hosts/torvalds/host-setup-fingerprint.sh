@@ -47,6 +47,15 @@ force=false
 finger="$default_finger"
 finger_explicit=false
 
+set_mode() {
+  local next_mode="$1" flag="$2"
+  if [[ "$mode" != "enroll" && "$mode" != "$next_mode" ]]; then
+    printf 'host-setup-fingerprint: %s cannot be combined with other actions\n' "$flag" >&2
+    exit 2
+  fi
+  mode="$next_mode"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -54,15 +63,15 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --list)
-      mode="list"
+      set_mode "list" "--list"
       shift
       ;;
     --status)
-      mode="status"
+      set_mode "status" "--status"
       shift
       ;;
     --verify)
-      mode="verify"
+      set_mode "verify" "--verify"
       shift
       ;;
     --force)
@@ -70,8 +79,8 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -f|--finger)
-      if [[ $# -lt 2 ]]; then
-        printf 'host-setup-fingerprint: missing value for %s\n' "$1" >&2
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        printf 'host-setup-fingerprint: missing or empty value for %s\n' "$1" >&2
         exit 2
       fi
       finger="$2"
@@ -86,17 +95,22 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$force" == "true" && "$mode" != "enroll" ]]; then
+  printf 'host-setup-fingerprint: --force is only valid for fingerprint enrollment\n' >&2
+  exit 2
+fi
+if [[ "$finger_explicit" == "true" && "$mode" == "list" ]]; then
+  printf 'host-setup-fingerprint: -f/--finger cannot be combined with --list\n' >&2
+  exit 2
+fi
+
 case "$mode" in
   list)
     fprintd-list "$USER_NAME"
     ;;
   status)
-    enrolled="$(fprintd-list "$USER_NAME" 2>/dev/null || true)"
-    if [[ -n "$enrolled" ]]; then
-      printf '%s\n' "$enrolled"
-    else
-      fprintd-list "$USER_NAME"
-    fi
+    enrolled="$(fprintd-list "$USER_NAME")"
+    printf '%s\n' "$enrolled"
     if [[ "$finger_explicit" == "true" ]]; then
       if is_finger_enrolled "$enrolled" "$finger"; then
         exit 0

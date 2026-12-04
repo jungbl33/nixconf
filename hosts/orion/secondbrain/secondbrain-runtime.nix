@@ -190,6 +190,7 @@ let
     ];
     runtimeEnv = {
       HOME_DIR = homeDirectory;
+      USER_NAME = userName;
       OB_BIN = obExecutable;
       AUTH_TOKEN = authToken;
       VAULT_PATH = vaultPath;

@@ -22,6 +22,15 @@ EOF
 mode="install"
 force=false
 
+set_mode() {
+  local next_mode="$1" flag="$2"
+  if [[ "$mode" != "install" && "$mode" != "$next_mode" ]]; then
+    printf 'host-setup-sober: %s cannot be combined with other actions\n' "$flag" >&2
+    exit 2
+  fi
+  mode="$next_mode"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -29,7 +38,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --status)
-      mode="status"
+      set_mode "status" "--status"
       shift
       ;;
     --force)
@@ -37,7 +46,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --update)
-      mode="update"
+      set_mode "update" "--update"
       shift
       ;;
     *)
@@ -47,6 +56,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$mode" != "install" && "$force" == "true" ]]; then
+  printf 'host-setup-sober: --force cannot be combined with --status or --update\n' >&2
+  exit 2
+fi
 
 if [[ "$(id -u)" -eq 0 ]]; then
   printf 'host-setup-sober: run as jungblee without sudo so --user Flatpak state stays user-owned.\n' >&2

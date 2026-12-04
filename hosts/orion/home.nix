@@ -16,6 +16,9 @@ let
       pkgs.coreutils
       pkgs.jq
     ];
+    runtimeEnv = {
+      USER_NAME = config.home.username;
+    };
     text = builtins.readFile ./host-setup-onepassword.sh;
   };
 in

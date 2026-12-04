@@ -337,6 +337,7 @@ let
       T3_BIN = t3Executable;
       T3_STATE = t3State;
       LISTEN_PORT = toString listenPort;
+      USER_NAME = userName;
     };
     text = builtins.readFile ./host-setup-t3-pair.sh;
   };

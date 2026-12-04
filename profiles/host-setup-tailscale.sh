@@ -1,6 +1,4 @@
 # host-setup: Enroll this host into the tailnet via QR login
-mapfile -t extra_up_flags < <(jq -r '.up[]' "$TAILSCALE_FLAGS_FILE")
-mapfile -t extra_set_flags < <(jq -r '.set[]' "$TAILSCALE_FLAGS_FILE")
 
 usage() {
   cat <<EOF
@@ -47,6 +45,7 @@ print_exit_node_note() {
 
 mode="setup"
 force=false
+saw_double_dash=false
 extra_args=()
 
 while [[ $# -gt 0 ]]; do
@@ -64,6 +63,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --)
+      saw_double_dash=true
       shift
       extra_args+=("$@")
       break
@@ -75,6 +75,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$mode" == "status" && ( "$force" == "true" || "$saw_double_dash" == "true" ) ]]; then
+  printf 'host-setup-tailscale: --status cannot be combined with --force or extra arguments\n' >&2
+  exit 2
+fi
 
 status_json="$(tailscale status --json 2>/dev/null || true)"
 backend_state="Unavailable"
@@ -105,6 +110,13 @@ if [[ "$backend_state" == "Running" && "$force" == "false" && ${#extra_args[@]} 
   print_exit_node_note
   exit 0
 fi
+
+if ! jq -e '(.up | type == "array") and (.set | type == "array")' "$TAILSCALE_FLAGS_FILE" >/dev/null; then
+  printf 'host-setup-tailscale: invalid flags file: %s\n' "$TAILSCALE_FLAGS_FILE" >&2
+  exit 1
+fi
+mapfile -t extra_up_flags < <(jq -r '.up[]' "$TAILSCALE_FLAGS_FILE")
+mapfile -t extra_set_flags < <(jq -r '.set[]' "$TAILSCALE_FLAGS_FILE")
 
 run_as_root tailscale up --qr "${extra_up_flags[@]}" "${extra_args[@]}"
 if [[ ${#extra_set_flags[@]} -gt 0 ]]; then

@@ -186,6 +186,7 @@ let
     let
       torvaldsBin = hostBins.torvalds;
       orionBin = hostBins.orion;
+      neumannBin = hostBins.neumann;
     in
     ''
       (
@@ -204,10 +205,32 @@ let
           expect_exit 2 "torvalds: $setup_cmd --bogus-flag" "$setup_cmd" --bogus-flag
         done
 
-        expect_exit 2 "orion: host-setup-onepassword --bogus-flag" \
-          "${orionBin}/bin/host-setup-onepassword" --bogus-flag
+        expect_exit 2 "torvalds: host-setup-tailscale --status --force" \
+          host-setup-tailscale --status --force
+        expect_exit 2 "torvalds: host-setup-tailscale --status -- --qr" \
+          host-setup-tailscale --status -- --qr
         expect_exit 2 "torvalds: host-setup-fingerprint --status --bogus" \
           host-setup-fingerprint --status --bogus
+        expect_exit 2 "torvalds: host-setup-fingerprint --list --status" \
+          host-setup-fingerprint --list --status
+        expect_exit 2 "torvalds: host-setup-fingerprint --verify --force" \
+          host-setup-fingerprint --verify --force
+        expect_exit 2 "torvalds: host-setup-fingerprint -f (empty)" \
+          host-setup-fingerprint -f ""
+        expect_exit 2 "orion: host-setup-onepassword --bogus-flag" \
+          "${orionBin}/bin/host-setup-onepassword" --bogus-flag
+        expect_exit 2 "orion: host-setup-onepassword --status --force" \
+          "${orionBin}/bin/host-setup-onepassword" --status --force
+        expect_exit 2 "orion: host-setup-t3-pair --ttl 5m --status" \
+          "${orionBin}/bin/host-setup-t3-pair" --ttl 5m --status
+        expect_exit 2 "orion: host-setup-obsidian-sync --status --force" \
+          "${orionBin}/bin/host-setup-obsidian-sync" --status --force
+        expect_exit 2 "orion: host-setup-obsidian-sync --vault (empty)" \
+          "${orionBin}/bin/host-setup-obsidian-sync" --vault ""
+        expect_exit 2 "neumann: host-setup-sober --status --update" \
+          "${neumannBin}/bin/host-setup-sober" --status --update
+        expect_exit 2 "neumann: host-setup-sober --update --force" \
+          "${neumannBin}/bin/host-setup-sober" --update --force
 
         agy_home="$PWD/agy-torvalds"
         ${pkgs.coreutils}/bin/mkdir -p "$agy_home/home" "$agy_home/bin"

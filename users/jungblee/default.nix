@@ -4,7 +4,12 @@
   homeManagerModule,
   homeStateVersion,
 }:
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   hostSetupAi = pkgs.writeShellApplication {
     name = "host-setup-ai";
@@ -15,6 +20,7 @@ let
     runtimeEnv = {
       CLAUDE_BIN = lib.getExe claudeCodePackage;
       CODEX_BIN = lib.getExe codexPackage;
+      T3_STATE_REL = if config.networking.hostName == "orion" then ".local/state/t3code/orion" else ".t3";
       USER_NAME = "jungblee";
     };
     text = builtins.readFile ./host-setup-ai.sh;

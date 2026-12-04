@@ -20,13 +20,6 @@ EOF
 mode="guide"
 target_apps=()
 
-valid_app() {
-  case "$1" in
-    t3|zen|obsidian|fastmail|flectar|vesktop|steam|ritchie|sober) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -55,7 +48,7 @@ while [[ $# -gt 0 ]]; do
       exit 2
       ;;
     *)
-      if ! valid_app "$1"; then
+      if ! app_note "$1" >/dev/null 2>&1; then
         printf "host-setup-gui-apps: unknown app '%s'\n" "$1" >&2
         usage >&2
         exit 2
@@ -100,6 +93,7 @@ app_note() {
     steam) printf 'Sign in to Steam' ;;
     ritchie) printf 'Pair Moonlight PIN or save Ritchie RDP credentials in Remmina (ritchie-rdp)' ;;
     sober) printf 'Launch Sober, keep Automatic Roblox install, and sign in to Roblox' ;;
+    *) return 1 ;;
   esac
 }
 
@@ -114,6 +108,7 @@ app_launch_cmd() {
     steam) printf 'steam' ;;
     ritchie) printf 'moonlight' ;;
     sober) printf 'flatpak run org.vinegarhq.Sober' ;;
+    *) return 1 ;;
   esac
 }
 
@@ -126,7 +121,7 @@ optional_apps=(vesktop steam ritchie)
 if command -v flectar-mail >/dev/null 2>&1; then
   optional_apps=(flectar "${optional_apps[@]}")
 fi
-if [[ "$(uname -n)" == "neumann" ]] && command -v flatpak >/dev/null 2>&1; then
+if command -v flatpak >/dev/null 2>&1 && flatpak info --user org.vinegarhq.Sober >/dev/null 2>&1; then
   optional_apps+=(sober)
 fi
 
@@ -139,10 +134,13 @@ launch_app() {
     return 0
   fi
   if [[ "$app" == "sober" ]]; then
-    nohup flatpak run org.vinegarhq.Sober </dev/null >/dev/null 2>&1 &
+    if command -v flatpak >/dev/null 2>&1; then
+      nohup flatpak run org.vinegarhq.Sober </dev/null >/dev/null 2>&1 &
+    else
+      printf '  (flatpak is not on PATH)\n'
+    fi
   elif command -v "$cmd" >/dev/null 2>&1; then
-    local bin_base="${cmd%% *}"
-    if ! pgrep -u "$(id -u)" -x "$bin_base" >/dev/null 2>&1; then
+    if ! pgrep -u "$(id -u)" -x "$cmd" >/dev/null 2>&1; then
       nohup "$cmd" </dev/null >/dev/null 2>&1 &
     fi
   else
