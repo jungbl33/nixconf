@@ -165,15 +165,17 @@ in
 
         fastmail_setup=${lib.escapeShellArg (lib.getExe torvaldsFastmailSetup)}
         "$fastmail_setup" --help >/dev/null
-        if "$fastmail_setup" --bogus-flag >/dev/null 2>&1; then
-          echo "host-setup-fastmail accepted --bogus-flag" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 2
-        fi
-        if "$fastmail_setup" --notify-only --mail-only >/dev/null 2>&1; then
-          echo "host-setup-fastmail accepted mutually exclusive token scopes" >&2
+        for bad_args in "--bogus-flag" "--notify-only --mail-only" "--rekey --force"; do
+          if "$fastmail_setup" $bad_args >/dev/null 2>&1; then
+            echo "host-setup-fastmail accepted $bad_args" >&2
+            exit 1
+          else
+            rc=$?
+            test "$rc" -eq 2
+          fi
+        done
+        if "$fastmail_setup" --rekey -i "" >/dev/null 2>&1; then
+          echo "host-setup-fastmail accepted empty -i value" >&2
           exit 1
         else
           rc=$?

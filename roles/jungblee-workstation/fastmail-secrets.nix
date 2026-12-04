@@ -44,7 +44,8 @@ let
     ];
     runtimeEnv = {
       HOST_NAME = hostName;
-      HOST_ENROLLED = lib.boolToString (builtins.elem hostName (builtins.attrNames enrollmentData.hosts));
+      HOST_ENROLLED = lib.boolToString hostEnrolled;
+      AGE_IDENTITY_PATH = builtins.head config.age.identityPaths;
       NOTIFY_SECRET_PATH = "/run/agenix/fastmail-jmap-notify";
       MAIL_SECRET_PATH = "/run/agenix/fastmail-jmap-mail";
       DEFAULT_FLAKE_DIR = "/home/${userName}/nixconf";
