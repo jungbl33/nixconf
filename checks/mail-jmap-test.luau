@@ -226,6 +226,16 @@ local function jmapOk(methodResponses)
 	}
 end
 
+local function makePersistedState(emailState, notifiedIds)
+	return json.encode({
+		version = 1,
+		accountId = "u1234",
+		inboxId = "mb-inbox",
+		emailState = emailState,
+		notifiedIds = notifiedIds,
+	})
+end
+
 local function makeEmail(fields)
 	return {
 		id = fields.id,
@@ -552,13 +562,7 @@ end
 -- Test 3: Delivery failure does NOT advance emailState, and retry does NOT duplicate already-delivered mail
 do
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s20",
-			notifiedIds = { "old-1" },
-		}),
+		["/mock-data/state.json"] = makePersistedState("s20", { "old-1" }),
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
@@ -621,13 +625,7 @@ end
 -- Test 4: Suspend/resume + cannotCalculateChanges fallback catches up missed mail chronologically
 do
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s-stale",
-			notifiedIds = { "already-notified" },
-		}),
+		["/mock-data/state.json"] = makePersistedState("s-stale", { "already-notified" }),
 	})
 	local phase = "startup"
 	env.setHttpHandler(function(req)
@@ -710,7 +708,7 @@ do
 	assertEq(opens2, 2, "SSE reopened after resume")
 end
 
--- Test 5: Missing or empty token file retries cleanly without leaking secrets in logs
+-- Test 5: Missing or whitespace-only token file retries cleanly
 do
 	local env = makeMockHost({}, { tokenFileContent = false })
 	local svc = jmap.createService(env.host)
@@ -770,12 +768,7 @@ end
 -- Test 7: Email/get error inside Email/changes fails sync without advancing emailState
 do
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s30",
-		}),
+		["/mock-data/state.json"] = makePersistedState("s30"),
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
@@ -800,12 +793,7 @@ end
 -- Test 8: poll-fallback respects active syncRetry backoff after a failure
 do
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s40",
-		}),
+		["/mock-data/state.json"] = makePersistedState("s40"),
 	})
 	local mode = "ok"
 	env.setHttpHandler(function(req)
@@ -846,12 +834,7 @@ end
 -- Test 9: SSE 503 failure backs off independently without re-running full JMAP sync every 2s
 do
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s50",
-		}),
+		["/mock-data/state.json"] = makePersistedState("s50"),
 	})
 	local syncRequests = 0
 	env.setHttpHandler(function(req)
@@ -899,12 +882,7 @@ end
 -- Test 10: Deferred HTTP / notify-send across onSuspend/onResume & onConfigChanged reject stale callbacks cleanly
 do
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s60",
-		}),
+		["/mock-data/state.json"] = makePersistedState("s60"),
 	}, { deferHttp = true, deferNotify = true })
 
 	env.setHttpHandler(function(req)
@@ -979,12 +957,7 @@ end
 -- Test 11: hasMoreChanges pagination cap terminates cleanly at MAX_FOLLOW_UP_SYNCS
 do
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s0",
-		}),
+		["/mock-data/state.json"] = makePersistedState("s0"),
 	})
 	local step = 0
 	env.setHttpHandler(function(req)
@@ -1006,15 +979,10 @@ do
 	assertEq(env.sharedState.status, "retrying", "follow-up cap enters retrying cleanly without stack overflow")
 end
 
--- Test 12: max_notifications_per_sync = 1 emits 1 summary & UTF-8 truncation is codepoint-safe
+-- Test 12a: max_notifications_per_sync = 1 emits 1 summary
 do
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s70",
-		}),
+		["/mock-data/state.json"] = makePersistedState("s70"),
 	}, {
 		config = { max_notifications_per_sync = 1 },
 	})
@@ -1045,14 +1013,12 @@ do
 	assertEq(env.notifications[1].body, "2 unread emails in Inbox", "maxPerSync = 1 summary text")
 	local saved = json.decode(env.files["/mock-data/state.json"])
 	assertEq(#saved.notifiedIds, 2, "summary marks all email ids")
+end
 
+-- Test 12b: UTF-8 truncation and malformed byte sanitization are codepoint-safe
+do
 	local utf8Env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s70",
-		}),
+		["/mock-data/state.json"] = makePersistedState("s70"),
 	})
 	utf8Env.setHttpHandler(function(req)
 		if req.method == "GET" then
@@ -1090,8 +1056,41 @@ do
 	assert(string.find(koBody, "?", 1, true) ~= nil, "malformed UTF-8 byte replaced safely")
 end
 
--- Test 13: Duplicate/oversized notifiedIds on state.json load normalize without eviction drift,
---          plus RFC 6570 {?types,closeafter,ping} expansion and CRLF (\r\n) SSE framing
+-- Test 13a: Oversized notifiedIds on state.json load normalize without eviction drift
+do
+	local loadedIds = { "id-dup", "id-dup" }
+	for i = 1, 505 do
+		table.insert(loadedIds, "id-" .. tostring(i))
+	end
+
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s70", loadedIds),
+	})
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		return jmapOk({
+			{ "Email/changes", { newState = "s71", hasMoreChanges = false, created = {} }, "c" },
+			{ "Email/get", { list = {} }, "g" },
+			{ "Email/query", { ids = {}, total = 0 }, "u" },
+		})
+	end)
+
+	local svc = jmap.createService(env.host)
+	svc.init()
+
+	local saved = json.decode(env.files["/mock-data/state.json"])
+	assertEq(#saved.notifiedIds, 500, "oversized loaded list normalized to MAX_NOTIFIED_IDS")
+	local seen = {}
+	for _, id in ipairs(saved.notifiedIds) do
+		seen[id] = true
+	end
+	assert(seen["id-dup"] == nil and seen["id-5"] == nil, "oldest normalized entries evicted")
+	assert(seen["id-505"] == true, "most recent entry retained")
+end
+
+-- Test 13b: RFC 6570 {?types,closeafter,ping} query template expansion
 do
 	local querySessionJson = json.encode({
 		apiUrl = "https://api.fastmail.com/jmap/api/",
@@ -1100,26 +1099,15 @@ do
 			["urn:ietf:params:jmap:mail"] = "u1234",
 		},
 	})
-	local loadedIds = { "id-dup", "id-dup" }
-	for i = 1, 505 do
-		table.insert(loadedIds, "id-" .. tostring(i))
-	end
-
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s70",
-			notifiedIds = loadedIds,
-		}),
+		["/mock-data/state.json"] = makePersistedState("s70"),
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
 			return { ok = true, status = 200, body = querySessionJson }
 		end
 		return jmapOk({
-			{ "Email/changes", { newState = "s71", hasMoreChanges = false, created = {} }, "c" },
+			{ "Email/changes", { newState = "s70", hasMoreChanges = false, created = {} }, "c" },
 			{ "Email/get", { list = {} }, "g" },
 			{ "Email/query", { ids = {}, total = 0 }, "u" },
 		})
@@ -1134,37 +1122,47 @@ do
 		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
 		"RFC 6570 query expansion"
 	)
+end
 
-	-- Emit CRLF-terminated SSE lines triggering s71
+-- Test 13c: CRLF-terminated SSE frames trigger a real follow-up sync and advance emailState
+do
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s70"),
+	})
+	local nextSyncState = "s70"
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		return jmapOk({
+			{ "Email/changes", { newState = nextSyncState, hasMoreChanges = false, created = {} }, "c" },
+			{ "Email/get", { list = {} }, "g" },
+			{ "Email/query", { ids = {}, total = 0 }, "u" },
+		})
+	end)
+
+	local svc = jmap.createService(env.host)
+	svc.init()
+	local callsBeforeSse = env.httpCalls()
+
+	nextSyncState = "s71"
 	env.getStream().emitLine("event: state\r")
 	env.getStream().emitLine('data: {"changed":{"u1234":{"Email":"s71"}}}\r')
 	env.getStream().emitLine("\r")
 
+	assertEq(env.httpCalls(), callsBeforeSse + 1, "CRLF SSE triggered a real delta sync")
 	local saved = json.decode(env.files["/mock-data/state.json"])
-	assertEq(saved.emailState, "s71", "CRLF SSE triggered sync")
-	assertEq(#saved.notifiedIds, 500, "oversized loaded list normalized to MAX_NOTIFIED_IDS")
-	local seen = {}
-	for _, id in ipairs(saved.notifiedIds) do
-		seen[id] = true
-	end
-	assert(seen["id-dup"] == nil and seen["id-5"] == nil, "oldest normalized entries evicted")
-	assert(seen["id-505"] == true, "most recent entry retained")
+	assertEq(saved.emailState, "s71", "CRLF SSE advanced emailState from s70 to s71")
 end
 
--- Check directly that loading duplicate-heavy state.json caps persisted notifiedIds at 500 on next save
+-- Test: Loading duplicate-heavy notifiedIds deduplicates before appending new notifications
 do
 	local dupIds = {}
 	for _ = 1, 600 do
 		table.insert(dupIds, "same-id")
 	end
 	local env = makeMockHost({
-		["/mock-data/state.json"] = json.encode({
-			version = 1,
-			accountId = "u1234",
-			inboxId = "mb-inbox",
-			emailState = "s80",
-			notifiedIds = dupIds,
-		}),
+		["/mock-data/state.json"] = makePersistedState("s80", dupIds),
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
@@ -1191,6 +1189,74 @@ do
 	assertEq(#saved.notifiedIds, 2, "600 duplicate ids normalized to 1 before appending m-after")
 	assertEq(saved.notifiedIds[1], "same-id", "deduplicated existing id preserved")
 	assertEq(saved.notifiedIds[2], "m-after", "new notified id appended")
+end
+
+-- Test 14: finishSyncSuccess preserves "retrying" status while sseRetry backoff is pending
+do
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s90"),
+	})
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		return jmapOk({
+			{ "Email/changes", { newState = "s90", hasMoreChanges = false, created = {} }, "c" },
+			{ "Email/get", { list = {} }, "g" },
+			{ "Email/query", { ids = {}, total = 0 }, "u" },
+		})
+	end)
+	local failSse = true
+	env.setStreamFactory(function(stream)
+		if failSse then
+			stream.close({ ok = true, status = 503 })
+		end
+	end)
+
+	local svc = jmap.createService(env.host)
+	svc.init()
+	assertEq(env.sharedState.status, "retrying", "SSE failure sets status to retrying")
+
+	-- Manual IPC sync succeeds before SSE 2s backoff expires: status must stay retrying.
+	env.advanceMs(500)
+	svc.onIpc("sync")
+	assertEq(env.sharedState.status, "retrying", "successful JMAP sync keeps retrying while SSE backoff is pending")
+
+	-- Once SSE backoff expires and healthy stream traffic arrives, status becomes connected.
+	failSse = false
+	env.advanceMs(2000)
+	svc.update()
+	assert(env.getStream() ~= nil, "SSE reopens after backoff")
+	env.getStream().emitLine(": heartbeat")
+	assertEq(env.sharedState.status, "connected", "healthy SSE traffic clears retrying to connected")
+end
+
+-- Test 15: Reentrant suspend during httpStream startup stops the returned handle cleanly
+do
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s95"),
+	})
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		return jmapOk({
+			{ "Email/changes", { newState = "s95", hasMoreChanges = false, created = {} }, "c" },
+			{ "Email/get", { list = {} }, "g" },
+			{ "Email/query", { ids = {}, total = 0 }, "u" },
+		})
+	end)
+	local svc = jmap.createService(env.host)
+	env.setStreamFactory(function(_stream)
+		svc.onSuspend()
+	end)
+
+	svc.init()
+	local opens, stops = env.streamStats()
+	assertEq(opens, 1, "one stream open attempted")
+	assertEq(stops, 1, "returned handle stopped immediately after synchronous suspend")
+	assert(env.getStream() == nil, "no active stream left after reentrant suspend")
+	assertEq(env.sharedState.status, "suspended", "status remains suspended")
 end
 
 print("FASTMAIL_JMAP_LUAU_TESTS_PASSED")

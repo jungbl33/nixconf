@@ -13,7 +13,7 @@ Options:
   --notify-only       Encrypt only fastmail-jmap-notify.age (Mail read-only scope)
   --mail-only         Encrypt only fastmail-jmap-mail.age (Mail + Submission scope)
   --rekey             Re-encrypt existing .age files to current fastmail-enrollment.nix keys
-  -i, --identity KEY  Identity key path for --rekey (defaults to /etc/age/host.key via sudo)
+  -i, --identity KEY  Identity key path for --rekey (defaults to $AGE_IDENTITY_PATH via sudo)
   -h, --help          Show this help and post-setup steps
 
 Token scopes (Fastmail -> Settings -> Privacy & Security -> Integrations -> API tokens):
@@ -34,13 +34,8 @@ run_as_root() {
   fi
 }
 
-tmp_dir=""
-cleanup() {
-  if [[ -n "${tmp_dir:-}" ]]; then
-    rm -rf -- "$tmp_dir"
-  fi
-}
-trap cleanup EXIT
+staged_files=()
+trap 'if [[ ${#staged_files[@]} -gt 0 ]]; then rm -f -- "${staged_files[@]}"; fi' EXIT
 
 mode="setup"
 force=false
@@ -90,8 +85,8 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -i|--identity)
-      if [[ $# -lt 2 ]]; then
-        printf 'host-setup-fastmail: missing value for %s\n' "$1" >&2
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        printf 'host-setup-fastmail: missing or empty value for %s\n' "$1" >&2
         exit 2
       fi
       identity_path="$2"
@@ -107,6 +102,10 @@ done
 
 if [[ -n "$identity_path" && "$mode" != "rekey" ]]; then
   printf 'host-setup-fastmail: -i/--identity is only valid with --rekey\n' >&2
+  exit 2
+fi
+if [[ "$mode" == "rekey" && "$force" == "true" ]]; then
+  printf 'host-setup-fastmail: --rekey cannot be combined with --force\n' >&2
   exit 2
 fi
 if [[ "$mode" == "rekey" && "$scope" != "both" ]]; then
@@ -129,25 +128,33 @@ enrollment_file="$rules_dir/fastmail-enrollment.nix"
 notify_age="$rules_dir/fastmail-jmap-notify.age"
 mail_age="$rules_dir/fastmail-jmap-mail.age"
 
+# Returns 0 if enrolled, 1 if absent from fastmail-enrollment.nix, 2 if unobservable.
 host_enrolled_in_repo() {
   if [[ ! -f "$enrollment_file" ]] || ! command -v nix-instantiate >/dev/null 2>&1; then
-    return 1
+    return 2
   fi
   local hosts_json=""
-  if ! hosts_json="$(nix-instantiate --json --eval --strict --argstr file "$enrollment_file" -E '{ file }: builtins.attrNames (import (/. + file)).hosts' 2>/dev/null)"; then
-    return 1
+  if ! hosts_json="$(nix-instantiate --json --eval --strict --argstr file "$enrollment_file" -E '{ file }: builtins.attrNames (import (/. + file)).hosts')"; then
+    printf 'host-setup-fastmail: failed to evaluate %s\n' "$enrollment_file" >&2
+    return 2
   fi
-  jq -e --arg host "$HOST_NAME" 'index($host) != null' >/dev/null 2>&1 <<<"$hosts_json"
+  if ! jq -e 'type == "array"' >/dev/null <<<"$hosts_json"; then
+    printf 'host-setup-fastmail: unexpected host list from %s\n' "$enrollment_file" >&2
+    return 2
+  fi
+  jq -e --arg host "$HOST_NAME" 'index($host) != null' >/dev/null <<<"$hosts_json"
 }
 
 if [[ "$mode" == "status" ]]; then
   live_enrolled="$HOST_ENROLLED"
   if [[ -f "$enrollment_file" ]] && command -v nix-instantiate >/dev/null 2>&1; then
-    if host_enrolled_in_repo; then
-      live_enrolled="true"
-    else
-      live_enrolled="false"
-    fi
+    enroll_rc=0
+    host_enrolled_in_repo || enroll_rc=$?
+    case "$enroll_rc" in
+      0) live_enrolled="true" ;;
+      1) live_enrolled="false" ;;
+      *) live_enrolled="unknown" ;;
+    esac
   fi
 
   notify_age_state="missing"
@@ -213,23 +220,21 @@ fi
 
 read_recipients() {
   local secret_name="$1"
-  local -n out_keys="$2"
+  local enrolled_count="$2"
+  local -n out_keys="$3"
   local keys_json=""
   keys_json="$(nix-instantiate --json --eval --strict \
     --argstr rules "$rules_file" \
     --argstr secret "$secret_name" \
     -E '{ rules, secret }: (builtins.getAttr secret (import (/. + rules))).publicKeys')"
+  # shellcheck disable=SC2034
   mapfile -t out_keys < <(jq -r '.[]' <<<"$keys_json")
 
-  local -a age_keys=()
-  local key=""
-  for key in "${out_keys[@]}"; do
-    if [[ "$key" == age1* ]]; then
-      age_keys+=("$key")
-    fi
-  done
-  if [[ ${#age_keys[@]} -lt 2 ]]; then
-    printf 'host-setup-fastmail: %s requires at least two age1 recipients (host key + recovery key).\n' "$secret_name" >&2
+  local unique_age_count=""
+  unique_age_count="$(jq -r '[.[] | select(startswith("age1"))] | unique | length' <<<"$keys_json")"
+  if [[ "$unique_age_count" -le "$enrolled_count" ]]; then
+    printf 'host-setup-fastmail: %s requires an independent administrator age1 recovery recipient in addition to all %s enrolled hosts.\n' \
+      "$secret_name" "$enrolled_count" >&2
     return 1
   fi
 }
@@ -245,7 +250,7 @@ read_token() {
   local label="$1"
   local token=""
   if [[ -t 0 ]]; then
-    read -r -s -p "Enter Fastmail $label API token: " token
+    read -r -s -p "Enter Fastmail $label API token: " token || true
     printf '\n' >&2
   else
     IFS= read -r token || true
@@ -263,8 +268,11 @@ read_token() {
   token_value="$token"
 }
 
-tmp_dir="$(mktemp -d)"
-chmod 0700 "$tmp_dir"
+enrolled_host_count="$(
+  nix-instantiate --json --eval --strict \
+    --argstr file "$enrollment_file" \
+    -E '{ file }: builtins.length (builtins.attrNames (import (/. + file)).hosts)'
+)"
 
 if [[ "$mode" == "rekey" ]]; then
   if [[ -n "$identity_path" ]]; then
@@ -273,50 +281,63 @@ if [[ "$mode" == "rekey" ]]; then
       exit 1
     fi
   else
-    if ! run_as_root test -s /etc/age/host.key; then
-      printf "host-setup-fastmail: missing /etc/age/host.key; pass -i <recovery.key> or run 'host-setup age-key'.\n" >&2
+    if ! run_as_root test -s "$AGE_IDENTITY_PATH"; then
+      printf "host-setup-fastmail: missing %s; pass -i <recovery.key> or run 'host-setup age-key'.\n" "$AGE_IDENTITY_PATH" >&2
       exit 1
     fi
   fi
 
-  local_file=""
-  for local_file in fastmail-jmap-notify.age fastmail-jmap-mail.age; do
+  rekey_files=(fastmail-jmap-notify.age fastmail-jmap-mail.age)
+  rekey_staged=()
+  rekey_targets=()
+  for local_file in "${rekey_files[@]}"; do
     target_path="$rules_dir/$local_file"
     if [[ ! -s "$target_path" ]]; then
       printf 'host-setup-fastmail: missing %s to rekey.\n' "$target_path" >&2
       exit 1
     fi
     recipients=()
-    read_recipients "$local_file" recipients
+    read_recipients "$local_file" "$enrolled_host_count" recipients
     encrypt_args=()
     for recipient in "${recipients[@]}"; do
       encrypt_args+=(-r "$recipient")
     done
-    tmp_out="$tmp_dir/$local_file"
+    tmp_out="$(mktemp "$rules_dir/.$local_file.XXXXXX")"
+    staged_files+=("$tmp_out")
     if [[ -n "$identity_path" ]]; then
       age -d -i "$identity_path" "$target_path" | age "${encrypt_args[@]}" -o "$tmp_out"
     else
-      run_as_root age -d -i /etc/age/host.key "$target_path" | age "${encrypt_args[@]}" -o "$tmp_out"
+      run_as_root age -d -i "$AGE_IDENTITY_PATH" "$target_path" | age "${encrypt_args[@]}" -o "$tmp_out"
     fi
     chmod 0644 "$tmp_out"
-    mv -f "$tmp_out" "$target_path"
-    printf 'Rekeyed %s\n' "$target_path"
+    rekey_staged+=("$tmp_out")
+    rekey_targets+=("$target_path")
   done
+
+  for idx in "${!rekey_targets[@]}"; do
+    mv -f "${rekey_staged[$idx]}" "${rekey_targets[$idx]}"
+    printf 'Rekeyed %s\n' "${rekey_targets[$idx]}"
+  done
+  staged_files=()
 
   sync_jj_state
   printf '\nNext:\n  nh os switch\n  host-setup fastmail --status\n'
   exit 0
 fi
 
-if ! host_enrolled_in_repo; then
+enroll_rc=0
+host_enrolled_in_repo || enroll_rc=$?
+if [[ "$enroll_rc" -eq 2 ]]; then
+  exit 1
+elif [[ "$enroll_rc" -ne 0 ]]; then
   printf "host-setup-fastmail: host '%s' is not in %s.\n" "$HOST_NAME" "$enrollment_file" >&2
   printf "Run 'host-setup age-key', add '%s = \"age1...\";' to %s, then re-run 'host-setup fastmail' or '--rekey'.\n" \
     "$HOST_NAME" "$enrollment_file" >&2
   exit 1
 fi
 
-if ! run_as_root test -s /etc/age/host.key; then
-  printf "host-setup-fastmail: missing /etc/age/host.key.\n" >&2
+if ! run_as_root test -s "$AGE_IDENTITY_PATH"; then
+  printf "host-setup-fastmail: missing %s.\n" "$AGE_IDENTITY_PATH" >&2
   printf "Run 'host-setup age-key' first, ensure %s matches its public key, then retry.\n" "$enrollment_file" >&2
   exit 1
 fi
@@ -354,7 +375,7 @@ for idx in "${!targets[@]}"; do
   label="${labels[$idx]}"
   target_path="$rules_dir/$secret_name"
   recipients=()
-  read_recipients "$secret_name" recipients
+  read_recipients "$secret_name" "$enrolled_host_count" recipients
   encrypt_args=()
   for recipient in "${recipients[@]}"; do
     encrypt_args+=(-r "$recipient")
@@ -362,12 +383,9 @@ for idx in "${!targets[@]}"; do
 
   token_value=""
   read_token "$label"
-  tmp_in="$tmp_dir/token.txt"
-  tmp_out="$tmp_dir/$secret_name"
-  umask 077
-  printf '%s' "$token_value" > "$tmp_in"
-  age "${encrypt_args[@]}" -o "$tmp_out" < "$tmp_in"
-  rm -f -- "$tmp_in"
+  tmp_out="$(mktemp "$rules_dir/.$secret_name.XXXXXX")"
+  staged_files+=("$tmp_out")
+  printf '%s' "$token_value" | age "${encrypt_args[@]}" -o "$tmp_out"
   chmod 0644 "$tmp_out"
   mv -f "$tmp_out" "$target_path"
   printf 'Encrypted %s\n' "$target_path"
