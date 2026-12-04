@@ -15,8 +15,19 @@ Options:
 EOF
 }
 
-mode="setup"
+mode=""
 force=false
+
+set_mode() {
+  local next_mode="$1" flag="$2"
+  if [[ -n "$mode" && "$mode" != "$next_mode" ]]; then
+    local current_flag="--${mode/daemon/daemon-only}"
+    printf 'host-setup-aven: %s cannot be combined with %s\n' "$flag" "$current_flag" >&2
+    usage >&2
+    exit 2
+  fi
+  mode="$next_mode"
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -25,15 +36,15 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --status)
-      mode="status"
+      set_mode "status" "$1"
       shift
       ;;
     --invite)
-      mode="invite"
+      set_mode "invite" "$1"
       shift
       ;;
     --daemon-only)
-      mode="daemon"
+      set_mode "daemon" "$1"
       shift
       ;;
     --force)
@@ -48,8 +59,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+mode="${mode:-setup}"
+
+if [[ "$force" == "true" && "$mode" != "setup" ]]; then
+  printf 'host-setup-aven: --force cannot be combined with --%s\n' "${mode/daemon/daemon-only}" >&2
+  usage >&2
+  exit 2
+fi
+
 if [[ "$mode" != "status" && "$(id -u)" -eq 0 ]]; then
-  printf 'host-setup-aven: run as jungblee without sudo so Aven config and daemon state stay user-owned.\n' >&2
+  printf 'host-setup-aven: run as %s without sudo so Aven config and daemon state stay user-owned.\n' "$USER_NAME" >&2
   exit 1
 fi
 

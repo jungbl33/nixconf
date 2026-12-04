@@ -13,6 +13,7 @@ let
     runtimeInputs = [ pkgs.coreutils ];
     runtimeEnv = {
       AVEN_BIN = lib.getExe avenDesktopPackage;
+      USER_NAME = userName;
     };
     text = builtins.readFile ./host-setup-aven.sh;
   };
