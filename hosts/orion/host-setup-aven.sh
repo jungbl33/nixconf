@@ -38,6 +38,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$mode" == "status" && "$force" == "true" ]]; then
+  printf 'host-setup-aven: --force cannot be combined with --status\n' >&2
+  usage >&2
+  exit 2
+fi
+
 if [[ "$mode" == "status" ]]; then
   rc=0
   if [[ -f "$SERVER_DATA_PATH" ]]; then
@@ -62,6 +68,9 @@ if [[ "$(id -u)" -eq 0 ]]; then
 fi
 
 if [[ ! -f "$SERVER_DATA_PATH" || "$force" == "true" ]]; then
+  if [[ "$force" == "true" ]] && systemctl is-active --quiet aven-server; then
+    sudo systemctl stop aven-server
+  fi
   "$AVEN_BIN" server setup --url "https://$SYNC_DOMAIN"
 else
   printf 'Aven server database already exists at %s (use --force to re-run setup).\n' "$SERVER_DATA_PATH"

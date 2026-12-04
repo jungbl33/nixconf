@@ -138,8 +138,26 @@ in
       ${
         if failures == [ ] then "" else throw "Aven contract failed: ${lib.concatStringsSep ", " failures}"
       }
+      expect_exit() {
+        local expected="$1" label="$2"
+        shift 2
+        local actual=0
+        "$@" >/dev/null 2>&1 || actual=$?
+        if [ "$actual" -ne "$expected" ]; then
+          echo "$label: expected exit $expected, got $actual" >&2
+          exit 1
+        fi
+      }
       ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --help >/dev/null
       ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --help >/dev/null
+      expect_exit 2 "orion: host-setup-aven --status --force" \
+        ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --status --force
+      expect_exit 2 "torvalds: host-setup-aven --status --invite" \
+        ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --status --invite
+      expect_exit 2 "torvalds: host-setup-aven --force --status" \
+        ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --status
+      expect_exit 2 "torvalds: host-setup-aven --force --daemon-only" \
+        ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --daemon-only
       touch "$out"
     '';
 }
