@@ -209,6 +209,15 @@ in
       in
       ''
         ${lib.escapeShellArg (lib.getExe ageKeyPkg)} --help >/dev/null
+        for bad_args in "--status --public-key" "--public-key --status" "--bogus-flag"; do
+          rc=0
+          # shellcheck disable=SC2086
+          ${lib.escapeShellArg (lib.getExe ageKeyPkg)} $bad_args >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -ne 2 ]; then
+            echo "host-setup-age-key $bad_args: expected exit 2, got $rc" >&2
+            exit 1
+          fi
+        done
       ''
     }
     touch "$out"

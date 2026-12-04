@@ -26,7 +26,18 @@ run_as_root() {
   fi
 }
 
-mode="setup"
+mode=""
+
+set_mode() {
+  local next_mode="$1" flag="$2"
+  if [[ -n "$mode" && "$mode" != "$next_mode" ]]; then
+    printf 'host-setup-age-key: %s cannot be combined with --%s\n' "$flag" "$mode" >&2
+    usage >&2
+    exit 2
+  fi
+  mode="$next_mode"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
@@ -34,11 +45,11 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --status)
-      mode="status"
+      set_mode "status" "$1"
       shift
       ;;
     --public-key)
-      mode="public-key"
+      set_mode "public-key" "$1"
       shift
       ;;
     *)
@@ -48,6 +59,8 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+mode="${mode:-setup}"
 
 case "$mode" in
   status)
@@ -76,10 +89,27 @@ case "$mode" in
   setup)
     run_as_root install -d -m 0700 -o root -g root "$KEY_DIR"
     if ! run_as_root test -s "$KEY_PATH"; then
-      run_as_root age-keygen -o "$KEY_PATH"
-      run_as_root chmod 0400 "$KEY_PATH"
-      printf 'Created new host age identity at %s\n' "$KEY_PATH"
+      tmp_key=""
+      trap '[[ -n "${tmp_key:-}" ]] && run_as_root rm -f -- "$tmp_key"' EXIT
+      tmp_key="$(run_as_root mktemp "$KEY_DIR/.host.key.XXXXXX")"
+      # shellcheck disable=SC2016
+      run_as_root "$BASH" -euo pipefail -c '"$1" > "$2" 2>/dev/null' _ "$(command -v age-keygen)" "$tmp_key"
+      run_as_root chmod 0400 "$tmp_key"
+      run_as_root mv -n -- "$tmp_key" "$KEY_PATH"
+      if ! run_as_root test -s "$KEY_PATH"; then
+        printf 'host-setup-age-key: failed to create non-empty identity at %s\n' "$KEY_PATH" >&2
+        exit 1
+      fi
+      if run_as_root test -e "$tmp_key"; then
+        run_as_root rm -f -- "$tmp_key"
+        printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
+      else
+        printf 'Created new host age identity at %s\n' "$KEY_PATH"
+      fi
+      tmp_key=""
+      trap - EXIT
     else
+      run_as_root chmod 0400 "$KEY_PATH"
       printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
     fi
     pub_key="$(run_as_root age-keygen -y "$KEY_PATH")"
