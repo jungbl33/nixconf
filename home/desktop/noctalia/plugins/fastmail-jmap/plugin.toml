@@ -1,13 +1,13 @@
 id = "jungblee/fastmail-jmap"
 name = "Fastmail JMAP"
 version = "1.0.0"
-plugin_api = 48
+plugin_api = 56
 author = "jungblee"
 license = "MIT"
 icon = "mail"
 description = "Fastmail JMAP SSE notification service with persistent catch-up across reboot and suspend."
 tags = ["mail", "jmap", "fastmail", "notifications"]
-dependencies = ["notify-send"]
+dependencies = ["aerc-open-mail"]
 
 [[setting]]
 key = "account"
@@ -53,7 +53,7 @@ key = "open_command"
 type = "string"
 label_key = "settings.open_command.label"
 description_key = "settings.open_command.description"
-default = "fastmail"
+default = "aerc-open-mail"
 
 [[service]]
 id = "jmap-notify"
@@ -62,3 +62,14 @@ entry = "service.luau"
 [[widget]]
 id = "inbox"
 entry = "widget.luau"
+
+[[panel]]
+id = "inbox-panel"
+entry = "panel.luau"
+width = 400
+height = "content"
+max_height = 560
+placement = "attached"
+position = "auto"
+open_near_click = true
+dismiss_on_outside_click = true
