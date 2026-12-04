@@ -25,6 +25,10 @@ function onIpc(event, _payload)
 	service.onIpc(event)
 end
 
+function onNotificationAction(actionId, context)
+	service.onNotificationAction(actionId, context)
+end
+
 function onExit(_signal, _reason)
 	service.onExit()
 end

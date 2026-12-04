@@ -1,5 +1,7 @@
 {
+  config,
   flectarMailPackage,
+  lib,
   pkgs,
   ...
 }:
@@ -8,10 +10,28 @@ let
 
   # Extend aerc's native Vaxis image viewer (full-resolution Kitty Graphics in
   # Ghostty) to decode image/gif and mislabeled application/octet-stream images,
-  # falling back cleanly to aerc's standard no-filter screen for non-images.
+  # falling back cleanly to aerc's standard no-filter screen for non-images, and
+  # expose a global `:view-uid` command for external IPC jumps.
   aercPackage = pkgs.aerc.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./aerc-inline-octet-stream-images.patch ];
+    patches = (old.patches or [ ]) ++ [
+      ./aerc-inline-octet-stream-images.patch
+      ./aerc-view-uid.patch
+    ];
   });
+
+  aercOpenMail = pkgs.writeShellApplication {
+    name = "aerc-open-mail";
+    runtimeInputs = [ pkgs.python3 ];
+    text = ''
+      if [[ -z "''${AERC_OPEN_MAIL_GHOSTTY:-}" ]]; then
+        export AERC_OPEN_MAIL_GHOSTTY=${lib.escapeShellArg (lib.getExe config.programs.ghostty.package)}
+      fi
+      if [[ -z "''${AERC_OPEN_MAIL_AERC:-}" ]]; then
+        export AERC_OPEN_MAIL_AERC=${lib.escapeShellArg (lib.getExe aercPackage)}
+      fi
+      exec ${lib.escapeShellArg (lib.getExe pkgs.python3)} ${./aerc-open-mail.py} "$@"
+    '';
+  };
 in
 {
   home.packages = [
@@ -20,8 +40,8 @@ in
     pkgs.fastmail-desktop
     # Alpha Rust native JMAP client (kept alongside Fastmail Desktop & aerc).
     flectarMailPackage
-    # Runtime helpers for HTML rendering and Noctalia's D-Bus notification delivery path.
-    pkgs.libnotify
+    # Launch/focus patched aerc directly onto a clicked JMAP message UID.
+    aercOpenMail
     pkgs.w3m
   ];
 
@@ -73,7 +93,7 @@ in
 
   programs.noctalia = {
     extraPackages = [
-      pkgs.libnotify
+      aercOpenMail
     ];
     # Omit plugins.source so Noctalia retains its built-in official, community,
     # and local (~/.local/share/noctalia/plugins) sources.
