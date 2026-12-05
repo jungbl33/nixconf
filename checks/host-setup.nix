@@ -380,15 +380,22 @@ let
         ${pkgs.coreutils}/bin/rm -rf "$grok_orion"
 
         gui_home="$PWD/gui-torvalds"
-        ${pkgs.coreutils}/bin/mkdir -p "$gui_home/home" "$gui_home/config"
+        ${pkgs.coreutils}/bin/mkdir -p "$gui_home/home" "$gui_home/config" "$gui_home/bin"
         expect_exit 1 "torvalds: host-setup-gui-apps --status (empty)" \
           ${pkgs.coreutils}/bin/env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status
         ${pkgs.coreutils}/bin/mkdir -p \
           "$gui_home/config/t3code-v2" \
           "$gui_home/config/zen" \
-          "$gui_home/config/obsidian" \
-          "$gui_home/config/com.fastmail.Fastmail"
+          "$gui_home/config/obsidian"
         HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" host-setup-gui-apps --status >/dev/null
+        printf '#!%s\nexit 0\n' ${lib.escapeShellArg pkgs.runtimeShell} > "$gui_home/bin/fastmail"
+        ${pkgs.coreutils}/bin/chmod +x "$gui_home/bin/fastmail"
+        expect_exit 1 "torvalds: host-setup-gui-apps --status (fastmail installed, uninitialized)" \
+          ${pkgs.coreutils}/bin/env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" \
+          PATH="$gui_home/bin:${torvaldsBin}/bin" host-setup-gui-apps --status
+        ${pkgs.coreutils}/bin/mkdir -p "$gui_home/config/com.fastmail.Fastmail"
+        HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$gui_home/bin:${torvaldsBin}/bin" \
+          host-setup-gui-apps --status >/dev/null
         HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" \
           host-setup-gui-apps zen >/dev/null
         expect_exit 2 "torvalds: host-setup-gui-apps bogus-app" \
