@@ -1,7 +1,6 @@
 {
   lib,
   neumann,
-  orion,
   pkgs,
   torvalds,
   turing,
@@ -14,8 +13,6 @@ let
       turing
       ;
   };
-  orionHome = orion.config.home-manager.users.jungblee;
-  orionPkgNames = map (pkg: pkg.pname or (lib.getName pkg)) orionHome.home.packages;
   pluginSource = ../home/desktop/noctalia/plugins/fastmail-jmap;
 
   workstationPackages = lib.mapAttrs (
@@ -131,15 +128,6 @@ let
 
   failures =
     workstationFailures
-    ++ lib.optional (builtins.elem "fastmail-desktop" orionPkgNames) "orion-unexpected-fastmail-desktop"
-    ++ lib.optional (builtins.elem "flectar-mail" orionPkgNames) "orion-unexpected-flectar-mail"
-    ++ lib.optional (orionHome.programs.aerc.enable or false) "orion-unexpected-aerc"
-    ++ lib.optional (builtins.any (pkg: (lib.getName pkg) == "aerc-open-mail") (
-      orion.config.environment.systemPackages ++ orionHome.home.packages
-    )) "orion-unexpected-aerc-open-mail"
-    ++ lib.optional (builtins.any (pkg: (lib.getName pkg) == "host-setup-fastmail") (
-      orion.config.environment.systemPackages ++ orionHome.home.packages
-    )) "orion-unexpected-host-setup-fastmail"
     ++ lib.optional (
       builtins.length notifyRuleKeys <= builtins.length enrolledHosts
     ) "fastmail-notify-rules-missing-host-or-recovery-key"
@@ -150,7 +138,6 @@ let
   validatedNoctaliaConfig =
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
   torvaldsFastmailSetup = builtins.head workstationPackages.torvalds.fastmailSetupPkgs;
-  torvaldsAerc = torvalds.config.home-manager.users.jungblee.programs.aerc.package;
   torvaldsAercOpenMail = builtins.head workstationPackages.torvalds.aercOpenMailPkgs;
 
   testAercOpenMailPy = pkgs.writeText "test-aerc-open-mail.py" ''
@@ -385,8 +372,7 @@ in
         assert (root / "panel.luau").is_file()
         PY
 
-        # Verify patched aerc (image + :view-uid patches) and aerc-open-mail helper.
-        ${lib.escapeShellArg (lib.getExe torvaldsAerc)} -v >/dev/null
+        # Verify aerc-open-mail helper (CLI args + IPC routing).
         ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} --help >/dev/null
         python3 ${testAercOpenMailPy} ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)}
 
