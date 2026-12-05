@@ -81,7 +81,8 @@ Orion의 서비스·데이터 수명도 host-local로 유지한다. 작은 설�
   폴더 대칭을 강제하는 분해(`btop.nix`), 새 `lib.mkForce` 우선순위를 들이는 조기
   추상화(`starship`)는 의도적으로 하지 않는다.
 - **진단과 개발 진입점도 같은 실용성 기준을 따른다.** `scripts/doctor.nu`는 얇은
-  진입점으로 두고 `scripts/doctor/{common,theme,workstation,orion}.nu`로 분리했다. 루트
+  진입점으로 두고 `scripts/doctor/{common,theme,workstation,orion}.nu`로 분리했다
+  (이후 `theme`은 `theme-formats.nu`·`theme-pipeline.nu`로 세분화). 루트
   `.envrc`는 `nix-direnv`의 `use flake`가 멀티 호스트 `flake.lock` 전체 입력을
   `nix flake archive`로 다운로드하는 비용이 커서 제거하고, 필요할 때만 `nix develop`을
   직접 사용한다.

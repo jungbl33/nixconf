@@ -1,7 +1,8 @@
 # Pure unit tests for doctor helpers, executed with `-I scripts`.
 
 source doctor/common.nu
-source doctor/theme.nu
+source doctor/theme-formats.nu
+source doctor/theme-pipeline.nu
 source doctor/workstation.nu
 source doctor/orion.nu
 
@@ -19,7 +20,7 @@ def assert-eq [actual: any, expected: any, label: string] {
   }
 }
 
-def main [] {
+def test-process-and-t3-contracts [] {
   let process = (parse-process-row "   385713    1035 node ob sync --continuous")
   assert-eq $process.pid 385713 "process pid"
   assert-eq $process.ppid 1035 "process ppid"
@@ -49,11 +50,14 @@ def main [] {
   assert-true (t3-runner-process-valid $bash [$bash $runner]) "t3 runner process valid"
   assert-true (not (t3-runner-process-valid $bash [$bash "/tmp/t3-orion"])) "t3 runner outside store rejected"
   assert-true (not (t3-runner-process-valid $electron $native_argv)) "native process not accepted as runner"
+}
 
+def test-jj-and-file-guards [] {
   let pass = (observation "pass" "PASS" "fixture")
   let skip = (observation "skip" "SKIP" "fixture")
   let fail = (observation "fail" "FAIL" "fixture")
   let unproven = (observation "unproven" "UNPROVEN" "fixture")
+
   assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed() & mine()\"" "--config" "git.sign-on-push=false"]).status "PASS" "jj signing pass"
   assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"none()\"" "--config" "git.sign-on-push=true"]).status "FAIL" "jj signing disabled fail"
   assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed()\""]).status "FAIL" "jj signing broadened fail"
@@ -87,7 +91,9 @@ def main [] {
   assert-eq (result-exit-code [$pass $skip]) 0 "exit code pass/skip"
   assert-eq (result-exit-code [$pass $unproven]) 2 "exit code unproven"
   assert-eq (result-exit-code [$pass $fail $unproven]) 1 "exit code fail"
+}
 
+def test-service-helix-and-tailscale [] {
   assert-true (service-state-failed { active: "activating", service_result: "exit-code" }) "activating exit-code service_result is failed"
   assert-true (service-state-failed { active: "failed", service_result: "success" }) "active=failed is failed"
   assert-true (not (service-state-failed { active: "active", service_result: "success" })) "active/success is not failed"
@@ -125,11 +131,9 @@ def main [] {
   assert-true (not (tailscale-funnel-disabled { AllowFunnel: "bad" })) "malformed AllowFunnel fails closed"
   assert-true (not (tailscale-funnel-disabled { Foreground: { s1: "bad" } })) "malformed Foreground session fails closed"
   assert-true (not (tailscale-funnel-disabled { AllowFunnel: { "orion.example.ts.net:443": "false" } })) "non-bool AllowFunnel value fails closed"
+}
 
-  let absent = [{ exists: false, ok: false }]
-  assert-eq (rendered-projection-observation "theme" false $absent).status "UNPROVEN" "uninitialized rendered projection"
-  assert-eq (rendered-projection-observation "theme" true $absent).status "FAIL" "initialized missing rendered projection"
-
+def test-t3-connect-status [] {
   let empty_bin = ($env.PWD | path join "doctor-no-t3-bin")
   let missing_t3_cli = (with-env { PATH: $empty_bin } {
     t3-connect-status-observation "T3 Connect" ($env.PWD | path join "t3-state")
@@ -162,6 +166,12 @@ def main [] {
   assert-eq (do $run_connect ({ desired: false, authenticated: false, linked: false, revoked: false, relayUrl: null, relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json) "" 0).status "UNPROVEN" "connect unlinked unproven"
   assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: { status: "unreachable" } } | to json) "" 0).status "UNPROVEN" "connect unreachable unproven"
   assert-eq (do $run_connect "" "t3 error" 1).status "UNPROVEN" "connect exit nonzero unproven"
+}
+
+def test-community-theme-formats [] {
+  let absent = [{ exists: false, ok: false }]
+  assert-eq (rendered-projection-observation "theme" false $absent).status "UNPROVEN" "uninitialized rendered projection"
+  assert-eq (rendered-projection-observation "theme" true $absent).status "FAIL" "initialized missing rendered projection"
 
   let yazi = "[mgr]\ncwd = { fg = \"#112233\" }\n[status]\noverall = { fg = \"#223344\" }\n[mode]\nnormal_main = { bg = \"#334455\" }\n[input]\nborder = { fg = \"#445566\" }\n[tabs]\nactive = { bg = \"#556677\" }\n"
   let tmtheme = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>name</key><string>Noctalia</string>\n  <key>semanticClass</key><string>theme.noctalia</string>\n  <key>settings</key><array><dict><key>settings</key><dict>\n    <key>background</key><string>#112233</string>\n  </dict></dict></array>\n</dict></plist>\n"
@@ -255,7 +265,9 @@ def main [] {
   assert-true ($fastfetch_root.ok and (fastfetch-theme-applied $fastfetch_root.value $fastfetch_theme.value)) "fastfetch root matches theme"
   assert-true (not (fastfetch-theme-applied $fastfetch_theme.value $fastfetch_theme.value)) "fastfetch un-nudged root rejected"
   assert-true (not $fastfetch_jsonc.ok) "fastfetch jsonc rejected"
+}
 
+def test-community-cache-contract [] {
   let cache_unobserved = (community-cache-observation {
     ok: true, reason: "", catalog_observed: false, catalog_valid: false,
     states: [{ id: "bat", observed: false, current: false }]
@@ -298,7 +310,9 @@ def main [] {
   assert-true $helper_report.ok "community cache helper ok"
   assert-true (not $helper_report.catalog_observed) "missing dir reports unobserved catalog"
   assert-eq ($helper_report.states | length) ($noctalia_community_template_ids | length) "community cache helper state count"
+}
 
+def test-pinned-theme-and-toolkit-formats [] {
   let btop = "theme[main_bg]=\"#112233\"\ntheme[main_fg]=\"#223344\"\ntheme[title]=\"#334455\"\n"
   let ghostty = ((0..15 | each { |index| $"palette = ($index)=#112233" }) | append [
     "background = #112233" "foreground = #223344"
@@ -390,7 +404,9 @@ def main [] {
   assert-eq (gtk-appearance-observation "unobservable" true "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk unobservable unproven"
   assert-eq (gtk-appearance-observation "active" false "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk missing cmd unproven"
   assert-eq (gtk-appearance-observation "active" true "dark" $failed_gsettings $dark_scheme_result).status "UNPROVEN" "gtk failed cmd unproven"
+}
 
+def test-receipt-bootstrap-and-live-projections [] {
   let valid_receipt = {
     schema: 1
     mode: "dark"
@@ -422,6 +438,16 @@ def main [] {
     assert-true (not (theme-bootstrap-status-valid $bad_bootstrap)) $"bootstrap scalar/list rejected: ($bad_bootstrap | to nuon)"
   }
 
+  let vesktop = "/** @name Noctalia Midnight */\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { --font: \"\"; }\n:root {\n  --text-0: #112233;\n  --text-1: #445566;\n  --bg-4: #556677;\n  --accent-1: #334455;\n}\n"
+  let zed = ({
+    name: "Noctalia"
+    themes: [
+      { name: "Noctalia Dark", appearance: "dark", style: { background: "#112233" } }
+      { name: "Noctalia Light", appearance: "light", style: { background: "#223344" } }
+      { name: "Noctalia Dark Transparent", appearance: "dark", style: { background: "#112233B6" } }
+      { name: "Noctalia Light Transparent", appearance: "light", style: { background: "#223344B6" } }
+    ]
+  } | to json)
   let projection_receipt = (
     $valid_receipt
     | upsert palette.primary "#334455"
@@ -433,4 +459,15 @@ def main [] {
   assert-true (not (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed)) "live projections reject mismatched background"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\""))) "live projections reject zed mismatch"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\""))) "live projections reject opaque transparency mismatch"
+}
+
+def main [] {
+  test-process-and-t3-contracts
+  test-jj-and-file-guards
+  test-service-helix-and-tailscale
+  test-t3-connect-status
+  test-community-theme-formats
+  test-community-cache-contract
+  test-pinned-theme-and-toolkit-formats
+  test-receipt-bootstrap-and-live-projections
 }

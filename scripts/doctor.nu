@@ -4,7 +4,8 @@
 # cover selected runtime boundaries; they are not proof of end-to-end health.
 
 source ./doctor/common.nu
-source ./doctor/theme.nu
+source ./doctor/theme-formats.nu
+source ./doctor/theme-pipeline.nu
 source ./doctor/workstation.nu
 source ./doctor/orion.nu
 

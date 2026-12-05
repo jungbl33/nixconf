@@ -17,29 +17,6 @@ def command-detail [result: record] {
   | str join ", "
 }
 
-def jj-publication-signing-observation [extra_configs: list<string>] {
-  # Only a built-in default proves support: older jj accepts unknown user keys.
-  # Query outside the repository so this observation cannot snapshot it.
-  let support = (do {
-    cd /tmp
-    ^jj ...$extra_configs config list --include-defaults --include-overridden revsets.git-sign-on-push -T 'if(source == "default", "supported")' | complete
-  })
-  let capability = ($support.stdout | str trim)
-  if ($support.exit_code != 0) or not ($capability in ["" "supported"]) {
-    observation "JJ publication signing" "UNPROVEN" (command-detail $support)
-  } else {
-    let modern = ($capability == "supported")
-    let key = if $modern { "revsets.git-sign-on-push" } else { "git.sign-on-push" }
-    let expected = if $modern { "~signed() & mine()" } else { "true" }
-    let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
-    if ($result.exit_code == 0) and (($result.stdout | str trim) == $expected) {
-      observation "JJ publication signing" "PASS" $"($key)=($expected)"
-    } else {
-      observation "JJ publication signing" "FAIL" (command-detail $result)
-    }
-  }
-}
-
 def parse-json-record [text: string] {
   if ($text | str trim | is-empty) {
     { ok: false, value: {} }
@@ -309,6 +286,91 @@ def t3-connect-status-observation [name: string, state_dir: string] {
   }
 }
 
+def jj-publication-signing-observation [extra_configs: list<string>] {
+  # Only a built-in default proves support: older jj accepts unknown user keys.
+  # Query outside the repository so this observation cannot snapshot it.
+  let support = (do {
+    cd /tmp
+    ^jj ...$extra_configs config list --include-defaults --include-overridden revsets.git-sign-on-push -T 'if(source == "default", "supported")' | complete
+  })
+  let capability = ($support.stdout | str trim)
+  if ($support.exit_code != 0) or not ($capability in ["" "supported"]) {
+    observation "JJ publication signing" "UNPROVEN" (command-detail $support)
+  } else {
+    let modern = ($capability == "supported")
+    let key = if $modern { "revsets.git-sign-on-push" } else { "git.sign-on-push" }
+    let expected = if $modern { "~signed() & mine()" } else { "true" }
+    let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
+    if ($result.exit_code == 0) and (($result.stdout | str trim) == $expected) {
+      observation "JJ publication signing" "PASS" $"($key)=($expected)"
+    } else {
+      observation "JJ publication signing" "FAIL" (command-detail $result)
+    }
+  }
+}
+
+def jj-signing-observations [repo: string, config_home: string] {
+  # Loading a Jujutsu repository can snapshot its working copy, even for a
+  # config query. Resolve any already-created repo/workspace config files and
+  # evaluate them from /tmp so this observation cannot advance repository
+  # state or create a config mapping.
+  let jj_config_id_files = [
+    ($repo | path join ".jj" "repo" "config-id")
+    ($repo | path join ".jj" "working_copy" "config-id")
+  ]
+  let jj_extra_configs = if ($repo | is-empty) or not ($repo | path exists) {
+    []
+  } else {
+    $jj_config_id_files
+    | where { |path| $path | path exists }
+    | each { |path|
+        let config_id = (open --raw $path | str trim)
+        $config_home | path join "jj" "repos" $config_id "config.toml"
+      }
+    | where { |path| $path | path exists }
+    | each { |path| ["--config-file" $path] }
+    | flatten
+  }
+  let jj_available = (command-exists "jj") and ($repo | is-not-empty) and ($repo | path exists)
+  let jj_signing_key_result = if $jj_available {
+    do { cd /tmp; ^jj ...$jj_extra_configs config get signing.key | complete }
+  } else {
+    { exit_code: 127, stdout: "", stderr: "jj or repository is unavailable" }
+  }
+  let expected_signing_key = if $jj_signing_key_result.exit_code == 0 {
+    $jj_signing_key_result.stdout | str trim
+  } else {
+    ""
+  }
+  let jj_signing_key_check = if not $jj_available {
+    observation "JJ signing key policy" "UNPROVEN" "jj or repository is unavailable"
+  } else if ($expected_signing_key | str starts-with "ssh-") {
+    observation "JJ signing key policy" "PASS" "effective SSH signing key is observable"
+  } else {
+    observation "JJ signing key policy" "FAIL" "effective signing.key is absent or is not an SSH public key"
+  }
+  let jj_behavior_check = if not $jj_available {
+    observation "JJ rewrite signing" "UNPROVEN" "jj or repository is unavailable"
+  } else {
+    let result = (do { cd /tmp; ^jj ...$jj_extra_configs config get signing.behavior | complete })
+    if ($result.exit_code == 0) and (($result.stdout | str trim) == "drop") {
+      observation "JJ rewrite signing" "PASS" "signing.behavior=drop"
+    } else {
+      observation "JJ rewrite signing" "FAIL" (command-detail $result)
+    }
+  }
+  let jj_push_check = if not $jj_available {
+    observation "JJ publication signing" "UNPROVEN" "jj or repository is unavailable"
+  } else {
+    jj-publication-signing-observation $jj_extra_configs
+  }
+
+  {
+    checks: [$jj_signing_key_check $jj_behavior_check $jj_push_check]
+    expected_signing_key: $expected_signing_key
+  }
+}
+
 def common-observations [
   target_host: string
   repo: string
@@ -382,60 +444,7 @@ def common-observations [
     }
   }
 
-  # Loading a Jujutsu repository can snapshot its working copy, even for a
-  # config query. Resolve any already-created repo/workspace config files and
-  # evaluate them from /tmp so this observation cannot advance repository
-  # state or create a config mapping.
-  let jj_config_id_files = [
-    ($repo | path join ".jj" "repo" "config-id")
-    ($repo | path join ".jj" "working_copy" "config-id")
-  ]
-  let jj_extra_configs = if ($repo | is-empty) or not ($repo | path exists) {
-    []
-  } else {
-    $jj_config_id_files
-    | where { |path| $path | path exists }
-    | each { |path|
-        let config_id = (open --raw $path | str trim)
-        $config_home | path join "jj" "repos" $config_id "config.toml"
-      }
-    | where { |path| $path | path exists }
-    | each { |path| ["--config-file" $path] }
-    | flatten
-  }
-  let jj_available = (command-exists "jj") and ($repo | is-not-empty) and ($repo | path exists)
-  let jj_signing_key_result = if $jj_available {
-    do { cd /tmp; ^jj ...$jj_extra_configs config get signing.key | complete }
-  } else {
-    { exit_code: 127, stdout: "", stderr: "jj or repository is unavailable" }
-  }
-  let expected_signing_key = if $jj_signing_key_result.exit_code == 0 {
-    $jj_signing_key_result.stdout | str trim
-  } else {
-    ""
-  }
-  let jj_signing_key_check = if not $jj_available {
-    observation "JJ signing key policy" "UNPROVEN" "jj or repository is unavailable"
-  } else if ($expected_signing_key | str starts-with "ssh-") {
-    observation "JJ signing key policy" "PASS" "effective SSH signing key is observable"
-  } else {
-    observation "JJ signing key policy" "FAIL" "effective signing.key is absent or is not an SSH public key"
-  }
-  let jj_behavior_check = if not $jj_available {
-    observation "JJ rewrite signing" "UNPROVEN" "jj or repository is unavailable"
-  } else {
-    let result = (do { cd /tmp; ^jj ...$jj_extra_configs config get signing.behavior | complete })
-    if ($result.exit_code == 0) and (($result.stdout | str trim) == "drop") {
-      observation "JJ rewrite signing" "PASS" "signing.behavior=drop"
-    } else {
-      observation "JJ rewrite signing" "FAIL" (command-detail $result)
-    }
-  }
-  let jj_push_check = if not $jj_available {
-    observation "JJ publication signing" "UNPROVEN" "jj or repository is unavailable"
-  } else {
-    jj-publication-signing-observation $jj_extra_configs
-  }
+  let jj_signing = (jj-signing-observations $repo $config_home)
 
   let user_units_check = if not (command-exists "systemctl") {
     observation "Systemd user services" "UNPROVEN" "systemctl is absent from PATH"
@@ -453,19 +462,20 @@ def common-observations [
 
   let tailscale_checks = (tailscale-observations $target_host)
 
-  let common_checks = [
-    $python_check
-    $helix_check
-    $repo_check
-    $ownership_check
-    $jj_signing_key_check
-    $jj_behavior_check
-    $jj_push_check
-    $user_units_check
-  ] ++ $tailscale_checks
+  let common_checks = (
+    [
+      $python_check
+      $helix_check
+      $repo_check
+      $ownership_check
+    ]
+    ++ $jj_signing.checks
+    ++ [$user_units_check]
+    ++ $tailscale_checks
+  )
 
   {
     checks: $common_checks
-    expected_signing_key: $expected_signing_key
+    expected_signing_key: $jj_signing.expected_signing_key
   }
 }

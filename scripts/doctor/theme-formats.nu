@@ -1,0 +1,702 @@
+# Noctalia theme, toolkit, receipt, and community-template format validators.
+
+const noctalia_community_template_ids = [
+  "bat"
+  "discord"
+  "fastfetch"
+  "lazygit"
+  "obsidian"
+  "yazi"
+  "zed"
+  "zen-browser"
+]
+
+def resolved-template-text [text: string] {
+  let unresolved = [
+    ($text =~ '\{\{[^{}\n]+\}\}')
+    ($text =~ '\{%[^%\n]+%\}')
+    ($text =~ '<\*[^*\n]+\*>')
+  ] | any { |matched| $matched }
+  (
+    ($text | str trim | is-not-empty)
+    and not $unresolved
+  )
+}
+
+def contains-all [text: string, markers: list<string>] {
+  $markers | all { |marker| $text | str contains $marker }
+}
+
+def strip-css-comments [text: string] {
+  $text
+  | str replace --all --regex '(?s)/\*.*?\*/' ''
+  | str replace --regex '(?s)/\*.*$' ''
+}
+
+def parse-ini-document [text: string] {
+  let parsed = (
+    $text
+    | lines
+    | reduce --fold { section: "", entries: [], ok: true } { |line, state|
+        let active = ($line | str trim)
+        if (
+          ($active | is-empty)
+          or ($active | str starts-with "#")
+          or ($active | str starts-with ";")
+        ) {
+          $state
+        } else {
+          let header = ($active | parse --regex '^\[(?<section>[^]]+)\]$')
+          if not ($header | is-empty) {
+            {
+              section: (($header | first).section | str trim)
+              entries: $state.entries
+              ok: $state.ok
+            }
+          } else {
+            let assignment = ($active | parse --regex '^(?<key>[^=]+?)\s*=\s*(?<value>.*)$')
+            if ($assignment | is-empty) or ($state.section | is-empty) {
+              $state | upsert ok false
+            } else {
+              let pair = ($assignment | first)
+              {
+                section: $state.section
+                entries: ($state.entries | append {
+                  section: $state.section
+                  key: ($pair.key | str trim)
+                  value: ($pair.value | str trim)
+                })
+                ok: $state.ok
+              }
+            }
+          }
+        }
+      }
+  )
+  { ok: $parsed.ok, entries: $parsed.entries }
+}
+
+def ini-values [document: record, section: string, key: string] {
+  $document.entries
+  | where { |entry| $entry.section == $section and $entry.key == $key }
+  | get value
+}
+
+def resolved-css-variable-count [text: string, variable: string] {
+  let pattern = ('(?m)^\s*' + $variable + ':\s*#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?\s*;')
+  $text | parse --regex $pattern | length
+}
+
+def css-projection-valid [
+  text: string
+  markers: list<string>
+  variables: list<string>
+  --each-variable-count: int = 1
+] {
+  let active_css = (strip-css-comments $text)
+  (
+    (resolved-template-text $text)
+    and (contains-all $active_css $markers)
+    and ($variables | all { |variable|
+      (resolved-css-variable-count $active_css $variable) == $each_variable_count
+    })
+  )
+}
+
+def yazi-flavor-toml-valid [text: string] {
+  if not (resolved-template-text $text) {
+    return false
+  }
+  let parsed = try { { ok: true, value: ($text | from toml) } } catch { { ok: false, value: {} } }
+  if not $parsed.ok {
+    return false
+  }
+  let colors = try {
+    [
+      $parsed.value.mgr.cwd.fg
+      $parsed.value.status.overall.fg
+      $parsed.value.mode.normal_main.bg
+      $parsed.value.input.border.fg
+      $parsed.value.tabs.active.bg
+    ]
+  } catch {
+    []
+  }
+  (($colors | length) == 5) and ($colors | all { |color|
+    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+  })
+}
+
+def tmtheme-valid [text: string] {
+  let doctype = '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+  if not (
+    (resolved-template-text $text)
+    and ($text | lines | any { |line| ($line | str trim) == $doctype })
+  ) {
+    return false
+  }
+  # Nushell deliberately rejects DTDs by default. Remove only the exact,
+  # fixed Apple plist declaration in memory and keep DTD expansion disabled.
+  let without_doctype = (
+    $text
+    | lines
+    | where { |line| ($line | str trim) != $doctype }
+    | str join "\n"
+  )
+  try {
+    let parsed = ($without_doctype | from xml)
+    let active_xml = ($without_doctype | str replace --all --regex '(?s)<!--.*?-->' '')
+    let color_values = (
+      $active_xml
+      | parse --regex '<string>(#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?)</string>'
+      | length
+    )
+    let root_ok = ($parsed.tag == "plist")
+    let markers_ok = (contains-all $active_xml [
+      '<key>name</key>'
+      '<string>Noctalia</string>'
+      '<key>semanticClass</key>'
+      '<string>theme.noctalia</string>'
+      '<key>settings</key>'
+      '<array>'
+    ])
+    $root_ok and $markers_ok and ($color_values > 0)
+  } catch { false }
+}
+
+def lazygit-theme-yaml-valid [text: string] {
+  if not (resolved-template-text $text) {
+    return false
+  }
+  let parsed = try { { ok: true, value: ($text | from yaml) } } catch { { ok: false, value: {} } }
+  let colors = try {
+    [
+      ($parsed.value.gui.theme.activeBorderColor | first)
+      ($parsed.value.gui.theme.inactiveBorderColor | first)
+      ($parsed.value.gui.theme.searchingActiveBorderColor | first)
+      ($parsed.value.gui.theme.defaultFgColor | first)
+    ]
+  } catch {
+    []
+  }
+  (
+    $parsed.ok
+    and (($colors | length) == 4)
+    and ($colors | all { |color|
+      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+    })
+  )
+}
+
+def zed-theme-json-valid [text: string] {
+  if not (resolved-template-text $text) {
+    return false
+  }
+  let parsed = (parse-json-record $text)
+  let themes = try { $parsed.value.themes } catch { null }
+  if not $parsed.ok or not (($themes | describe) =~ '^(list|table)') {
+    return false
+  }
+  let dark = try { $themes | where name == "Noctalia Dark" } catch { [] }
+  let light = try { $themes | where name == "Noctalia Light" } catch { [] }
+  let dark_transparent = try { $themes | where name == "Noctalia Dark Transparent" } catch { [] }
+  let light_transparent = try { $themes | where name == "Noctalia Light Transparent" } catch { [] }
+  let dark_ok = try { (
+    (($dark | length) == 1)
+    and (($dark | first).appearance == "dark")
+    and (($dark | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+  ) } catch {
+    false
+  }
+  let light_ok = try { (
+    (($light | length) == 1)
+    and (($light | first).appearance == "light")
+    and (($light | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+  ) } catch {
+    false
+  }
+  let transparent_ok = try { (
+    (($dark_transparent | length) == 1)
+    and (($dark_transparent | first).appearance == "dark")
+    and (($dark_transparent | first).style.background =~ '^#[0-9A-Fa-f]{8}$')
+    and (($light_transparent | length) == 1)
+    and (($light_transparent | first).appearance == "light")
+    and (($light_transparent | first).style.background =~ '^#[0-9A-Fa-f]{8}$')
+  ) } catch {
+    false
+  }
+  (($themes | length) == 4) and $dark_ok and $light_ok and $transparent_ok
+}
+
+def vesktop-css-valid [text: string] {
+  ($text | str contains "@name Noctalia Midnight") and (css-projection-valid $text [
+      "@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');"
+      "body {"
+      ":root {"
+    ] ["--text-0" "--bg-4" "--accent-1"])
+}
+
+def zen-chrome-css-valid [text: string] {
+  css-projection-valid $text [
+    "@media (prefers-color-scheme: dark)"
+    "@media (prefers-color-scheme: light)"
+    ":root {"
+    "--zen-primary-color: var(--primary) !important;"
+    "#navigator-toolbox,"
+  ] ["--base" "--primary"] --each-variable-count 2
+}
+
+def zen-content-css-valid [text: string] {
+  css-projection-valid $text [
+    "@media (prefers-color-scheme: dark)"
+    "@media (prefers-color-scheme: light)"
+    '@-moz-document url-prefix("about:")'
+    "--in-content-page-background: var(--overlay) !important;"
+  ] ["--base" "--primary"] --each-variable-count 2
+}
+
+def obsidian-css-valid [text: string] {
+  let active_css = (strip-css-comments $text)
+  (
+    ($active_css =~ '\.theme-dark\s*\{')
+    and ($active_css =~ '\.theme-light\s*\{')
+    and (css-projection-valid $text [] ["--background-primary" "--text-normal" "--interactive-accent"] --each-variable-count 2)
+  )
+}
+
+def fastfetch-theme-record-valid [theme: record] {
+  let colors = try {
+    [
+      $theme.logo.color."1"
+      $theme.logo.color."2"
+      $theme.display.color.keys
+      $theme.display.color.title
+      $theme.display.percent.color.green
+      $theme.display.percent.color.yellow
+      $theme.display.percent.color.red
+    ]
+  } catch {
+    []
+  }
+  (($colors | length) == 7) and ($colors | all { |color|
+    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
+  })
+}
+
+def nudge-fastfetch-logo-color [color: string] {
+  let normalized = ($color | str trim | str downcase)
+  if not ($normalized =~ '^#[0-9a-f]{6}$') {
+    return ""
+  }
+  let raw = ($normalized | str substring 1..6)
+  let r_hex = ($raw | str substring 0..1)
+  let g_hex = ($raw | str substring 2..3)
+  let b_hex = ($raw | str substring 4..5)
+  let r = ($r_hex | into int --radix 16)
+  let g = ($g_hex | into int --radix 16)
+  let b = ($b_hex | into int --radix 16)
+  if ($r >= 100) and ($g >= 100) and ($b >= 100) {
+    if ($r <= $g) and ($r <= $b) {
+      $"#63($g_hex)($b_hex)"
+    } else if ($g <= $r) and ($g <= $b) {
+      $"#($r_hex)63($b_hex)"
+    } else {
+      $"#($r_hex)($g_hex)63"
+    }
+  } else {
+    $normalized
+  }
+}
+
+def fastfetch-theme-applied [root: record, theme: record] {
+  let theme_logo_1 = try { $theme.logo.color."1" | into string } catch { "" }
+  let theme_logo_2 = try { $theme.logo.color."2" | into string } catch { "" }
+  let expected_logo_1 = (nudge-fastfetch-logo-color $theme_logo_1)
+  let expected_logo_2 = (nudge-fastfetch-logo-color $theme_logo_2)
+  if ($expected_logo_1 | is-empty) or ($expected_logo_2 | is-empty) {
+    return false
+  }
+  let expected_logo = (
+    $theme.logo
+    | upsert color."1" $expected_logo_1
+    | upsert color."2" $expected_logo_2
+  )
+  try {
+    ($root.logo == $expected_logo) and ($root.display == $theme.display)
+  } catch {
+    false
+  }
+}
+
+def bat-theme-selector-valid [text: string] {
+  let selectors = (
+    $text
+    | lines
+    | each { |line| $line | str trim }
+    | where { |line| (
+      ($line | is-not-empty)
+      and not ($line | str starts-with "#")
+      and ($line =~ '^--theme(?:=|\s+)')
+    ) }
+  )
+  (($selectors | length) == 1) and (($selectors | first) == "--theme=noctalia")
+}
+
+def exact-trimmed-line-count [text: string, expected: string] {
+  (strip-css-comments $text)
+  | lines
+  | each { |line| $line | str trim }
+  | where { |line| $line == $expected }
+  | length
+}
+
+def zen-user-pref-valid [text: string, key: string] {
+  let active_text = (strip-css-comments $text)
+  let escaped_key = ($key | str replace --all "." '\.')
+  let assignment_pattern = ('(?m)^\s*user_pref\s*\(\s*"' + $escaped_key + '"\s*,')
+  let enabled_pattern = ($assignment_pattern + '\s*true\s*\)\s*;\s*$')
+  let assignment_count = ($active_text | parse --regex $assignment_pattern | length)
+  let enabled_count = ($active_text | parse --regex $enabled_pattern | length)
+  ($assignment_count == 1) and ($enabled_count == 1)
+}
+
+def btop-theme-valid [text: string] {
+  (resolved-template-text $text) and ([
+      'theme[main_bg]="'
+      'theme[main_fg]="'
+      'theme[title]="'
+    ] | all { |marker|
+      let escaped = ($marker | str replace --all "[" '\[' | str replace --all "]" '\]')
+      ($text | parse --regex ('(?m)^' + $escaped + '#[0-9A-Fa-f]{6}"$') | length) == 1
+    })
+}
+
+def ghostty-theme-valid [text: string] {
+  let palette_count = ($text | parse --regex '(?m)^palette = (?:[0-9]|1[0-5])=#[0-9A-Fa-f]{6}$' | length)
+  let scalar_count = ($text | parse --regex '(?m)^(?:background|foreground|cursor-color|cursor-text) = #[0-9A-Fa-f]{6}$' | length)
+  (resolved-template-text $text) and ($palette_count == 16) and ($scalar_count == 4)
+}
+
+def gtk-theme-valid [text: string] {
+  let active = (strip-css-comments $text)
+  (resolved-template-text $text) and ([
+      "accent_color"
+      "window_bg_color"
+      "window_fg_color"
+    ] | all { |name|
+      ($active | parse --regex ('(?m)^@define-color\s+' + $name + '\s+#[0-9A-Fa-f]{6};$') | length) == 1
+    })
+}
+
+def gtk-settings-valid [text: string] {
+  let document = (parse-ini-document $text)
+  let stable_settings = [
+    ((ini-values $document "Settings" "gtk-font-name") == ["Sarasa Gothic J 12"])
+    ((ini-values $document "Settings" "gtk-icon-theme-name") == ["WhiteSur"])
+    ((ini-values $document "Settings" "gtk-cursor-theme-name") == ["Maple"])
+    ((ini-values $document "Settings" "gtk-cursor-theme-size") == ["64"])
+  ]
+  let runtime_owned_settings = [
+    (ini-values $document "Settings" "gtk-theme-name")
+    (ini-values $document "Settings" "gtk-application-prefer-dark-theme")
+    (ini-values $document "Settings" "gtk-interface-color-scheme")
+  ]
+  (
+    $document.ok
+    and ($stable_settings | all { |valid| $valid })
+    and ($runtime_owned_settings | all { |values| $values | is-empty })
+  )
+}
+
+def gtk-root-css-valid [text: string] {
+  let quoted_leaf = r#'(?:"noctalia\.css"|'noctalia\.css')'#
+  let target = ('(?:' + $quoted_leaf + '|url\(\s*(?:' + $quoted_leaf + '|noctalia\.css)\s*\))')
+  (strip-css-comments $text) =~ ('\A\s*@import\s+' + $target + '\s*;\s*\z')
+}
+
+def helix-theme-valid [text: string] {
+  if not (resolved-template-text $text) {
+    return false
+  }
+  let parsed = try { { ok: true, value: ($text | from toml) } } catch { { ok: false, value: {} } }
+  let colors = try {
+    [
+      $parsed.value.palette.primary
+      $parsed.value.palette.background
+      $parsed.value.palette.error
+      $parsed.value.palette.onSurface
+    ]
+  } catch {
+    []
+  }
+  $parsed.ok and (($colors | length) == 4) and ($colors | all { |color|
+    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
+  })
+}
+
+def niri-theme-valid [text: string] {
+  let color_count = ($text | parse --regex '(?m)^\s*(?:active|inactive|urgent)-color\s+"#[0-9A-Fa-f]{6}"' | length)
+  (
+    (resolved-template-text $text)
+    and (contains-all $text ["layout {" "focus-ring {" "border {"])
+    and ($color_count >= 6)
+  )
+}
+
+def qt-theme-valid [text: string] {
+  (
+    (resolved-template-text $text)
+    and ($text | str contains "[ColorScheme]")
+    and (["active_colors" "disabled_colors" "inactive_colors"] | all { |name|
+      ($text | parse --regex ('(?m)^' + $name + '=.*#[0-9A-Fa-f]{6}.*$') | length) == 1
+    })
+  )
+}
+
+def qtct-settings-valid [text: string, expected_color_path: string, qt_version: int] {
+  let document = (parse-ini-document $text)
+  let fonts = { fixed: "Sarasa Term J", general: "Sarasa Gothic J" }
+  let fonts_ok = ($fonts | transpose key family | all { |entry|
+    let values = (ini-values $document "Fonts" $entry.key)
+    if ($values | length) != 1 {
+      false
+    } else {
+      let fields = ($values | first | str trim --char '"' | split row ",")
+      let field_count = ($fields | length)
+      # Qt 6 interprets weight on the OpenType scale only in its extended format.
+      let weight = if ($qt_version == 6) and ($field_count >= 16) { "400" } else { "50" }
+      let valid_shape = if $qt_version == 5 { $field_count in [10 11] } else { $field_count in 10..17 }
+      let size = try { $fields | get 1 | into float } catch { 0 }
+      let pixels = try { $fields | get 2 | into int } catch { 1 }
+      let style_name = if $field_count in [11 17] { $fields | last } else { "" }
+      (
+        $valid_shape
+        and (($fields | first) == $entry.family)
+        and ($size == 12)
+        and ($pixels <= 0)
+        and (($fields | get 4) == $weight)
+        and (($fields | get 5) == "0")
+        and ($style_name in ["" "Regular"])
+      )
+    }
+  })
+  (
+    $document.ok
+    and ((ini-values $document "Appearance" "style") == ["Fusion"])
+    and ((ini-values $document "Appearance" "custom_palette") == ["true"])
+    and ((ini-values $document "Appearance" "color_scheme_path") == [$expected_color_path])
+    and ((ini-values $document "Appearance" "icon_theme") == ["WhiteSur"])
+    and ((ini-values $document "Appearance" "standard_dialogs") == ["xdgdesktopportal"])
+    and $fonts_ok
+  )
+}
+
+def starship-theme-valid [value: any] {
+  if not (($value | describe) | str starts-with "record") {
+    return false
+  }
+  let palette = try { $value.palettes.noctalia } catch { {} }
+  let colors = try {
+    [
+      $palette.blue
+      $palette.red
+      $palette.green
+      $palette.yellow
+      $palette.cyan
+      $palette.magenta
+      $palette.white
+      $palette.black
+      $palette.text
+      $palette.base
+    ]
+  } catch {
+    []
+  }
+  (
+    (($value.palette? | default "") == "noctalia")
+    and (($colors | length) == 10)
+    and ($colors | all { |color|
+      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
+    })
+  )
+}
+
+def inspect-rendered-file [path: string, validator: closure] {
+  if not ($path | path exists) {
+    { exists: false, readable: false, text: "", ok: false }
+  } else if (($path | path type) != "file") {
+    { exists: true, readable: false, text: "", ok: false }
+  } else {
+    let text = try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
+    {
+      exists: true
+      readable: $text.ok
+      text: $text.value
+      ok: ($text.ok and (try { do $validator $text.value } catch { false }))
+    }
+  }
+}
+
+def inspect-store-projection [path: string, validator: closure] {
+  let exists = ($path | path exists)
+  let store_backed = (active-store-projection $path)
+  let text = if $store_backed {
+    try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
+  } else {
+    { ok: false, value: "" }
+  }
+  {
+    path: $path
+    exists: $exists
+    store_backed: $store_backed
+    ok: ($store_backed and $text.ok and (try { do $validator $text.value } catch { false }))
+  }
+}
+
+def strict-json-object-inspection [path: string] {
+  if not ($path | path exists) {
+    return { exists: false, ok: false, value: {} }
+  }
+  if (($path | path type) != "file") or not (command-exists "jq") {
+    return { exists: true, ok: false, value: {} }
+  }
+  let strict = (^jq -e 'type == "object"' $path | complete)
+  if $strict.exit_code != 0 {
+    return { exists: true, ok: false, value: {} }
+  }
+  try {
+    { exists: true, ok: true, value: (open --raw $path | from json) }
+  } catch {
+    { exists: true, ok: false, value: {} }
+  }
+}
+
+def store-backed-selector-observation [name: string, inspections: list<record>] {
+  let invalid = ($inspections | where ok == false)
+  if ($inspections | is-not-empty) and ($invalid | is-empty) {
+    observation $name "PASS" $"all ($inspections | length) selector roots are active store-backed projections"
+  } else {
+    let paths = ($invalid | get path | str join ", ")
+    observation $name "FAIL" $"missing, overridden, unreadable, or invalid selector roots: ($paths)"
+  }
+}
+
+def rendered-projection-observation [
+  name: string
+  cache_observed: bool
+  inspections: list<record>
+] {
+  let existing_count = ($inspections | where exists == true | length)
+  let invalid_count = ($inspections | where ok == false | length)
+
+  if ($inspections | is-not-empty) and ($invalid_count == 0) {
+    observation $name "PASS" $"all ($inspections | length) rendered outputs pass their format-specific representative structure checks"
+  } else if $existing_count > 0 {
+    observation $name "FAIL" "one or more rendered outputs are absent, unreadable, unresolved, or structurally invalid"
+  } else if not $cache_observed {
+    observation $name "UNPROVEN" "the selected community template cache has not been observed"
+  } else {
+    observation $name "FAIL" $"all ($inspections | length) expected rendered outputs are absent"
+  }
+}
+
+def sha256-hex-valid [value: any] {
+  (($value | describe) == "string") and ($value =~ '^[0-9a-f]{64}$')
+}
+
+def theme-frontier-valid [frontier: any] {
+  if not ($frontier | describe | str starts-with "list") {
+    return false
+  }
+  [
+    ($frontier | all { |entry|
+      (($entry | describe) == "string") and ($entry =~ '^[A-Za-z0-9_.-]+:[0-9a-f]{64}$')
+    })
+    (($frontier | sort) == $frontier)
+    (($frontier | uniq | length) == ($frontier | length))
+  ] | all { |valid| $valid }
+}
+
+def theme-apply-receipt-valid [value: any] {
+  if not (($value | describe) | str starts-with "record") {
+    return false
+  }
+  let mode = try { $value.mode | into string } catch { "" }
+  let inspector_sha256 = try { $value.inspector_sha256 } catch { null }
+  let colors = try {
+    [
+      $value.palette.primary
+      $value.palette.on_primary
+      $value.palette.background
+      $value.palette.on_background
+      $value.palette.surface
+      $value.palette.on_surface
+      $value.palette.error
+    ]
+  } catch {
+    []
+  }
+  let frontier = try { $value.frontier } catch { null }
+  [
+    (($value.schema? | default 0) == 1)
+    ($mode in ["dark" "light"])
+    (($colors | length) == 7)
+    ($colors | all { |color|
+      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
+    })
+    (theme-frontier-valid $frontier)
+    (sha256-hex-valid $inspector_sha256)
+  ] | all { |valid| $valid }
+}
+
+def theme-bootstrap-status-valid [value: any] {
+  if not (($value | describe) | str starts-with "record") {
+    return false
+  }
+  let frontier = try { $value.frontier } catch { null }
+  let inspector_sha256 = try { $value.inspector_sha256 } catch { null }
+  let receipt_sha256 = try { $value.receipt_sha256 } catch { null }
+  [
+    (($value.schema? | default 0) == 1)
+    (sha256-hex-valid $inspector_sha256)
+    (sha256-hex-valid $receipt_sha256)
+    (theme-frontier-valid $frontier)
+  ] | all { |valid| $valid }
+}
+
+def css-variable-value [text: string, variable: string] {
+  let active = (strip-css-comments $text)
+  let matches = ($active | parse --regex ('(?m)^\s*' + $variable + ':\s*(?P<color>#[0-9A-Fa-f]{6})\s*;'))
+  if ($matches | length) == 1 {
+    ($matches | first).color | str downcase
+  } else {
+    ""
+  }
+}
+
+def live-theme-projections-match-receipt [receipt: any, vesktop_text: string, zed_text: string] {
+  if not (theme-apply-receipt-valid $receipt) {
+    return false
+  }
+  let mode = ($receipt.mode | into string)
+  let theme_name = if $mode == "dark" { "Noctalia Dark" } else { "Noctalia Light" }
+  let zed = try { $zed_text | from json } catch { {} }
+  let selected = try { $zed.themes | where name == $theme_name } catch { [] }
+  let zed_background = if ($selected | length) == 1 {
+    try { ($selected | first | get style.background | str downcase) } catch { "" }
+  } else {
+    ""
+  }
+  let primary = ($receipt.palette.primary | str downcase)
+  let background = ($receipt.palette.background | str downcase)
+  let surface = ($receipt.palette.surface | str downcase)
+  let on_background = ($receipt.palette.on_background | str downcase)
+  (
+    (css-variable-value $vesktop_text "--accent-1") == $primary
+    and (css-variable-value $vesktop_text "--bg-4") == $surface
+    and (css-variable-value $vesktop_text "--text-1") == $on_background
+    # The selected standard variant keeps an opaque palette background.
+    and ($zed_background =~ '^#[0-9a-f]{6}(?:ff)?$')
+    and (($zed_background | str substring 0..6) == $background)
+  )
+}

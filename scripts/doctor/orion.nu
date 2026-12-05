@@ -119,6 +119,25 @@ def parse-process-row [line: string] {
   }
 }
 
+def read-proc-argv [pid: int] {
+  let cmdline = $"/proc/($pid)/cmdline"
+  if not ($cmdline | path exists) {
+    return { ok: false, argv: [] }
+  }
+  try {
+    {
+      ok: true
+      argv: (
+        open --raw $cmdline
+        | split row (char nul)
+        | where { |argument| $argument | is-not-empty }
+      )
+    }
+  } catch {
+    { ok: false, argv: [] }
+  }
+}
+
 def explicit-sync-path [argv: list<string>] {
   let separate = ($argv | enumerate | where item == "--path")
   if not ($separate | is-empty) {
@@ -184,7 +203,7 @@ def t3-runner-process-valid [executable: string, argv: list<string>] {
   }
 }
 
-def orion-obsidian-sync-observations [uid: string, config_home: string] {
+def orion-obsidian-cli-observations [config_home: string] {
   let ob_available = (command-exists "ob")
   let ob_check = if not $ob_available {
     observation "Obsidian Headless executable" "UNPROVEN" "ob is not installed in mutable operator state"
@@ -287,14 +306,24 @@ def orion-obsidian-sync-observations [uid: string, config_home: string] {
     observation "Obsidian vault status" "PASS" $"configuration status observed for ($vault_count) vaults; provider exposes no last-success or replication-lag contract"
   }
 
+  {
+    checks: [$ob_check $login_check $vaults_check $vault_status_check]
+    ob_available: $ob_available
+    auth_token: $auth_token
+    expected_vault_path: $expected_vault_path
+    expected_vault_configured: $expected_vault_configured
+  }
+}
+
+def orion-obsidian-sync-service-observation [uid: string, ob_state: record] {
   let ob_executable = ($env.HOME | path join ".local" "bin" "ob")
   let executable_probe = (^test -x $ob_executable | complete)
-  let vault_directory_ready = try { ($expected_vault_path | path type) == "dir" } catch { false }
+  let vault_directory_ready = try { ($ob_state.expected_vault_path | path type) == "dir" } catch { false }
   let runtime_prerequisites_ready = (
     ($executable_probe.exit_code == 0)
-    and ($auth_token | path exists)
+    and ($ob_state.auth_token | path exists)
     and $vault_directory_ready
-    and $expected_vault_configured
+    and $ob_state.expected_vault_configured
   )
 
   let sync_service = (systemd-unit-state --user "obsidian-sync.service")
@@ -320,16 +349,7 @@ def orion-obsidian-sync-observations [uid: string, config_home: string] {
   let continuous_syncs = (
     $processes
     | each { |process|
-        let cmdline = $"/proc/($process.pid)/cmdline"
-        let argv = if ($cmdline | path exists) {
-          try {
-            open --raw $cmdline
-            | split row (char nul)
-            | where { |argument| $argument | is-not-empty }
-          } catch { [] }
-        } else {
-          []
-        }
+        let argv = (read-proc-argv $process.pid).argv
         let invokes_ob = (
           $argv
           | any { |argument|
@@ -363,12 +383,12 @@ def orion-obsidian-sync-observations [uid: string, config_home: string] {
     | where { |process|
         (
           ($process.sync_path | str starts-with "/")
-          and (try { ($process.sync_path | path expand) == $expected_vault_path } catch { false })
-          and ($process.cwd == $expected_vault_path)
+          and (try { ($process.sync_path | path expand) == $ob_state.expected_vault_path } catch { false })
+          and ($process.cwd == $ob_state.expected_vault_path)
         )
       }
   )
-  let sync_process_check = if not $ob_available {
+  if not $ob_state.ob_available {
     observation "Obsidian sync service" "UNPROVEN" "ob is unavailable"
   } else if not $runtime_prerequisites_ready {
     observation "Obsidian sync service" "UNPROVEN" "one or more mutable runtime prerequisites are absent"
@@ -389,8 +409,27 @@ def orion-obsidian-sync-observations [uid: string, config_home: string] {
   } else {
     observation "Obsidian sync service" "FAIL" "the service process, explicit vault path, or working directory differs from the contract"
   }
+}
 
-  [$ob_check $login_check $vaults_check $vault_status_check $sync_process_check]
+def orion-t3-state-roots-observation [t3_roots: list<record>] {
+  if not (command-exists "stat") {
+    return (observation "T3 Code private state roots" "UNPROVEN" "stat is unavailable")
+  }
+  let t3_root_states = ($t3_roots | each { |root|
+    let stat_result = (^stat -c '%F:%a' $root.path | complete)
+    $root | merge {
+      ok: (
+        ($stat_result.exit_code == 0)
+        and (($stat_result.stdout | str trim) == "directory:700")
+      )
+    }
+  })
+  let t3_bad_roots = ($t3_root_states | where ok == false | each { |root| $root.role })
+  if ($t3_bad_roots | is-empty) {
+    observation "T3 Code private state roots" "PASS" "all four runtime roots are non-symlink directories with mode 0700"
+  } else {
+    observation "T3 Code private state roots" "FAIL" $"invalid roots: ($t3_bad_roots | str join ', ')"
+  }
 }
 
 def orion-t3-observations [] {
@@ -409,21 +448,13 @@ def orion-t3-observations [] {
     and ($t3_pid > 0)
   )
   let t3_cmdline = if $t3_running {
-    let cmdline_path = $"/proc/($t3_pid)/cmdline"
+    let proc_argv = (read-proc-argv $t3_pid)
     let executable = (^readlink -f $"/proc/($t3_pid)/exe" | complete)
-    if ($cmdline_path | path exists) and ($executable.exit_code == 0) {
-      try {
-        {
-          observable: true
-          executable: ($executable.stdout | str trim)
-          argv: (
-            open --raw $cmdline_path
-            | split row (char nul)
-            | where { |argument| $argument | is-not-empty }
-          )
-        }
-      } catch {
-        { observable: false, executable: "", argv: [] }
+    if $proc_argv.ok and ($executable.exit_code == 0) {
+      {
+        observable: true
+        executable: ($executable.stdout | str trim)
+        argv: $proc_argv.argv
       }
     } else {
       { observable: false, executable: "", argv: [] }
@@ -466,37 +497,12 @@ def orion-t3-observations [] {
     observation "T3 Code process contract" "FAIL" "MainPID executable or argv differs from the native T3 desktop contract"
   }
 
-  let t3_roots = [
+  let t3_state_roots_check = (orion-t3-state-roots-observation [
     { role: "T3 state", path: $t3_state }
     { role: "T3 Codex home", path: $t3_codex_home }
     { role: "SecondBrain state", path: $t3_secondbrain_state }
     { role: "conversation workspace", path: $t3_workspace }
-  ]
-  let t3_root_states = if (command-exists "stat") {
-    $t3_roots | each { |root|
-      let stat_result = (^stat -c '%F:%a' $root.path | complete)
-      $root | merge {
-        ok: (
-          ($stat_result.exit_code == 0)
-          and (($stat_result.stdout | str trim) == "directory:700")
-        )
-      }
-    }
-  } else {
-    []
-  }
-  let t3_bad_roots = (
-    $t3_root_states
-    | where ok == false
-    | each { |root| $root.role }
-  )
-  let t3_state_roots_check = if not (command-exists "stat") {
-    observation "T3 Code private state roots" "UNPROVEN" "stat is unavailable"
-  } else if ($t3_bad_roots | is-empty) {
-    observation "T3 Code private state roots" "PASS" "all four runtime roots are non-symlink directories with mode 0700"
-  } else {
-    observation "T3 Code private state roots" "FAIL" $"invalid roots: ($t3_bad_roots | str join ', ')"
-  }
+  ])
 
   let t3_listener = if $t3_running {
     loopback-tcp-listener-state 39773
@@ -520,6 +526,31 @@ def orion-t3-observations [] {
   let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
 
   [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_connect_check]
+}
+
+def orion-secondbrain-triggers-observation [] {
+  let scheduled_units = [
+    "secondbrain-activity-capture.timer"
+    "secondbrain-activity-capture.path"
+    "secondbrain-maintenance.timer"
+    "secondbrain-weekly-secretary.timer"
+  ]
+  let scheduled_unit_checks = (
+    $scheduled_units | each { |unit|
+      let state = (systemd-unit-state --user $unit)
+      { unit: $unit, check: (service-state-observation $unit $state ["waiting" "running"]) }
+    }
+  )
+  let failed_scheduled = ($scheduled_unit_checks | where { |item| $item.check.status == "FAIL" })
+  let unproven_scheduled = ($scheduled_unit_checks | where { |item| $item.check.status == "UNPROVEN" })
+  if not ($failed_scheduled | is-empty) {
+    let details = ($failed_scheduled | each { |item| $"($item.unit): ($item.check.detail)" } | str join "; ")
+    observation "SecondBrain scheduled triggers" "FAIL" $details
+  } else if not ($unproven_scheduled | is-empty) {
+    observation "SecondBrain scheduled triggers" "UNPROVEN" ($unproven_scheduled | first | get check.detail)
+  } else {
+    observation "SecondBrain scheduled triggers" "PASS" $"all ($scheduled_units | length) declared timer and path triggers are active"
+  }
 }
 
 def orion-observations [
@@ -570,37 +601,15 @@ def orion-observations [
     observation "Orion user-manager persistence" "FAIL" "login linger is not enabled"
   }
 
-  let obsidian_sync_checks = (orion-obsidian-sync-observations $uid $config_home)
+  let obsidian = (orion-obsidian-cli-observations $config_home)
+  let obsidian_service_check = (orion-obsidian-sync-service-observation $uid $obsidian)
   let t3_checks = (orion-t3-observations)
-
-  let scheduled_units = [
-    "secondbrain-activity-capture.timer"
-    "secondbrain-activity-capture.path"
-    "secondbrain-maintenance.timer"
-    "secondbrain-weekly-secretary.timer"
-  ]
-  let scheduled_unit_checks = (
-    $scheduled_units | each { |unit|
-      let state = (systemd-unit-state --user $unit)
-      { unit: $unit, check: (service-state-observation $unit $state ["waiting" "running"]) }
-    }
-  )
-  let failed_scheduled = ($scheduled_unit_checks | where { |item| $item.check.status == "FAIL" })
-  let unproven_scheduled = ($scheduled_unit_checks | where { |item| $item.check.status == "UNPROVEN" })
-  let secondbrain_timers_check = if not ($failed_scheduled | is-empty) {
-    let details = ($failed_scheduled | each { |item| $"($item.unit): ($item.check.detail)" } | str join "; ")
-    observation "SecondBrain scheduled triggers" "FAIL" $details
-  } else if not ($unproven_scheduled | is-empty) {
-    observation "SecondBrain scheduled triggers" "UNPROVEN" ($unproven_scheduled | first | get check.detail)
-  } else {
-    observation "SecondBrain scheduled triggers" "PASS" $"all ($scheduled_units | length) declared timer and path triggers are active"
-  }
+  let secondbrain_timers_check = (orion-secondbrain-triggers-observation)
 
   (
     [$forwarded_agent_check]
-    ++ ($obsidian_sync_checks | slice 0..3)
-    ++ [$linger_check]
-    ++ [$obsidian_sync_checks.4]
+    ++ $obsidian.checks
+    ++ [$linger_check $obsidian_service_check]
     ++ $t3_checks
     ++ [$secondbrain_timers_check]
     ++ (orion-tailscale-exposure-observations)
