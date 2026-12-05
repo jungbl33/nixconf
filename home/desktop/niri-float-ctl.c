@@ -77,6 +77,18 @@ static bool id_list_push(id_list_t *list, uint64_t id) {
     return true;
 }
 
+static void id_list_remove(id_list_t *list, uint64_t id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i] == id) {
+            for (size_t j = i + 1; j < list->len; j++) {
+                list->items[j - 1] = list->items[j];
+            }
+            list->len--;
+            return;
+        }
+    }
+}
+
 static void point_list_free(point_list_t *list) {
     free(list->items);
     list->items = NULL;
@@ -366,13 +378,14 @@ static bool nirius_list_scratchpad(const char *sock_path, id_list_t *ids_out) {
     return true;
 }
 
-static bool nirius_toggle_id(const char *sock_path, uint64_t id) {
+static bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move) {
     char payload[512];
     int n = snprintf(
         payload,
         sizeof(payload),
-        "{\"ScratchpadToggle\":{\"match_opts\":%s,\"no_move\":true,\"id\":%llu}}",
+        "{\"ScratchpadToggle\":{\"match_opts\":%s,\"no_move\":%s,\"id\":%llu}}",
         MATCH_OPTS_JSON,
+        no_move ? "true" : "false",
         (unsigned long long)id
     );
     if (n <= 0 || (size_t)n >= sizeof(payload)) {
@@ -384,13 +397,18 @@ static bool nirius_toggle_id(const char *sock_path, uint64_t id) {
 static size_t nirius_prune_non_floating(
     const char *sock_path,
     const id_list_t *sp_ids,
-    const id_list_t *floating_non_pip_ids
+    const id_list_t *floating_non_pip_ids,
+    id_list_t *live_sp_out
 ) {
     size_t remaining = 0;
     for (size_t i = 0; i < sp_ids->len; i++) {
-        if (!id_list_contains(floating_non_pip_ids, sp_ids->items[i])) {
-            (void)nirius_toggle_id(sock_path, sp_ids->items[i]);
+        uint64_t id = sp_ids->items[i];
+        if (!id_list_contains(floating_non_pip_ids, id)) {
+            (void)nirius_toggle_id(sock_path, id, true);
         } else {
+            if (live_sp_out) {
+                (void)id_list_push(live_sp_out, id);
+            }
             remaining++;
         }
     }
@@ -640,6 +658,215 @@ static void collect_live_ids(json_t *windows, id_list_t *live_ids) {
     }
 }
 
+static void collect_floating_non_pip_ids(json_t *windows, id_list_t *out) {
+    size_t idx;
+    json_t *win;
+    json_array_foreach(windows, idx, win) {
+        json_t *jid = json_object_get(win, "id");
+        if (!json_is_integer(jid)) {
+            continue;
+        }
+        if (!json_is_true(json_object_get(win, "is_floating")) || window_is_pip(win)) {
+            continue;
+        }
+        (void)id_list_push(out, (uint64_t)json_integer_value(jid));
+    }
+}
+
+static void query_focused_output_size(line_conn_t *c, double *out_w, double *out_h) {
+    *out_w = 1920.0;
+    *out_h = 1080.0;
+    json_t *out_resp = niri_request(c, "\"FocusedOutput\"");
+    if (!out_resp) {
+        return;
+    }
+    json_t *fout = json_object_get(out_resp, "FocusedOutput");
+    json_t *logical = json_is_object(fout) ? json_object_get(fout, "logical") : NULL;
+    if (json_is_object(logical)) {
+        double lw = json_number_value(json_object_get(logical, "width"));
+        double lh = json_number_value(json_object_get(logical, "height"));
+        if (lw > 0.0 && lh > 0.0) {
+            *out_w = lw;
+            *out_h = lh;
+        }
+    }
+    json_decref(out_resp);
+}
+
+static bool extract_focused_workspace(
+    json_t *wss,
+    uint64_t *ws_id_out,
+    const char **output_out
+) {
+    size_t idx;
+    json_t *ws;
+    json_array_foreach(wss, idx, ws) {
+        if (json_is_true(json_object_get(ws, "is_focused"))) {
+            json_t *jid = json_object_get(ws, "id");
+            if (json_is_integer(jid)) {
+                *ws_id_out = (uint64_t)json_integer_value(jid);
+                *output_out = json_string_value(json_object_get(ws, "output"));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool find_bottom_workspace(
+    json_t *wss,
+    uint64_t focused_ws_id,
+    const char *focused_output,
+    uint64_t *bottom_ws_out
+) {
+    bool has_bottom = false;
+    json_int_t max_idx = -1;
+    size_t idx;
+    json_t *ws;
+    json_array_foreach(wss, idx, ws) {
+        const char *out = json_string_value(json_object_get(ws, "output"));
+        if (focused_output && (!out || strcmp(out, focused_output) != 0)) {
+            continue;
+        }
+        json_t *jid = json_object_get(ws, "id");
+        json_t *jidx = json_object_get(ws, "idx");
+        if (!json_is_integer(jid) || !json_is_integer(jidx)) {
+            continue;
+        }
+        uint64_t wid = (uint64_t)json_integer_value(jid);
+        json_int_t widx = json_integer_value(jidx);
+        if (wid != focused_ws_id && widx > max_idx) {
+            max_idx = widx;
+            *bottom_ws_out = wid;
+            has_bottom = true;
+        }
+    }
+    return has_bottom;
+}
+
+static void apply_default_float_geometry(line_conn_t *c, uint64_t win_id) {
+    char cmd[256];
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"SetWindowWidth\":{\"id\":%llu,\"change\":{\"SetProportion\":60.0}}}}",
+        (unsigned long long)win_id
+    );
+    (void)niri_action(c, cmd);
+
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"SetWindowHeight\":{\"id\":%llu,\"change\":{\"SetProportion\":70.0}}}}",
+        (unsigned long long)win_id
+    );
+    (void)niri_action(c, cmd);
+
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"SetProportion\":20.0},\"y\":{\"SetProportion\":15.0}}}}",
+        (unsigned long long)win_id
+    );
+    (void)niri_action(c, cmd);
+}
+
+static bool window_on_workspace(json_t *wins, uint64_t win_id, uint64_t ws_id) {
+    size_t idx;
+    json_t *win;
+    json_array_foreach(wins, idx, win) {
+        json_t *jid = json_object_get(win, "id");
+        json_t *jws = json_object_get(win, "workspace_id");
+        if (json_is_integer(jid) && (uint64_t)json_integer_value(jid) == win_id) {
+            return json_is_integer(jws) && (uint64_t)json_integer_value(jws) == ws_id;
+        }
+    }
+    return false;
+}
+
+static void deoverlap_scratchpad_windows(
+    line_conn_t *c,
+    uint64_t focused_ws_id,
+    const id_list_t *sp_ids
+) {
+    json_t *wins_resp = niri_request(c, "\"Windows\"");
+    if (!wins_resp) {
+        return;
+    }
+    json_t *wins = json_object_get(wins_resp, "Windows");
+    if (!json_is_array(wins)) {
+        json_decref(wins_resp);
+        return;
+    }
+
+    double out_w = 1920.0, out_h = 1080.0;
+    query_focused_output_size(c, &out_w, &out_h);
+
+    point_list_t peers = {0};
+    size_t idx;
+    json_t *win;
+
+    /* Collect positions of existing ordinary floating windows on the target workspace. */
+    json_array_foreach(wins, idx, win) {
+        json_t *jid = json_object_get(win, "id");
+        json_t *jws = json_object_get(win, "workspace_id");
+        if (!json_is_integer(jid) || !json_is_integer(jws)) {
+            continue;
+        }
+        if ((uint64_t)json_integer_value(jws) != focused_ws_id) {
+            continue;
+        }
+        if (!json_is_true(json_object_get(win, "is_floating")) || window_is_pip(win)) {
+            continue;
+        }
+        uint64_t wid = (uint64_t)json_integer_value(jid);
+        if (id_list_contains(sp_ids, wid)) {
+            continue;
+        }
+        double px = 0.0, py = 0.0;
+        if (window_read_pos(win, &px, &py)) {
+            (void)point_list_push(&peers, px, py);
+        }
+    }
+
+    /* Nudge summoned scratchpad windows away from ordinary peers and sibling scratchpads. */
+    json_array_foreach(wins, idx, win) {
+        json_t *jid = json_object_get(win, "id");
+        json_t *jws = json_object_get(win, "workspace_id");
+        if (!json_is_integer(jid) || !json_is_integer(jws)) {
+            continue;
+        }
+        if ((uint64_t)json_integer_value(jws) != focused_ws_id) {
+            continue;
+        }
+        if (!json_is_true(json_object_get(win, "is_floating")) || window_is_pip(win)) {
+            continue;
+        }
+        uint64_t wid = (uint64_t)json_integer_value(jid);
+        if (!id_list_contains(sp_ids, wid)) {
+            continue;
+        }
+        double rx = 0.0, ry = 0.0;
+        if (!window_read_pos(win, &rx, &ry)) {
+            continue;
+        }
+        if (has_peer_collision(rx, ry, &peers)) {
+            double dx = 0.0, dy = 0.0;
+            choose_cascade_offset(rx, ry, out_w, out_h, &peers, &dx, &dy);
+            if (fabs(dx) > 0.5 || fabs(dy) > 0.5) {
+                if (send_adjust_floating_pos(c, wid, dx, dy)) {
+                    rx += dx;
+                    ry += dy;
+                }
+            }
+        }
+        (void)point_list_push(&peers, rx, ry);
+    }
+
+    point_list_free(&peers);
+    json_decref(wins_resp);
+}
+
 static int cmd_float(line_conn_t *c) {
     json_t *fw_resp = niri_request(c, "\"FocusedWindow\"");
     if (!fw_resp) {
@@ -679,20 +906,7 @@ static int cmd_float(line_conn_t *c) {
 
     double out_w = 1920.0;
     double out_h = 1080.0;
-    json_t *out_resp = niri_request(c, "\"FocusedOutput\"");
-    if (out_resp) {
-        json_t *fout = json_object_get(out_resp, "FocusedOutput");
-        json_t *logical = json_is_object(fout) ? json_object_get(fout, "logical") : NULL;
-        if (json_is_object(logical)) {
-            double lw = json_number_value(json_object_get(logical, "width"));
-            double lh = json_number_value(json_object_get(logical, "height"));
-            if (lw > 0.0 && lh > 0.0) {
-                out_w = lw;
-                out_h = lh;
-            }
-        }
-        json_decref(out_resp);
-    }
+    query_focused_output_size(c, &out_w, &out_h);
 
     id_list_t live_ids = {0};
     collect_live_ids(wins, &live_ids);
@@ -742,29 +956,7 @@ static int cmd_float(line_conn_t *c) {
 
     if (!pip) {
         if (!already_floated) {
-            snprintf(
-                cmd,
-                sizeof(cmd),
-                "{\"Action\":{\"SetWindowWidth\":{\"id\":%llu,\"change\":{\"SetProportion\":60.0}}}}",
-                (unsigned long long)win_id
-            );
-            (void)niri_action(c, cmd);
-
-            snprintf(
-                cmd,
-                sizeof(cmd),
-                "{\"Action\":{\"SetWindowHeight\":{\"id\":%llu,\"change\":{\"SetProportion\":70.0}}}}",
-                (unsigned long long)win_id
-            );
-            (void)niri_action(c, cmd);
-
-            snprintf(
-                cmd,
-                sizeof(cmd),
-                "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"SetProportion\":20.0},\"y\":{\"SetProportion\":15.0}}}}",
-                (unsigned long long)win_id
-            );
-            (void)niri_action(c, cmd);
+            apply_default_float_geometry(c, win_id);
 
             double cx = out_w * 0.20, cy = out_h * 0.15;
             json_t *cur_resp = niri_request(c, "\"FocusedWindow\"");
@@ -805,15 +997,6 @@ static int cmd_float(line_conn_t *c) {
                 }
             }
         }
-
-        char nirius_sock[PATH_MAX];
-        if (get_nirius_socket_path(nirius_sock, sizeof(nirius_sock))) {
-            id_list_t sp_ids = {0};
-            if (nirius_list_scratchpad(nirius_sock, &sp_ids) && !id_list_contains(&sp_ids, win_id)) {
-                (void)nirius_toggle_id(nirius_sock, win_id);
-            }
-            id_list_free(&sp_ids);
-        }
     }
 
 cleanup:
@@ -821,6 +1004,159 @@ cleanup:
     id_list_free(&hidden_ids);
     id_list_free(&live_ids);
     point_list_free(&peers);
+    return rc;
+}
+
+static int cmd_scratchpad_toggle(line_conn_t *c) {
+    json_t *wins_resp = niri_request(c, "\"Windows\"");
+    json_t *wss_resp = niri_request(c, "\"Workspaces\"");
+    json_t *fw_resp = niri_request(c, "\"FocusedWindow\"");
+    if (!wins_resp || !wss_resp || !fw_resp) {
+        if (wins_resp) json_decref(wins_resp);
+        if (wss_resp) json_decref(wss_resp);
+        if (fw_resp) json_decref(fw_resp);
+        return 1;
+    }
+
+    json_t *wins = json_object_get(wins_resp, "Windows");
+    json_t *wss = json_object_get(wss_resp, "Workspaces");
+    json_t *fw = json_object_get(fw_resp, "FocusedWindow");
+    if (!json_is_array(wins) || !json_is_array(wss)) {
+        json_decref(wins_resp);
+        json_decref(wss_resp);
+        json_decref(fw_resp);
+        return 1;
+    }
+
+    if (!json_is_object(fw) || window_is_pip(fw)) {
+        json_decref(wins_resp);
+        json_decref(wss_resp);
+        json_decref(fw_resp);
+        return 0;
+    }
+
+    json_t *jfw_id = json_object_get(fw, "id");
+    if (!json_is_integer(jfw_id) || json_integer_value(jfw_id) < 0) {
+        json_decref(wins_resp);
+        json_decref(wss_resp);
+        json_decref(fw_resp);
+        return 1;
+    }
+    uint64_t win_id = (uint64_t)json_integer_value(jfw_id);
+    bool was_floating = json_is_true(json_object_get(fw, "is_floating"));
+
+    id_list_t live_ids = {0};
+    collect_live_ids(wins, &live_ids);
+
+    id_list_t floating_non_pip_ids = {0};
+    collect_floating_non_pip_ids(wins, &floating_non_pip_ids);
+
+    uint64_t focused_ws_id = 0;
+    const char *focused_output = NULL;
+    bool has_focused_ws = extract_focused_workspace(wss, &focused_ws_id, &focused_output);
+
+    char state_path[PATH_MAX];
+    bool has_state_path = get_state_path(state_path, sizeof(state_path));
+
+    int rc = 0;
+    char nirius_sock[PATH_MAX];
+    if (get_nirius_socket_path(nirius_sock, sizeof(nirius_sock))) {
+        id_list_t sp_ids = {0};
+        if (nirius_list_scratchpad(nirius_sock, &sp_ids)) {
+            id_list_t live_sp = {0};
+            (void)nirius_prune_non_floating(nirius_sock, &sp_ids, &floating_non_pip_ids, &live_sp);
+            if (id_list_contains(&live_sp, win_id)) {
+                (void)nirius_toggle_id(nirius_sock, win_id, true);
+            } else {
+                if (!was_floating) {
+                    id_list_t floated_ids = {0};
+                    id_list_t hidden_ids = {0};
+                    if (has_state_path) {
+                        state_load(state_path, &floated_ids, &hidden_ids);
+                    }
+                    char cmd[256];
+                    snprintf(cmd, sizeof(cmd), "{\"Action\":{\"MoveWindowToFloating\":{\"id\":%llu}}}", (unsigned long long)win_id);
+                    if (!niri_action(c, cmd)) {
+                        id_list_free(&floated_ids);
+                        id_list_free(&hidden_ids);
+                        id_list_free(&live_sp);
+                        id_list_free(&sp_ids);
+                        rc = 1;
+                        goto cleanup;
+                    }
+                    if (!id_list_contains(&floated_ids, win_id)) {
+                        apply_default_float_geometry(c, win_id);
+                        (void)id_list_push(&floated_ids, win_id);
+                        if (has_state_path) {
+                            state_save(state_path, &floated_ids, &hidden_ids, &live_ids);
+                        }
+                    }
+                    id_list_free(&floated_ids);
+                    id_list_free(&hidden_ids);
+                }
+                if (nirius_toggle_id(nirius_sock, win_id, false)) {
+                    (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+                }
+            }
+            id_list_free(&live_sp);
+            id_list_free(&sp_ids);
+            goto cleanup;
+        }
+        id_list_free(&sp_ids);
+    }
+
+    /* Fallback when niriusd is unavailable: manage membership in hidden_ids. */
+    if (has_state_path) {
+        id_list_t floated_ids = {0};
+        id_list_t hidden_ids = {0};
+        state_load(state_path, &floated_ids, &hidden_ids);
+
+        if (id_list_contains(&hidden_ids, win_id)) {
+            id_list_remove(&hidden_ids, win_id);
+            state_save(state_path, &floated_ids, &hidden_ids, &live_ids);
+        } else {
+            if (!was_floating) {
+                char cmd[256];
+                snprintf(cmd, sizeof(cmd), "{\"Action\":{\"MoveWindowToFloating\":{\"id\":%llu}}}", (unsigned long long)win_id);
+                if (!niri_action(c, cmd)) {
+                    id_list_free(&floated_ids);
+                    id_list_free(&hidden_ids);
+                    rc = 1;
+                    goto cleanup;
+                }
+                if (!id_list_contains(&floated_ids, win_id)) {
+                    apply_default_float_geometry(c, win_id);
+                    (void)id_list_push(&floated_ids, win_id);
+                }
+            }
+            uint64_t bottom_ws_id = 0;
+            if (has_focused_ws && find_bottom_workspace(wss, focused_ws_id, focused_output, &bottom_ws_id)) {
+                char cmd[256];
+                snprintf(
+                    cmd,
+                    sizeof(cmd),
+                    "{\"Action\":{\"MoveWindowToWorkspace\":{\"window_id\":%llu,\"reference\":{\"Id\":%llu},\"focus\":false}}}",
+                    (unsigned long long)win_id,
+                    (unsigned long long)bottom_ws_id
+                );
+                if (niri_action(c, cmd)) {
+                    (void)id_list_push(&hidden_ids, win_id);
+                    state_save(state_path, &floated_ids, &hidden_ids, &live_ids);
+                    (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+                }
+            }
+        }
+
+        id_list_free(&floated_ids);
+        id_list_free(&hidden_ids);
+    }
+
+cleanup:
+    id_list_free(&live_ids);
+    id_list_free(&floating_non_pip_ids);
+    json_decref(wins_resp);
+    json_decref(wss_resp);
+    json_decref(fw_resp);
     return rc;
 }
 
@@ -845,23 +1181,9 @@ static int cmd_toggle_hide(line_conn_t *c) {
         return 1;
     }
 
-    bool has_focused_ws = false;
     uint64_t focused_ws_id = 0;
     const char *focused_output = NULL;
-    size_t idx;
-    json_t *ws;
-    json_array_foreach(wss, idx, ws) {
-        if (json_is_true(json_object_get(ws, "is_focused"))) {
-            json_t *jid = json_object_get(ws, "id");
-            if (json_is_integer(jid)) {
-                has_focused_ws = true;
-                focused_ws_id = (uint64_t)json_integer_value(jid);
-                focused_output = json_string_value(json_object_get(ws, "output"));
-                break;
-            }
-        }
-    }
-    if (!has_focused_ws) {
+    if (!extract_focused_workspace(wss, &focused_ws_id, &focused_output)) {
         json_decref(wins_resp);
         json_decref(wss_resp);
         json_decref(fw_resp);
@@ -872,171 +1194,124 @@ static int cmd_toggle_hide(line_conn_t *c) {
     collect_live_ids(wins, &live_ids);
 
     id_list_t floating_non_pip_ids = {0};
-    id_list_t visible_floats = {0};
-    json_t *win;
-    json_array_foreach(wins, idx, win) {
-        json_t *jid = json_object_get(win, "id");
-        json_t *jws = json_object_get(win, "workspace_id");
-        if (!json_is_integer(jid)) {
-            continue;
-        }
-        if (!json_is_true(json_object_get(win, "is_floating")) || window_is_pip(win)) {
-            continue;
-        }
-        uint64_t wid = (uint64_t)json_integer_value(jid);
-        (void)id_list_push(&floating_non_pip_ids, wid);
-        if (json_is_integer(jws) && (uint64_t)json_integer_value(jws) == focused_ws_id) {
-            (void)id_list_push(&visible_floats, wid);
-        }
-    }
+    collect_floating_non_pip_ids(wins, &floating_non_pip_ids);
 
-    bool focused_was_floating = false;
+    bool has_focused_win = false;
+    uint64_t focused_win_id = 0;
     if (json_is_object(fw)) {
         json_t *jfw_id = json_object_get(fw, "id");
-        if (json_is_integer(jfw_id)) {
-            focused_was_floating = id_list_contains(&visible_floats, (uint64_t)json_integer_value(jfw_id));
+        if (json_is_integer(jfw_id) && json_integer_value(jfw_id) >= 0) {
+            has_focused_win = true;
+            focused_win_id = (uint64_t)json_integer_value(jfw_id);
         }
     }
 
     char nirius_sock[PATH_MAX];
-    bool has_nirius_path = get_nirius_socket_path(nirius_sock, sizeof(nirius_sock));
+    if (get_nirius_socket_path(nirius_sock, sizeof(nirius_sock))) {
+        id_list_t sp_ids = {0};
+        if (nirius_list_scratchpad(nirius_sock, &sp_ids)) {
+            id_list_t live_sp = {0};
+            (void)nirius_prune_non_floating(nirius_sock, &sp_ids, &floating_non_pip_ids, &live_sp);
 
-    char state_path[PATH_MAX];
-    bool has_state_path = get_state_path(state_path, sizeof(state_path));
-
-    if (visible_floats.len > 0) {
-        if (has_nirius_path) {
-            id_list_t sp_ids = {0};
-            if (nirius_list_scratchpad(nirius_sock, &sp_ids)) {
-                (void)nirius_prune_non_floating(nirius_sock, &sp_ids, &floating_non_pip_ids);
-                for (size_t i = 0; i < visible_floats.len; i++) {
-                    if (!id_list_contains(&sp_ids, visible_floats.items[i])) {
-                        (void)nirius_toggle_id(nirius_sock, visible_floats.items[i]);
-                    }
-                }
-                bool hid = nirius_request(nirius_sock, "\"ScratchpadHideAll\"", NULL);
-                id_list_free(&sp_ids);
-                if (hid) {
-                    if (focused_was_floating) {
-                        (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
-                    }
-                    goto cleanup;
-                }
-            } else {
-                id_list_free(&sp_ids);
-            }
-        }
-
-        /* Fallback when niriusd is unavailable: stash onto bottom workspace of same output */
-        bool has_bottom = false;
-        uint64_t bottom_ws_id = 0;
-        json_int_t max_idx = -1;
-        json_array_foreach(wss, idx, ws) {
-            const char *out = json_string_value(json_object_get(ws, "output"));
-            if (focused_output && (!out || strcmp(out, focused_output) != 0)) {
-                continue;
-            }
-            json_t *jid = json_object_get(ws, "id");
-            json_t *jidx = json_object_get(ws, "idx");
-            if (!json_is_integer(jid) || !json_is_integer(jidx)) {
-                continue;
-            }
-            uint64_t wid = (uint64_t)json_integer_value(jid);
-            json_int_t widx = json_integer_value(jidx);
-            if (wid != focused_ws_id && widx > max_idx) {
-                max_idx = widx;
-                bottom_ws_id = wid;
-                has_bottom = true;
-            }
-        }
-
-        if (has_bottom) {
-            id_list_t floated_ids = {0};
-            id_list_t hidden_ids = {0};
-            if (has_state_path) {
-                state_load(state_path, &floated_ids, &hidden_ids);
-            }
-            for (size_t i = 0; i < visible_floats.len; i++) {
-                char cmd[256];
-                snprintf(
-                    cmd,
-                    sizeof(cmd),
-                    "{\"Action\":{\"MoveWindowToWorkspace\":{\"window_id\":%llu,\"reference\":{\"Id\":%llu},\"focus\":false}}}",
-                    (unsigned long long)visible_floats.items[i],
-                    (unsigned long long)bottom_ws_id
-                );
-                if (niri_action(c, cmd)) {
-                    (void)id_list_push(&hidden_ids, visible_floats.items[i]);
+            id_list_t visible_sp = {0};
+            for (size_t i = 0; i < live_sp.len; i++) {
+                if (window_on_workspace(wins, live_sp.items[i], focused_ws_id)) {
+                    (void)id_list_push(&visible_sp, live_sp.items[i]);
                 }
             }
-            if (has_state_path) {
-                state_save(state_path, &floated_ids, &hidden_ids, &live_ids);
-            }
-            id_list_free(&floated_ids);
-            id_list_free(&hidden_ids);
-            if (focused_was_floating) {
-                (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
-            }
-        }
-    } else {
-        if (has_nirius_path) {
-            id_list_t sp_ids = {0};
-            if (nirius_list_scratchpad(nirius_sock, &sp_ids)) {
-                size_t remaining = nirius_prune_non_floating(
-                    nirius_sock,
-                    &sp_ids,
-                    &floating_non_pip_ids
-                );
-                id_list_free(&sp_ids);
-                if (remaining > 0) {
-                    (void)nirius_request(nirius_sock, "\"ScratchpadShowAll\"", NULL);
+            bool focused_was_sp = has_focused_win && id_list_contains(&visible_sp, focused_win_id);
+
+            if (visible_sp.len > 0) {
+                if (nirius_request(nirius_sock, "\"ScratchpadHideAll\"", NULL) && focused_was_sp) {
+                    (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
                 }
-                goto cleanup;
+            } else if (live_sp.len > 0) {
+                if (nirius_request(nirius_sock, "\"ScratchpadShowAll\"", NULL)) {
+                    deoverlap_scratchpad_windows(c, focused_ws_id, &live_sp);
+                }
             }
+
+            id_list_free(&visible_sp);
+            id_list_free(&live_sp);
             id_list_free(&sp_ids);
+            goto cleanup;
         }
+        id_list_free(&sp_ids);
+    }
 
-        if (has_state_path) {
-            id_list_t floated_ids = {0};
-            id_list_t hidden_ids = {0};
-            state_load(state_path, &floated_ids, &hidden_ids);
+    /* Fallback when niriusd is unavailable: operate only on hidden_ids scratchpad pool. */
+    char state_path[PATH_MAX];
+    if (get_state_path(state_path, sizeof(state_path))) {
+        id_list_t floated_ids = {0};
+        id_list_t hidden_ids = {0};
+        state_load(state_path, &floated_ids, &hidden_ids);
 
-            size_t live_hidden_count = 0;
-            for (size_t i = 0; i < hidden_ids.len; i++) {
-                if (id_list_contains(&floating_non_pip_ids, hidden_ids.items[i])) {
-                    live_hidden_count++;
+        id_list_t live_sp = {0};
+        id_list_t visible_sp = {0};
+        id_list_t stashed_sp = {0};
+        for (size_t i = 0; i < hidden_ids.len; i++) {
+            uint64_t wid = hidden_ids.items[i];
+            if (!id_list_contains(&floating_non_pip_ids, wid)) {
+                continue;
+            }
+            (void)id_list_push(&live_sp, wid);
+            if (window_on_workspace(wins, wid, focused_ws_id)) {
+                (void)id_list_push(&visible_sp, wid);
+            } else {
+                (void)id_list_push(&stashed_sp, wid);
+            }
+        }
+        bool focused_was_sp = has_focused_win && id_list_contains(&visible_sp, focused_win_id);
+
+        if (visible_sp.len > 0) {
+            uint64_t bottom_ws_id = 0;
+            if (find_bottom_workspace(wss, focused_ws_id, focused_output, &bottom_ws_id)) {
+                for (size_t i = 0; i < visible_sp.len; i++) {
+                    char cmd[256];
+                    snprintf(
+                        cmd,
+                        sizeof(cmd),
+                        "{\"Action\":{\"MoveWindowToWorkspace\":{\"window_id\":%llu,\"reference\":{\"Id\":%llu},\"focus\":false}}}",
+                        (unsigned long long)visible_sp.items[i],
+                        (unsigned long long)bottom_ws_id
+                    );
+                    (void)niri_action(c, cmd);
+                }
+                state_save(state_path, &floated_ids, &live_sp, &live_ids);
+                if (focused_was_sp) {
+                    (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
                 }
             }
-            size_t moved = 0;
-            for (size_t i = 0; i < hidden_ids.len; i++) {
-                uint64_t wid = hidden_ids.items[i];
-                if (!id_list_contains(&floating_non_pip_ids, wid)) {
-                    continue;
-                }
-                moved++;
-                bool focus_last = (moved == live_hidden_count);
+        } else if (stashed_sp.len > 0) {
+            for (size_t i = 0; i < stashed_sp.len; i++) {
+                bool focus_last = (i + 1 == stashed_sp.len);
                 char cmd[256];
                 snprintf(
                     cmd,
                     sizeof(cmd),
                     "{\"Action\":{\"MoveWindowToWorkspace\":{\"window_id\":%llu,\"reference\":{\"Id\":%llu},\"focus\":%s}}}",
-                    (unsigned long long)wid,
+                    (unsigned long long)stashed_sp.items[i],
                     (unsigned long long)focused_ws_id,
                     focus_last ? "true" : "false"
                 );
                 (void)niri_action(c, cmd);
             }
-            id_list_t empty_hidden = {0};
-            state_save(state_path, &floated_ids, &empty_hidden, &live_ids);
-            id_list_free(&floated_ids);
-            id_list_free(&hidden_ids);
+            state_save(state_path, &floated_ids, &live_sp, &live_ids);
+            deoverlap_scratchpad_windows(c, focused_ws_id, &live_sp);
+        } else if (live_sp.len != hidden_ids.len) {
+            state_save(state_path, &floated_ids, &live_sp, &live_ids);
         }
+
+        id_list_free(&visible_sp);
+        id_list_free(&stashed_sp);
+        id_list_free(&live_sp);
+        id_list_free(&floated_ids);
+        id_list_free(&hidden_ids);
     }
 
 cleanup:
     id_list_free(&live_ids);
     id_list_free(&floating_non_pip_ids);
-    id_list_free(&visible_floats);
     json_decref(wins_resp);
     json_decref(wss_resp);
     json_decref(fw_resp);
@@ -1044,7 +1319,7 @@ cleanup:
 }
 
 static void print_usage(FILE *stream) {
-    fprintf(stream, "Usage: niri-float-ctl <float | toggle-hide>\n");
+    fprintf(stream, "Usage: niri-float-ctl <float | scratchpad-toggle | toggle-hide>\n");
 }
 
 int main(int argc, char **argv) {
@@ -1058,8 +1333,9 @@ int main(int argc, char **argv) {
     }
 
     bool do_float = strcmp(argv[1], "float") == 0;
+    bool do_scratchpad_toggle = strcmp(argv[1], "scratchpad-toggle") == 0;
     bool do_toggle_hide = strcmp(argv[1], "toggle-hide") == 0;
-    if (!do_float && !do_toggle_hide) {
+    if (!do_float && !do_scratchpad_toggle && !do_toggle_hide) {
         fprintf(stderr, "niri-float-ctl: unknown command: %s\n", argv[1]);
         print_usage(stderr);
         return 2;
@@ -1077,7 +1353,14 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int rc = do_float ? cmd_float(&conn) : cmd_toggle_hide(&conn);
+    int rc;
+    if (do_float) {
+        rc = cmd_float(&conn);
+    } else if (do_scratchpad_toggle) {
+        rc = cmd_scratchpad_toggle(&conn);
+    } else {
+        rc = cmd_toggle_hide(&conn);
+    }
     conn_close(&conn);
     return rc;
 }

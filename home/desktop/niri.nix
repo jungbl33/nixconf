@@ -499,10 +499,20 @@ in
             "float"
           ];
         };
+        "Mod+Alt+I" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Add or remove window from scratchpad";
+          };
+          spawn = [
+            niriFloatCtlBin
+            "scratchpad-toggle"
+          ];
+        };
         "Mod+Shift+I" = {
           _props = {
             repeat = false;
-            hotkey-overlay-title = "Hide or restore all floating windows";
+            hotkey-overlay-title = "Show or hide scratchpad windows";
           };
           spawn = [
             niriFloatCtlBin

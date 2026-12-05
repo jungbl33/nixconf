@@ -132,12 +132,18 @@ Niri imports the released [COSMIC floating exceptions](https://github.com/pop-os
 from the pinned Nixpkgs source. These rules affect placement only. Includes are
 applied in order, so a later local rule can set `open-floating false` to tile
 a matching app. Firefox and Zen picture-in-picture use the rules above. Manually
-floating a window (`Super+Ctrl+I`) runs `niri-float-ctl` to give first-time
-floating windows a default `60% × 70%` size, stagger placement away from existing
-floating windows on the same workspace, and register the window with `niriusd`
-(skipping PiP windows). `Super+Shift+I` hides or restores all floating windows on
-the current workspace in one keypress via `niriusd` (preserving focus on tiling
-and keeping browser PiP visible).
+floating a window (`Super+Ctrl+I`) runs `niri-float-ctl float` for ordinary
+floating only: first-time floating windows receive a default `60% × 70%` size
+and non-overlapping placement on the current workspace without entering the
+scratchpad (skipping PiP windows). `Super+Alt+I` (use left Alt on `kr104`) runs
+`niri-float-ctl scratchpad-toggle` to explicitly add the focused window to the
+global `niriusd` scratchpad (floating it with default sizing if tiled, stashing
+it away, and returning focus to tiling) or release an existing scratchpad window
+back to ordinary floating on the current workspace (excluding PiP windows).
+`Super+Shift+I` (`niri-float-ctl toggle-hide`) shows or hides only explicit
+scratchpad windows via `niriusd`, leaving ordinary floating windows and browser
+PiP untouched, and staggers summoned scratchpad windows away from existing
+ordinary floating windows and each other.
 
 An input update can change the imported matches. Inspect the generated KDL with
 `nix build --no-link --print-out-paths .#checks.x86_64-linux.niri-window-rules`.
@@ -165,8 +171,9 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | `1..9,0` | Focus the indexed workspace |
 | `Ctrl+H/L` | Move the column left/right, or move the floating window left/right |
 | `Ctrl+J/K` | Move the window down/up within its column, then to the adjacent workspace at the edge. Floating windows move down/up on screen |
-| `Ctrl+U/I` | Send the selected window to tiling, or float it (`60% × 70%` first-float default size + non-overlapping cascade + scratchpad registration) |
-| `Shift+I` | Hide or restore all floating windows on the current workspace via `niriusd` (excluding browser PiP) |
+| `Ctrl+U/I` | Send the selected window to tiling, or float it on the current workspace (`60% × 70%` first-float default size + non-overlapping cascade) |
+| `Alt+I` | Add the selected window to the global scratchpad and stash it, or release a scratchpad window back to ordinary floating (excluding browser PiP) |
+| `Shift+I` | Show or hide explicit scratchpad windows via `niriusd` (leaving ordinary floating windows and browser PiP untouched) |
 | `Alt+J/K` | Transfer the whole column, or floating window, to the adjacent workspace and follow |
 | `Alt+Shift+J/K` | Transfer only the selected window (tiled or floating) to the adjacent workspace and follow |
 | `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
