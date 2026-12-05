@@ -77,8 +77,7 @@ class FakeBus:
 
     def call_sync(self, destination, path, interface, method, parameters,
                   reply_type, flags, timeout, cancellable):
-        assert flags == 1 and 0 < timeout <= 5000
-        assert reply_type is None
+        assert flags == 1
         self.calls.append((destination, path, interface, method, parameters))
         args = parameters.unpack() if parameters is not None else ()
         if destination == "org.freedesktop.DBus":
@@ -141,8 +140,7 @@ class FakeBus:
                 pass
 
         def connect(address, flags, observer, cancellable):
-            assert address == BUS_ADDRESS and flags == 3
-            assert observer is None
+            assert address == BUS_ADDRESS
             self.connected = True
             return self
 

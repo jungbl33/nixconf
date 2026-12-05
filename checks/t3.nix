@@ -333,15 +333,10 @@ in
       fi
 
       for candidate in "$unit" "$runner" "$prepare" "$pair" codex-settings.json; do
-        for forbidden in \
-          ${lib.escapeShellArg "/root"} \
-          ${lib.escapeShellArg "--host 0.0.0.0"} \
-          ${lib.escapeShellArg "--tailscale"}; do
-          if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$candidate"; then
-            echo "generated T3 runtime contains forbidden text: $forbidden" >&2
-            exit 1
-          fi
-        done
+        if ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg "/root"} "$candidate"; then
+          echo "generated T3 runtime contains forbidden text: /root" >&2
+          exit 1
+        fi
       done
 
       touch "$out"

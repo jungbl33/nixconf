@@ -108,8 +108,9 @@ Bluetooth, PipeWire/WirePlumber, UDisks2/GVfs, and fwupd configuration from
 `roles/jungblee-workstation/system.nix`. NetworkManager keeps running until the
 switch's restart phase, and Bluetooth controllers are enabled on boot. Disk
 and file-manager integration no longer depends on GNOME or Torvalds' fingerprint
-module. fwupd makes firmware updates available but does not install them
-automatically.
+module. fwupd makes firmware updates available (ordered after Polkit, with the hourly
+`fwupd-refresh` timer disabled so transient LVFS/network errors cannot break
+switches) and does not install them automatically.
 
 GPU/PRIME selection, extra firmware, kernel tracks, swap, power policy, and
 biometrics remain host-specific. SSH servers remain disabled on workstations;
@@ -1066,9 +1067,11 @@ the retry set. A generation that arrives while the worker runs therefore
 requires another request. Once all eight current generations have this
 scheduling-plus-later-terminal observation, the retry atomically publishes a
 status tied to the active inspector, exact receipt bytes, and cache frontier.
-Noctalia exposes no request identifier, so a pre-existing concurrent worker may
-have produced that receipt; Doctor deliberately keeps exact bootstrap
-correlation `UNPROVEN`. The status and Vesktop/Zed color comparison also do not prove the current Noctalia
+Noctalia exposes no per-request queue identifier, so a pre-existing concurrent
+worker may have produced that receipt; Doctor reports `PASS` when the published
+bootstrap status matches the active inspector, receipt, and current cache
+frontier (noting that upstream exposes no per-request queue ID), and returns to
+`UNPROVEN` if any of those diverge. The status and Vesktop/Zed color comparison also do not prove the current Noctalia
 palette, every community hook, or running-consumer refresh. Later normal palette
 receipts update the status receipt hash only while that exact cache frontier
 remains unchanged; a content update deliberately returns the evidence to

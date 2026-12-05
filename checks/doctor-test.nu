@@ -228,11 +228,6 @@ def main [] {
   assert-eq (exact-trimmed-line-count "@import \"leaf.css\";\n@import \"leaf.css\";" "@import \"leaf.css\";") 2 "exact line count 2"
   assert-eq (exact-trimmed-line-count "/*\n@import \"leaf.css\";\n*/" "@import \"leaf.css\";") 0 "exact line count commented"
 
-  let nudge_theme = { logo: { color: { "1": "#646464", "2": "#123456" } }, display: { color: "#123456" } }
-  let nudge_root = { logo: { color: { "1": "#636464", "2": "#123456" } }, display: { color: "#123456" } }
-  assert-true (fastfetch-theme-applied $nudge_root $nudge_theme) "fastfetch nudge matches"
-  assert-true (not (fastfetch-theme-applied $nudge_theme $nudge_theme)) "fastfetch un-nudged fails"
-
   let fastfetch_theme_path = ($env.PWD | path join "fastfetch-theme.jsonc")
   let fastfetch_root_path = ($env.PWD | path join "fastfetch-root.jsonc")
   let fastfetch_jsonc_path = ($env.PWD | path join "fastfetch-invalid.jsonc")

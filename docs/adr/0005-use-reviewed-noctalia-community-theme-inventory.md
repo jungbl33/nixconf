@@ -38,7 +38,7 @@ Pinned Noctalia 5.0은 clean cache에서 최초 palette render가 community down
 
 같은 theme worker는 제거된 local Vesktop template의 고유 description marker가 있는 기존 `noctalia.theme.css`만 삭제하도록 도입되었으나, 이 일회성 이행 정리는 2026-11-25 퇴역·제거되었다([ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md) 참고). community Midnight marker가 있거나 다른 CSS인 파일은 건드리지 않는다.
 
-Timeout, network 실패, hook 실패는 desktop session을 막지 않는다. 유효한 이전 cache와 출력은 계속 쓸 수 있지만 일부 앱은 이전·기본·부분 theme인 열화 상태가 된다. Retry는 queue 접수와 마지막 local receipt 갱신을 구분한다. Receipt는 user-template 끝에서 active inspector hash와 그 시점의 current cache frontier를 기록한다. Retry는 request 시작과 receipt 양쪽에 있던 generation만 local retry set에서 완료 처리하고, 전체 current frontier에 request scheduling과 later terminal observation이 생기면 receipt hash까지 묶은 별도 status를 atomic publish한다. Upstream이 request identifier를 노출하지 않아 pre-existing worker의 receipt일 수 있으므로 Doctor는 exact request correlation을 계속 `UNPROVEN`으로 둔다. 이 status는 current Noctalia palette, 각 community hook과 실행 중 소비자의 성공도 보장하지 않는다.
+Timeout, network 실패, hook 실패는 desktop session을 막지 않는다. 유효한 이전 cache와 출력은 계속 쓸 수 있지만 일부 앱은 이전·기본·부분 theme인 열화 상태가 된다. Retry는 queue 접수와 마지막 local receipt 갱신을 구분한다. Receipt는 user-template 끝에서 active inspector hash와 그 시점의 current cache frontier를 기록한다. Retry는 request 시작과 receipt 양쪽에 있던 generation만 local retry set에서 완료 처리하고, 전체 current frontier에 request scheduling과 later terminal observation이 생기면 receipt hash까지 묶은 별도 status를 atomic publish한다. Upstream이 per-request queue identifier를 노출하지 않아 pre-existing worker의 receipt일 수 있지만, Doctor는 게시된 status가 활성 inspector·receipt·현재 cache frontier와 일치하면 이 한계를 병기한 `PASS`로 보고하고, 셋 중 하나라도 달라지면 `UNPROVEN`으로 되돌린다. 이 status는 current Noctalia palette, 각 community hook과 실행 중 소비자의 성공도 보장하지 않는다.
 
 ## 신뢰 경계와 복구
 

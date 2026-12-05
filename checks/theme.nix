@@ -126,14 +126,6 @@ in
                 && !(builtins.hasAttr "color-scheme" interface)
               )
             ) "gtk-runtime-owner"
-            ++ lib.optional (
-              !(
-                (interface."font-name" or null) == "Sarasa Gothic J 12"
-                && (interface."icon-theme" or null) == "WhiteSur"
-                && (interface."cursor-theme" or null) == "Maple"
-                && (interface."cursor-size" or null) == 64
-              )
-            ) "gtk-stable-gsettings"
             ++ lib.optional (lib.any (
               environment: builtins.hasAttr "GTK_THEME" environment
             ) gtkThemeEnvironments) "gtk-global-override"

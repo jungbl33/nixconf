@@ -48,7 +48,6 @@
 
   # Use NixOS's module and cached package for the workstation boot console.
   services.bootvine.enable = true;
-  environment.systemPackages = [ pkgs.bootvine ];
 
   networking.hostName = "torvalds";
 
