@@ -1,7 +1,7 @@
 # Code locality 전수 검토 — 2026-11-10
 
-This review records the original trial. See the owning commits for the
-current checks and implementation.
+This review records the `2026-11-10` trial snapshot (not the later V2 architecture).
+See the owning commits for the current checks and implementation.
 
 이 기록은 `exp/code-locality`의 첫 파일 재배치 뒤에 수행한 재검토다.
 스킬의 기본 출발점은 **클래스 없는 한 소스의 주 절차**이며, 현재 구조에 유지 가산점을
@@ -20,8 +20,9 @@ current checks and implementation.
 - 표의 수정/유지는 **후속 전수 검토** 기준이다. 유지 파일도 첫 단계의 이동·분할은
   포함할 수 있다. 모든 파일 검토와 모든 줄 재작성은 다른 주장이다.
 
-일반 패키지 전달 체인을 제거하고 기능별 표준 모듈을 사용했다. 상태 없는 bridge
-클래스를 `run_once`로 바꾸고, 시험의 자원 정리를 `main` 안에 모았다. Doctor는 주
+일반 패키지 전달 체인을 제거하고 기능별 표준 모듈을 사용했다. 당시 기준
+상태 없는 bridge 클래스를 `run_once`로 바꾸고(이후 V2 상태 관리로 `ActivityBridge`
+복원), 시험의 자원 정리를 `main` 안에 모았다. Doctor는 주
 관측 절차와 작업 구획으로 순서를 드러냈다. HTTP·parser·unittest callback, 동시 요청의
 lock 소유자, durable ACK·SQLite snapshot은 실제 호출·상태·실패 계약 때문에 유지했다.
 기존 이름·테스트·ADR 자체는 유지 근거로 쓰지 않았다.
@@ -46,7 +47,7 @@ lock 소유자, durable ACK·SQLite snapshot은 실제 호출·상태·실패 �
 
 ## 파일별 판정
 
-아래 파일명과 판정은 2026-11-10 당시의 기록이다. 이동한 파일의 링크는 현재 위치로 연결한다.
+아래 파일명과 판정은 `2026-11-10` 당시 trial 스냅샷의 기록이다. 이동한 파일의 링크는 현재 위치로 연결한다.
 2026-11-11의 Home 재배치와 선택 계약은 [Home 안내](../home/README.md)를 따른다.
 
 | 파일 | 판정 | 기본형과 비교한 변경 또는 유지 이유 |
@@ -64,13 +65,13 @@ lock 소유자, durable ACK·SQLite snapshot은 실제 호출·상태·실패 �
 | [checks/package-search.nix](../checks/package-search.nix) | 수정 | Removed hasPackage, which only forwarded builtins.elem. Package-name projection and prefix membership still express wrapped-package identity rules. Labels and booleans are local to this completed check, not a repository-wide assertion DSL. |
 | [checks/project-shell.nix](../checks/project-shell.nix) | 유지 | direnvContract hides the same six-field integration invariant at two consumers; it does not select packages or manage a second environment. |
 | [checks/secondbrain.nix](../checks/secondbrain.nix) | 유지 | Unit paths are artifacts consumed by multiple local checks. Embedded shell verifies expected lines, forbidden capabilities, and executable runner identity in one sequential build-local lifecycle. |
-| [checks/t3-activity-bridge-test.py](../checks/t3-activity-bridge-test.py) | 수정 | Removed the four-method bridge-object/report Protocol facade. Tests configure the actual classless operation with partial where one scenario repeatedly invokes it; reports use the same JSON keys as the CLI. |
+| [checks/t3-activity-bridge-test.py](../checks/t3-activity-bridge-test.py) | 수정 | Removed the four-method bridge-object/report Protocol facade (2026-11-10 기준; 이후 V2 상태 관리로 `ActivityBridge` 복원). Tests configure the actual classless operation with partial where one scenario repeatedly invokes it; reports use the same JSON keys as the CLI. |
 | `checks/t3-desktop-shutdown-test.py` (2026-11-25 정리) | 수정 | Merged the single-use run(args) procedure and CLI setup into one guarded main. Moved private D-Bus and X display construction inside the existing cleanup scope, initialized optional child handles before construction and made cleanup tolerate partial construction. Process log is a with-owned resource; constructor failure now closes it. Expanded dense statements without changing timeouts, signals or fixture security settings. |
 | `checks/t3-native-profile-test.mjs` (2026-11-25 정리) | 수정 | Resolved current split-bundle layout: read the supplied CLI bundle and, only when setUpTab is absent, require exactly one explicit dynamic import of a same-directory server-*.mjs chunk and read it as text. |
 | `checks/t3-native-viewport-test.cjs` (2026-11-25 정리) | 유지 | Returns a checked complete source declaration, hiding source indices and boundary checks from the viewport-publication caller. |
 | `checks/t3-session-keyring-test.py` (2026-11-25 정리) | 수정 | Moved operational module-level work into main guarded by __name__. Named the immutable subprocess program KEYRING_FIXTURE and formatted both procedure flows; import now performs no fixture launch. |
 | `checks/t3-session-prepare-test.py` (2026-11-25 `checks/t3.nix`로 통합) | 수정 | Moved all operational module-level work into guarded main. Named the immutable Nix expression PREPARE_EXPRESSION, preserving its exact contents, and reflowed dense statements. |
-| [checks/t3-sqlite-event-export-test.py](../checks/t3-sqlite-event-export-test.py) | 수정 | The bridge fixture now performs one run_once operation directly. Lost-ACK capture is supplied as an explicit operation argument, replacing post-construction mutation of bridge.capture. No new fixture class or wrapper-call chain was added. |
+| [checks/t3-sqlite-event-export-test.py](../checks/t3-sqlite-event-export-test.py) | 수정 | The bridge fixture now performs one run_once operation directly (2026-11-10 기준; 이후 V2 상태 관리로 `ActivityBridge` 복원). Lost-ACK capture is supplied as an explicit operation argument, replacing post-construction mutation of bridge.capture. No new fixture class or wrapper-call chain was added. |
 | `checks/t3-tailnet-launch-test.py` (ADR 0021 퇴역) | 수정 | running_server constructs stdlib ThreadingHTTPServer, assigns the fake runtime before starting the serving thread, and keeps existing context-managed shutdown/join. |
 | [checks/t3.nix](../checks/t3.nix) | 유지 | Nullable package resolution fails with specific capability diagnostics. Embedded shell/Python keeps each generated-unit check and its failure handling local; no live services, credentials, or browsers are started. |
 | [checks/theme.nix](../checks/theme.nix) | 유지 | Path normalization is intentionally independently verified against production single-writer behavior. Runtime-hook validators own their build-local scratch files and closure checks; no generic validation registry was introduced. |
@@ -80,7 +81,7 @@ lock 소유자, durable ACK·SQLite snapshot은 실제 호출·상태·실패 �
 | [hosts/neumann/hardware-configuration.nix](../hosts/neumann/hardware-configuration.nix) | 유지 | This independently generated machine fact set changes under hardware detection; the consumer needs complete mounts/drivers, not the discovery details. |
 | [hosts/neumann/network.nix](../hosts/neumann/network.nix) | 유지 | The UUID, connection/interface identity, and addressing method must change together; there is no constructor, registry, or additional state transfer. |
 | [hosts/orion/activity-capture/activity-capture-runtime.nix](../hosts/orion/activity-capture/activity-capture-runtime.nix) | 유지 | Separate entrypoint artifacts own actual systemd completion/failure/retry boundaries. Audit/bridge helpers hide typed protocol validation; loops retain pre/post ACK checks, bounded batches, private temporary output, frontier identity, and no-op readback. T3 process state is not TaskNotes state. |
-| [hosts/orion/activity-capture/t3-activity-bridge.py](../hosts/orion/activity-capture/t3-activity-bridge.py) | 수정 | Replaced the configuration-only ActivityBridge object and four public mode methods with run_once. The object did not protect durable state or lifetime: each method independently reloaded state. Keeping it required tracing self configuration and a lock descriptor returned from another method. One procedure now makes acquisition, phase order, and finally-close visible together. |
+| [hosts/orion/activity-capture/t3-activity-bridge.py](../hosts/orion/activity-capture/t3-activity-bridge.py) | 수정 | Replaced the configuration-only ActivityBridge object and four public mode methods with run_once (2026-11-10 기준; 이후 V2 상태 관리로 `ActivityBridge` 복원). The object did not protect durable state or lifetime: each method independently reloaded state. Keeping it required tracing self configuration and a lock descriptor returned from another method. One procedure now makes acquisition, phase order, and finally-close visible together. |
 | [hosts/orion/activity-capture/t3-sqlite-event-export.py](../hosts/orion/activity-capture/t3-sqlite-event-export.py) | 유지 | Retained the already classless export_events principal operation and its supporting boundaries because they remove concrete database, privacy, and durability knowledge from the caller. Retention does not depend on old tests or old helper names. |
 | [hosts/orion/default.nix](../hosts/orion/default.nix) | 수정 | The remaining outer constructor binds actual pinned app/provider/Home Manager dependencies. Runtime, graphical session, and activity capabilities have separate resource/state ownership and return complete modules. |
 | [hosts/orion/desktop-session.nix](../hosts/orion/desktop-session.nix) | 유지 | Its public result is the existing private user graphical session; T3 and Grok consume that lifecycle without coordinating a second graphical backend. |
@@ -91,10 +92,10 @@ lock 소유자, durable ACK·SQLite snapshot은 실제 호출·상태·실패 �
 | [hosts/orion/secondbrain/secondbrain-runtime.nix](../hosts/orion/secondbrain/secondbrain-runtime.nix) | 유지 | Pre/post canonical blob checks must run separately because external state may change. Calendar-day/period values are snapshots used for receipt identity; helper boundaries hide complete preflight/readback operations and preserve private scratch cleanup. |
 | `hosts/orion/t3/t3-connect.conf` (upstream 기본값으로 퇴역) | 유지 | systemd가 읽는 공개 Connect 식별자 drop-in이다. 별도 생성기·레지스트리·자격정보를 추가하지 않는다. |
 | [hosts/orion/t3/t3-desktop.nix](../hosts/orion/t3/t3-desktop.nix) | 수정 | The artifact capsule hides private libsecret ABI selection, atomic owned-settings preparation, occupied-port refusal, and persistent unlocked-keyring readiness. Those are complete preparation results used by the runtime, not generic callbacks or an extra backend. |
-| [hosts/orion/t3/t3-runtime.nix](../hosts/orion/t3/t3-runtime.nix) | 유지 | The generated scripts are actual startup/pair entrypoints with independent failure results. Provider updates remain disabled, Codex-only pinned package authority and atomic mutable settings preserved; preflight checks repeat only where external canonical state can change. |
+| [hosts/orion/t3/t3-runtime.nix](../hosts/orion/t3/t3-runtime.nix) | 유지 | The generated scripts are actual startup/pair entrypoints with independent failure results. Provider updates remain disabled, Codex-only pinned package authority (2026-11-10 당시 Codex-only) and atomic mutable settings preserved; preflight checks repeat only where external canonical state can change. |
 | `hosts/orion/t3/t3-tailnet-launch.py` (ADR 0021 퇴역) | 수정 | Removed the LaunchServer TCP subclass used only by tests; production already creates UnixLaunchServer. The isolated test now instantiates ThreadingHTTPServer directly. |
 | `hosts/orion/t3/t3-tailscale-ingress.nix` (ADR 0021 퇴역) | 유지 | Start/stop/onboard scripts have distinct systemd/operator effect lifetimes. Argument lists are reused by automatic and interactive paths; port predicates express the same allowed-range semantics at several firewall scopes. Partial handler cleanup and private socket ownership stay local. |
-| [hosts/torvalds/default.nix](../hosts/torvalds/default.nix) | 유지 | Foreign package/hardware/Home Manager dependencies are true composition inputs. The optional matrix is selected as an independent boot configuration, not reconstructed via unrelated feature flags. |
+| [hosts/torvalds/default.nix](../hosts/torvalds/default.nix) | 유지 | Foreign package/hardware/Home Manager dependencies are true composition inputs. The optional matrix (`desktop-matrix`는 2026-11-25 퇴역) is selected as an independent boot configuration, not reconstructed via unrelated feature flags. |
 | `hosts/torvalds/desktop-matrix-specialisation.nix` (2026-11-25 퇴역) | 유지 | The consumer can include/omit the entire experimental session matrix without inspecting its compositor/package/lifecycle internals. Keeping its selection explicit preserves the existing disabled-by-default experiment. |
 | `hosts/torvalds/desktop-matrix.nix` (2026-11-25 퇴역) | 유지 | The session definitions are immutable input records, metadata and artifacts are completed outputs. The mapping centralizes repeated desktop entry/launcher identity rules and keeps shutdown/startup ownership explicit; no open-ended feature registry is created. |
 | [hosts/torvalds/fingerprint.nix](../hosts/torvalds/fingerprint.nix) | 유지 | The explicit password-only service set avoids fixed-point recursion while the derived active fingerprint service assertion catches omissions. Those are actual privilege constraints, not removable redundant booleans. |
