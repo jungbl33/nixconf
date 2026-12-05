@@ -19,6 +19,7 @@
 | GTK·Qt endpoint / 공통 모양·폰트 | `desktop/toolkits.nix` / `appearance.nix` |
 | 공통 언어 검사 / 설치 도구 | `language-policy.nix` / `common.nix` |
 | 프롬프트 문법 | `prompt-policy.nix` |
+| 에이전트 응답·산출물 정책(Grice 격률) | `common.nix` · `agent-reply-policy.md` |
 
 Helix·Zed의 `desktop.nix`는 `imports = [ ./base.nix ];`로 기본 구성을 함께 선택한다.
 `common.nix`도 같은 파일 경로를 import하므로 Nix 모듈의 경로 기준 중복 제거를 사용한다.

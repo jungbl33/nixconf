@@ -12,6 +12,11 @@
   # Identity, deployment history, and host paths belong to the concrete user
   # capsule. This module is only Jungblee's shared interactive environment.
   home = {
+    file = {
+      ".claude/CLAUDE.md".source = ./agent-reply-policy.md;
+      ".codex/AGENTS.md".source = ./agent-reply-policy.md;
+      ".gemini/AGENTS.md".source = ./agent-reply-policy.md;
+    };
     # Shared language tools execute on the host that owns the buffer so Helix,
     # local Zed, CLI use, and Zed Remote on Orion resolve identical binaries.
     packages =
