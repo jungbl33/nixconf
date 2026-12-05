@@ -1,5 +1,5 @@
 import argparse
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 import contextlib
 from dataclasses import dataclass
 import hashlib
@@ -132,23 +132,26 @@ def cache_observed(template_root: Path) -> bool:
         return True
 
 
-def catalog_files(files: object) -> list[tuple[str, str]]:
+def catalog_files(files: object) -> list[tuple[str, str]] | None:
     if not isinstance(files, list) or not files:
-        raise ValueError("empty_catalog_files")
+        return None
     parsed: list[tuple[str, str]] = []
     seen: set[str] = set()
     for item in files:
         if not isinstance(item, dict):
-            raise TypeError("invalid_catalog_file")
+            return None
         raw_name = item.get("name")
         expected = item.get("md5")
-        name = safe_relative_path(raw_name).as_posix()
+        try:
+            name = safe_relative_path(raw_name).as_posix()
+        except ValueError:
+            return None
         if (
             name in seen
             or not isinstance(expected, str)
             or not MD5_RE.fullmatch(expected)
         ):
-            raise ValueError("invalid_catalog_file")
+            return None
         seen.add(name)
         parsed.append((name, expected.lower()))
     return parsed
@@ -229,6 +232,46 @@ def inspect_manifest(
     return True, ""
 
 
+def metadata_is_current(
+    template_root: Path,
+    files: Sequence[tuple[str, str]],
+) -> bool:
+    try:
+        metadata_path = safe_regular_path(template_root, ".noctalia-cache.json")
+        metadata_document = json.loads(read_regular_bytes(metadata_path))
+    except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(metadata_document, dict):
+        return False
+    metadata = metadata_document.get("files")
+    if not isinstance(metadata, dict):
+        return False
+    for name, expected in files:
+        if name not in metadata:
+            return False
+        recorded = metadata[name]
+        if isinstance(recorded, dict):
+            recorded = recorded.get("md5")
+        if not isinstance(recorded, str) or recorded.lower() != expected:
+            return False
+    return True
+
+
+def bytes_are_current(
+    template_root: Path,
+    files: Sequence[tuple[str, str]],
+) -> bool:
+    for name, expected in files:
+        try:
+            cached_path = safe_regular_path(template_root, name)
+            actual = file_md5(cached_path)
+        except (OSError, ValueError):
+            return False
+        if actual != expected:
+            return False
+    return True
+
+
 def inspect_id(
     root: Path,
     template_id: str,
@@ -264,28 +307,27 @@ def inspect_id(
         state["reason"] = "catalog_entry_ambiguous"
         return state
 
-    try:
-        catalog_entry = catalog.entries[template_id]
-        # Pinned Noctalia supports inline catalog topology, but this inspector
-        # cannot prove that its generated template.toml matches that topology.
-        # Refuse to call it current instead of silently reusing a files-only
-        # generation fingerprint.
-        if catalog_entry.get("templates") not in (None, {}):
-            state["reason"] = "inline_catalog_topology_unsupported"
-            return state
-        files = catalog_files(catalog_entry.get("files"))
-        catalog_file_names = {name for name, _ in files}
-        state["catalog_current"] = True
-        state["content_fingerprint"] = hashlib.sha256(
-            json.dumps(
-                catalog_entry,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
-    except (TypeError, ValueError):
+    catalog_entry = catalog.entries[template_id]
+    # Pinned Noctalia supports inline catalog topology, but this inspector
+    # cannot prove that its generated template.toml matches that topology.
+    # Refuse to call it current instead of silently reusing a files-only
+    # generation fingerprint.
+    if catalog_entry.get("templates") not in (None, {}):
+        state["reason"] = "inline_catalog_topology_unsupported"
+        return state
+    files = catalog_files(catalog_entry.get("files"))
+    if files is None:
         state["reason"] = "catalog_entry_invalid"
         return state
+    catalog_file_names = {name for name, _ in files}
+    state["catalog_current"] = True
+    state["content_fingerprint"] = hashlib.sha256(
+        json.dumps(
+            catalog_entry,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
 
     rerender_ready, manifest_reason = inspect_manifest(
         template_id,
@@ -293,40 +335,8 @@ def inspect_id(
         catalog_file_names,
     )
     state["rerender_ready"] = rerender_ready
-
-    try:
-        metadata_path = safe_regular_path(template_root, ".noctalia-cache.json")
-        metadata_document = json.loads(read_regular_bytes(metadata_path))
-        if not isinstance(metadata_document, dict):
-            raise TypeError("invalid cache metadata")
-        metadata = metadata_document.get("files")
-        if not isinstance(metadata, dict):
-            raise TypeError("invalid cache metadata")
-        for name, expected in files:
-            recorded = metadata[name]
-            if isinstance(recorded, dict):
-                recorded = recorded.get("md5")
-            if not isinstance(recorded, str) or recorded.lower() != expected:
-                raise ValueError("stale cache metadata")
-        state["metadata_current"] = True
-    except (
-        KeyError,
-        OSError,
-        TypeError,
-        UnicodeDecodeError,
-        ValueError,
-        json.JSONDecodeError,
-    ):
-        pass
-
-    try:
-        for name, expected in files:
-            cached_path = safe_regular_path(template_root, name)
-            if file_md5(cached_path) != expected:
-                raise ValueError("stale cached bytes")
-        state["bytes_current"] = True
-    except (OSError, ValueError):
-        pass
+    state["metadata_current"] = metadata_is_current(template_root, files)
+    state["bytes_current"] = bytes_are_current(template_root, files)
 
     state["current"] = (
         state["rerender_ready"]
@@ -345,6 +355,25 @@ def inspect_id(
     return state
 
 
+def inspect_ids(
+    root: Path,
+    ids: Sequence[str],
+) -> tuple[Catalog, list[dict[str, object]]]:
+    catalog = parse_catalog(root)
+    return catalog, [inspect_id(root, template_id, catalog) for template_id in ids]
+
+
+def current_frontier(root: Path, ids: Sequence[str]) -> list[str]:
+    _, states = inspect_ids(root, ids)
+    return sorted(
+        {
+            f"{state['id']}:{state['content_fingerprint']}"
+            for state in states
+            if state["current"]
+        }
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     output = parser.add_mutually_exclusive_group()
@@ -354,8 +383,7 @@ def main() -> int:
     parser.add_argument("ids", nargs="*")
     args = parser.parse_args()
 
-    catalog = parse_catalog(args.root)
-    states = [inspect_id(args.root, template_id, catalog) for template_id in args.ids]
+    catalog, states = inspect_ids(args.root, args.ids)
     observed_ids = [state["id"] for state in states if state["observed"]]
     ready_ids = [state["id"] for state in states if state["rerender_ready"]]
     current_ids = [state["id"] for state in states if state["current"]]
@@ -373,12 +401,14 @@ def main() -> int:
         }
         print(json.dumps(report, sort_keys=True, separators=(",", ":")))
     elif args.as_frontier:
-        current = (state for state in states if state["current"])
-        print(
-            "\n".join(
-                f"{state['id']}:{state['content_fingerprint']}" for state in current
-            )
+        frontier = sorted(
+            {
+                f"{state['id']}:{state['content_fingerprint']}"
+                for state in states
+                if state["current"]
+            }
         )
+        print("\n".join(frontier))
     elif current_ids:
         print("\n".join(current_ids))
     return 0

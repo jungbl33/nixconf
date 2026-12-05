@@ -7,6 +7,7 @@
 let
   protocol = import ./protocol.nix { inherit config lib pkgs; };
   inherit (protocol)
+    applyCommunityThemes
     batConfigPath
     communityCacheInspector
     communityThemeIds
@@ -79,6 +80,12 @@ in
     pkgs.adw-gtk3
     pkgs.glib
     pkgs.jq
+  ];
+
+  # Start the independent community-theme maintenance worker after Noctalia
+  # without tying shell startup or liveness to template maintenance.
+  wayland.windowManager.niri.settings.spawn-at-startup = lib.mkAfter [
+    [ (lib.getExe applyCommunityThemes) ]
   ];
 
   # Runtime evidence must use the same immutable inspector that the activated

@@ -181,27 +181,8 @@ in
         ) workstationThemeTargets
       );
       applyReceiptTemplate = themeTemplates.user.nix_apply_receipt;
-      torvaldsStateHome = torvaldsHome.xdg.stateHome;
-      torvaldsNoctaliaExe = lib.getExe torvaldsHome.programs.noctalia.package;
       torvaldsGtkApplyScript = "${torvaldsHome.programs.noctalia.package}/share/noctalia/assets/templates/gtk/apply.sh";
       niriStartupEntriesFor = home: home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
-      workstationNoctaliaStartupFailures = lib.concatMap (
-        target:
-        let
-          inherit (target) name home;
-          entries = niriStartupEntriesFor home;
-          noctalia = lib.getExe home.programs.noctalia.package;
-          noctaliaEntries = builtins.filter (entry: entry != [ ] && builtins.head entry == noctalia) entries;
-          directForegroundEntries = builtins.filter (entry: entry == [ noctalia ]) entries;
-          noctaliaUserServices = home.systemd.user.services or { };
-        in
-        lib.optional (
-          (home.programs.noctalia.systemd.enable or false) || builtins.hasAttr "noctalia" noctaliaUserServices
-        ) "${name}:noctalia-systemd-owner"
-        ++ lib.optional (
-          builtins.length directForegroundEntries != 1 || builtins.length noctaliaEntries != 1
-        ) "${name}:noctalia-foreground-startup"
-      ) workstationThemeTargets;
       communityThemeHelpers = builtins.filter (
         entry:
         entry != [ ] && builtins.match ".*apply-noctalia-community-themes.*" (builtins.head entry) != null
@@ -220,6 +201,11 @@ in
       themeContractResultsFor =
         { name, home, ... }:
         let
+          entries = niriStartupEntriesFor home;
+          noctalia = lib.getExe home.programs.noctalia.package;
+          noctaliaEntries = builtins.filter (entry: entry != [ ] && builtins.head entry == noctalia) entries;
+          directForegroundEntries = builtins.filter (entry: entry == [ noctalia ]) entries;
+          noctaliaUserServices = home.systemd.user.services or { };
           templates = home.programs.noctalia.settings.theme.templates;
           receiptTemplate = templates.user.nix_apply_receipt;
           receiptStagedPath = "${home.xdg.stateHome}/noctalia/theme-apply-receipt.json.next";
@@ -239,10 +225,21 @@ in
           helpers = builtins.filter (
             entry:
             entry != [ ] && builtins.match ".*apply-noctalia-community-themes.*" (builtins.head entry) != null
-          ) (niriStartupEntriesFor home);
+          ) entries;
           cacheInspectorProjection = home.xdg.configFile."nixconf/community-cache-ready.py" or { };
         in
         [
+          {
+            label = "${name}: Noctalia systemd owner";
+            assertion =
+              !(
+                (home.programs.noctalia.systemd.enable or false) || builtins.hasAttr "noctalia" noctaliaUserServices
+              );
+          }
+          {
+            label = "${name}: Noctalia foreground startup";
+            assertion = builtins.length directForegroundEntries == 1 && builtins.length noctaliaEntries == 1;
+          }
           {
             label = "${name}: community template consumers";
             assertion = templates.enable_community_templates && enabledConsumerIds == templates.community_ids;
@@ -274,399 +271,93 @@ in
             assertion = home.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
           }
         ];
-      failedThemeContracts =
-        map (entry: entry.label) (
-          builtins.filter (entry: !entry.assertion) (
-            lib.concatMap themeContractResultsFor workstationThemeTargets
-          )
+      failedThemeContracts = map (entry: entry.label) (
+        builtins.filter (entry: !entry.assertion) (
+          lib.concatMap themeContractResultsFor workstationThemeTargets
         )
-        ++ workstationNoctaliaStartupFailures;
+      );
     in
-    pkgs.runCommand "theme-projection-contract" { } ''
-      ${
-        if failedThemeContracts == [ ] then
-          ""
-        else
-          throw "Theme projection contracts failed: ${lib.concatStringsSep ", " failedThemeContracts}"
-      }
-
-      for template in ${lib.escapeShellArgs (noctaliaTemplateInputs ++ [ torvaldsGtkApplyScript ])}; do
-        if ! test -s "$template"; then
-          echo "Noctalia template is missing or empty: $template" >&2
-          exit 1
-        fi
-      done
-
-      runtime_helper_closure=${lib.escapeShellArg "${noctaliaRuntimeHelperClosure}/store-paths"}
-      verify_runtime_helper() {
-        candidate="$1"
-        label="$2"
-        runtime_paths="$TMPDIR/$label-runtime-paths"
-
-        if ! test -x "$candidate"; then
-          echo "$label is not an executable runtime helper: $candidate" >&2
-          return 1
-        fi
-
-        ${pkgs.gnugrep}/bin/grep -Eo \
-          '/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@=,]+' \
-          "$candidate" \
-          | ${lib.getExe' pkgs.coreutils "sort"} -u > "$runtime_paths"
-
-        while IFS= read -r runtime_path; do
-          runtime_root="$(${lib.getExe' pkgs.coreutils "printf"} '%s\n' "$runtime_path" \
-            | ${lib.getExe' pkgs.coreutils "cut"} -d/ -f1-4)"
-          case "$runtime_root" in
-            /nix/store/*-source)
-              echo "$label leaks a source-tree runtime path: $runtime_path" >&2
-              return 1
-              ;;
-          esac
-          if ! test -e "$runtime_path"; then
-            echo "$label references a missing runtime path: $runtime_path" >&2
-            return 1
-          fi
-          if ! ${pkgs.gnugrep}/bin/grep -Fxq -- "$runtime_root" "$runtime_helper_closure"; then
-            echo "$label references a path outside its runtime closure: $runtime_path" >&2
-            return 1
-          fi
-        done < "$runtime_paths"
-      }
-
-      for gtk_theme in adw-gtk3 adw-gtk3-dark; do
-        if ! test -d ${lib.escapeShellArg "${pkgs.adw-gtk3}/share/themes"}/"$gtk_theme"; then
-          echo "adw-gtk3 package is missing the contracted theme: $gtk_theme" >&2
-          exit 1
-        fi
-      done
-
-      verify_runtime_helper ${lib.escapeShellArg communityThemeHelper} "community-theme-helper"
-      verify_runtime_helper ${lib.escapeShellArg applyReceiptTemplate.post_hook} "theme-receipt-hook"
-
-      ${lib.getExe pkgs.python3} - \
-        ${lib.escapeShellArg applyReceiptTemplate.post_hook} \
-        ${lib.escapeShellArg torvaldsStateHome} \
-        ${lib.escapeShellArg torvaldsNoctaliaExe} \
-        ${lib.escapeShellArg (toString communityCacheInspector)} \
-        ${lib.escapeShellArg "${pkgs.adw-gtk3}/share"} \
-        ${lib.escapeShellArg pkgs.runtimeShell} <<'PY'
-      import hashlib
-      import json
-      import os
-      import re
-      import subprocess
-      import sys
-      import tempfile
-      from pathlib import Path
-
-      hook_src, old_state_home, old_noctalia, inspector_src, adw_share, runtime_shell = sys.argv[1:]
-      inspector_sha256 = hashlib.sha256(Path(inspector_src).read_bytes()).hexdigest()
-
-      with tempfile.TemporaryDirectory(prefix="theme-receipt-test-") as tmp:
-          root = Path(tmp)
-          state_home = root / "state"
-          config_home = root / "config"
-          noctalia_state = state_home / "noctalia"
-          cache_dir = noctalia_state / "community-templates"
-          bin_dir = root / "bin"
-          for directory in (
-              cache_dir,
-              bin_dir,
-              config_home / "gtk-3.0",
-              config_home / "gtk-4.0",
-          ):
-              directory.mkdir(parents=True, mode=0o700)
-
-          for gtk_dir in (config_home / "gtk-3.0", config_home / "gtk-4.0"):
-              (gtk_dir / "gtk.css").write_text("", encoding="utf-8")
-              (gtk_dir / "noctalia.css").write_text("/* palette */\n", encoding="utf-8")
-
-          mode_log = root / "noctalia.log"
-          stub_noctalia = bin_dir / "noctalia"
-          stub_noctalia.write_text(
-              f"#!{runtime_shell}\n"
-              f"printf '%s\\n' \"$*\" >> {json.dumps(str(mode_log))}\n"
-              "printf 'dark\\n'\n",
-              encoding="utf-8",
-          )
-          os.chmod(stub_noctalia, 0o700)
-
-          hook_text = Path(hook_src).read_text(encoding="utf-8").replace(old_state_home, str(state_home))
-          for store_path in sorted(set(re.findall(r"/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@=,]+", hook_text))):
-              candidate = Path(store_path)
-              if not candidate.is_file() or not os.access(candidate, os.X_OK):
-                  continue
-              try:
-                  content = candidate.read_text(encoding="utf-8")
-              except UnicodeDecodeError:
-                  continue
-              if old_noctalia in content:
-                  patched = bin_dir / f"patched-{candidate.name}"
-                  patched.write_text(
-                      content.replace(old_noctalia, str(stub_noctalia)),
-                      encoding="utf-8",
-                  )
-                  os.chmod(patched, 0o700)
-                  hook_text = hook_text.replace(store_path, str(patched))
-
-          hook_text = hook_text.replace(old_noctalia, str(stub_noctalia))
-          harness = bin_dir / "receipt-hook"
-          harness.write_text(hook_text, encoding="utf-8")
-          os.chmod(harness, 0o700)
-
-          staged = noctalia_state / "theme-apply-receipt.json.next"
-          final = noctalia_state / "theme-apply-receipt.json"
-          status = noctalia_state / "theme-bootstrap-status.json"
-          staged.write_text(
-              json.dumps({
-                  "schema": 1,
-                  "mode": "dark",
-                  "palette": {
-                      "primary": "#112233",
-                      "on_primary": "#223344",
-                      "background": "#334455",
-                      "on_background": "#445566",
-                      "surface": "#556677",
-                      "on_surface": "#667788",
-                      "error": "#778899",
-                  },
-              }),
-              encoding="utf-8",
-          )
-          status.write_text(
-              json.dumps({
-                  "schema": 1,
-                  "inspector_sha256": inspector_sha256,
-                  "receipt_sha256": "0" * 64,
-                  "frontier": [],
-              }),
-              encoding="utf-8",
-          )
-
-          env = os.environ.copy()
-          env["XDG_CONFIG_HOME"] = str(config_home)
-          env["XDG_STATE_HOME"] = str(state_home)
-          env["XDG_DATA_DIRS"] = adw_share
-          env["GSETTINGS_BACKEND"] = "memory"
-          subprocess.run([str(harness)], check=True, env=env)
-
-          assert not staged.exists(), "staged receipt file was not removed"
-          published = json.loads(final.read_text(encoding="utf-8"))
-          assert published["schema"] == 1 and published["mode"] == "dark"
-          assert published["inspector_sha256"] == inspector_sha256
-          assert published["frontier"] == []
-
-          expected_receipt_sha = hashlib.sha256(final.read_bytes()).hexdigest()
-          updated_status = json.loads(status.read_text(encoding="utf-8"))
-          assert updated_status["receipt_sha256"] == expected_receipt_sha
-
-          assert "msg theme-mode-get" in mode_log.read_text(encoding="utf-8").splitlines()
-          for css in (config_home / "gtk-3.0" / "gtk.css", config_home / "gtk-4.0" / "gtk.css"):
-              assert '@import url("noctalia.css");' in css.read_text(encoding="utf-8")
-      PY
-
-      touch "$out"
-    '';
-
-  community-cache-contract =
-    let
-      themeText = ":root { --fixture: {{ colors.primary.default.hex }}; }\n";
-      hookText = "#!/bin/sh\nexit 0\n";
-      themeFixture = pkgs.writeText "community-theme.css" themeText;
-      hookFixture = pkgs.writeText "community-apply.sh" hookText;
-      mkCacheFixture =
-        prefix: manifestText: extraCatalogFields:
-        let
-          files = [
-            {
-              name = "template.toml";
-              md5 = builtins.hashString "md5" manifestText;
-            }
-            {
-              name = "theme.css";
-              md5 = builtins.hashString "md5" themeText;
-            }
-            {
-              name = "apply.sh";
-              md5 = builtins.hashString "md5" hookText;
-            }
-          ];
-        in
-        {
-          manifest = pkgs.writeText "community-${prefix}-template.toml" manifestText;
-          catalog = pkgs.writeText "community-${prefix}-catalog.json" (
-            builtins.toJSON [
-              (
-                {
-                  name = "fixture";
-                  inherit files;
-                }
-                // extraCatalogFields
-              )
-            ]
-          );
-          metadata = pkgs.writeText "community-${prefix}-metadata.json" (
-            builtins.toJSON {
-              files = builtins.listToAttrs (
-                map (file: {
-                  inherit (file) name;
-                  value = file.md5;
-                }) files
-              );
-            }
-          );
-        };
-      validCase = mkCacheFixture "valid" ''
-        [catalog.fixture]
-        name = "Fixture"
-        category = "test"
-
-        [templates.fixture]
-        input_path = "theme.css"
-        output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
-        post_hook = "bash '{{ config_dir }}/apply.sh'"
-      '' { };
-      uncataloguedHookCase =
-        let
-          manifestText = ''
-            [catalog.fixture]
-            name = "Fixture"
-            category = "test"
-
-            [templates.fixture]
-            input_path = "theme.css"
-            output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
-            post_hook = "bash '{{ config_dir }}/uncatalogued.sh'"
-          '';
-        in
-        mkCacheFixture "uncatalogued" manifestText { };
-      inlineCatalogCase =
-        mkCacheFixture "inline"
-          ''
-            [catalog.fixture]
-            name = "Fixture"
-            category = "test"
-
-            [templates.fixture]
-            input_path = "theme.css"
-            output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
-            post_hook = "bash '{{ config_dir }}/apply.sh'"
-          ''
-          {
-            templates.fixture = {
-              input_path = "theme.css";
-              output_path = "$XDG_CONFIG_HOME/fixture/theme.css";
-            };
-          };
-      corruptTomlCase = mkCacheFixture "corrupt-toml" "not valid toml [" { };
-      traversalCase = mkCacheFixture "traversal" ''
-        [catalog.fixture]
-        name = "Fixture"
-        category = "test"
-
-        [templates.fixture]
-        input_path = "../evil"
-        output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
-      '' { };
-      malformedModesCase = mkCacheFixture "malformed-modes" ''
-        [catalog.fixture]
-        name = "Fixture"
-        category = "test"
-
-        [templates.fixture]
-        input_path = "theme.css"
-        input_path_modes = { dark = "theme.css" }
-        output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
-      '' { };
-      unparsedConfigDirCase = mkCacheFixture "unparsed-config-dir" ''
-        [catalog.fixture]
-        name = "Fixture"
-        category = "test"
-
-        [templates.fixture]
-        input_path = "theme.css"
-        output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
-        post_hook = "bash '{{ config_dir }}/apply.sh' && echo '{{ config_dir }}/$var'"
-      '' { };
-    in
-    pkgs.runCommand "community-cache-contract"
+    pkgs.runCommand "theme-projection-contract"
       {
-        nativeBuildInputs = [
-          pkgs.jq
-          pkgs.python3
-        ];
+        THEME_RECEIPT_HOOK = applyReceiptTemplate.post_hook;
+        THEME_COMMUNITY_INSPECTOR = communityCacheInspector;
+        THEME_RUNTIME_SCRIPT = ../home/desktop/theme/theme-runtime.py;
+        THEME_ADW_SHARE = "${pkgs.adw-gtk3}/share";
+        THEME_RUNTIME_SHELL = pkgs.runtimeShell;
       }
       ''
-        populate_case() {
-          dir="$1"
-          catalog="$2"
-          manifest="$3"
-          metadata="$4"
-          mkdir -p "$dir/fixture"
-          cp "$catalog" "$dir/catalog.json"
-          cp "$manifest" "$dir/fixture/template.toml"
-          cp ${themeFixture} "$dir/fixture/theme.css"
-          cp ${hookFixture} "$dir/fixture/apply.sh"
-          cp "$metadata" "$dir/fixture/.noctalia-cache.json"
+        ${
+          if failedThemeContracts == [ ] then
+            ""
+          else
+            throw "Theme projection contracts failed: ${lib.concatStringsSep ", " failedThemeContracts}"
         }
 
-        populate_case cache ${validCase.catalog} ${validCase.manifest} ${validCase.metadata}
-        python3 ${communityCacheInspector} --json cache fixture missing > report.json
-        jq -e '
-          (.version == 1)
-          and (.selected_ids == ["fixture", "missing"])
-          and (.current_ids == ["fixture"])
-          and (.ids[0].observed and .ids[0].rerender_ready and .ids[0].current)
-          and (.ids[0].content_fingerprint | test("^[0-9a-f]{64}$"))
-          and ((.ids[1].observed | not) and (.ids[1].current | not))
-        ' report.json >/dev/null
-        python3 ${communityCacheInspector} --frontier cache fixture missing > frontier.txt
-        grep -Eq '^fixture:[0-9a-f]{64}$' frontier.txt
-
-        chmod u+w cache/fixture/theme.css
-        printf '\n/* drift */\n' >> cache/fixture/theme.css
-        python3 ${communityCacheInspector} --json cache fixture > drift.json
-        jq -e '
-          (.ids[0].observed and .ids[0].rerender_ready)
-          and (.ids[0].metadata_current)
-          and (.ids[0].bytes_current | not)
-          and (.ids[0].current | not)
-        ' drift.json >/dev/null
-        test -z "$(python3 ${communityCacheInspector} --frontier cache fixture)"
-
-        populate_case uncatalogued ${uncataloguedHookCase.catalog} ${uncataloguedHookCase.manifest} ${uncataloguedHookCase.metadata}
-        cp ${hookFixture} uncatalogued/fixture/uncatalogued.sh
-        python3 ${communityCacheInspector} --json uncatalogued fixture > uncatalogued.json
-        jq -e '
-          (.ids[0].rerender_ready | not)
-          and (.ids[0].current | not)
-          and (.ids[0].reason == "manifest_dependency_not_catalogued")
-        ' uncatalogued.json >/dev/null
-
-        populate_case inline ${inlineCatalogCase.catalog} ${inlineCatalogCase.manifest} ${inlineCatalogCase.metadata}
-        python3 ${communityCacheInspector} --json inline fixture > inline.json
-        jq -e '
-          (.ids[0].current | not)
-          and (.ids[0].reason == "inline_catalog_topology_unsupported")
-        ' inline.json >/dev/null
-
-        for invalid_spec in \
-          "corrupt-toml ${corruptTomlCase.catalog} ${corruptTomlCase.manifest} ${corruptTomlCase.metadata}" \
-          "traversal ${traversalCase.catalog} ${traversalCase.manifest} ${traversalCase.metadata}" \
-          "malformed-modes ${malformedModesCase.catalog} ${malformedModesCase.manifest} ${malformedModesCase.metadata}" \
-          "unparsed-config-dir ${unparsedConfigDirCase.catalog} ${unparsedConfigDirCase.manifest} ${unparsedConfigDirCase.metadata}"
-        do
-          set -- $invalid_spec
-          case_name="$1"
-          populate_case "$case_name" "$2" "$3" "$4"
-          python3 ${communityCacheInspector} --json "$case_name" fixture > "$case_name.json"
-          jq -e '
-            (.ids[0].rerender_ready | not)
-            and (.ids[0].current | not)
-            and (.ids[0].reason == "manifest_invalid")
-          ' "$case_name.json" >/dev/null
+        for template in ${lib.escapeShellArgs (noctaliaTemplateInputs ++ [ torvaldsGtkApplyScript ])}; do
+          if ! test -s "$template"; then
+            echo "Noctalia template is missing or empty: $template" >&2
+            exit 1
+          fi
         done
 
+        runtime_helper_closure=${lib.escapeShellArg "${noctaliaRuntimeHelperClosure}/store-paths"}
+        verify_runtime_helper() {
+          candidate="$1"
+          label="$2"
+          runtime_paths="$TMPDIR/$label-runtime-paths"
+
+          if ! test -x "$candidate"; then
+            echo "$label is not an executable runtime helper: $candidate" >&2
+            return 1
+          fi
+
+          ${pkgs.gnugrep}/bin/grep -Eo \
+            '/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@=,]+' \
+            "$candidate" \
+            | ${lib.getExe' pkgs.coreutils "sort"} -u > "$runtime_paths"
+
+          while IFS= read -r runtime_path; do
+            runtime_root="$(${lib.getExe' pkgs.coreutils "printf"} '%s\n' "$runtime_path" \
+              | ${lib.getExe' pkgs.coreutils "cut"} -d/ -f1-4)"
+            case "$runtime_root" in
+              /nix/store/*-source)
+                echo "$label leaks a source-tree runtime path: $runtime_path" >&2
+                return 1
+                ;;
+            esac
+            if ! test -e "$runtime_path"; then
+              echo "$label references a missing runtime path: $runtime_path" >&2
+              return 1
+            fi
+            if ! ${pkgs.gnugrep}/bin/grep -Fxq -- "$runtime_root" "$runtime_helper_closure"; then
+              echo "$label references a path outside its runtime closure: $runtime_path" >&2
+              return 1
+            fi
+          done < "$runtime_paths"
+        }
+
+        for gtk_theme in adw-gtk3 adw-gtk3-dark; do
+          if ! test -d ${lib.escapeShellArg "${pkgs.adw-gtk3}/share/themes"}/"$gtk_theme"; then
+            echo "adw-gtk3 package is missing the contracted theme: $gtk_theme" >&2
+            exit 1
+          fi
+        done
+
+        verify_runtime_helper ${lib.escapeShellArg communityThemeHelper} "community-theme-helper"
+        verify_runtime_helper ${lib.escapeShellArg applyReceiptTemplate.post_hook} "theme-receipt-hook"
+
+        ${lib.getExe pkgs.python3} ${./theme-test.py} runtime
+
+        touch "$out"
+      '';
+
+  community-cache-contract =
+    pkgs.runCommand "community-cache-contract"
+      {
+        THEME_COMMUNITY_INSPECTOR = communityCacheInspector;
+      }
+      ''
+        ${lib.getExe pkgs.python3} ${./theme-test.py} cache
         touch "$out"
       '';
 }

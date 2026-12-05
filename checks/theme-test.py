@@ -1,0 +1,526 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+THEME_TEXT = ":root { --fixture: {{ colors.primary.default.hex }}; }\n"
+HOOK_TEXT = "#!/bin/sh\nexit 0\n"
+VALID_MANIFEST = """\
+[catalog.fixture]
+name = "Fixture"
+category = "test"
+
+[templates.fixture]
+input_path = "theme.css"
+output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+post_hook = "bash '{{ config_dir }}/apply.sh'"
+"""
+
+
+def _md5_hex(text: str) -> str:
+    return hashlib.md5(text.encode("utf-8"), usedforsecurity=False).hexdigest()
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load module from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _valid_palette() -> dict[str, str]:
+    return {
+        "primary": "#112233",
+        "on_primary": "#223344",
+        "background": "#334455",
+        "on_background": "#445566",
+        "surface": "#556677",
+        "on_surface": "#667788",
+        "error": "#778899",
+    }
+
+
+def _make_receipt_payload(
+    *,
+    inspector_sha256: str,
+    frontier: list[str],
+    mode: str = "dark",
+) -> dict[str, object]:
+    return {
+        "schema": 1,
+        "mode": mode,
+        "palette": _valid_palette(),
+        "frontier": frontier,
+        "inspector_sha256": inspector_sha256,
+    }
+
+
+class ThemeReceiptHookTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.hook_exe = Path(os.environ["THEME_RECEIPT_HOOK"])
+        self.inspector_path = Path(os.environ["THEME_COMMUNITY_INSPECTOR"])
+        self.adw_share = os.environ["THEME_ADW_SHARE"]
+        self.runtime_shell = os.environ["THEME_RUNTIME_SHELL"]
+        self.inspector_sha256 = hashlib.sha256(
+            self.inspector_path.read_bytes()
+        ).hexdigest()
+
+    def _prepare_fixture(self, root: Path) -> dict[str, Path]:
+        state_home = root / "state"
+        config_home = root / "config"
+        noctalia_state = state_home / "noctalia"
+        cache_dir = noctalia_state / "community-templates"
+        bin_dir = root / "bin"
+        for directory in (
+            cache_dir,
+            bin_dir,
+            config_home / "gtk-3.0",
+            config_home / "gtk-4.0",
+        ):
+            directory.mkdir(parents=True, mode=0o700)
+
+        for gtk_dir in (config_home / "gtk-3.0", config_home / "gtk-4.0"):
+            (gtk_dir / "gtk.css").write_text("", encoding="utf-8")
+            (gtk_dir / "noctalia.css").write_text("/* palette */\n", encoding="utf-8")
+
+        mode_log = root / "noctalia.log"
+        stub_noctalia = bin_dir / "noctalia"
+        stub_noctalia.write_text(
+            f"#!{self.runtime_shell}\n"
+            f'printf \'%s\\n\' "$*" >> {json.dumps(str(mode_log))}\n'
+            "printf 'dark\\n'\n",
+            encoding="utf-8",
+        )
+        os.chmod(stub_noctalia, 0o700)
+
+        staged = noctalia_state / "theme-apply-receipt.json.next"
+        staged.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "mode": "dark",
+                    "palette": _valid_palette(),
+                }
+            ),
+            encoding="utf-8",
+        )
+        return {
+            "state_home": state_home,
+            "config_home": config_home,
+            "staged": staged,
+            "final": noctalia_state / "theme-apply-receipt.json",
+            "status": noctalia_state / "theme-bootstrap-status.json",
+            "mode_log": mode_log,
+            "stub_noctalia": stub_noctalia,
+        }
+
+    def _run_hook(self, paths: dict[str, Path]) -> None:
+        env = os.environ.copy()
+        env["XDG_CONFIG_HOME"] = str(paths["config_home"])
+        env["XDG_STATE_HOME"] = str(paths["state_home"])
+        env["XDG_DATA_DIRS"] = self.adw_share
+        env["GSETTINGS_BACKEND"] = "memory"
+        subprocess.run(
+            [str(self.hook_exe), "--noctalia-bin", str(paths["stub_noctalia"])],
+            check=True,
+            env=env,
+        )
+
+    def test_publishes_receipt_syncs_gtk_and_updates_matching_bootstrap_status(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="theme-receipt-test-") as tmp:
+            paths = self._prepare_fixture(Path(tmp))
+            paths["status"].write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "inspector_sha256": self.inspector_sha256,
+                        "receipt_sha256": "0" * 64,
+                        "frontier": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            self._run_hook(paths)
+
+            self.assertFalse(paths["staged"].exists())
+            published = json.loads(paths["final"].read_text(encoding="utf-8"))
+            self.assertEqual(published["schema"], 1)
+            self.assertEqual(published["mode"], "dark")
+            self.assertEqual(published["inspector_sha256"], self.inspector_sha256)
+            self.assertEqual(published["frontier"], [])
+
+            expected_receipt_sha = hashlib.sha256(
+                paths["final"].read_bytes()
+            ).hexdigest()
+            updated_status = json.loads(paths["status"].read_text(encoding="utf-8"))
+            self.assertEqual(updated_status["receipt_sha256"], expected_receipt_sha)
+
+            self.assertIn(
+                "msg theme-mode-get",
+                paths["mode_log"].read_text(encoding="utf-8").splitlines(),
+            )
+            for gtk_dir in ("gtk-3.0", "gtk-4.0"):
+                css_text = (paths["config_home"] / gtk_dir / "gtk.css").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn('@import url("noctalia.css");', css_text)
+
+    def test_preserves_stale_bootstrap_status_when_frontier_differs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="theme-receipt-stale-") as tmp:
+            paths = self._prepare_fixture(Path(tmp))
+            stale_sha = "0" * 64
+            paths["status"].write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "inspector_sha256": self.inspector_sha256,
+                        "receipt_sha256": stale_sha,
+                        "frontier": [f"bat:{'a' * 64}"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            self._run_hook(paths)
+
+            self.assertTrue(paths["final"].is_file())
+            status_after = json.loads(paths["status"].read_text(encoding="utf-8"))
+            self.assertEqual(status_after["receipt_sha256"], stale_sha)
+
+
+class ApplyCommunityThemesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.runtime = _load_module(
+            "nixconf_theme_runtime_under_test",
+            Path(os.environ["THEME_RUNTIME_SCRIPT"]),
+        )
+
+    def test_initializes_bat_and_fastfetch_without_clobbering(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="theme-init-test-") as tmp:
+            config_home = Path(tmp) / "config"
+            self.runtime.ensure_bat_config(config_home)
+            self.runtime.ensure_bat_config(config_home)
+            bat_config = config_home / "bat" / "config"
+            expected_mapping = (
+                f"--map-syntax={config_home / 'ghostty' / 'config'}:Ghostty Config"
+            )
+            self.assertEqual(
+                bat_config.read_text(encoding="utf-8").splitlines(),
+                [expected_mapping],
+            )
+            self.assertEqual(stat.S_IMODE(bat_config.stat().st_mode), 0o600)
+
+            self.runtime.ensure_fastfetch_config(config_home)
+            fastfetch_config = config_home / "fastfetch" / "config.jsonc"
+            self.assertEqual(fastfetch_config.read_text(encoding="utf-8"), "{}\n")
+
+            fastfetch_config.write_text('{"custom": true}\n', encoding="utf-8")
+            self.runtime.ensure_fastfetch_config(config_home)
+            self.assertEqual(
+                fastfetch_config.read_text(encoding="utf-8"),
+                '{"custom": true}\n',
+            )
+
+            symlink_home = Path(tmp) / "symlink-config"
+            (symlink_home / "bat").mkdir(parents=True)
+            (symlink_home / "fastfetch").mkdir(parents=True)
+            (symlink_home / "bat" / "config").symlink_to("/nonexistent/bat")
+            (symlink_home / "fastfetch" / "config.jsonc").symlink_to(
+                "/nonexistent/fastfetch"
+            )
+            self.runtime.ensure_bat_config(symlink_home)
+            self.runtime.ensure_fastfetch_config(symlink_home)
+            self.assertTrue((symlink_home / "bat" / "config").is_symlink())
+            self.assertTrue((symlink_home / "fastfetch" / "config.jsonc").is_symlink())
+
+    def test_bootstrap_advances_receipt_tolerates_single_miss_and_prunes_after_two(
+        self,
+    ) -> None:
+        inspector_sha = "1" * 64
+        bat_entry = f"bat:{'a' * 64}"
+        zed_entry = f"zed:{'b' * 64}"
+        frontiers = [
+            [bat_entry],
+            [bat_entry, zed_entry],
+            [bat_entry, zed_entry],
+            [bat_entry],
+            [bat_entry, zed_entry],
+            [bat_entry],
+            [bat_entry],
+            [bat_entry, zed_entry],
+            [bat_entry, zed_entry],
+        ]
+
+        with tempfile.TemporaryDirectory(prefix="theme-bootstrap-test-") as tmp:
+            root = Path(tmp)
+            config_home = root / "config"
+            state_dir = root / "state" / "noctalia"
+            state_dir.mkdir(parents=True)
+            receipt_path = state_dir / "theme-apply-receipt.json"
+            status_path = state_dir / "theme-bootstrap-status.json"
+
+            tick = {"index": 0}
+            apply_calls: list[list[str]] = []
+
+            def frontier_fn(_cache_dir: Path, _ids: list[str]) -> list[str]:
+                return list(frontiers[tick["index"]])
+
+            def apply_fn() -> bool:
+                snapshot = list(frontiers[tick["index"]])
+                apply_calls.append(snapshot)
+                payload = _make_receipt_payload(
+                    inspector_sha256=inspector_sha,
+                    frontier=snapshot,
+                )
+                self.runtime.atomic_write_bytes(
+                    receipt_path,
+                    self.runtime.encode_json(payload),
+                    prefix="receipt-test.",
+                )
+                return True
+
+            def sleep_fn(_seconds: float) -> None:
+                tick["index"] += 1
+
+            exit_code = self.runtime.run_bootstrap(
+                config_home=config_home,
+                state_dir=state_dir,
+                inspector_sha256=inspector_sha,
+                community_ids=["bat", "zed"],
+                frontier_fn=frontier_fn,
+                apply_fn=apply_fn,
+                sleep_fn=sleep_fn,
+                max_attempts=len(frontiers),
+            )
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(
+                apply_calls,
+                [
+                    [bat_entry],
+                    [bat_entry, zed_entry],
+                    [bat_entry, zed_entry],
+                ],
+            )
+            status_doc = json.loads(status_path.read_text(encoding="utf-8"))
+            self.assertEqual(status_doc["schema"], 1)
+            self.assertEqual(status_doc["inspector_sha256"], inspector_sha)
+            self.assertEqual(status_doc["frontier"], [bat_entry, zed_entry])
+            self.assertEqual(
+                status_doc["receipt_sha256"],
+                hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
+            )
+
+
+class CommunityCacheInspectorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.inspector_path = Path(os.environ["THEME_COMMUNITY_INSPECTOR"])
+
+    def _populate_case(
+        self,
+        cache_root: Path,
+        manifest_text: str,
+        extra_catalog_fields: dict[str, object] | None = None,
+    ) -> None:
+        fixture_dir = cache_root / "fixture"
+        fixture_dir.mkdir(parents=True)
+        files = [
+            {"name": "template.toml", "md5": _md5_hex(manifest_text)},
+            {"name": "theme.css", "md5": _md5_hex(THEME_TEXT)},
+            {"name": "apply.sh", "md5": _md5_hex(HOOK_TEXT)},
+        ]
+        catalog_entry: dict[str, object] = {"name": "fixture", "files": files}
+        if extra_catalog_fields:
+            catalog_entry.update(extra_catalog_fields)
+
+        (cache_root / "catalog.json").write_text(
+            json.dumps([catalog_entry]),
+            encoding="utf-8",
+        )
+        (fixture_dir / "template.toml").write_text(manifest_text, encoding="utf-8")
+        (fixture_dir / "theme.css").write_text(THEME_TEXT, encoding="utf-8")
+        (fixture_dir / "apply.sh").write_text(HOOK_TEXT, encoding="utf-8")
+        (fixture_dir / ".noctalia-cache.json").write_text(
+            json.dumps({"files": {item["name"]: item["md5"] for item in files}}),
+            encoding="utf-8",
+        )
+
+    def _run_inspector(self, flag: str, cache_root: Path, *ids: str) -> str:
+        result = subprocess.run(
+            [sys.executable, str(self.inspector_path), flag, str(cache_root), *ids],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
+    def test_valid_cache_and_missing_id(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="community-cache-valid-") as tmp:
+            cache_root = Path(tmp) / "cache"
+            self._populate_case(cache_root, VALID_MANIFEST)
+
+            report = json.loads(
+                self._run_inspector("--json", cache_root, "fixture", "missing")
+            )
+            self.assertEqual(report["version"], 1)
+            self.assertEqual(report["selected_ids"], ["fixture", "missing"])
+            self.assertEqual(report["current_ids"], ["fixture"])
+            self.assertTrue(report["ids"][0]["observed"])
+            self.assertTrue(report["ids"][0]["rerender_ready"])
+            self.assertTrue(report["ids"][0]["current"])
+            self.assertRegex(report["ids"][0]["content_fingerprint"], r"^[0-9a-f]{64}$")
+            self.assertFalse(report["ids"][1]["observed"])
+            self.assertFalse(report["ids"][1]["current"])
+
+            frontier = self._run_inspector(
+                "--frontier", cache_root, "fixture", "missing"
+            ).strip()
+            self.assertRegex(frontier, r"^fixture:[0-9a-f]{64}$")
+
+    def test_byte_drift_invalidates_current_and_clears_frontier(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="community-cache-drift-") as tmp:
+            cache_root = Path(tmp) / "cache"
+            self._populate_case(cache_root, VALID_MANIFEST)
+
+            with (cache_root / "fixture" / "theme.css").open("a", encoding="utf-8") as fh:
+                fh.write("\n/* drift */\n")
+
+            drift = json.loads(self._run_inspector("--json", cache_root, "fixture"))
+            state = drift["ids"][0]
+            self.assertTrue(state["observed"])
+            self.assertTrue(state["rerender_ready"])
+            self.assertTrue(state["metadata_current"])
+            self.assertFalse(state["bytes_current"])
+            self.assertFalse(state["current"])
+            self.assertEqual(
+                self._run_inspector("--frontier", cache_root, "fixture").strip(),
+                "",
+            )
+
+    def test_uncatalogued_hook_dependency_rejected(self) -> None:
+        manifest = """\
+[catalog.fixture]
+name = "Fixture"
+category = "test"
+
+[templates.fixture]
+input_path = "theme.css"
+output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+post_hook = "bash '{{ config_dir }}/uncatalogued.sh'"
+"""
+        with tempfile.TemporaryDirectory(prefix="community-cache-uncat-") as tmp:
+            cache_root = Path(tmp) / "uncatalogued"
+            self._populate_case(cache_root, manifest)
+            (cache_root / "fixture" / "uncatalogued.sh").write_text(
+                HOOK_TEXT,
+                encoding="utf-8",
+            )
+
+            report = json.loads(self._run_inspector("--json", cache_root, "fixture"))
+            state = report["ids"][0]
+            self.assertFalse(state["rerender_ready"])
+            self.assertFalse(state["current"])
+            self.assertEqual(state["reason"], "manifest_dependency_not_catalogued")
+
+    def test_inline_catalog_topology_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="community-cache-inline-") as tmp:
+            cache_root = Path(tmp) / "inline"
+            self._populate_case(
+                cache_root,
+                VALID_MANIFEST,
+                extra_catalog_fields={
+                    "templates": {
+                        "fixture": {
+                            "input_path": "theme.css",
+                            "output_path": "$XDG_CONFIG_HOME/fixture/theme.css",
+                        }
+                    }
+                },
+            )
+
+            report = json.loads(self._run_inspector("--json", cache_root, "fixture"))
+            state = report["ids"][0]
+            self.assertFalse(state["current"])
+            self.assertEqual(state["reason"], "inline_catalog_topology_unsupported")
+
+    def test_invalid_manifests_rejected(self) -> None:
+        cases = {
+            "corrupt-toml": "not valid toml [",
+            "traversal": """\
+[catalog.fixture]
+name = "Fixture"
+category = "test"
+
+[templates.fixture]
+input_path = "../evil"
+output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+""",
+            "malformed-modes": """\
+[catalog.fixture]
+name = "Fixture"
+category = "test"
+
+[templates.fixture]
+input_path = "theme.css"
+input_path_modes = { dark = "theme.css" }
+output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+""",
+            "unparsed-config-dir": """\
+[catalog.fixture]
+name = "Fixture"
+category = "test"
+
+[templates.fixture]
+input_path = "theme.css"
+output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+post_hook = "bash '{{ config_dir }}/apply.sh' && echo '{{ config_dir }}/$var'"
+""",
+        }
+        with tempfile.TemporaryDirectory(prefix="community-cache-invalid-") as tmp:
+            for case_name, manifest in cases.items():
+                with self.subTest(case=case_name):
+                    cache_root = Path(tmp) / case_name
+                    self._populate_case(cache_root, manifest)
+                    report = json.loads(
+                        self._run_inspector("--json", cache_root, "fixture")
+                    )
+                    state = report["ids"][0]
+                    self.assertFalse(state["rerender_ready"])
+                    self.assertFalse(state["current"])
+                    self.assertEqual(state["reason"], "manifest_invalid")
+
+
+def main() -> int:
+    suite_name = sys.argv[1] if len(sys.argv) > 1 else "all"
+    loader = unittest.defaultTestLoader
+    suite = unittest.TestSuite()
+    if suite_name in ("runtime", "all"):
+        suite.addTests(loader.loadTestsFromTestCase(ThemeReceiptHookTests))
+        suite.addTests(loader.loadTestsFromTestCase(ApplyCommunityThemesTests))
+    if suite_name in ("cache", "all"):
+        suite.addTests(loader.loadTestsFromTestCase(CommunityCacheInspectorTests))
+    if suite.countTestCases() == 0:
+        print(f"Unknown test suite: {suite_name}", file=sys.stderr)
+        return 2
+    runner = unittest.TextTestRunner(verbosity=2)
+    return 0 if runner.run(suite).wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
