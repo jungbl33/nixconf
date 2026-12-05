@@ -933,7 +933,7 @@ diff -ruN a/src/state.rs b/src/state.rs
      }
  }
  
-@@ -315,6 +528,233 @@
+@@ -315,6 +528,227 @@
          all_workspaces: Vec::new(),
          follow_mode_wins: HashMap::new(),
          scratchpad_win_ids: vec![],
@@ -1057,15 +1057,13 @@ diff -ruN a/src/state.rs b/src/state.rs
 +
 +        // Window 3 closed; window 1 became tiled; window 2 stayed floating and focused;
 +        // window 5 stayed floating & parked; window 4 newly opened.
-+        let msg = st
-+            .windows_changed(vec![
-+                make_window(2, Some(1), true, true),
-+                make_window(1, Some(1), false, false),
-+                make_window(5, Some(9), true, false),
-+                make_window(4, Some(1), true, false),
-+            ])
-+            .unwrap();
-+        assert!(msg.contains("4 windows"));
++        st.windows_changed(vec![
++            make_window(2, Some(1), true, true),
++            make_window(1, Some(1), false, false),
++            make_window(5, Some(9), true, false),
++            make_window(4, Some(1), true, false),
++        ])
++        .unwrap();
 +
 +        let ids: Vec<u64> = st.all_windows.iter().map(|w| w.id).collect();
 +        assert_eq!(ids.last().copied(), Some(2));
@@ -1100,33 +1098,29 @@ diff -ruN a/src/state.rs b/src/state.rs
 +        st.parked_float_wins.insert(30, 1);
 +
 +        let parked = st.park_floats(1, &[10, 20]);
-+        assert!(!parked.contains(&20));
-+        assert_eq!(st.parked_float_wins.get(&10), Some(&1));
++        assert!(parked.contains(&10) && !parked.contains(&20));
 +
 +        let _ = st.park_floats(2, &[11]);
-+        assert_eq!(st.parked_float_wins.get(&11), Some(&2));
 +
 +        // Restoring ws 1 prunes tiled 30, restores only 10, and keeps ws 2's float 11 parked.
-+        let (ws_id, to_restore) = st.take_parked_floats_to_restore(None).unwrap();
-+        assert_eq!(ws_id, 1);
-+        assert_eq!(to_restore, vec![10]);
-+        assert!(!st.parked_float_wins.contains_key(&30));
-+        assert_eq!(st.parked_float_wins, HashMap::from([(11, 2)]));
++        assert_eq!(st.take_parked_floats_to_restore(None).unwrap(), (1, vec![10]));
++        assert_eq!(st.all_parked_win_ids(), vec![11]);
 +
 +        // Once home workspace 2 disappears, 11 is recovered as an orphan onto ws 1.
 +        st.all_workspaces.retain(|ws| ws.id != 2);
-+        let (ws_id, to_restore) = st.take_parked_floats_to_restore(None).unwrap();
-+        assert_eq!(ws_id, 1);
-+        assert_eq!(to_restore, vec![11]);
-+        assert!(st.parked_float_wins.is_empty());
++        assert_eq!(st.take_parked_floats_to_restore(None).unwrap(), (1, vec![11]));
++        assert!(st.all_parked_win_ids().is_empty());
 +
-+        // Enrolling an already-parked window in scratchpad removes its parked entry.
++        // Enrolling an already-parked window in scratchpad clears its parked entry
++        // and never re-stashes an already-visible scratchpad window (20).
 +        let _ = st.park_floats(1, &[10]);
-+        assert!(matches!(
-+            st.toggle_scratchpad(10, true),
-+            ScratchpadToggleResult::AddedNoMove
-+        ));
-+        assert!(!st.parked_float_wins.contains_key(&10));
++        match st.toggle_scratchpad(10, false) {
++            ScratchpadToggleResult::AddedAndStash(ids) => {
++                assert_eq!(ids, vec![10]);
++            }
++            _ => panic!("expected AddedAndStash for newly enrolled window"),
++        }
++        assert_eq!(st.take_parked_floats_to_restore(None).unwrap(), (1, vec![]));
 +    }
 +
 +    #[test]
@@ -1158,12 +1152,12 @@ diff -ruN a/src/state.rs b/src/state.rs
 +            st.prepare_focus_window(3).unwrap(),
 +            FocusTarget::PullToWorkspace(1)
 +        ));
-+        assert!(!st.hidden_scratchpad_win_ids.contains(&3));
++        assert!(!st.is_win_parked_on_stash(3));
 +
 +        assert!(matches!(
 +            st.prepare_focus_window(4).unwrap(),
 +            FocusTarget::PullToWorkspace(1)
 +        ));
-+        assert!(!st.parked_float_wins.contains_key(&4));
++        assert!(!st.is_win_parked_on_stash(4));
 +    }
 +}

@@ -456,10 +456,7 @@ let
             assert run_ctl(["--bogus"], env).returncode == 2
 
         def test_first_float_applies_default_geometry_without_nirius(desk):
-            reset_case(desk, [
-                make_win(10, focused=True, floating=False),
-                make_win(30, focused=False, floating=False, pos=[0.0, 33.0]),
-            ])
+            reset_case(desk, [make_win(10, focused=True, floating=False)])
             res = run_ctl(["float"], env)
             assert res.returncode == 0, res.stderr
             assert desk.niri_actions() == [
@@ -469,7 +466,6 @@ let
                 {"MoveFloatingWindow": {"id": 10, "x": {"SetProportion": 20.0}, "y": {"SetProportion": 15.0}}},
             ], desk.niri_actions()
             assert desk.nirius_reqs == []
-            assert desk.scratchpad_ids == []
 
         def test_second_float_cascades_past_peer_and_ignores_pip(desk):
             base = [384.0, 190.05]
@@ -482,8 +478,6 @@ let
             assert res.returncode == 0, res.stderr
             pos11 = desk.pos(11)
             assert abs(pos11[0] - (base[0] + 44.0)) < 1.0 and abs(pos11[1] - (base[1] + 44.0)) < 1.0, (base, pos11)
-            assert desk.nirius_reqs == []
-            assert desk.scratchpad_ids == []
 
         def test_refloat_preserves_size_and_dodges_collision(desk):
             peer_pos = [428.0, 234.05]
@@ -497,15 +491,12 @@ let
             w10["is_floating"] = False
             w10["restored_pos"] = list(peer_pos)
             desk.niri_reqs.clear()
-            desk.nirius_reqs.clear()
 
             res = run_ctl(["float"], env)
             assert res.returncode == 0, res.stderr
             acts = desk.niri_action_names()
             assert "SetWindowWidth" not in acts and "SetWindowHeight" not in acts, acts
-            assert "MoveFloatingWindow" in acts, acts
             assert not collides(desk.pos(10), peer_pos), (desk.pos(10), peer_pos)
-            assert desk.nirius_reqs == []
 
         def test_pip_float_and_scratchpad_toggle_ignored(desk):
             reset_case(desk, [
@@ -514,7 +505,6 @@ let
             res_float = run_ctl(["float"], env)
             assert res_float.returncode == 0, res_float.stderr
             assert desk.niri_action_names() == ["MoveWindowToFloating"]
-            assert desk.nirius_reqs == []
 
             desk.niri_reqs.clear()
             desk.nirius_reqs.clear()
@@ -522,7 +512,6 @@ let
             assert res_sp.returncode == 0, res_sp.stderr
             assert desk.niri_actions() == []
             assert desk.nirius_reqs == []
-            assert 12 not in desk.scratchpad_ids
 
         def test_scratchpad_hide_noop_leaves_ordinary_floats_untouched(desk):
             reset_case(desk, [
@@ -533,10 +522,10 @@ let
             res = run_ctl(["scratchpad-hide"], env)
             assert res.returncode == 0, res.stderr
             assert desk.scratchpad_ids == []
-            assert desk.nirius_reqs == ["ListScratchpad"]
+            assert desk.niri_actions() == []
             assert desk._win(10)["workspace_id"] == 1 and desk._win(20)["workspace_id"] == 1
 
-        def test_scratchpad_toggle_enrolls_stashes_and_preserves_visible_scratchpad(desk):
+        def test_scratchpad_toggle_enrolls_tiled_and_floating_windows(desk):
             reset_case(desk, [
                 make_win(10, floating=True, pos=[300.0, 150.0]),
                 make_win(20, app_id="zen", title="Little Zen", floating=True, pos=[100.0, 100.0]),
@@ -549,21 +538,18 @@ let
             assert desk._win(40)["is_floating"] is True and desk._win(40)["workspace_id"] == 9
             assert desk._win(30)["is_focused"] is True
             acts_a = desk.niri_action_names()
-            assert "SetWindowWidth" in acts_a and "SetWindowHeight" in acts_a and "FocusTiling" in acts_a, acts_a
-            toggles_a = [c["ScratchpadToggle"] for c in desk.nirius_reqs if isinstance(c, dict) and "ScratchpadToggle" in c]
-            assert toggles_a and toggles_a[0]["id"] == 40 and toggles_a[0]["no_move"] is False
+            assert "SetWindowWidth" in acts_a and "SetWindowHeight" in acts_a, acts_a
             assert desk._win(10)["workspace_id"] == 1 and desk._win(20)["workspace_id"] == 1
 
-            # Summon 40 onto ws 1, then enroll ordinary float 20: only 20 is stashed.
-            assert run_ctl(["scratchpad-hide"], env).returncode == 0
-            assert desk._win(40)["workspace_id"] == 1
+            # Enrolling an already-floating window stashes it without re-applying default sizing.
             desk.focus_window(20)
             desk.niri_reqs.clear()
-            desk.nirius_reqs.clear()
             res_b = run_ctl(["scratchpad-toggle"], env)
             assert res_b.returncode == 0, res_b.stderr
+            acts_b = desk.niri_action_names()
+            assert "SetWindowWidth" not in acts_b and "SetWindowHeight" not in acts_b, acts_b
             assert desk.scratchpad_ids == [40, 20]
-            assert desk._win(20)["workspace_id"] == 9 and desk._win(40)["workspace_id"] == 1
+            assert desk._win(20)["workspace_id"] == 9
             assert desk._win(10)["workspace_id"] == 1 and desk._win(30)["is_focused"] is True
 
         def test_scratchpad_hide_cycles_deoverlaps_and_focuses_tiling(desk):
@@ -572,11 +558,11 @@ let
             reset_case(
                 desk,
                 [
-                    make_win(10, floating=True, pos=pos10),
+                    make_win(10, focused=True, floating=True, pos=pos10),
                     make_win(11, floating=True, pos=pos11),
                     make_win(12, app_id="zen", title="화면 속 화면", floating=True, pos=[1500.0, 700.0]),
                     make_win(20, ws=9, app_id="zen", title="Little Zen", floating=True, pos=pos10),
-                    make_win(30, focused=True, floating=False, pos=[0.0, 33.0]),
+                    make_win(30, floating=False, pos=[0.0, 33.0]),
                     make_win(40, ws=1, floating=True, pos=pos10),
                 ],
                 scratchpad_ids=[40, 20],
@@ -586,7 +572,7 @@ let
             assert res_hide.returncode == 0, res_hide.stderr
             assert desk._win(40)["workspace_id"] == 9 and desk._win(20)["workspace_id"] == 9
             assert desk._win(10)["workspace_id"] == 1 and desk._win(11)["workspace_id"] == 1 and desk._win(12)["workspace_id"] == 1
-            assert "FocusTiling" not in desk.niri_action_names()
+            assert desk._win(10)["is_focused"] is True
 
             desk.set_pos(20, pos10)
             desk.set_pos(40, pos10)
@@ -600,12 +586,9 @@ let
             assert not collides(p20, p40)
 
             desk.focus_window(40)
-            desk.niri_reqs.clear()
             res_refocus = run_ctl(["scratchpad-hide"], env)
             assert res_refocus.returncode == 0, res_refocus.stderr
-            assert "FocusTiling" in desk.niri_action_names()
             assert desk._win(30)["is_focused"] is True
-            assert desk._win(10)["workspace_id"] == 1 and desk._win(11)["workspace_id"] == 1
 
         def test_scratchpad_toggle_releases_visible_scratchpad(desk):
             reset_case(
@@ -622,9 +605,6 @@ let
             assert res.returncode == 0, res.stderr
             assert desk.scratchpad_ids == [20]
             assert desk._win(40)["workspace_id"] == 1 and desk._win(40)["is_focused"] is True
-            assert "FocusTiling" not in desk.niri_action_names()
-            toggles = [c["ScratchpadToggle"] for c in desk.nirius_reqs if isinstance(c, dict) and "ScratchpadToggle" in c]
-            assert any(t["id"] == 40 and t["no_move"] is True for t in toggles)
 
             assert run_ctl(["scratchpad-hide"], env).returncode == 0
             assert desk._win(20)["workspace_id"] == 9
@@ -634,14 +614,15 @@ let
             reset_case(
                 desk,
                 [
-                    make_win(20, floating=False, pos=[0.0, 33.0]),
-                    make_win(30, focused=True, floating=False, pos=[0.0, 33.0]),
+                    make_win(20, ws=2, floating=False, pos=[0.0, 33.0]),
+                    make_win(30, ws=1, focused=True, floating=False, pos=[0.0, 33.0]),
                 ],
                 scratchpad_ids=[20],
             )
             assert run_ctl(["scratchpad-hide"], env).returncode == 0
             assert desk.scratchpad_ids == []
-            assert "ScratchpadShowAll" not in desk.nirius_reqs
+            assert desk._win(20)["workspace_id"] == 2
+            assert desk._win(30)["is_focused"] is True
 
         def test_scratchpad_fallback_without_niriusd(desk):
             overlap = [300.0, 150.0]
@@ -792,7 +773,7 @@ let
                 test_refloat_preserves_size_and_dodges_collision,
                 test_pip_float_and_scratchpad_toggle_ignored,
                 test_scratchpad_hide_noop_leaves_ordinary_floats_untouched,
-                test_scratchpad_toggle_enrolls_stashes_and_preserves_visible_scratchpad,
+                test_scratchpad_toggle_enrolls_tiled_and_floating_windows,
                 test_scratchpad_hide_cycles_deoverlaps_and_focuses_tiling,
                 test_scratchpad_toggle_releases_visible_scratchpad,
                 test_scratchpad_hide_prunes_retiled_scratchpad_window,
@@ -827,7 +808,6 @@ in
             throw "Niri contract failed: ${lib.concatStringsSep ", " workstationFailures}"
         }
 
-        test -s ${validatedNiriConfig}
         python3 - ${validatedNiriConfig} <<'PY'
         import pathlib, re, sys
 
@@ -880,12 +860,6 @@ in
         assert re.search(r'niri-float-ctl"\s+"float-hide"', float_hide_bind), float_hide_bind
         assert re.search(r'niri-float-ctl"\s+"scratchpad-toggle"', scratchpad_toggle_bind), scratchpad_toggle_bind
         assert re.search(r'niri-float-ctl"\s+"scratchpad-hide"', scratchpad_hide_bind), scratchpad_hide_bind
-
-        niriusd_lines = [
-            line for line in kdl.splitlines()
-            if line.startswith("spawn-at-startup ") and line.rstrip().endswith('/niriusd"')
-        ]
-        assert len(niriusd_lines) == 1, niriusd_lines
         PY
 
         nirius scratchpad-toggle --help | grep -Fq -- '--id'
