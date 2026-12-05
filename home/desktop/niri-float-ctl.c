@@ -38,6 +38,17 @@ typedef struct {
     size_t cap;
 } point_list_t;
 
+typedef struct {
+    uint64_t id;
+    uint64_t ws_id;
+} parked_entry_t;
+
+typedef struct {
+    parked_entry_t *items;
+    size_t len;
+    size_t cap;
+} parked_list_t;
+
 static const char *MATCH_OPTS_JSON =
     "{\"app_id\":null,\"title\":null,\"pid\":null,\"focused_workspace\":false,"
     "\"active_workspace\":false,\"workspace_id\":null,\"workspace_index\":null,"
@@ -108,6 +119,45 @@ static bool point_list_push(point_list_t *list, double x, double y) {
     }
     list->items[list->len++] = (point_t){.x = x, .y = y};
     return true;
+}
+
+static void parked_list_free(parked_list_t *list) {
+    free(list->items);
+    list->items = NULL;
+    list->len = 0;
+    list->cap = 0;
+}
+
+static bool parked_list_set(parked_list_t *list, uint64_t id, uint64_t ws_id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i].id == id) {
+            list->items[i].ws_id = ws_id;
+            return true;
+        }
+    }
+    if (list->len == list->cap) {
+        size_t next_cap = list->cap ? list->cap * 2 : 16;
+        parked_entry_t *next = realloc(list->items, next_cap * sizeof(parked_entry_t));
+        if (!next) {
+            return false;
+        }
+        list->items = next;
+        list->cap = next_cap;
+    }
+    list->items[list->len++] = (parked_entry_t){.id = id, .ws_id = ws_id};
+    return true;
+}
+
+static void parked_list_remove(parked_list_t *list, uint64_t id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i].id == id) {
+            for (size_t j = i + 1; j < list->len; j++) {
+                list->items[j - 1] = list->items[j];
+            }
+            list->len--;
+            return;
+        }
+    }
 }
 
 static int connect_unix_socket(const char *path, int timeout_sec) {
@@ -415,6 +465,75 @@ static size_t nirius_prune_non_floating(
     return remaining;
 }
 
+static bool nirius_list_parked_floats(const char *sock_path, parked_list_t *out) {
+    char *text = NULL;
+    if (!nirius_request(sock_path, "\"ListParkedFloats\"", &text)) {
+        return false;
+    }
+    const char *p = text;
+    while (p && *p != '\0') {
+        if (strncmp(p, "id: ", 4) == 0) {
+            char *end = NULL;
+            unsigned long long id = strtoull(p + 4, &end, 10);
+            if (end != p + 4 && strncmp(end, ", home-workspace: ", 18) == 0) {
+                char *ws_end = NULL;
+                unsigned long long ws_id = strtoull(end + 18, &ws_end, 10);
+                if (ws_end != end + 18) {
+                    (void)parked_list_set(out, (uint64_t)id, (uint64_t)ws_id);
+                }
+            }
+        }
+        const char *nl = strchr(p, '\n');
+        p = nl ? nl + 1 : NULL;
+    }
+    free(text);
+    return true;
+}
+
+static bool nirius_float_park(
+    const char *sock_path,
+    uint64_t home_ws_id,
+    const id_list_t *ids
+) {
+    json_t *root = json_object();
+    json_t *inner = json_object();
+    json_t *arr = json_array();
+    if (!root || !inner || !arr) {
+        if (root) json_decref(root);
+        if (inner) json_decref(inner);
+        if (arr) json_decref(arr);
+        return false;
+    }
+    for (size_t i = 0; i < ids->len; i++) {
+        json_array_append_new(arr, json_integer((json_int_t)ids->items[i]));
+    }
+    json_object_set_new(inner, "home_ws_id", json_integer((json_int_t)home_ws_id));
+    json_object_set_new(inner, "ids", arr);
+    json_object_set_new(root, "FloatPark", inner);
+    char *payload = json_dumps(root, JSON_COMPACT);
+    json_decref(root);
+    if (!payload) {
+        return false;
+    }
+    bool ok = nirius_request(sock_path, payload, NULL);
+    free(payload);
+    return ok;
+}
+
+static bool nirius_float_restore(const char *sock_path, uint64_t ws_id) {
+    char payload[128];
+    int n = snprintf(
+        payload,
+        sizeof(payload),
+        "{\"FloatRestore\":{\"ws_id\":%llu}}",
+        (unsigned long long)ws_id
+    );
+    if (n <= 0 || (size_t)n >= sizeof(payload)) {
+        return false;
+    }
+    return nirius_request(sock_path, payload, NULL);
+}
+
 static bool ends_with(const char *s, const char *suffix) {
     if (!s || !suffix) {
         return false;
@@ -493,15 +612,44 @@ static void load_id_array(json_t *obj, const char *key, id_list_t *out) {
     }
 }
 
-static void state_load(const char *path, id_list_t *floated, id_list_t *hidden) {
+static void load_parked_array(json_t *obj, parked_list_t *out) {
+    json_t *arr = json_object_get(obj, "parked_floats");
+    if (!json_is_array(arr)) {
+        return;
+    }
+    size_t idx;
+    json_t *entry;
+    json_array_foreach(arr, idx, entry) {
+        if (!json_is_object(entry)) {
+            continue;
+        }
+        json_t *jid = json_object_get(entry, "id");
+        json_t *jws = json_object_get(entry, "ws");
+        if (json_is_integer(jid) && json_is_integer(jws)) {
+            json_int_t idv = json_integer_value(jid);
+            json_int_t wsv = json_integer_value(jws);
+            if (idv >= 0 && wsv >= 0) {
+                (void)parked_list_set(out, (uint64_t)idv, (uint64_t)wsv);
+            }
+        }
+    }
+}
+
+static void state_load(
+    const char *path,
+    id_list_t *floated,
+    id_list_t *hidden,
+    parked_list_t *parked
+) {
     json_error_t jerr;
     json_t *root = json_load_file(path, 0, &jerr);
     if (!root) {
         return;
     }
     if (json_is_object(root)) {
-        load_id_array(root, "floated_ids", floated);
-        load_id_array(root, "hidden_ids", hidden);
+        if (floated) load_id_array(root, "floated_ids", floated);
+        if (hidden) load_id_array(root, "hidden_ids", hidden);
+        if (parked) load_parked_array(root, parked);
     }
     json_decref(root);
 }
@@ -511,9 +659,33 @@ static json_t *build_pruned_id_array(const id_list_t *src, const id_list_t *live
     if (!arr) {
         return NULL;
     }
+    if (!src) {
+        return arr;
+    }
     for (size_t i = 0; i < src->len; i++) {
         if (!live_ids || id_list_contains(live_ids, src->items[i])) {
             json_array_append_new(arr, json_integer((json_int_t)src->items[i]));
+        }
+    }
+    return arr;
+}
+
+static json_t *build_pruned_parked_array(const parked_list_t *src, const id_list_t *live_ids) {
+    json_t *arr = json_array();
+    if (!arr) {
+        return NULL;
+    }
+    if (!src) {
+        return arr;
+    }
+    for (size_t i = 0; i < src->len; i++) {
+        if (!live_ids || id_list_contains(live_ids, src->items[i].id)) {
+            json_t *entry = json_object();
+            if (entry) {
+                json_object_set_new(entry, "id", json_integer((json_int_t)src->items[i].id));
+                json_object_set_new(entry, "ws", json_integer((json_int_t)src->items[i].ws_id));
+                json_array_append_new(arr, entry);
+            }
         }
     }
     return arr;
@@ -523,6 +695,7 @@ static void state_save(
     const char *path,
     const id_list_t *floated,
     const id_list_t *hidden,
+    const parked_list_t *parked,
     const id_list_t *live_ids
 ) {
     char tmp_path[PATH_MAX];
@@ -537,6 +710,7 @@ static void state_save(
     }
     json_object_set_new(root, "floated_ids", build_pruned_id_array(floated, live_ids));
     json_object_set_new(root, "hidden_ids", build_pruned_id_array(hidden, live_ids));
+    json_object_set_new(root, "parked_floats", build_pruned_parked_array(parked, live_ids));
 
     int rc = json_dump_file(root, tmp_path, JSON_COMPACT);
     json_decref(root);
@@ -784,10 +958,10 @@ static bool window_on_workspace(json_t *wins, uint64_t win_id, uint64_t ws_id) {
     return false;
 }
 
-static void deoverlap_scratchpad_windows(
+static void deoverlap_floating_windows(
     line_conn_t *c,
     uint64_t focused_ws_id,
-    const id_list_t *sp_ids
+    const id_list_t *target_ids
 ) {
     json_t *wins_resp = niri_request(c, "\"Windows\"");
     if (!wins_resp) {
@@ -806,7 +980,7 @@ static void deoverlap_scratchpad_windows(
     size_t idx;
     json_t *win;
 
-    /* Collect positions of existing ordinary floating windows on the target workspace. */
+    /* Collect positions of remaining floating peers on the target workspace. */
     json_array_foreach(wins, idx, win) {
         json_t *jid = json_object_get(win, "id");
         json_t *jws = json_object_get(win, "workspace_id");
@@ -820,7 +994,7 @@ static void deoverlap_scratchpad_windows(
             continue;
         }
         uint64_t wid = (uint64_t)json_integer_value(jid);
-        if (id_list_contains(sp_ids, wid)) {
+        if (id_list_contains(target_ids, wid)) {
             continue;
         }
         double px = 0.0, py = 0.0;
@@ -829,7 +1003,7 @@ static void deoverlap_scratchpad_windows(
         }
     }
 
-    /* Nudge summoned scratchpad windows away from ordinary peers and sibling scratchpads. */
+    /* Nudge restored windows away from fixed peers and each other. */
     json_array_foreach(wins, idx, win) {
         json_t *jid = json_object_get(win, "id");
         json_t *jws = json_object_get(win, "workspace_id");
@@ -843,7 +1017,7 @@ static void deoverlap_scratchpad_windows(
             continue;
         }
         uint64_t wid = (uint64_t)json_integer_value(jid);
-        if (!id_list_contains(sp_ids, wid)) {
+        if (!id_list_contains(target_ids, wid)) {
             continue;
         }
         double rx = 0.0, ry = 0.0;
@@ -940,8 +1114,9 @@ static int cmd_float(line_conn_t *c) {
     bool has_state_path = get_state_path(state_path, sizeof(state_path));
     id_list_t floated_ids = {0};
     id_list_t hidden_ids = {0};
+    parked_list_t parked = {0};
     if (has_state_path) {
-        state_load(state_path, &floated_ids, &hidden_ids);
+        state_load(state_path, &floated_ids, &hidden_ids, &parked);
     }
     bool already_floated = id_list_contains(&floated_ids, win_id);
 
@@ -976,7 +1151,7 @@ static int cmd_float(line_conn_t *c) {
 
             (void)id_list_push(&floated_ids, win_id);
             if (has_state_path) {
-                state_save(state_path, &floated_ids, &hidden_ids, &live_ids);
+                state_save(state_path, &floated_ids, &hidden_ids, &parked, &live_ids);
             }
         } else {
             double rx = 0.0, ry = 0.0;
@@ -1002,9 +1177,220 @@ static int cmd_float(line_conn_t *c) {
 cleanup:
     id_list_free(&floated_ids);
     id_list_free(&hidden_ids);
+    parked_list_free(&parked);
     id_list_free(&live_ids);
     point_list_free(&peers);
     return rc;
+}
+
+static int cmd_float_hide(line_conn_t *c) {
+    json_t *wins_resp = niri_request(c, "\"Windows\"");
+    json_t *wss_resp = niri_request(c, "\"Workspaces\"");
+    json_t *fw_resp = niri_request(c, "\"FocusedWindow\"");
+    if (!wins_resp || !wss_resp || !fw_resp) {
+        if (wins_resp) json_decref(wins_resp);
+        if (wss_resp) json_decref(wss_resp);
+        if (fw_resp) json_decref(fw_resp);
+        return 1;
+    }
+
+    json_t *wins = json_object_get(wins_resp, "Windows");
+    json_t *wss = json_object_get(wss_resp, "Workspaces");
+    json_t *fw = json_object_get(fw_resp, "FocusedWindow");
+    if (!json_is_array(wins) || !json_is_array(wss)) {
+        json_decref(wins_resp);
+        json_decref(wss_resp);
+        json_decref(fw_resp);
+        return 1;
+    }
+
+    uint64_t focused_ws_id = 0;
+    const char *focused_output = NULL;
+    if (!extract_focused_workspace(wss, &focused_ws_id, &focused_output)) {
+        json_decref(wins_resp);
+        json_decref(wss_resp);
+        json_decref(fw_resp);
+        return 0;
+    }
+
+    id_list_t live_ids = {0};
+    collect_live_ids(wins, &live_ids);
+
+    id_list_t live_ws_ids = {0};
+    collect_live_ids(wss, &live_ws_ids);
+
+    id_list_t floating_non_pip_ids = {0};
+    collect_floating_non_pip_ids(wins, &floating_non_pip_ids);
+
+    bool has_focused_win = false;
+    uint64_t focused_win_id = 0;
+    if (json_is_object(fw)) {
+        json_t *jfw_id = json_object_get(fw, "id");
+        if (json_is_integer(jfw_id) && json_integer_value(jfw_id) >= 0) {
+            has_focused_win = true;
+            focused_win_id = (uint64_t)json_integer_value(jfw_id);
+        }
+    }
+
+    char nirius_sock[PATH_MAX];
+    if (get_nirius_socket_path(nirius_sock, sizeof(nirius_sock))) {
+        id_list_t sp_ids = {0};
+        if (nirius_list_scratchpad(nirius_sock, &sp_ids)) {
+            id_list_t live_sp = {0};
+            (void)nirius_prune_non_floating(nirius_sock, &sp_ids, &floating_non_pip_ids, &live_sp);
+
+            id_list_t visible_ordinary = {0};
+            for (size_t i = 0; i < floating_non_pip_ids.len; i++) {
+                uint64_t wid = floating_non_pip_ids.items[i];
+                if (id_list_contains(&live_sp, wid)) {
+                    continue;
+                }
+                if (window_on_workspace(wins, wid, focused_ws_id)) {
+                    (void)id_list_push(&visible_ordinary, wid);
+                }
+            }
+
+            if (visible_ordinary.len > 0) {
+                bool focused_was_ordinary =
+                    has_focused_win && id_list_contains(&visible_ordinary, focused_win_id);
+                if (nirius_float_park(nirius_sock, focused_ws_id, &visible_ordinary) && focused_was_ordinary) {
+                    (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+                }
+            } else {
+                parked_list_t parked = {0};
+                if (nirius_list_parked_floats(nirius_sock, &parked)) {
+                    id_list_t matching = {0};
+                    id_list_t orphans = {0};
+                    for (size_t i = 0; i < parked.len; i++) {
+                        uint64_t eid = parked.items[i].id;
+                        uint64_t ews = parked.items[i].ws_id;
+                        if (!id_list_contains(&floating_non_pip_ids, eid) || id_list_contains(&live_sp, eid)) {
+                            continue;
+                        }
+                        if (ews == focused_ws_id) {
+                            (void)id_list_push(&matching, eid);
+                        } else if (!id_list_contains(&live_ws_ids, ews)) {
+                            (void)id_list_push(&orphans, eid);
+                        }
+                    }
+                    const id_list_t *to_restore = matching.len > 0 ? &matching : &orphans;
+                    if (to_restore->len > 0 && nirius_float_restore(nirius_sock, focused_ws_id)) {
+                        deoverlap_floating_windows(c, focused_ws_id, to_restore);
+                    }
+                    id_list_free(&matching);
+                    id_list_free(&orphans);
+                }
+                parked_list_free(&parked);
+            }
+
+            id_list_free(&visible_ordinary);
+            id_list_free(&live_sp);
+            id_list_free(&sp_ids);
+            goto cleanup;
+        }
+        id_list_free(&sp_ids);
+    }
+
+    /* Fallback when niriusd is unavailable: track per-workspace parked floats in state.json. */
+    char state_path[PATH_MAX];
+    if (get_state_path(state_path, sizeof(state_path))) {
+        id_list_t floated_ids = {0};
+        id_list_t hidden_ids = {0};
+        parked_list_t parked = {0};
+        state_load(state_path, &floated_ids, &hidden_ids, &parked);
+
+        id_list_t visible_ordinary = {0};
+        for (size_t i = 0; i < floating_non_pip_ids.len; i++) {
+            uint64_t wid = floating_non_pip_ids.items[i];
+            if (id_list_contains(&hidden_ids, wid)) {
+                continue;
+            }
+            if (window_on_workspace(wins, wid, focused_ws_id)) {
+                (void)id_list_push(&visible_ordinary, wid);
+            }
+        }
+
+        if (visible_ordinary.len > 0) {
+            bool focused_was_ordinary =
+                has_focused_win && id_list_contains(&visible_ordinary, focused_win_id);
+            uint64_t bottom_ws_id = 0;
+            if (find_bottom_workspace(wss, focused_ws_id, focused_output, &bottom_ws_id)) {
+                for (size_t i = 0; i < visible_ordinary.len; i++) {
+                    char cmd[256];
+                    snprintf(
+                        cmd,
+                        sizeof(cmd),
+                        "{\"Action\":{\"MoveWindowToWorkspace\":{\"window_id\":%llu,\"reference\":{\"Id\":%llu},\"focus\":false}}}",
+                        (unsigned long long)visible_ordinary.items[i],
+                        (unsigned long long)bottom_ws_id
+                    );
+                    if (niri_action(c, cmd)) {
+                        (void)parked_list_set(&parked, visible_ordinary.items[i], focused_ws_id);
+                    }
+                }
+                state_save(state_path, &floated_ids, &hidden_ids, &parked, &live_ids);
+                if (focused_was_ordinary) {
+                    (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+                }
+            }
+        } else {
+            parked_list_t live_parked = {0};
+            id_list_t matching = {0};
+            id_list_t orphans = {0};
+            for (size_t i = 0; i < parked.len; i++) {
+                uint64_t eid = parked.items[i].id;
+                uint64_t ews = parked.items[i].ws_id;
+                if (!id_list_contains(&floating_non_pip_ids, eid) || id_list_contains(&hidden_ids, eid)) {
+                    continue;
+                }
+                (void)parked_list_set(&live_parked, eid, ews);
+                if (ews == focused_ws_id) {
+                    (void)id_list_push(&matching, eid);
+                } else if (!id_list_contains(&live_ws_ids, ews)) {
+                    (void)id_list_push(&orphans, eid);
+                }
+            }
+            const id_list_t *to_restore = matching.len > 0 ? &matching : &orphans;
+            if (to_restore->len > 0) {
+                for (size_t i = 0; i < to_restore->len; i++) {
+                    bool focus_last = (i + 1 == to_restore->len);
+                    char cmd[256];
+                    snprintf(
+                        cmd,
+                        sizeof(cmd),
+                        "{\"Action\":{\"MoveWindowToWorkspace\":{\"window_id\":%llu,\"reference\":{\"Id\":%llu},\"focus\":%s}}}",
+                        (unsigned long long)to_restore->items[i],
+                        (unsigned long long)focused_ws_id,
+                        focus_last ? "true" : "false"
+                    );
+                    if (niri_action(c, cmd)) {
+                        parked_list_remove(&live_parked, to_restore->items[i]);
+                    }
+                }
+                state_save(state_path, &floated_ids, &hidden_ids, &live_parked, &live_ids);
+                deoverlap_floating_windows(c, focused_ws_id, to_restore);
+            } else if (live_parked.len != parked.len) {
+                state_save(state_path, &floated_ids, &hidden_ids, &live_parked, &live_ids);
+            }
+            id_list_free(&matching);
+            id_list_free(&orphans);
+            parked_list_free(&live_parked);
+        }
+
+        id_list_free(&visible_ordinary);
+        id_list_free(&floated_ids);
+        id_list_free(&hidden_ids);
+        parked_list_free(&parked);
+    }
+
+cleanup:
+    id_list_free(&live_ids);
+    id_list_free(&live_ws_ids);
+    id_list_free(&floating_non_pip_ids);
+    json_decref(wins_resp);
+    json_decref(wss_resp);
+    json_decref(fw_resp);
+    return 0;
 }
 
 static int cmd_scratchpad_toggle(line_conn_t *c) {
@@ -1071,14 +1457,16 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
                 if (!was_floating) {
                     id_list_t floated_ids = {0};
                     id_list_t hidden_ids = {0};
+                    parked_list_t parked = {0};
                     if (has_state_path) {
-                        state_load(state_path, &floated_ids, &hidden_ids);
+                        state_load(state_path, &floated_ids, &hidden_ids, &parked);
                     }
                     char cmd[256];
                     snprintf(cmd, sizeof(cmd), "{\"Action\":{\"MoveWindowToFloating\":{\"id\":%llu}}}", (unsigned long long)win_id);
                     if (!niri_action(c, cmd)) {
                         id_list_free(&floated_ids);
                         id_list_free(&hidden_ids);
+                        parked_list_free(&parked);
                         id_list_free(&live_sp);
                         id_list_free(&sp_ids);
                         rc = 1;
@@ -1088,11 +1476,12 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
                         apply_default_float_geometry(c, win_id);
                         (void)id_list_push(&floated_ids, win_id);
                         if (has_state_path) {
-                            state_save(state_path, &floated_ids, &hidden_ids, &live_ids);
+                            state_save(state_path, &floated_ids, &hidden_ids, &parked, &live_ids);
                         }
                     }
                     id_list_free(&floated_ids);
                     id_list_free(&hidden_ids);
+                    parked_list_free(&parked);
                 }
                 if (nirius_toggle_id(nirius_sock, win_id, false)) {
                     (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
@@ -1109,11 +1498,13 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
     if (has_state_path) {
         id_list_t floated_ids = {0};
         id_list_t hidden_ids = {0};
-        state_load(state_path, &floated_ids, &hidden_ids);
+        parked_list_t parked = {0};
+        state_load(state_path, &floated_ids, &hidden_ids, &parked);
 
         if (id_list_contains(&hidden_ids, win_id)) {
             id_list_remove(&hidden_ids, win_id);
-            state_save(state_path, &floated_ids, &hidden_ids, &live_ids);
+            parked_list_remove(&parked, win_id);
+            state_save(state_path, &floated_ids, &hidden_ids, &parked, &live_ids);
         } else {
             if (!was_floating) {
                 char cmd[256];
@@ -1121,6 +1512,7 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
                 if (!niri_action(c, cmd)) {
                     id_list_free(&floated_ids);
                     id_list_free(&hidden_ids);
+                    parked_list_free(&parked);
                     rc = 1;
                     goto cleanup;
                 }
@@ -1141,7 +1533,8 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
                 );
                 if (niri_action(c, cmd)) {
                     (void)id_list_push(&hidden_ids, win_id);
-                    state_save(state_path, &floated_ids, &hidden_ids, &live_ids);
+                    parked_list_remove(&parked, win_id);
+                    state_save(state_path, &floated_ids, &hidden_ids, &parked, &live_ids);
                     (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
                 }
             }
@@ -1149,6 +1542,7 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
 
         id_list_free(&floated_ids);
         id_list_free(&hidden_ids);
+        parked_list_free(&parked);
     }
 
 cleanup:
@@ -1160,7 +1554,7 @@ cleanup:
     return rc;
 }
 
-static int cmd_toggle_hide(line_conn_t *c) {
+static int cmd_scratchpad_hide(line_conn_t *c) {
     json_t *wins_resp = niri_request(c, "\"Windows\"");
     json_t *wss_resp = niri_request(c, "\"Workspaces\"");
     json_t *fw_resp = niri_request(c, "\"FocusedWindow\"");
@@ -1227,7 +1621,7 @@ static int cmd_toggle_hide(line_conn_t *c) {
                 }
             } else if (live_sp.len > 0) {
                 if (nirius_request(nirius_sock, "\"ScratchpadShowAll\"", NULL)) {
-                    deoverlap_scratchpad_windows(c, focused_ws_id, &live_sp);
+                    deoverlap_floating_windows(c, focused_ws_id, &live_sp);
                 }
             }
 
@@ -1244,7 +1638,8 @@ static int cmd_toggle_hide(line_conn_t *c) {
     if (get_state_path(state_path, sizeof(state_path))) {
         id_list_t floated_ids = {0};
         id_list_t hidden_ids = {0};
-        state_load(state_path, &floated_ids, &hidden_ids);
+        parked_list_t parked = {0};
+        state_load(state_path, &floated_ids, &hidden_ids, &parked);
 
         id_list_t live_sp = {0};
         id_list_t visible_sp = {0};
@@ -1277,7 +1672,7 @@ static int cmd_toggle_hide(line_conn_t *c) {
                     );
                     (void)niri_action(c, cmd);
                 }
-                state_save(state_path, &floated_ids, &live_sp, &live_ids);
+                state_save(state_path, &floated_ids, &live_sp, &parked, &live_ids);
                 if (focused_was_sp) {
                     (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
                 }
@@ -1296,10 +1691,10 @@ static int cmd_toggle_hide(line_conn_t *c) {
                 );
                 (void)niri_action(c, cmd);
             }
-            state_save(state_path, &floated_ids, &live_sp, &live_ids);
-            deoverlap_scratchpad_windows(c, focused_ws_id, &live_sp);
+            state_save(state_path, &floated_ids, &live_sp, &parked, &live_ids);
+            deoverlap_floating_windows(c, focused_ws_id, &live_sp);
         } else if (live_sp.len != hidden_ids.len) {
-            state_save(state_path, &floated_ids, &live_sp, &live_ids);
+            state_save(state_path, &floated_ids, &live_sp, &parked, &live_ids);
         }
 
         id_list_free(&visible_sp);
@@ -1307,6 +1702,7 @@ static int cmd_toggle_hide(line_conn_t *c) {
         id_list_free(&live_sp);
         id_list_free(&floated_ids);
         id_list_free(&hidden_ids);
+        parked_list_free(&parked);
     }
 
 cleanup:
@@ -1319,7 +1715,7 @@ cleanup:
 }
 
 static void print_usage(FILE *stream) {
-    fprintf(stream, "Usage: niri-float-ctl <float | scratchpad-toggle | toggle-hide>\n");
+    fprintf(stream, "Usage: niri-float-ctl <float | float-hide | scratchpad-toggle | scratchpad-hide>\n");
 }
 
 int main(int argc, char **argv) {
@@ -1333,9 +1729,10 @@ int main(int argc, char **argv) {
     }
 
     bool do_float = strcmp(argv[1], "float") == 0;
+    bool do_float_hide = strcmp(argv[1], "float-hide") == 0;
     bool do_scratchpad_toggle = strcmp(argv[1], "scratchpad-toggle") == 0;
-    bool do_toggle_hide = strcmp(argv[1], "toggle-hide") == 0;
-    if (!do_float && !do_scratchpad_toggle && !do_toggle_hide) {
+    bool do_scratchpad_hide = strcmp(argv[1], "scratchpad-hide") == 0;
+    if (!do_float && !do_float_hide && !do_scratchpad_toggle && !do_scratchpad_hide) {
         fprintf(stderr, "niri-float-ctl: unknown command: %s\n", argv[1]);
         print_usage(stderr);
         return 2;
@@ -1356,10 +1753,12 @@ int main(int argc, char **argv) {
     int rc;
     if (do_float) {
         rc = cmd_float(&conn);
+    } else if (do_float_hide) {
+        rc = cmd_float_hide(&conn);
     } else if (do_scratchpad_toggle) {
         rc = cmd_scratchpad_toggle(&conn);
     } else {
-        rc = cmd_toggle_hide(&conn);
+        rc = cmd_scratchpad_hide(&conn);
     }
     conn_close(&conn);
     return rc;

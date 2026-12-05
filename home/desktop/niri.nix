@@ -499,6 +499,16 @@ in
             "float"
           ];
         };
+        "Mod+Shift+I" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Hide or restore floating windows on this workspace";
+          };
+          spawn = [
+            niriFloatCtlBin
+            "float-hide"
+          ];
+        };
         "Mod+Alt+I" = {
           _props = {
             repeat = false;
@@ -509,14 +519,14 @@ in
             "scratchpad-toggle"
           ];
         };
-        "Mod+Shift+I" = {
+        "Mod+Alt+Shift+I" = {
           _props = {
             repeat = false;
-            hotkey-overlay-title = "Show or hide scratchpad windows";
+            hotkey-overlay-title = "Show or hide global scratchpad windows";
           };
           spawn = [
             niriFloatCtlBin
-            "toggle-hide"
+            "scratchpad-hide"
           ];
         };
         "Mod+Ctrl+Left".move-column-to-monitor-left = [ ];
