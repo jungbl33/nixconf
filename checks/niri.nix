@@ -86,6 +86,7 @@ let
             self.scratchpad_ids = []
             self.hidden_scratchpad_ids = set()
             self.parked_floats = {}
+            self.legacy_nirius = False
             self.state = {
                 "output_w": 1920.0,
                 "output_h": 1080.0,
@@ -311,6 +312,11 @@ let
                                     other["is_focused"] = False
                                 w["is_focused"] = True
                         resp = {"Ok": f"Moved {len(self.scratchpad_ids)} scratchpad windows."}
+                    elif self.legacy_nirius and (
+                        cmd == "ListParkedFloats"
+                        or (isinstance(cmd, dict) and ("FloatPark" in cmd or "FloatRestore" in cmd))
+                    ):
+                        resp = {"Err": "unknown variant"}
                     elif cmd == "ListParkedFloats":
                         text = "\n".join(
                             f"id: {wid}, home-workspace: {home_ws}, on workspace: Some({(self._win(wid) or {}).get('workspace_id')})"
@@ -720,6 +726,21 @@ let
             assert run_ctl(["float-hide"], no_nirius_env).returncode == 0
             assert desk._win(10)["workspace_id"] == 1 and desk._win(40)["workspace_id"] == 1
             assert not collides(desk._win(10)["layout"]["tile_pos_in_workspace_view"], desk._win(40)["layout"]["tile_pos_in_workspace_view"])
+
+            # Case 14: Partial RPC failure on an older niriusd (ListScratchpad succeeds, FloatPark/ListParkedFloats fail)
+            # falls back cleanly to state.json instead of silently no-oping.
+            desk._win(40)["is_floating"] = False
+            for w in desk.state["windows"]:
+                w["is_focused"] = (w["id"] == 10)
+            desk.legacy_nirius = True
+            desk.nirius_reqs.clear()
+            assert run_ctl(["float-hide"], env).returncode == 0
+            assert desk._win(10)["workspace_id"] == 9
+            assert desk._win(30)["is_focused"] is True
+            assert run_ctl(["float-hide"], env).returncode == 0
+            assert desk._win(10)["workspace_id"] == 1
+            assert desk._win(10)["is_focused"] is True
+            desk.legacy_nirius = False
         finally:
             desk.close()
 

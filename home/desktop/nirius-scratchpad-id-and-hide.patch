@@ -295,8 +295,8 @@
 +    let i = try_for_each_and_count(targets, |(wid, is_floating)| {
 +        if !is_floating {
 +            exec_niri_action(
-+                Action::ToggleWindowFloating { id: Some(wid) },
-+                "Toggled floating.",
++                Action::MoveWindowToFloating { id: Some(wid) },
++                "Moved to floating.",
 +            )?;
 +        }
 +        move_window_to_workspace(

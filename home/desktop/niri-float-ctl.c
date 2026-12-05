@@ -1236,6 +1236,7 @@ static int cmd_float_hide(line_conn_t *c) {
     if (get_nirius_socket_path(nirius_sock, sizeof(nirius_sock))) {
         id_list_t sp_ids = {0};
         if (nirius_list_scratchpad(nirius_sock, &sp_ids)) {
+            bool handled = false;
             id_list_t live_sp = {0};
             (void)nirius_prune_non_floating(nirius_sock, &sp_ids, &floating_non_pip_ids, &live_sp);
 
@@ -1253,8 +1254,11 @@ static int cmd_float_hide(line_conn_t *c) {
             if (visible_ordinary.len > 0) {
                 bool focused_was_ordinary =
                     has_focused_win && id_list_contains(&visible_ordinary, focused_win_id);
-                if (nirius_float_park(nirius_sock, focused_ws_id, &visible_ordinary) && focused_was_ordinary) {
-                    (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+                if (nirius_float_park(nirius_sock, focused_ws_id, &visible_ordinary)) {
+                    handled = true;
+                    if (focused_was_ordinary) {
+                        (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+                    }
                 }
             } else {
                 parked_list_t parked = {0};
@@ -1274,7 +1278,10 @@ static int cmd_float_hide(line_conn_t *c) {
                         }
                     }
                     const id_list_t *to_restore = matching.len > 0 ? &matching : &orphans;
-                    if (to_restore->len > 0 && nirius_float_restore(nirius_sock, focused_ws_id)) {
+                    if (to_restore->len == 0) {
+                        handled = true;
+                    } else if (nirius_float_restore(nirius_sock, focused_ws_id)) {
+                        handled = true;
                         deoverlap_floating_windows(c, focused_ws_id, to_restore);
                     }
                     id_list_free(&matching);
@@ -1286,9 +1293,12 @@ static int cmd_float_hide(line_conn_t *c) {
             id_list_free(&visible_ordinary);
             id_list_free(&live_sp);
             id_list_free(&sp_ids);
-            goto cleanup;
+            if (handled) {
+                goto cleanup;
+            }
+        } else {
+            id_list_free(&sp_ids);
         }
-        id_list_free(&sp_ids);
     }
 
     /* Fallback when niriusd is unavailable: track per-workspace parked floats in state.json. */
@@ -1449,10 +1459,11 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
     if (get_nirius_socket_path(nirius_sock, sizeof(nirius_sock))) {
         id_list_t sp_ids = {0};
         if (nirius_list_scratchpad(nirius_sock, &sp_ids)) {
+            bool handled = false;
             id_list_t live_sp = {0};
             (void)nirius_prune_non_floating(nirius_sock, &sp_ids, &floating_non_pip_ids, &live_sp);
             if (id_list_contains(&live_sp, win_id)) {
-                (void)nirius_toggle_id(nirius_sock, win_id, true);
+                handled = nirius_toggle_id(nirius_sock, win_id, true);
             } else {
                 if (!was_floating) {
                     id_list_t floated_ids = {0};
@@ -1472,6 +1483,7 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
                         rc = 1;
                         goto cleanup;
                     }
+                    was_floating = true;
                     if (!id_list_contains(&floated_ids, win_id)) {
                         apply_default_float_geometry(c, win_id);
                         (void)id_list_push(&floated_ids, win_id);
@@ -1484,14 +1496,18 @@ static int cmd_scratchpad_toggle(line_conn_t *c) {
                     parked_list_free(&parked);
                 }
                 if (nirius_toggle_id(nirius_sock, win_id, false)) {
+                    handled = true;
                     (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
                 }
             }
             id_list_free(&live_sp);
             id_list_free(&sp_ids);
-            goto cleanup;
+            if (handled) {
+                goto cleanup;
+            }
+        } else {
+            id_list_free(&sp_ids);
         }
-        id_list_free(&sp_ids);
     }
 
     /* Fallback when niriusd is unavailable: manage membership in hidden_ids. */
@@ -1604,6 +1620,7 @@ static int cmd_scratchpad_hide(line_conn_t *c) {
     if (get_nirius_socket_path(nirius_sock, sizeof(nirius_sock))) {
         id_list_t sp_ids = {0};
         if (nirius_list_scratchpad(nirius_sock, &sp_ids)) {
+            bool handled = false;
             id_list_t live_sp = {0};
             (void)nirius_prune_non_floating(nirius_sock, &sp_ids, &floating_non_pip_ids, &live_sp);
 
@@ -1616,21 +1633,30 @@ static int cmd_scratchpad_hide(line_conn_t *c) {
             bool focused_was_sp = has_focused_win && id_list_contains(&visible_sp, focused_win_id);
 
             if (visible_sp.len > 0) {
-                if (nirius_request(nirius_sock, "\"ScratchpadHideAll\"", NULL) && focused_was_sp) {
-                    (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+                if (nirius_request(nirius_sock, "\"ScratchpadHideAll\"", NULL)) {
+                    handled = true;
+                    if (focused_was_sp) {
+                        (void)niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+                    }
                 }
             } else if (live_sp.len > 0) {
                 if (nirius_request(nirius_sock, "\"ScratchpadShowAll\"", NULL)) {
+                    handled = true;
                     deoverlap_floating_windows(c, focused_ws_id, &live_sp);
                 }
+            } else {
+                handled = true;
             }
 
             id_list_free(&visible_sp);
             id_list_free(&live_sp);
             id_list_free(&sp_ids);
-            goto cleanup;
+            if (handled) {
+                goto cleanup;
+            }
+        } else {
+            id_list_free(&sp_ids);
         }
-        id_list_free(&sp_ids);
     }
 
     /* Fallback when niriusd is unavailable: operate only on hidden_ids scratchpad pool. */
