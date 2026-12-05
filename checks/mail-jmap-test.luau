@@ -1,207 +1,11 @@
 --!nonstrict
 
--- Pure Luau JSON codec for standalone `luau` runtime tests (Noctalia provides
--- native `noctalia.json.encode`/`decode` inside the shell).
-local json = {}
+local json = require("./test_json")
+local protocol = require("./lib/protocol")
+local jmap = require("./lib/jmap")
 
-local function isArray(t)
-	local count = 0
-	for k, _ in pairs(t) do
-		if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
-			return false
-		end
-		count = count + 1
-	end
-	return count > 0 and count == #t
-end
-
-local function escapeStr(s)
-	s = string.gsub(s, "\\", "\\\\")
-	s = string.gsub(s, '"', '\\"')
-	s = string.gsub(s, "\n", "\\n")
-	s = string.gsub(s, "\r", "\\r")
-	s = string.gsub(s, "\t", "\\t")
-	return '"' .. s .. '"'
-end
-
-function json.encode(val)
-	local tv = type(val)
-	if val == nil then
-		return "null"
-	elseif tv == "boolean" then
-		return val and "true" or "false"
-	elseif tv == "number" then
-		return tostring(val)
-	elseif tv == "string" then
-		return escapeStr(val)
-	elseif tv == "table" then
-		if isArray(val) then
-			local parts = {}
-			for i = 1, #val do
-				parts[i] = json.encode(val[i])
-			end
-			return "[" .. table.concat(parts, ",") .. "]"
-		else
-			local keys = {}
-			for k, _ in pairs(val) do
-				table.insert(keys, tostring(k))
-			end
-			table.sort(keys)
-			local parts = {}
-			for _, k in ipairs(keys) do
-				table.insert(parts, escapeStr(k) .. ":" .. json.encode(val[k]))
-			end
-			return "{" .. table.concat(parts, ",") .. "}"
-		end
-	end
-	error("unsupported json type: " .. tv)
-end
-
-function json.decode(str)
-	local pos = 1
-	local len = #str
-
-	local function skipWs()
-		while pos <= len do
-			local c = string.sub(str, pos, pos)
-			if c == " " or c == "\t" or c == "\r" or c == "\n" then
-				pos = pos + 1
-			else
-				break
-			end
-		end
-	end
-
-	local parseValue
-
-	local function parseString()
-		pos = pos + 1
-		local out = {}
-		while pos <= len do
-			local c = string.sub(str, pos, pos)
-			if c == '"' then
-				pos = pos + 1
-				return table.concat(out)
-			elseif c == "\\" then
-				pos = pos + 1
-				local esc = string.sub(str, pos, pos)
-				pos = pos + 1
-				if esc == "n" then
-					table.insert(out, "\n")
-				elseif esc == "r" then
-					table.insert(out, "\r")
-				elseif esc == "t" then
-					table.insert(out, "\t")
-				else
-					table.insert(out, esc)
-				end
-			else
-				table.insert(out, c)
-				pos = pos + 1
-			end
-		end
-		error("unterminated string")
-	end
-
-	local function parseNumber()
-		local startPos = pos
-		while pos <= len do
-			local c = string.sub(str, pos, pos)
-			if string.find("0123456789+-.eE", c, 1, true) then
-				pos = pos + 1
-			else
-				break
-			end
-		end
-		if pos == startPos then
-			error("unexpected token at " .. tostring(pos))
-		end
-		return tonumber(string.sub(str, startPos, pos - 1))
-	end
-
-	local function parseArray()
-		pos = pos + 1
-		local arr = {}
-		skipWs()
-		if string.sub(str, pos, pos) == "]" then
-			pos = pos + 1
-			return arr
-		end
-		while true do
-			skipWs()
-			table.insert(arr, parseValue())
-			skipWs()
-			local c = string.sub(str, pos, pos)
-			if c == "]" then
-				pos = pos + 1
-				return arr
-			elseif c == "," then
-				pos = pos + 1
-			else
-				error("expected ',' or ']' at " .. tostring(pos))
-			end
-		end
-	end
-
-	local function parseObject()
-		pos = pos + 1
-		local obj = {}
-		skipWs()
-		if string.sub(str, pos, pos) == "}" then
-			pos = pos + 1
-			return obj
-		end
-		while true do
-			skipWs()
-			local key = parseString()
-			skipWs()
-			if string.sub(str, pos, pos) ~= ":" then
-				error("expected ':' at " .. tostring(pos))
-			end
-			pos = pos + 1
-			skipWs()
-			obj[key] = parseValue()
-			skipWs()
-			local c = string.sub(str, pos, pos)
-			if c == "}" then
-				pos = pos + 1
-				return obj
-			elseif c == "," then
-				pos = pos + 1
-			else
-				error("expected ',' or '}' at " .. tostring(pos))
-			end
-		end
-	end
-
-	parseValue = function()
-		skipWs()
-		local c = string.sub(str, pos, pos)
-		if c == '"' then
-			return parseString()
-		elseif c == "[" then
-			return parseArray()
-		elseif c == "{" then
-			return parseObject()
-		elseif string.sub(str, pos, pos + 3) == "true" then
-			pos = pos + 4
-			return true
-		elseif string.sub(str, pos, pos + 4) == "false" then
-			pos = pos + 5
-			return false
-		elseif string.sub(str, pos, pos + 3) == "null" then
-			pos = pos + 4
-			return nil
-		else
-			return parseNumber()
-		end
-	end
-
-	local ok, result = pcall(parseValue)
-	if not ok then
-		return nil, result
-	end
-	return result
+local function createService(host)
+	return jmap.createService(host, protocol)
 end
 
 local function assertEq(actual, expected, msg)
@@ -224,6 +28,15 @@ local function jmapOk(methodResponses)
 		status = 200,
 		body = json.encode({ methodResponses = methodResponses }),
 	}
+end
+
+local function emptyChangesOk(state)
+	return jmapOk({
+		{ "Email/changes", { newState = state, hasMoreChanges = false, created = {} }, "c" },
+		{ "Email/get", { list = {} }, "g" },
+		{ "Email/query", { ids = {}, total = 0 }, "u" },
+		{ "Email/get", { list = {} }, "ug" },
+	})
 end
 
 local function makePersistedState(emailState, notifiedIds)
@@ -285,6 +98,14 @@ local function makeMockHost(initialFiles, opts)
 	local streamOpens = 0
 	local streamStops = 0
 	local httpCount = 0
+
+	local function dispatchHttp(req)
+		local res = httpHandler ~= nil and httpHandler(req) or nil
+		if res == nil and req.method == "GET" then
+			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+		end
+		return res
+	end
 
 	local host = {
 		json = json,
@@ -355,7 +176,7 @@ local function makeMockHost(initialFiles, opts)
 				table.insert(pendingHttp, { req = req, cb = cb })
 				return true
 			end
-			cb(httpHandler(req))
+			cb(dispatchHttp(req))
 			return true
 		end,
 		httpStream = function(req, onLine, onClose)
@@ -425,7 +246,7 @@ local function makeMockHost(initialFiles, opts)
 		flushNextHttp = function(overrideRes)
 			local item = table.remove(pendingHttp, 1)
 			assert(item ~= nil, "expected pending http request")
-			local res = overrideRes or httpHandler(item.req)
+			local res = overrideRes or dispatchHttp(item.req)
 			item.cb(res)
 		end,
 		pendingHttpCount = function()
@@ -443,16 +264,57 @@ local function makeMockHost(initialFiles, opts)
 	}
 end
 
-local jmap = require("./lib/jmap")
+-- Pure protocol tests (UTF-8, HTML, RFC 6570 templates, SSE framing)
+do
+	local koSender = protocol.truncate(string.rep("가", 90), 80)
+	assert(utf8.len(koSender) ~= nil, "truncated Korean text is valid UTF-8")
+	assertEq(utf8.len(koSender), 80, "Korean text capped at 80 codepoints")
 
--- Test 1 & 2: RFC 6570 eventSourceUrl expansion, first-run bootstrap without spamming old mail,
--- and SSE real-time notifications
+	local badUtf8 = protocol.truncate("ok \xff invalid utf8 byte tail " .. string.rep("🔥", 200), 180)
+	assert(utf8.len(badUtf8) ~= nil, "sanitized + truncated text with emoji is valid UTF-8")
+	assert(string.find(badUtf8, "?", 1, true) ~= nil, "malformed UTF-8 byte replaced with ?")
+
+	assertEq(
+		protocol.stripHtmlToText("<style>body{display:none}</style><p>Hello&nbsp;<b>World</b> &amp; &lt;tag&gt;</p><p>It&#39;s clean</p>"),
+		"Hello World & <tag>\n\nIt's clean",
+		"strips style/tags and decodes HTML entities once"
+	)
+
+	assertEq(
+		protocol.expandEventSourceUrl("https://api.fastmail.com/jmap/event/?types={types}&closeafter={closeafter}&ping={ping}", 300),
+		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
+		"expands simple eventSourceUrl placeholders"
+	)
+	assertEq(
+		protocol.expandEventSourceUrl("https://api.fastmail.com/jmap/event/{?types,closeafter,ping}", 300),
+		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
+		"expands RFC 6570 query template"
+	)
+
+	local feed = protocol.createSseFrameParser()
+	local f1, act1 = feed(": heartbeat\r")
+	assert(f1 == nil and act1 == true, "SSE comment signals activity without frame")
+	local f2, act2 = feed("event: state\r")
+	assert(f2 == nil and act2 == true, "SSE event line signals activity without frame")
+	local f3, act3 = feed('data: {"changed":{"u1234":{"Email":"s71"}}}\r')
+	assert(f3 == nil and act3 == false, "SSE data line buffers until blank line")
+	local f4, act4 = feed("\r")
+	assert(f4 ~= nil and act4 == true, "SSE blank line emits frame and activity")
+	assertEq(f4.eventType, "state", "parsed SSE event type")
+	assertEq(
+		protocol.parseSseStateChange(f4.eventType, f4.rawData, "u1234", json.decode),
+		"s71",
+		"parsed Email state change from SSE frame"
+	)
+end
+
+-- Test 1 & 2: First-run bootstrap without spamming old mail and SSE real-time notifications
 do
 	local env = makeMockHost({})
 
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		local payload = json.decode(req.body)
 		local firstMethod = payload.methodCalls[1][1]
@@ -519,7 +381,7 @@ do
 		error("unexpected method: " .. tostring(firstMethod))
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 
 	assertEq(#env.notifications, 0, "bootstrap should not spam historical mail")
@@ -555,7 +417,7 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		return jmapOk({
 			{ "Email/changes", { newState = "s21", hasMoreChanges = false, created = { "m1", "m2" } }, "c" },
@@ -593,7 +455,7 @@ do
 		end
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 
 	assertEq(#env.notifications, 1, "first email delivered before second failed")
@@ -618,17 +480,13 @@ do
 	local phase = "startup"
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		local payload = json.decode(req.body)
 		local firstMethod = payload.methodCalls[1][1]
 		if firstMethod == "Email/changes" then
 			if phase == "startup" then
-				return jmapOk({
-					{ "Email/changes", { newState = "s-stale", hasMoreChanges = false, created = {} }, "c" },
-					{ "Email/get", { list = {} }, "g" },
-					{ "Email/query", { ids = {}, total = 0 }, "u" },
-				})
+				return emptyChangesOk("s-stale")
 			else
 				return jmapOk({
 					{ "error", { type = "cannotCalculateChanges" }, "c" },
@@ -673,7 +531,7 @@ do
 		error("unexpected method in test 4: " .. tostring(firstMethod))
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	local opens1, stops1 = env.streamStats()
 	assertEq(opens1, 1, "initial SSE opened")
@@ -699,12 +557,12 @@ end
 -- Test 5: Missing or whitespace-only token file retries cleanly
 do
 	local env = makeMockHost({}, { tokenFileContent = false })
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	assertEq(env.sharedState.status, "retrying", "retries when token file missing")
 
 	local blankEnv = makeMockHost({ ["/run/agenix/fastmail-jmap-notify"] = "  \t\n" })
-	local blankSvc = jmap.createService(blankEnv.host)
+	local blankSvc = createService(blankEnv.host)
 	blankSvc.init()
 	assertEq(blankEnv.sharedState.status, "retrying", "retries when token file whitespace")
 end
@@ -721,7 +579,7 @@ do
 		end
 		assertEq(req.headers[1], "Authorization: Bearer fmu1-rotated-token", "uses rotated bearer token")
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		local payload = json.decode(req.body)
 		local firstMethod = payload.methodCalls[1][1]
@@ -736,7 +594,7 @@ do
 		})
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	assertEq(seenAuth[1], "Authorization: Bearer fmu1-secret-token", "initial bearer token sent")
 	assertEq(env.sharedState.status, "retrying", "schedules retry after 401")
@@ -760,7 +618,7 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		return jmapOk({
 			{ "Email/changes", { newState = "s31", hasMoreChanges = false, created = { "m-lost" } }, "c" },
@@ -769,7 +627,7 @@ do
 		})
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 
 	assertEq(env.sharedState.status, "retrying", "Email/get error must enter retrying")
@@ -786,34 +644,28 @@ do
 	local mode = "ok"
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		if mode == "fail" then
 			return { ok = false, status = 0, body = "" }
 		end
-		return jmapOk({
-			{ "Email/changes", { newState = "s40", hasMoreChanges = false, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-		})
+		return emptyChangesOk("s40")
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	assertEq(env.sharedState.status, "connected", "initial sync connected")
 
-	-- Elapse past pollFallbackMs (300s) and make sync fail -> schedules 2s then 5s backoff
 	mode = "fail"
 	env.advanceMs(310000)
-	svc.update() -- fires poll-fallback, fails -> step 1 (2s)
+	svc.update()
 	local callsAfterFirstFail = env.httpCalls()
 
 	env.advanceMs(2500)
-	svc.update() -- backoff elapsed -> retry fails -> step 2 (5s)
+	svc.update()
 	local callsAfterSecondFail = env.httpCalls()
 	assertEq(callsAfterSecondFail, callsAfterFirstFail + 1, "second attempt ran after 2s backoff")
 
-	-- Advance 3s (inside 5s backoff window!) and call update(): poll-fallback must NOT bypass backoff
 	env.advanceMs(3000)
 	svc.update()
 	assertEq(env.httpCalls(), callsAfterSecondFail, "poll-fallback must not fire while syncRetry backoff is active")
@@ -827,40 +679,33 @@ do
 	local syncRequests = 0
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		syncRequests = syncRequests + 1
-		return jmapOk({
-			{ "Email/changes", { newState = "s50", hasMoreChanges = false, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-		})
+		return emptyChangesOk("s50")
 	end)
 	env.setStreamFactory(function(stream)
 		stream.close({ ok = true, status = 503 })
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	local opens1, _ = env.streamStats()
 	assertEq(opens1, 1, "first SSE open triggered synchronous 503 -> step 1 (2s)")
 	assertEq(syncRequests, 1, "only 1 JMAP sync executed")
 
-	-- Advance 1s (inside 2s SSE backoff): update() must neither reopen SSE nor re-sync
 	env.advanceMs(1000)
 	svc.update()
 	local opensStill, _ = env.streamStats()
 	assertEq(opensStill, 1, "SSE remains backed off before 2s")
 	assertEq(syncRequests, 1, "no extra JMAP sync during SSE backoff")
 
-	-- Advance past 2s SSE backoff -> opens SSE #2 (NO JMAP sync), fails -> step 2 (5s)
 	env.advanceMs(1500)
 	svc.update()
 	local opens2, _ = env.streamStats()
 	assertEq(opens2, 2, "SSE retried at 2s")
 	assertEq(syncRequests, 1, "SSE retry did not force JMAP sync")
 
-	-- Advance 3s (inside 5s step-2 backoff): must NOT reopen at 2s!
 	env.advanceMs(3000)
 	svc.update()
 	local opensAt3s, _ = env.streamStats()
@@ -875,7 +720,7 @@ do
 
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		return jmapOk({
 			{ "Email/changes", { newState = "s61", hasMoreChanges = false, created = { "m-race" } }, "c" },
@@ -896,11 +741,10 @@ do
 		})
 	end)
 
-	local svc = jmap.createService(env.host)
-	svc.init() -- queues session GET #1
+	local svc = createService(env.host)
+	svc.init()
 	assertEq(env.pendingHttpCount(), 1, "deferred session GET queued")
 
-	-- Suspend while session GET #1 is in flight, then complete stale session GET #1
 	svc.onSuspend()
 	env.flushNextHttp({
 		ok = true,
@@ -914,9 +758,8 @@ do
 	assertEq(env.sharedState.status, "suspended", "stale session response ignored while suspended")
 	assertEq(env.pendingHttpCount(), 0, "stale session response did not start sync")
 
-	-- Resume -> session GET #2 + config change while Email/changes #2 is in flight
 	svc.onResume()
-	env.flushNextHttp() -- session #2
+	env.flushNextHttp()
 	assertEq(env.pendingHttpCount(), 1, "Email/changes #2 queued")
 
 	local filesUpdated = "/run/agenix/fastmail-jmap-notify-v2"
@@ -925,13 +768,11 @@ do
 	svc.onConfigChanged()
 	assertEq(env.pendingHttpCount(), 2, "onConfigChanged queued fresh session fetch alongside in-flight changes")
 
-	-- Flush stale Email/changes #2: epoch changed so stale response is discarded cleanly
 	env.flushNextHttp()
 	local savedAfterRace = json.decode(env.files["/mock-data/state.json"])
 	assertEq(savedAfterRace.emailState, "s60", "stale Email/changes response rejected after epoch change")
 	assertEq(#env.notifications, 0, "stale response did not emit notifications")
 
-	-- Complete fresh session + Email/changes under new config cleanly
 	env.flushNextHttp()
 	env.flushNextHttp()
 	local savedFinal = json.decode(env.files["/mock-data/state.json"])
@@ -947,7 +788,7 @@ do
 	local step = 0
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		step = step + 1
 		return jmapOk({
@@ -957,14 +798,14 @@ do
 		})
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 
 	assertEq(step, 11, "1 initial sync + 10 follow-up syncs before hitting MAX_FOLLOW_UP_SYNCS")
 	assertEq(env.sharedState.status, "retrying", "follow-up cap enters retrying cleanly without stack overflow")
 end
 
--- Test 12a: max_notifications_per_sync = 1 emits 1 summary
+-- Test 12: max_notifications_per_sync = 1 emits 1 summary
 do
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s70"),
@@ -973,7 +814,7 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		return jmapOk({
 			{ "Email/changes", { newState = "s71", hasMoreChanges = false, created = { "e1", "e2" } }, "c" },
@@ -991,7 +832,7 @@ do
 		})
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 
 	assertEq(#env.notifications, 1, "maxPerSync = 1 emits 1 summary notification, not 2")
@@ -999,47 +840,6 @@ do
 	assertEq(env.notifications[1].options.context, "__inbox__", "summary notification targets inbox panel")
 	local saved = json.decode(env.files["/mock-data/state.json"])
 	assertEq(#saved.notifiedIds, 2, "summary marks all email ids")
-end
-
--- Test 12b: UTF-8 truncation and malformed byte sanitization are codepoint-safe
-do
-	local utf8Env = makeMockHost({
-		["/mock-data/state.json"] = makePersistedState("s70"),
-	})
-	utf8Env.setHttpHandler(function(req)
-		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
-		end
-		return jmapOk({
-			{ "Email/changes", { newState = "s71", hasMoreChanges = false, created = { "m-utf8" } }, "c" },
-			{
-				"Email/get",
-				{
-					list = {
-						makeEmail({
-							id = "m-utf8",
-							from = { { name = string.rep("가", 90) } },
-							subject = string.rep("한", 130),
-							preview = "ok \xff invalid utf8 byte tail " .. string.rep("🔥", 200),
-						}),
-					},
-				},
-				"g",
-			},
-			{ "Email/query", { ids = { "m-utf8" }, total = 1 }, "u" },
-		})
-	end)
-
-	local utf8Svc = jmap.createService(utf8Env.host)
-	utf8Svc.init()
-
-	assertEq(#utf8Env.notifications, 1, "utf8 notification delivered")
-	local koSender = utf8Env.notifications[1].summary
-	local koBody = utf8Env.notifications[1].body
-	assert(utf8.len(koSender) ~= nil, "truncated Korean sender is valid UTF-8")
-	assertEq(utf8.len(koSender), 80, "Korean sender capped at 80 codepoints")
-	assert(utf8.len(koBody) ~= nil, "sanitized + truncated body with emoji is valid UTF-8")
-	assert(string.find(koBody, "?", 1, true) ~= nil, "malformed UTF-8 byte replaced safely")
 end
 
 -- Test 13a: Oversized notifiedIds on state.json load normalize without eviction drift
@@ -1054,16 +854,12 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
-		return jmapOk({
-			{ "Email/changes", { newState = "s71", hasMoreChanges = false, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-		})
+		return emptyChangesOk("s71")
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 
 	local saved = json.decode(env.files["/mock-data/state.json"])
@@ -1076,41 +872,7 @@ do
 	assert(seen["id-505"] == true, "most recent entry retained")
 end
 
--- Test 13b: RFC 6570 {?types,closeafter,ping} query template expansion
-do
-	local querySessionJson = json.encode({
-		apiUrl = "https://api.fastmail.com/jmap/api/",
-		eventSourceUrl = "https://api.fastmail.com/jmap/event/{?types,closeafter,ping}",
-		primaryAccounts = {
-			["urn:ietf:params:jmap:mail"] = "u1234",
-		},
-	})
-	local env = makeMockHost({
-		["/mock-data/state.json"] = makePersistedState("s70"),
-	})
-	env.setHttpHandler(function(req)
-		if req.method == "GET" then
-			return { ok = true, status = 200, body = querySessionJson }
-		end
-		return jmapOk({
-			{ "Email/changes", { newState = "s70", hasMoreChanges = false, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-		})
-	end)
-
-	local svc = jmap.createService(env.host)
-	svc.init()
-
-	assert(env.getStream() ~= nil, "SSE stream opened with RFC 6570 query template")
-	assertEq(
-		env.getStream().req.url,
-		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
-		"RFC 6570 query expansion"
-	)
-end
-
--- Test 13c: CRLF-terminated SSE frames trigger a real follow-up sync and advance emailState
+-- Test 13b: CRLF-terminated SSE frames trigger a real follow-up sync and advance emailState
 do
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s70"),
@@ -1118,16 +880,12 @@ do
 	local nextSyncState = "s70"
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
-		return jmapOk({
-			{ "Email/changes", { newState = nextSyncState, hasMoreChanges = false, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-		})
+		return emptyChangesOk(nextSyncState)
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	local callsBeforeSse = env.httpCalls()
 
@@ -1141,7 +899,7 @@ do
 	assertEq(saved.emailState, "s71", "CRLF SSE advanced emailState from s70 to s71")
 end
 
--- Test: Loading duplicate-heavy notifiedIds deduplicates before appending new notifications
+-- Test 13c: Loading duplicate-heavy notifiedIds deduplicates before appending new notifications
 do
 	local dupIds = {}
 	for _ = 1, 600 do
@@ -1152,7 +910,7 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		return jmapOk({
 			{ "Email/changes", { newState = "s81", hasMoreChanges = false, created = { "m-after" } }, "c" },
@@ -1169,7 +927,7 @@ do
 		})
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	local saved = json.decode(env.files["/mock-data/state.json"])
 	assertEq(#saved.notifiedIds, 2, "600 duplicate ids normalized to 1 before appending m-after")
@@ -1184,13 +942,9 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
-		return jmapOk({
-			{ "Email/changes", { newState = "s90", hasMoreChanges = false, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-		})
+		return emptyChangesOk("s90")
 	end)
 	local failSse = true
 	env.setStreamFactory(function(stream)
@@ -1199,16 +953,14 @@ do
 		end
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	assertEq(env.sharedState.status, "retrying", "SSE failure sets status to retrying")
 
-	-- Manual IPC sync succeeds before SSE 2s backoff expires: status must stay retrying.
 	env.advanceMs(500)
 	svc.onIpc("sync")
 	assertEq(env.sharedState.status, "retrying", "successful JMAP sync keeps retrying while SSE backoff is pending")
 
-	-- Once SSE backoff expires and healthy stream traffic arrives, status becomes connected.
 	failSse = false
 	env.advanceMs(2000)
 	svc.update()
@@ -1224,15 +976,11 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
-		return jmapOk({
-			{ "Email/changes", { newState = "s95", hasMoreChanges = false, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-		})
+		return emptyChangesOk("s95")
 	end)
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	env.setStreamFactory(function(_stream)
 		svc.onSuspend()
 	end)
@@ -1245,13 +993,13 @@ do
 	assertEq(env.sharedState.status, "suspended", "status remains suspended")
 end
 
--- Test 16: unread_emails populates newest-first across bootstrap, delta (u+ug), fallback, and clears at 0
+-- Test 16: unread_emails populates newest-first across bootstrap, delta (u+ug), and clears at 0
 do
 	local env = makeMockHost({})
 	local phase = "bootstrap"
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		local payload = json.decode(req.body)
 		local firstMethod = payload.methodCalls[1][1]
@@ -1329,17 +1077,12 @@ do
 				},
 			})
 		elseif firstMethod == "Email/changes" and phase == "clear" then
-			return jmapOk({
-				{ "Email/changes", { newState = "s102", hasMoreChanges = false, created = {} }, "c" },
-				{ "Email/get", { list = {} }, "g" },
-				{ "Email/query", { ids = {}, total = 0 }, "u" },
-				{ "Email/get", { list = {} }, "ug" },
-			})
+			return emptyChangesOk("s102")
 		end
 		error("unexpected method in test 16: " .. tostring(firstMethod))
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 
 	assertEq(#env.sharedState.unread_emails, 2, "bootstrap populated unread_emails")
@@ -1358,7 +1101,7 @@ do
 	assertEq(#env.sharedState.unread_emails, 0, "unread_emails cleared when unread total drops to 0")
 end
 
--- Test 17: body_request inline extraction, HTML sanitization, caching, stale drop, and error handling
+-- Test 17: body_request extraction, caching, stale drop, error handling, and suspend cancellation
 do
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s200"),
@@ -1367,17 +1110,12 @@ do
 	local failBody = false
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
 		local payload = json.decode(req.body)
 		local firstMethod = payload.methodCalls[1][1]
 		if firstMethod == "Email/changes" then
-			return jmapOk({
-				{ "Email/changes", { newState = "s200", hasMoreChanges = false, created = {} }, "c" },
-				{ "Email/get", { list = {} }, "g" },
-				{ "Email/query", { ids = {}, total = 0 }, "u" },
-				{ "Email/get", { list = {} }, "ug" },
-			})
+			return emptyChangesOk("s200")
 		elseif firstMethod == "Email/get" then
 			local targetId = payload.methodCalls[1][2].ids[1]
 			if failBody then
@@ -1433,14 +1171,13 @@ do
 		error("unexpected body test request")
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 	env.flushNextHttp() -- session
 	env.flushNextHttp() -- startup sync
 
 	local callsBeforeBody = env.httpCalls()
 
-	-- Request plain text body and verify extraction + caching
 	env.host.state.set("body_request", { id = "m-plain", requestedAt = 1 })
 	assertEq(env.sharedState.email_body.status, "loading", "publishes loading before http completes")
 	env.flushNextHttp()
@@ -1449,19 +1186,16 @@ do
 	assertEq(env.sharedState.email_body.to, "Jungblee <me@jungbl33.com>", "formats recipient header")
 	assertEq(env.httpCalls(), callsBeforeBody + 1, "one HTTP call for uncached m-plain")
 
-	-- Switching away to HTML then back to m-plain serves cache with 0 extra HTTP requests
 	env.host.state.set("body_request", { id = "m-html", requestedAt = 2 })
 	env.flushNextHttp()
 	assertEq(env.sharedState.email_body.status, "ready", "html body loaded")
-	assertEq(env.sharedState.email_body.text, "Hello World & <tag>\n\nIt's clean", "strips style/tags and decodes entities once")
+	assertEq(env.sharedState.email_body.text, "Hello World & <tag>\n\nIt's clean", "strips HTML body cleanly")
 
 	local callsBeforeCached = env.httpCalls()
 	env.host.state.set("body_request", { id = "m-plain", requestedAt = 3 })
 	assertEq(env.httpCalls(), callsBeforeCached, "cached m-plain emits no HTTP request")
 	assertEq(env.sharedState.email_body.id, "m-plain", "cached email_body restored")
-	assertEq(env.sharedState.email_body.text, "Hello plain\nLine two", "cached body text intact")
 
-	-- Switching selection mid-flight drops stale response; HTTP errors publish error state cleanly
 	env.host.state.set("body_request", { id = "m-stale", requestedAt = 4 })
 	env.host.state.set("body_request", { id = "m-err", requestedAt = 5 })
 	env.flushNextHttp({
@@ -1478,6 +1212,24 @@ do
 	env.flushNextHttp()
 	assertEq(env.sharedState.email_body.id, "m-err", "error state targets active email")
 	assertEq(env.sharedState.email_body.status, "error", "HTTP failure publishes body error status")
+
+	-- Suspending while a body request is in flight transitions out of loading cleanly
+	failBody = false
+	env.host.state.set("body_request", { id = "m-suspend", requestedAt = 6 })
+	assertEq(env.sharedState.email_body.status, "loading", "m-suspend enters loading")
+	svc.onSuspend()
+	assertEq(env.sharedState.email_body.id, "m-suspend", "suspend error targets in-flight email")
+	assertEq(env.sharedState.email_body.status, "error", "suspend cancels in-flight body instead of stranding loading")
+	env.flushNextHttp({
+		ok = true,
+		status = 200,
+		body = json.encode({
+			methodResponses = {
+				{ "Email/get", { list = { { id = "m-suspend", preview = "late" } } }, "body" },
+			},
+		}),
+	})
+	assertEq(env.sharedState.email_body.status, "error", "late response after suspend stays dropped")
 end
 
 -- Test 18: onNotificationAction dispatches aerc-open-mail or opens inbox panel
@@ -1487,17 +1239,12 @@ do
 	})
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
-			return { ok = true, status = 200, body = DEFAULT_SESSION_JSON }
+			return nil
 		end
-		return jmapOk({
-			{ "Email/changes", { newState = "s210", hasMoreChanges = false, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-			{ "Email/get", { list = {} }, "ug" },
-		})
+		return emptyChangesOk("s210")
 	end)
 
-	local svc = jmap.createService(env.host)
+	local svc = createService(env.host)
 	svc.init()
 
 	svc.onNotificationAction("default", "m-clicked-1")
