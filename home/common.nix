@@ -1,7 +1,6 @@
 { pkgs, ... }:
 {
   imports = [
-    ./language-tools.nix
     ./apps/helix/base.nix
     ./apps/zed/base.nix
     ./forwarded-agent.nix
@@ -13,12 +12,16 @@
   # Identity, deployment history, and host paths belong to the concrete user
   # capsule. This module is only Jungblee's shared interactive environment.
   home = {
-    packages = with pkgs; [
-      dust
-      fd
-      python3
-      tree
-    ];
+    # Shared language tools execute on the host that owns the buffer so Helix,
+    # local Zed, CLI use, and Zed Remote on Orion resolve identical binaries.
+    packages =
+      (import ./language-policy.nix).sharedLanguageTools pkgs
+      ++ (with pkgs; [
+        dust
+        fd
+        python3
+        tree
+      ]);
   };
 
   programs = {

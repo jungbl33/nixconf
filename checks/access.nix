@@ -160,6 +160,10 @@ let
       file = pkgs.writeText "turing-ssh-config" turingHome.home.file.".ssh/config".text;
     }
   ];
+  fleetBashrcFiles = map (entry: {
+    inherit (entry) name;
+    file = entry.system.config.home-manager.users.jungblee.home.file.".bashrc".source;
+  }) fleetSystems;
 
 in
 {
@@ -186,6 +190,23 @@ in
         fi
       done
     '') workstationSshConfigs}
+    ${lib.concatMapStringsSep "\n" (entry: ''
+      ${lib.getExe pkgs.python3} - ${lib.escapeShellArg entry.name} ${lib.escapeShellArg "${entry.file}"} <<'PY'
+      import re
+      import sys
+      from pathlib import Path
+
+      host, path = sys.argv[1], sys.argv[2]
+      text = Path(path).read_text(encoding="utf-8")
+      agent = re.search(r'export SSH_AUTH_SOCK="/home/jungblee/\.ssh/auth_sock"', text)
+      trampoline = re.search(r"exec /nix/store/[^\s]+/bin/nu\b", text)
+      assert agent is not None, f"{host} .bashrc missing forwarded SSH_AUTH_SOCK export"
+      assert trampoline is not None, f"{host} .bashrc missing Nushell exec trampoline"
+      assert agent.start() < trampoline.start(), (
+          f"{host} .bashrc must export SSH_AUTH_SOCK before exec nu"
+      )
+      PY
+    '') fleetBashrcFiles}
     touch "$out"
   '';
 

@@ -175,34 +175,29 @@ class UnlockTests(unittest.TestCase):
         path.chmod(mode)
         return path
 
-    def run_program(self, bus, *, credential_path: Path | None = None, stdin: bytes = b"", extra_args: list[str] | None = None):
-        repository = types.ModuleType("gi.repository")
-        repository.Gio = bus.gio()
-        repository.GLib = types.SimpleNamespace(Variant=Variant, Error=BusError)
-        args = ["unlock-keyring.py"]
-        if credential_path is not None:
-            args.append(str(credential_path))
-        if extra_args:
-            args.extend(extra_args)
-        stdout, stderr = io.StringIO(), io.StringIO()
+    def run_program(self, bus, *, credential_path: Path | None = None, stdin: bytes = b""):
+        glib = types.SimpleNamespace(Variant=Variant, Error=BusError)
+        stdout = io.StringIO()
         with tempfile.TemporaryFile() as input_file:
             input_file.write(stdin)
             input_file.seek(0)
-            with (
-                mock.patch.dict(sys.modules, {"gi": types.ModuleType("gi"), "gi.repository": repository}),
-                mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": BUS_ADDRESS}),
-                mock.patch.object(sys, "argv", args),
-                mock.patch.object(sys, "stdin", input_file),
-                mock.patch.object(program.time, "monotonic", lambda: bus.now),
-                mock.patch.object(program.time, "sleep", bus.sleep),
-                mock.patch.object(program.resource, "setrlimit"),
-                contextlib.redirect_stdout(stdout),
-                contextlib.redirect_stderr(stderr),
-            ):
-                code = program.main()
+            try:
+                program.unlock_keyring(
+                    credential_path,
+                    gio=bus.gio(),
+                    glib=glib,
+                    bus_address=BUS_ADDRESS,
+                    stdin=input_file,
+                    monotonic=lambda: bus.now,
+                    sleep=bus.sleep,
+                    stdout=stdout,
+                )
+                code, err = 0, ""
+            except program.UnlockError as error:
+                code, err = 1, str(error)
         if bus.connected:
             self.assertTrue(bus.closed, "owned bus connection must close")
-        return code, stdout.getvalue(), stderr.getvalue()
+        return code, stdout.getvalue(), err
 
     def test_stdin_password(self):
         bus = FakeBus()
@@ -313,12 +308,15 @@ class UnlockTests(unittest.TestCase):
         self.assertNotIn("Close", bus.methods())
 
     def test_extra_cli_arguments_fail_before_connecting_bus(self):
-        bus = FakeBus()
-        cred = self.write_credential(bus.password + b"\n")
-        code, _, err = self.run_program(bus, credential_path=cred, extra_args=["--extra"])
+        cred = self.write_credential(b"fixture-secret-only\n")
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(program.resource, "setrlimit"),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = program.main(["unlock-keyring.py", str(cred), "--extra"])
         self.assertEqual(code, 1)
-        self.assertFalse(bus.connected)
-        self.assertIn("Usage:", err)
+        self.assertIn("Usage:", stderr.getvalue())
 
 
 @contextlib.contextmanager

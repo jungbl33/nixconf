@@ -6,15 +6,25 @@
   turing,
 }:
 let
+  inherit (pkgs) lib;
   hosts = [
     orion
     neumann
     torvalds
     turing
   ];
+  flakeNixConfig = (import ../flake.nix).nixConfig;
+  sortedUnique = xs: lib.sort builtins.lessThan (lib.unique xs);
+  fleetSubstituters = sortedUnique (
+    lib.concatMap (host: host.config.nix.settings.extra-substituters or [ ]) hosts
+  );
+  fleetPublicKeys = sortedUnique (
+    lib.concatMap (host: host.config.nix.settings.extra-trusted-public-keys or [ ]) hosts
+  );
 in
 # Cache hints must reach the daemon on the operator's first build, with no
-# grant to whole groups or a per-command acceptance flag.
+# grant to whole groups or a per-command acceptance flag, and flake.nix hints
+# must stay aligned with the evaluated fleet daemon defaults.
 assert builtins.all (
   host:
   let
@@ -25,6 +35,8 @@ assert builtins.all (
     "root"
   ]
 ) hosts;
+assert sortedUnique flakeNixConfig.extra-substituters == fleetSubstituters;
+assert sortedUnique flakeNixConfig.extra-trusted-public-keys == fleetPublicKeys;
 pkgs.runCommand "nix-cache-trust-contract" { } ''
   # Capture the stock installer's invocation; never run an actual installation.
   test -x ${../install}

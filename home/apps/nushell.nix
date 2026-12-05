@@ -12,7 +12,9 @@
     bash = {
       enable = true;
       enableCompletion = false;
-      initExtra = lib.mkBefore ''
+      # Explicit order 500 stays after forwarded-agent.nix (mkOrder 400) so
+      # SSH_AUTH_SOCK is re-pointed before exec replaces Bash with Nushell.
+      initExtra = lib.mkOrder 500 ''
         # Home Manager has already returned from non-interactive Bash above.
         # From Nushell, use `bash --norc` when an explicit recovery shell is
         # needed without re-entering this trampoline.
