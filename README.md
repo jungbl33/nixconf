@@ -1436,7 +1436,8 @@ user-manager linger, the user service and its sole explicit continuous-sync
 process. It also distinguishes the native T3 owner from its waiting runner,
 checks T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
 and ensures no Tailscale Serve target forwards to loopback port 39773 and
-Tailscale Funnel remains disabled. Missing external Tailscale enrollment
+Tailscale Funnel remains disabled. It also checks Orion's Rex login server and
+Tailscale Serve units. Missing external Tailscale enrollment
 remains `UNPROVEN`; runtime drift after those prerequisites is a failure.
 `Obsidian vault status` notes that the provider exposes no stable last-success
 or replication-lag contract. These are boundary observations, not proof of
