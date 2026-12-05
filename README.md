@@ -220,6 +220,7 @@ All keys in this table include **Super**. `1..9,0` means workspace indices
 | `F`, `Shift+F`, `M` | Toggle full column width, fullscreen, or ordinary window maximization |
 | `C` | Center the view on the tiled column, or center the floating window's position |
 | `Super` (release alone), `Tab`, `Space` | Toggle overview (tapping Super alone or Super+Tab) or launcher |
+| `A` | Open Aven |
 | `Enter`, `E`, `B`, `Q` | Open a terminal, file manager, browser, or close the selected window |
 | `Shift+B` | Open Little Zen quick lookup (floats centered) |
 | `V` (hold) | Push-to-talk: unmute the default audio source while held and mute on release (`allow-when-locked`) |
