@@ -31,7 +31,6 @@
 // (import ./mail.nix {
   inherit
     neumann
-    orion
     pkgs
     torvalds
     turing
