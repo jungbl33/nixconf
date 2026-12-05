@@ -139,170 +139,6 @@ let
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
   torvaldsFastmailSetup = builtins.head workstationPackages.torvalds.fastmailSetupPkgs;
   torvaldsAercOpenMail = builtins.head workstationPackages.torvalds.aercOpenMailPkgs;
-
-  testAercOpenMailPy = pkgs.writeText "test-aerc-open-mail.py" ''
-    import json
-    import os
-    import pathlib
-    import shlex
-    import socket
-    import subprocess
-    import sys
-    import tempfile
-    import threading
-    import time
-
-    bin_path = sys.argv[1]
-
-    def run_cmd(args, env):
-        return subprocess.run(
-            [bin_path, *args],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-    def start_mock_ipc(sock_path, replies):
-        requests = []
-        stop_event = threading.Event()
-        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        srv.bind(str(sock_path))
-        srv.listen(8)
-        srv.settimeout(0.05)
-        reply_idx = 0
-
-        def loop():
-            nonlocal reply_idx
-            while not stop_event.is_set():
-                try:
-                    conn, _ = srv.accept()
-                except TimeoutError:
-                    continue
-                except OSError:
-                    break
-                with conn:
-                    raw = conn.makefile("r", encoding="utf-8").readline()
-                    if not raw:
-                        continue
-                    req = json.loads(raw)
-                    requests.append(req.get("arguments"))
-                    if req.get("arguments") == []:
-                        resp = {"error": ""}
-                    elif reply_idx < len(replies):
-                        resp = replies[reply_idx]
-                        reply_idx += 1
-                    else:
-                        resp = {"error": ""}
-                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
-
-        t = threading.Thread(target=loop, daemon=True)
-        t.start()
-        return requests, stop_event, srv, t
-
-    with tempfile.TemporaryDirectory() as td:
-        root = pathlib.Path(td)
-
-        # Case 1: Live socket -> sends :view-uid and focuses existing Niri window without launching Ghostty.
-        live_dir = root / "live"
-        live_dir.mkdir()
-        niri_log = live_dir / "niri.log"
-        ghostty_log = live_dir / "ghostty.log"
-        niri_log_quoted = shlex.quote(str(niri_log))
-        niri_stub = live_dir / "niri"
-        niri_stub.write_text(
-            f"#!${pkgs.runtimeShell}\nif [ \"$1\" = \"msg\" ] && [ \"$2\" = \"--json\" ] && [ \"$3\" = \"windows\" ]; then\n  printf '[{{\"id\": 42, \"app_id\": \"com.jungbl33.aerc\", \"title\": \"aerc\"}}]\\n'\n  exit 0\nfi\nprintf '%s\\n' \"$*\" >> {niri_log_quoted}\nexit 0\n",
-            encoding="utf-8",
-        )
-        niri_stub.chmod(0o755)
-        ghostty_stub = live_dir / "ghostty"
-        ghostty_stub.write_text(
-            f"#!${pkgs.runtimeShell}\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(ghostty_log))}\nexit 0\n",
-            encoding="utf-8",
-        )
-        ghostty_stub.chmod(0o755)
-
-        sock1 = live_dir / "aerc.sock"
-        reqs1, stop1, srv1, th1 = start_mock_ipc(sock1, [{"error": ""}])
-        try:
-            env1 = dict(
-                os.environ,
-                AERC_OPEN_MAIL_SOCK=str(sock1),
-                AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
-                AERC_OPEN_MAIL_AERC="/bin/sh",
-                AERC_OPEN_MAIL_NIRI=str(niri_stub),
-                AERC_OPEN_MAIL_WAIT_SECONDS="2.0",
-            )
-            res1 = run_cmd(["M123"], env1)
-            assert res1.returncode == 0, res1.stderr
-            assert reqs1 == [[":view-uid", "-a", "Fastmail", "-f", "Inbox", "M123"]], reqs1
-            assert "action focus-window --id 42" in niri_log.read_text(encoding="utf-8")
-            assert not ghostty_log.exists(), "ghostty must not launch when IPC succeeds"
-
-            # Case 1b: No email ID focuses existing instance via ping without calling :view-uid.
-            res_ping = run_cmd([], env1)
-            assert res_ping.returncode == 0, res_ping.stderr
-            assert reqs1[-1] == [], reqs1
-        finally:
-            stop1.set()
-            srv1.close()
-            th1.join(timeout=2)
-
-        # Case 2: Cold start -> launches Ghostty with custom class, retries on store readiness.
-        cold_dir = root / "cold"
-        cold_dir.mkdir()
-        sock2 = cold_dir / "aerc.sock"
-        cold_ghostty_log = cold_dir / "ghostty.log"
-        ghostty_cold = cold_dir / "ghostty"
-        ghostty_cold.write_text(
-            f"#!${pkgs.runtimeShell}\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(cold_ghostty_log))}\nexit 0\n",
-            encoding="utf-8",
-        )
-        ghostty_cold.chmod(0o755)
-
-        srv2_holder = []
-
-        def delayed_server():
-            time.sleep(0.2)
-            r, st, sr, _ = start_mock_ipc(
-                sock2,
-                [{"error": "message store not ready"}, {"error": ""}],
-            )
-            srv2_holder.append((r, st, sr))
-
-        starter = threading.Thread(target=delayed_server, daemon=True)
-        starter.start()
-        try:
-            env2 = dict(
-                os.environ,
-                AERC_OPEN_MAIL_SOCK=str(sock2),
-                AERC_OPEN_MAIL_GHOSTTY=str(ghostty_cold),
-                AERC_OPEN_MAIL_AERC="/bin/sh",
-                AERC_OPEN_MAIL_NIRI="/nonexistent-niri",
-                AERC_OPEN_MAIL_WAIT_SECONDS="3.0",
-            )
-            res2 = run_cmd(["M456"], env2)
-            assert res2.returncode == 0, res2.stderr
-            starter.join(timeout=2)
-            r2, st2, sr2 = srv2_holder[0]
-            assert len(r2) == 2, f"expected 2 attempts (not ready + ok), got {r2}"
-            assert r2[0] == [":view-uid", "-a", "Fastmail", "-f", "Inbox", "M456"]
-            g_args = cold_ghostty_log.read_text(encoding="utf-8")
-            assert "--class=com.jungbl33.aerc" in g_args, g_args
-            assert "--gtk-single-instance=false" in g_args, g_args
-            assert "--title=aerc" in g_args, g_args
-        finally:
-            if srv2_holder:
-                _, st2, sr2 = srv2_holder[0]
-                st2.set()
-                sr2.close()
-
-        # Case 3: Validation rejects whitespace/control chars & bogus flags with exit 2.
-        res_bad_id = run_cmd(["bad id"], env2)
-        assert res_bad_id.returncode == 2, res_bad_id.returncode
-        res_bad_flag = run_cmd(["--bogus-flag"], env2)
-        assert res_bad_flag.returncode == 2, res_bad_flag.returncode
-  '';
 in
 {
   mail-contract =
@@ -374,11 +210,12 @@ in
 
         # Verify aerc-open-mail helper (CLI args + IPC routing).
         ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} --help >/dev/null
-        python3 ${testAercOpenMailPy} ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)}
+        python3 ${./test-aerc-open-mail.py} ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} ${lib.escapeShellArg pkgs.runtimeShell}
 
-        # Execute behavioral Luau test suite against lib/jmap.luau.
+        # Execute behavioral Luau test suite against lib/protocol.luau and lib/jmap.luau.
         tmpdir=$(mktemp -d)
         cp -r ${pluginSource}/. "$tmpdir/"
+        cp ${./mail-jmap-json.luau} "$tmpdir/test_json.luau"
         cp ${./mail-jmap-test.luau} "$tmpdir/test.luau"
         (cd "$tmpdir" && luau ./test.luau) | grep -Fqx "FASTMAIL_JMAP_LUAU_TESTS_PASSED"
 
