@@ -93,6 +93,8 @@ let
     '';
   };
 
+  # `--provider codex` is the fallback default when an exported event omits
+  # V2 `run.{created,updated}` `providerInstanceId` and V1 `providerName`.
   activityBridge = pkgs.writeShellApplication {
     name = "t3-orion-activity-bridge";
     runtimeInputs = [ pkgs.python3 ];

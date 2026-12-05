@@ -972,6 +972,81 @@ class ActivityBridgeTests(unittest.TestCase):
             self.assertTrue((inbox / "1.json").exists())
             self.assertTrue((inbox / "2.json").exists())
 
+    def test_run_event_provider_instance_overrides_default_and_rejects_unsafe(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            captured: list[dict[str, object]] = []
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=captured.append,
+                provider="codex",
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            write_private_json(
+                inbox / "1.json",
+                message_event(
+                    1,
+                    "u1",
+                    role="user",
+                    text="질문?",
+                    streaming=False,
+                    message_id="m1",
+                    turn_id="run-1",
+                ),
+            )
+            write_private_json(
+                inbox / "2.json",
+                message_event(
+                    2,
+                    "a1",
+                    role="assistant",
+                    text="응답",
+                    streaming=False,
+                    message_id="m2",
+                    turn_id="run-1",
+                ),
+            )
+            write_private_json(
+                inbox / "3.json",
+                _thread_event(
+                    3,
+                    "run-done",
+                    "run.updated",
+                    {
+                        "id": "run-1",
+                        "threadId": "thread-1",
+                        "userMessageId": "m1",
+                        "status": "completed",
+                        "providerInstanceId": "claudeAgent",
+                    },
+                ),
+            )
+            report = bridge.drain_once()
+            self.assertEqual(report.captured_exchanges, 1)
+            self.assertEqual(captured[0]["provider"], "claudeAgent")
+
+            write_private_json(
+                inbox / "4.json",
+                _thread_event(
+                    4,
+                    "run-bad-provider",
+                    "run.updated",
+                    {
+                        "id": "run-2",
+                        "threadId": "thread-1",
+                        "userMessageId": "m3",
+                        "status": "running",
+                        "providerInstanceId": "bad`provider",
+                    },
+                ),
+            )
+            with self.assertRaises(BRIDGE.BridgeDataError):
+                _ = bridge.prepare_once()
+
 
 if __name__ == "__main__":
     _ = unittest.main()

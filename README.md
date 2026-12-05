@@ -25,7 +25,7 @@ concrete host capabilities:
 - `hosts/<name>/default.nix` is an auditable bill of materials. Hardware facts,
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
-  shared Home Manager environment across all hosts. Codex
+  shared Home Manager environment across all hosts. Codex, Antigravity CLI,
   and Claude Code are installed here for every host from Numtide's pinned agent
   package set. BB and Herdr are Orion-only evaluation capabilities. Orion's
   host-local T3 capsule separately owns its persistent user service.
@@ -322,7 +322,7 @@ sudo chown -R $"($env.USER):users" .jj .git
 
 ## Applications and command-line tools
 
-Codex and Claude Code are user capabilities on every host. Their packages,
+Codex, Antigravity CLI, and Claude Code are user capabilities on every host. Their packages,
 along with Orion's T3 Code, BB, and Herdr packages, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
@@ -1382,14 +1382,16 @@ Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
 ownership, Jujutsu policy, failed user units, and the Tailscale daemon,
 `BackendState`, and self hostname. An unenrolled node or one awaiting external
 machine approval is `UNPROVEN`, not a successful connection. Torvalds adds its
-1Password, SSH, suspend, fingerprint, and Noctalia effective-state and theme observations.
+1Password, SSH, suspend, fingerprint, Noctalia effective-state and theme
+observations, and workstation `t3code.service` (port 3773), desktop settings,
+T3 providers, and T3 Connect status.
 Turing adds the same workstation checks but skips fingerprint enrollment
 because GX701GX has no declared fingerprint capability. Neumann applies the
 same graphical checks and skips fingerprint and laptop power checks. Orion adds the
 forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
 user-manager linger, the user service and its sole explicit continuous-sync
 process. It also distinguishes the native T3 owner from its waiting runner,
-checks T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
+checks T3 providers and T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
 and ensures no Tailscale Serve target forwards to loopback port 39773 and
 Tailscale Funnel remains disabled. Missing external Tailscale enrollment
 remains `UNPROVEN`; runtime drift after those prerequisites is a failure.

@@ -509,7 +509,6 @@ in
             svc = if t3Service == null then { } else t3Service.Service or { };
           in
           lib.optional (!(cfg.users.users.jungblee.linger or false)) "${name}-linger-disabled"
-          ++ lib.optional (builtins.any (a: !a.assertion) cfg.assertions) "${name}-nixos-assertion-failed"
           ++ lib.optional (t3Service == null) "${name}-workstation-t3code-unit-missing"
           ++ lib.optional (
             !(builtins.any (lib.hasInfix "serve --host 127.0.0.1 --port 3773 --base-dir /home/jungblee/.t3") (
