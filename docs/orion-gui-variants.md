@@ -7,7 +7,8 @@
 > 작업공간은 정리했다. 미검증 대안 bookmark인 `orion/gui-xfce-xrdp`(`oyqqukrm`)와
 > `orion/gui-gnome-rdp`(`mmpqprxs`)만 jj에 보존한다.
 
-현재 운영은 E에서 분기한 `orion/gui-remote-input`과 후속 종료 순서 보완이다.
+2026-10-25 당시 운영 채택안은 E에서 분기한 `orion/gui-remote-input`과 후속 종료
+순서 보완이었다(이후 `main`으로 승격되었고 로컬 overlay는 T3 0.1.7에서 제거됐다).
 사용자가 원격 미리보기의
 Take control로 Google 로그인을 마치고 제어권을 반환한 뒤, agent가 같은 native
 Default 탭에서 의도한 계정의 이름·이메일을 읽었다. 기존 A/B/C/D/E는 보존한다.
