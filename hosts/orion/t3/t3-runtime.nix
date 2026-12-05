@@ -387,6 +387,7 @@ in
     { config, ... }:
     {
       home.file = {
+        "${codexHomeRelative}/AGENTS.md".source = ../../../home/agent-reply-policy.md;
         "${codexHomeRelative}/auth.json".source = config.lib.file.mkOutOfStoreSymlink codexAuth;
         "${codexHomeRelative}/config.toml".source = codexConfig;
         "${codexHomeRelative}/skills/tasknotes".source = config.lib.file.mkOutOfStoreSymlink tasknotesSkill;

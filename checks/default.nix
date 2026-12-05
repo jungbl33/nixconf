@@ -69,6 +69,16 @@
       ;
     lib = pkgs.lib;
   };
+  agent-reply-policy = import ./agent-reply-policy.nix {
+    inherit
+      neumann
+      orion
+      pkgs
+      torvalds
+      turing
+      ;
+    lib = pkgs.lib;
+  };
   doctor-syntax = import ./doctor.nix { inherit pkgs; };
   formatting = pkgs.runCommand "nixconf-formatting" { } ''
     ${pkgs.findutils}/bin/find ${../.} -type f -name '*.nix' -exec ${pkgs.nixfmt}/bin/nixfmt --check {} +

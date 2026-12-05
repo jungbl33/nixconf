@@ -13,6 +13,11 @@
   # Identity, deployment history, and host paths belong to the concrete user
   # capsule. This module is only Jungblee's shared interactive environment.
   home = {
+    file = {
+      ".claude/CLAUDE.md".source = ./agent-reply-policy.md;
+      ".codex/AGENTS.md".source = ./agent-reply-policy.md;
+      ".gemini/AGENTS.md".source = ./agent-reply-policy.md;
+    };
     packages = with pkgs; [
       dust
       fd
