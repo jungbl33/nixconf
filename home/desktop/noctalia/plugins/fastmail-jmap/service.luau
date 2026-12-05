@@ -1,7 +1,8 @@
 --!nonstrict
 
+local protocol = require("./lib/protocol.luau")
 local jmap = require("./lib/jmap.luau")
-local service = jmap.createService(noctalia)
+local service = jmap.createService(noctalia, protocol)
 
 service.init()
 

@@ -2,27 +2,11 @@
 
 local M = {}
 
-local JMAP_CORE = "urn:ietf:params:jmap:core"
-local JMAP_MAIL = "urn:ietf:params:jmap:mail"
 local STATE_VERSION = 1
 local MAX_NOTIFIED_IDS = 500
-local MAX_INBOX_ITEMS = 25
 local MAX_BODY_CACHE = 12
-local MAX_BODY_CHARS = 8000
 local MAX_FOLLOW_UP_SYNCS = 10
 local BACKOFF_SECONDS = { 2, 5, 15, 30, 60 }
-local EMAIL_PROPERTIES = { "id", "subject", "from", "preview", "receivedAt", "mailboxIds", "keywords" }
-local EMAIL_BODY_PROPERTIES = {
-	"id",
-	"subject",
-	"from",
-	"to",
-	"receivedAt",
-	"preview",
-	"textBody",
-	"htmlBody",
-	"bodyValues",
-}
 
 local DEFAULT_CONFIG = {
 	account = "me@jungbl33.com",
@@ -33,498 +17,7 @@ local DEFAULT_CONFIG = {
 	maxNotificationsPerSync = 25,
 }
 
-local function trim(s)
-	if type(s) ~= "string" then
-		return ""
-	end
-	return (string.gsub(s, "^%s*(.-)%s*$", "%1"))
-end
-
-local function collapseWhitespace(s)
-	if type(s) ~= "string" then
-		return ""
-	end
-	local cleaned = string.gsub(s, "[\r\n\t]+", " ")
-	cleaned = string.gsub(cleaned, "%s+", " ")
-	return trim(cleaned)
-end
-
-local function nonEmptyString(v)
-	if type(v) == "string" and v ~= "" then
-		return v
-	end
-	return nil
-end
-
--- Replace malformed UTF-8 sequences bytewise before truncation or D-Bus delivery
--- so GLib/notify-send cannot wedge on an invalid UTF-8 payload.
-local function sanitizeUtf8(s)
-	if utf8.len(s) ~= nil then
-		return s
-	end
-	local out = {}
-	local i = 1
-	local len = #s
-	while i <= len do
-		local validCount, errPos = utf8.len(s, i)
-		if validCount ~= nil then
-			table.insert(out, string.sub(s, i))
-			break
-		end
-		if errPos > i then
-			table.insert(out, string.sub(s, i, errPos - 1))
-		end
-		table.insert(out, "?")
-		i = errPos + 1
-	end
-	return table.concat(out)
-end
-
-local function truncate(s, maxLen)
-	if type(s) ~= "string" or maxLen <= 0 then
-		return ""
-	end
-	local safe = sanitizeUtf8(s)
-	local charCount = utf8.len(safe) or 0
-	if charCount <= maxLen then
-		return safe
-	end
-	if maxLen <= 3 then
-		local endByte = utf8.offset(safe, maxLen + 1)
-		if endByte == nil then
-			return safe
-		end
-		return string.sub(safe, 1, endByte - 1)
-	end
-	local keepChars = maxLen - 3
-	local endByte = utf8.offset(safe, keepChars + 1)
-	if endByte == nil then
-		return safe
-	end
-	return string.sub(safe, 1, endByte - 1) .. "..."
-end
-
-local function expandEventSourceUrl(templateUrl, pingSeconds)
-	if type(templateUrl) ~= "string" or templateUrl == "" then
-		return nil
-	end
-	local ping = tostring(pingSeconds or 300)
-	local expanded = templateUrl
-	expanded = string.gsub(expanded, "{types}", "Email")
-	expanded = string.gsub(expanded, "{closeafter}", "no")
-	expanded = string.gsub(expanded, "{ping}", ping)
-	expanded = string.gsub(expanded, "{%?types,closeafter,ping}", "?types=Email&closeafter=no&ping=" .. ping)
-	return expanded
-end
-
-local function formatSender(email)
-	local fromList = email and email.from
-	if type(fromList) == "table" and #fromList > 0 then
-		local first = fromList[1]
-		if type(first) == "table" then
-			local name = collapseWhitespace(first.name or "")
-			local addr = collapseWhitespace(first.email or "")
-			if name ~= "" then
-				return truncate(name, 80)
-			elseif addr ~= "" then
-				return truncate(addr, 80)
-			end
-		end
-	end
-	return "Fastmail"
-end
-
-local function formatNotification(email)
-	local sender = formatSender(email)
-	local subject = collapseWhitespace((email and email.subject) or "")
-	if subject == "" then
-		subject = "(No subject)"
-	end
-	local preview = collapseWhitespace((email and email.preview) or "")
-	local body = truncate(subject, 120)
-	if preview ~= "" then
-		body = body .. "\n" .. truncate(preview, 180)
-	end
-	return sender, body
-end
-
-local function formatEmailListItem(email)
-	local subject = collapseWhitespace((email and email.subject) or "")
-	if subject == "" then
-		subject = "(No subject)"
-	end
-	local preview = collapseWhitespace((email and email.preview) or "")
-	return {
-		id = email.id,
-		sender = formatSender(email),
-		subject = truncate(subject, 120),
-		preview = truncate(preview, 200),
-		receivedAt = nonEmptyString(email and email.receivedAt) or "",
-	}
-end
-
-local function buildUnreadEmailList(orderedIds, emailList, maxItems)
-	local cap = math.max(1, math.floor(maxItems or MAX_INBOX_ITEMS))
-	local byId = {}
-	if type(emailList) == "table" then
-		for _, email in ipairs(emailList) do
-			if type(email) == "table" and type(email.id) == "string" and email.id ~= "" then
-				local isSeen = type(email.keywords) == "table" and email.keywords["$seen"] == true
-				if not isSeen then
-					byId[email.id] = email
-				end
-			end
-		end
-	end
-
-	local items = {}
-	local seenIds = {}
-	if type(orderedIds) == "table" and #orderedIds > 0 then
-		for _, id in ipairs(orderedIds) do
-			local email = byId[id]
-			if email ~= nil and not seenIds[id] then
-				seenIds[id] = true
-				table.insert(items, formatEmailListItem(email))
-				if #items >= cap then
-					break
-				end
-			end
-		end
-		return items
-	end
-
-	local fallback = {}
-	for _, email in pairs(byId) do
-		table.insert(fallback, email)
-	end
-	table.sort(fallback, function(a, b)
-		local ra = tostring(a.receivedAt or "")
-		local rb = tostring(b.receivedAt or "")
-		if ra ~= rb then
-			return ra > rb
-		end
-		return tostring(a.id or "") < tostring(b.id or "")
-	end)
-	for i = 1, math.min(#fallback, cap) do
-		table.insert(items, formatEmailListItem(fallback[i]))
-	end
-	return items
-end
-
-local function formatRecipients(addrList)
-	if type(addrList) ~= "table" or #addrList == 0 then
-		return ""
-	end
-	local parts = {}
-	for _, entry in ipairs(addrList) do
-		if type(entry) == "table" then
-			local name = collapseWhitespace(entry.name or "")
-			local addr = collapseWhitespace(entry.email or "")
-			if name ~= "" and addr ~= "" and name ~= addr then
-				table.insert(parts, name .. " <" .. addr .. ">")
-			elseif addr ~= "" then
-				table.insert(parts, addr)
-			elseif name ~= "" then
-				table.insert(parts, name)
-			end
-		end
-	end
-	return truncate(table.concat(parts, ", "), 200)
-end
-
-local HTML_ENTITIES = {
-	nbsp = " ",
-	lt = "<",
-	gt = ">",
-	quot = '"',
-	apos = "'",
-	amp = "&",
-}
-
-local function decodeHtmlEntity(ent)
-	local lower = string.lower(ent)
-	local named = HTML_ENTITIES[lower]
-	if named ~= nil then
-		return named
-	end
-	local dec = string.match(lower, "^#(%d+)$")
-	if dec ~= nil then
-		local code = tonumber(dec)
-		if code ~= nil and code >= 32 and code <= 0x10FFFF then
-			return utf8.char(code)
-		end
-	end
-	local hex = string.match(lower, "^#x(%x+)$")
-	if hex ~= nil then
-		local code = tonumber(hex, 16)
-		if code ~= nil and code >= 32 and code <= 0x10FFFF then
-			return utf8.char(code)
-		end
-	end
-	return "&" .. ent .. ";"
-end
-
-local function stripHtmlToText(html)
-	if type(html) ~= "string" or html == "" then
-		return ""
-	end
-	local text = string.gsub(html, "<!%-%-.-%-%->", "")
-	text = string.gsub(text, "<[sS][cC][rR][iI][pP][tT].-</[sS][cC][rR][iI][pP][tT]>", "")
-	text = string.gsub(text, "<[sS][tT][yY][lL][eE].-</[sS][tT][yY][lL][eE]>", "")
-	text = string.gsub(text, "<[hH][eE][aA][dD].-</[hH][eE][aA][dD]>", "")
-	text = string.gsub(text, "<[bB][rR][^>]*>", "\n")
-	text = string.gsub(text, "</[pP][^>]*>", "\n\n")
-	text = string.gsub(text, "</[dD][iI][vV][^>]*>", "\n")
-	text = string.gsub(text, "</[lL][iI][^>]*>", "\n")
-	text = string.gsub(text, "</[tT][rR][^>]*>", "\n")
-	text = string.gsub(text, "</[hH][1-6][^>]*>", "\n\n")
-	text = string.gsub(text, "<[^>]+>", "")
-	text = string.gsub(text, "&([#%w]+);", decodeHtmlEntity)
-	text = string.gsub(text, "\r\n", "\n")
-	text = string.gsub(text, "[ \t]+\n", "\n")
-	text = string.gsub(text, "\n[ \t]+", "\n")
-	text = string.gsub(text, "\n\n\n+", "\n\n")
-	return trim(text)
-end
-
-local function extractPartTexts(parts, bodyValues, stripHtml)
-	if type(parts) ~= "table" or type(bodyValues) ~= "table" then
-		return ""
-	end
-	local chunks = {}
-	for _, part in ipairs(parts) do
-		local partId = type(part) == "table" and part.partId or nil
-		local val = (type(partId) == "string") and bodyValues[partId] or nil
-		if type(val) == "table" and type(val.value) == "string" and val.value ~= "" then
-			local chunk = if stripHtml or part.type == "text/html"
-				then stripHtmlToText(val.value)
-				else trim(string.gsub(val.value, "\r\n", "\n"))
-			if chunk ~= "" then
-				table.insert(chunks, chunk)
-			end
-		end
-	end
-	return trim(table.concat(chunks, "\n\n"))
-end
-
-local function extractEmailBodyText(email)
-	if type(email) ~= "table" then
-		return "(No text content)"
-	end
-	local bodyText = extractPartTexts(email.textBody, email.bodyValues, false)
-	if bodyText == "" then
-		bodyText = extractPartTexts(email.htmlBody, email.bodyValues, true)
-	end
-	if bodyText == "" then
-		bodyText = collapseWhitespace(email.preview or "")
-	end
-	if bodyText == "" then
-		return "(No text content)"
-	end
-	return truncate(bodyText, MAX_BODY_CHARS)
-end
-
-local function filterNotifiableEmails(emails, inboxId, notifiedSet)
-	local matches = {}
-	if type(emails) ~= "table" or type(inboxId) ~= "string" or inboxId == "" then
-		return matches
-	end
-	for _, email in ipairs(emails) do
-		if type(email) == "table" and type(email.id) == "string" and email.id ~= "" then
-			local inInbox = type(email.mailboxIds) == "table" and email.mailboxIds[inboxId] == true
-			local isSeen = type(email.keywords) == "table" and email.keywords["$seen"] == true
-			if inInbox and not isSeen and not notifiedSet[email.id] then
-				table.insert(matches, email)
-			end
-		end
-	end
-	table.sort(matches, function(a, b)
-		local ra = tostring(a.receivedAt or "")
-		local rb = tostring(b.receivedAt or "")
-		if ra ~= rb then
-			return ra < rb
-		end
-		return tostring(a.id or "") < tostring(b.id or "")
-	end)
-	return matches
-end
-
-local function buildNotificationQueue(emails, maxPerSync, account)
-	local queue = {}
-	if type(emails) ~= "table" or #emails == 0 then
-		return queue
-	end
-	local cap = math.max(1, math.floor(maxPerSync or DEFAULT_CONFIG.maxNotificationsPerSync))
-	local total = #emails
-	local individualCount = if total <= cap then total else cap - 1
-
-	for i = 1, individualCount do
-		local email = emails[i]
-		local summary, body = formatNotification(email)
-		table.insert(queue, {
-			summary = summary,
-			body = body,
-			ids = { email.id },
-		})
-	end
-
-	if individualCount < total then
-		local remainderIds = {}
-		for i = individualCount + 1, total do
-			table.insert(remainderIds, emails[i].id)
-		end
-		local summaryBody = if individualCount == 0
-			then tostring(total) .. " unread emails in Inbox"
-			else tostring(#remainderIds) .. " more unread emails in Inbox"
-		table.insert(queue, {
-			summary = "Fastmail (" .. tostring(account or "Inbox") .. ")",
-			body = summaryBody,
-			ids = remainderIds,
-		})
-	end
-
-	return queue
-end
-
-local function unreadEmailQueryCall(accountId, inboxId, limit, includeSort, callId)
-	local args = {
-		accountId = accountId,
-		filter = {
-			inMailbox = inboxId,
-			notKeyword = "$seen",
-		},
-		limit = limit,
-		calculateTotal = true,
-	}
-	if includeSort then
-		args.sort = {
-			{ property = "receivedAt", isAscending = false },
-		}
-	end
-	return { "Email/query", args, callId }
-end
-
-local function findMethodResponse(methodResponses, expectedCallId)
-	if type(methodResponses) ~= "table" then
-		return nil, nil
-	end
-	for _, entry in ipairs(methodResponses) do
-		if type(entry) == "table" and entry[3] == expectedCallId then
-			return entry[1], entry[2]
-		end
-	end
-	return nil, nil
-end
-
-local function findInboxId(mailboxes)
-	if type(mailboxes) ~= "table" then
-		return nil
-	end
-	for _, mb in ipairs(mailboxes) do
-		if type(mb) == "table" and mb.role == "inbox" and nonEmptyString(mb.id) ~= nil then
-			return mb.id
-		end
-	end
-	for _, mb in ipairs(mailboxes) do
-		if
-			type(mb) == "table"
-			and type(mb.name) == "string"
-			and string.lower(mb.name) == "inbox"
-			and nonEmptyString(mb.id) ~= nil
-		then
-			return mb.id
-		end
-	end
-	return nil
-end
-
-local function extractUnreadTotal(qData)
-	if type(qData) ~= "table" then
-		return nil
-	end
-	if type(qData.total) == "number" then
-		return qData.total
-	end
-	if type(qData.ids) == "table" then
-		return #qData.ids
-	end
-	return nil
-end
-
-local function parseSession(decoded)
-	if type(decoded) ~= "table" then
-		return nil
-	end
-	local apiUrl = nonEmptyString(trim(decoded.apiUrl))
-	local eventSourceUrl = nonEmptyString(trim(decoded.eventSourceUrl))
-	local primaryAccounts = type(decoded.primaryAccounts) == "table" and decoded.primaryAccounts
-	local accountId = primaryAccounts and nonEmptyString(primaryAccounts[JMAP_MAIL]) or nil
-	if apiUrl == nil or eventSourceUrl == nil or accountId == nil then
-		return nil
-	end
-	return {
-		apiUrl = apiUrl,
-		eventSourceUrl = eventSourceUrl,
-		accountId = accountId,
-	}
-end
-
-local function parseSseStateChange(eventType, rawData, accountId, decodeJson)
-	if eventType ~= "" and eventType ~= "state" and eventType ~= "message" then
-		return nil
-	end
-	if type(accountId) ~= "string" or accountId == "" then
-		return nil
-	end
-	local decoded = decodeJson(rawData)
-	if type(decoded) ~= "table" or type(decoded.changed) ~= "table" then
-		return nil
-	end
-	local acctChanges = decoded.changed[accountId]
-	if type(acctChanges) == "table" then
-		return nonEmptyString(acctChanges.Email)
-	end
-	return nil
-end
-
-local function createSseFrameParser()
-	local sseEvent = ""
-	local sseData = {}
-
-	return function(rawLine)
-		if type(rawLine) ~= "string" then
-			return nil
-		end
-		local line = string.gsub(rawLine, "\r$", "")
-		if line == "" then
-			if #sseData == 0 then
-				sseEvent = ""
-				return nil
-			end
-			local frame = {
-				eventType = sseEvent,
-				rawData = table.concat(sseData, "\n"),
-			}
-			sseEvent = ""
-			sseData = {}
-			return frame
-		elseif string.sub(line, 1, 1) == ":" then
-			return {}
-		elseif string.sub(line, 1, 6) == "event:" then
-			sseEvent = trim(string.sub(line, 7))
-			return {}
-		elseif string.sub(line, 1, 5) == "data:" then
-			local payload = string.sub(line, 6)
-			if string.sub(payload, 1, 1) == " " then
-				payload = string.sub(payload, 2)
-			end
-			table.insert(sseData, payload)
-		end
-		return nil
-	end
-end
-
-local function createStateStore(host, log)
+local function createStateStore(host, log, protocol)
 	local state = {
 		accountId = nil,
 		inboxId = nil,
@@ -532,6 +25,7 @@ local function createStateStore(host, log)
 		notifiedIds = {},
 		notifiedSet = {},
 	}
+	local dirty = false
 
 	local store = {}
 
@@ -604,11 +98,12 @@ local function createStateStore(host, log)
 			log("ignoring unreadable persisted state json")
 			return
 		end
-		state.accountId = nonEmptyString(decoded.accountId)
-		state.inboxId = nonEmptyString(decoded.inboxId)
-		state.emailState = nonEmptyString(decoded.emailState)
+		state.accountId = protocol.nonEmptyString(decoded.accountId)
+		state.inboxId = protocol.nonEmptyString(decoded.inboxId)
+		state.emailState = protocol.nonEmptyString(decoded.emailState)
 		state.notifiedIds = {}
 		state.notifiedSet = {}
+		dirty = false
 		if type(decoded.notifiedIds) == "table" then
 			for _, id in ipairs(decoded.notifiedIds) do
 				rememberNotified(id)
@@ -623,6 +118,7 @@ local function createStateStore(host, log)
 			state.emailState = nil
 			state.notifiedIds = {}
 			state.notifiedSet = {}
+			dirty = false
 		end
 	end
 
@@ -638,36 +134,33 @@ local function createStateStore(host, log)
 		return state.emailState
 	end
 
-	function store.isNotified(id)
-		return state.notifiedSet[id] == true
-	end
-
 	function store.filterUnnotified(emails, inboxId)
-		return filterNotifiableEmails(emails, inboxId, state.notifiedSet)
+		return protocol.filterNotifiableEmails(emails, inboxId, state.notifiedSet)
 	end
 
-	function store.recordDelivered(accountIdSnapshot, ids, persistNow)
+	function store.recordDelivered(accountIdSnapshot, ids)
 		if state.accountId ~= nil and state.accountId ~= accountIdSnapshot then
 			return 0
 		end
 		local count = 0
 		for _, id in ipairs(ids) do
-			rememberNotified(id)
+			if rememberNotified(id) then
+				dirty = true
+			end
 			count = count + 1
-		end
-		if persistNow and count > 0 then
-			save()
 		end
 		return count
 	end
 
-	function store.commitSyncState(newEmailState, hadDeliveries)
+	function store.commitSyncState(newEmailState)
 		local stateAdvanced = newEmailState ~= nil and newEmailState ~= state.emailState
 		if stateAdvanced then
 			state.emailState = newEmailState
+			dirty = true
 		end
-		if stateAdvanced or hadDeliveries then
+		if dirty then
 			save()
+			dirty = false
 		end
 		return stateAdvanced
 	end
@@ -682,12 +175,150 @@ local function createStateStore(host, log)
 			end
 		end
 		save()
+		dirty = false
 	end
 
 	return store
 end
 
-function M.createService(host)
+local function createBodyReader(host, protocol, ensureSession, postJmap, getAccountId)
+	local cache = {}
+	local cacheOrder = {}
+	local epoch = 0
+	local activeId = nil
+	local inFlightId = nil
+
+	local function publishBody(payload)
+		if host.state and host.state.set then
+			host.state.set("email_body", payload)
+		end
+	end
+
+	local function publishBodyError(emailId, errMsg)
+		publishBody({
+			id = emailId,
+			status = "error",
+			error = tostring(errMsg),
+		})
+	end
+
+	local function cacheBody(emailId, entry)
+		if cache[emailId] == nil then
+			table.insert(cacheOrder, emailId)
+		end
+		cache[emailId] = entry
+		while #cacheOrder > MAX_BODY_CACHE do
+			local evicted = table.remove(cacheOrder, 1)
+			if evicted ~= nil then
+				cache[evicted] = nil
+			end
+		end
+	end
+
+	local reader = {}
+
+	function reader.cancelPending(reason)
+		epoch = epoch + 1
+		if inFlightId ~= nil then
+			local pendingId = inFlightId
+			inFlightId = nil
+			publishBodyError(pendingId, reason or "cancelled")
+		end
+	end
+
+	function reader.reset(reason)
+		cache = {}
+		cacheOrder = {}
+		reader.cancelPending(reason)
+	end
+
+	function reader.request(req)
+		if type(req) ~= "table" or protocol.nonEmptyString(req.id) == nil then
+			return
+		end
+		local emailId = req.id
+		activeId = emailId
+
+		if cache[emailId] ~= nil then
+			inFlightId = nil
+			publishBody(cache[emailId])
+			return
+		end
+
+		inFlightId = emailId
+		publishBody({ id = emailId, status = "loading" })
+
+		local reqEpoch = epoch
+		local function isCurrent()
+			return reqEpoch == epoch and activeId == emailId
+		end
+
+		ensureSession(function()
+			if not isCurrent() then
+				return
+			end
+			postJmap({
+				{
+					"Email/get",
+					{
+						accountId = getAccountId(),
+						ids = { emailId },
+						properties = protocol.EMAIL_BODY_PROPERTIES,
+						fetchTextBodyValues = true,
+						fetchHTMLBodyValues = true,
+						maxBodyValueBytes = 65536,
+					},
+					"body",
+				},
+			}, function(ok, responses, err)
+				if not isCurrent() then
+					return
+				end
+				inFlightId = nil
+				if not ok then
+					publishBodyError(emailId, err or "request failed")
+					return
+				end
+				local gName, gData = protocol.findMethodResponse(responses, "body")
+				if gName ~= "Email/get" or type(gData) ~= "table" or type(gData.list) ~= "table" then
+					publishBodyError(emailId, "unexpected Email/get body response")
+					return
+				end
+				local emailObj = gData.list[1]
+				if type(emailObj) ~= "table" then
+					publishBodyError(emailId, "message not found")
+					return
+				end
+				local subject = protocol.collapseWhitespace(emailObj.subject or "")
+				if subject == "" then
+					subject = "(No subject)"
+				end
+				local entry = {
+					id = emailId,
+					status = "ready",
+					sender = protocol.formatSender(emailObj),
+					to = protocol.formatRecipients(emailObj.to),
+					subject = protocol.truncate(subject, 200),
+					receivedAt = protocol.nonEmptyString(emailObj.receivedAt) or "",
+					text = protocol.extractEmailBodyText(emailObj),
+				}
+				cacheBody(emailId, entry)
+				publishBody(entry)
+			end, isCurrent)
+		end, function(err)
+			if not isCurrent() then
+				return
+			end
+			inFlightId = nil
+			publishBodyError(emailId, err)
+		end, isCurrent)
+	end
+
+	return reader
+end
+
+function M.createService(host, protocol)
+	assert(type(protocol) == "table", "protocol module is required")
 	local h = host or noctalia
 
 	local cfg = {
@@ -705,29 +336,41 @@ function M.createService(host)
 		syncActive = false,
 		syncPending = false,
 		suspended = false,
+		resuming = false,
 		followUpCount = 0,
 		opEpoch = 0,
-		bodyEpoch = 0,
-		activeBodyId = nil,
 		activeStream = nil,
 		syncRetry = { step = 0, nextAtMs = 0 },
 		sseRetry = { step = 0, nextAtMs = 0 },
 		lastSyncAtMs = 0,
 		unreadCount = nil,
 		unreadEmails = {},
-		status = "starting",
 	}
 
 	local lastPublished = {}
 	local lastPublishedUnreadJson = nil
-	local bodyCache = {}
-	local bodyCacheOrder = {}
 
 	local function log(msg)
 		h.log("[fastmail-jmap] " .. msg)
 	end
 
-	local stateStore = createStateStore(h, log)
+	local stateStore = createStateStore(h, log, protocol)
+
+	local function computeStatus()
+		if runtime.suspended then
+			return "suspended"
+		end
+		if runtime.syncRetry.step > 0 or runtime.sseRetry.step > 0 then
+			return "retrying"
+		end
+		if runtime.resuming then
+			return "resuming"
+		end
+		if runtime.lastSyncAtMs > 0 then
+			return "connected"
+		end
+		return "starting"
+	end
 
 	local function setPublished(key, val)
 		if val ~= nil and lastPublished[key] ~= val then
@@ -747,7 +390,7 @@ function M.createService(host)
 		if not h.state or not h.state.set then
 			return
 		end
-		setPublished("status", runtime.status)
+		setPublished("status", computeStatus())
 		setPublished("account", cfg.account)
 		if runtime.unreadCount ~= nil then
 			setPublished("unread_count", runtime.unreadCount)
@@ -762,16 +405,11 @@ function M.createService(host)
 		end
 	end
 
-	local function setStatus(status)
-		runtime.status = status
-		publishUiState()
-	end
-
 	local function readConfig()
 		local function strCfg(key, fallback)
 			local v = h.getConfig(key)
-			if type(v) == "string" and trim(v) ~= "" then
-				return trim(v)
+			if type(v) == "string" and protocol.trim(v) ~= "" then
+				return protocol.trim(v)
 			end
 			return fallback
 		end
@@ -811,13 +449,14 @@ function M.createService(host)
 
 	local function scheduleSyncRetry(reason)
 		local delaySec = advanceBackoff(runtime.syncRetry)
-		setStatus("retrying")
+		runtime.resuming = false
+		publishUiState()
 		log("retry scheduled in " .. tostring(delaySec) .. "s (" .. reason .. ")")
 	end
 
 	local function scheduleSseRetry(reason)
 		local delaySec = advanceBackoff(runtime.sseRetry)
-		setStatus("retrying")
+		publishUiState()
 		log("sse retry scheduled in " .. tostring(delaySec) .. "s (" .. reason .. ")")
 	end
 
@@ -839,55 +478,49 @@ function M.createService(host)
 		end
 	end
 
-	local function clearBodyCache()
-		bodyCache = {}
-		bodyCacheOrder = {}
-		runtime.bodyEpoch = runtime.bodyEpoch + 1
-	end
+	local bodyReader
+	local requestSync
 
-	local function cacheEmailBody(emailId, entry)
-		if bodyCache[emailId] == nil then
-			table.insert(bodyCacheOrder, emailId)
-		end
-		bodyCache[emailId] = entry
-		while #bodyCacheOrder > MAX_BODY_CACHE do
-			local evicted = table.remove(bodyCacheOrder, 1)
-			if evicted ~= nil then
-				bodyCache[evicted] = nil
-			end
-		end
-	end
-
-	local function invalidateAuth()
+	local function invalidateAuth(reason)
 		stopStream()
 		bumpOpEpoch()
-		clearBodyCache()
+		if bodyReader ~= nil then
+			bodyReader.reset(reason or "auth reset")
+		end
 		runtime.token = nil
 		runtime.session = nil
 		resetRetry(runtime.sseRetry)
 	end
 
-	local requestSync
+	local function updateUnreadSnapshot(qData, emailList)
+		local total = protocol.extractUnreadTotal(qData)
+		if total ~= nil then
+			runtime.unreadCount = total
+		end
+		if runtime.unreadCount == 0 then
+			runtime.unreadEmails = {}
+		elseif type(emailList) == "table" then
+			runtime.unreadEmails = protocol.buildUnreadEmailList(qData and qData.ids, emailList, protocol.MAX_INBOX_ITEMS)
+		end
+	end
 
 	local function openEventStream()
 		if runtime.suspended or runtime.activeStream ~= nil or runtime.token == nil or runtime.session == nil then
 			return
 		end
-		local url = expandEventSourceUrl(runtime.session.eventSourceUrl, 300)
+		local url = protocol.expandEventSourceUrl(runtime.session.eventSourceUrl, 300)
 		if url == nil then
 			return
 		end
 
 		local conn = { handle = nil }
 		runtime.activeStream = conn
-		local feedSseLine = createSseFrameParser()
+		local feedSseLine = protocol.createSseFrameParser()
 
 		local function noteHealthyTraffic()
 			if runtime.sseRetry.step > 0 or runtime.sseRetry.nextAtMs > 0 then
 				resetRetry(runtime.sseRetry)
-			end
-			if runtime.status == "retrying" and runtime.syncRetry.nextAtMs == 0 then
-				setStatus("connected")
+				publishUiState()
 			end
 		end
 
@@ -901,14 +534,13 @@ function M.createService(host)
 			if runtime.activeStream ~= conn then
 				return
 			end
-			local frame = feedSseLine(rawLine)
-			if frame == nil then
-				return
+			local frame, sawActivity = feedSseLine(rawLine)
+			if sawActivity then
+				noteHealthyTraffic()
 			end
-			noteHealthyTraffic()
-			if frame.eventType ~= nil then
+			if frame ~= nil then
 				local accountId = runtime.session and runtime.session.accountId
-				local nextEmailState = parseSseStateChange(frame.eventType, frame.rawData, accountId, h.json.decode)
+				local nextEmailState = protocol.parseSseStateChange(frame.eventType, frame.rawData, accountId, h.json.decode)
 				if nextEmailState ~= nil and nextEmailState ~= stateStore.getEmailState() then
 					requestSync("sse")
 				end
@@ -923,7 +555,7 @@ function M.createService(host)
 			end
 			local status = (type(result) == "table" and result.status) or 0
 			if status == 401 or status == 403 then
-				invalidateAuth()
+				invalidateAuth("sse auth rejected (" .. tostring(status) .. ")")
 				scheduleSyncRetry("sse auth rejected (" .. tostring(status) .. ")")
 			else
 				scheduleSseRetry("sse closed (status=" .. tostring(status) .. ")")
@@ -953,13 +585,10 @@ function M.createService(host)
 
 	local function finishSyncSuccess(hasMoreChanges, stateAdvanced)
 		runtime.syncActive = false
+		runtime.resuming = false
 		runtime.lastSyncAtMs = h.nowMs()
 		resetRetry(runtime.syncRetry)
-		if runtime.sseRetry.nextAtMs == 0 then
-			setStatus("connected")
-		else
-			publishUiState()
-		end
+		publishUiState()
 
 		if not runtime.suspended and runtime.activeStream == nil and runtime.sseRetry.nextAtMs == 0 then
 			openEventStream()
@@ -988,10 +617,13 @@ function M.createService(host)
 		requestSync("follow-up")
 	end
 
-	local function requestJson(req, onDone)
+	local function requestJson(req, onDone, isCurrent)
 		local epoch = runtime.opEpoch
+		local checkCurrent = isCurrent or function()
+			return epoch == runtime.opEpoch
+		end
 		local accepted = h.http(req, function(res)
-			if epoch ~= runtime.opEpoch then
+			if not checkCurrent() then
 				return
 			end
 			if type(res) ~= "table" or not res.ok then
@@ -999,8 +631,9 @@ function M.createService(host)
 				return
 			end
 			if res.status == 401 or res.status == 403 then
-				invalidateAuth()
-				onDone(false, nil, "auth rejected (" .. tostring(res.status) .. ")")
+				local authErr = "auth rejected (" .. tostring(res.status) .. ")"
+				invalidateAuth(authErr)
+				onDone(false, nil, authErr)
 				return
 			end
 			if res.status < 200 or res.status >= 300 then
@@ -1019,13 +652,13 @@ function M.createService(host)
 		end
 	end
 
-	local function postJmap(methodCalls, onResult)
+	local function postJmap(methodCalls, onResult, isCurrent)
 		if runtime.token == nil or runtime.session == nil then
 			onResult(false, nil, "auth unavailable")
 			return
 		end
 		local body, err = h.json.encode({
-			using = { JMAP_CORE, JMAP_MAIL },
+			using = { protocol.JMAP_CORE, protocol.JMAP_MAIL },
 			methodCalls = methodCalls,
 		})
 		if body == nil then
@@ -1051,13 +684,13 @@ function M.createService(host)
 				return
 			end
 			onResult(true, decoded.methodResponses, nil)
-		end)
+		end, isCurrent)
 	end
 
 	local function deliverAndCommit(accountIdSnapshot, toNotify, newState, hasMore, failReason)
-		local queue = buildNotificationQueue(toNotify, cfg.maxNotificationsPerSync, cfg.account)
+		local queue = protocol.buildNotificationQueue(toNotify, cfg.maxNotificationsPerSync, cfg.account)
 		if #queue == 0 then
-			local stateAdvanced = stateStore.commitSyncState(newState, false)
+			local stateAdvanced = stateStore.commitSyncState(newState)
 			finishSyncSuccess(hasMore, stateAdvanced)
 			return
 		end
@@ -1068,7 +701,6 @@ function M.createService(host)
 			return
 		end
 
-		local deliveredCount = 0
 		local allDelivered = true
 		for _, item in ipairs(queue) do
 			local isSingle = #item.ids == 1
@@ -1082,7 +714,7 @@ function M.createService(host)
 				context = actionContext,
 			})
 			if ok then
-				deliveredCount = deliveredCount + stateStore.recordDelivered(accountIdSnapshot, item.ids, false)
+				stateStore.recordDelivered(accountIdSnapshot, item.ids)
 			else
 				allDelivered = false
 				log("noctalia.notify failed: " .. tostring(notifyErr))
@@ -1090,12 +722,10 @@ function M.createService(host)
 		end
 
 		if allDelivered then
-			local stateAdvanced = stateStore.commitSyncState(newState, deliveredCount > 0)
+			local stateAdvanced = stateStore.commitSyncState(newState)
 			finishSyncSuccess(hasMore, stateAdvanced)
 		else
-			if deliveredCount > 0 then
-				stateStore.commitSyncState(nil, true)
-			end
+			stateStore.commitSyncState(nil)
 			finishSyncFailure(failReason)
 		end
 	end
@@ -1116,12 +746,12 @@ function M.createService(host)
 				finishSyncFailure("mailbox lookup: " .. tostring(err))
 				return
 			end
-			local mbName, mbData = findMethodResponse(responses, "mb")
+			local mbName, mbData = protocol.findMethodResponse(responses, "mb")
 			if mbName ~= "Mailbox/get" or type(mbData) ~= "table" or type(mbData.list) ~= "table" then
 				finishSyncFailure("unexpected Mailbox/get response")
 				return
 			end
-			local inboxId = findInboxId(mbData.list)
+			local inboxId = protocol.findInboxId(mbData.list)
 			if inboxId == nil then
 				finishSyncFailure("inbox mailbox not found")
 				return
@@ -1134,7 +764,7 @@ function M.createService(host)
 			end
 
 			postJmap({
-				unreadEmailQueryCall(accountId, inboxId, 50, true, "q"),
+				protocol.unreadEmailQueryCall(accountId, inboxId, 50, "q"),
 				{
 					"Email/get",
 					{
@@ -1144,7 +774,7 @@ function M.createService(host)
 							name = "Email/query",
 							path = "/ids",
 						},
-						properties = EMAIL_PROPERTIES,
+						properties = protocol.EMAIL_PROPERTIES,
 					},
 					"g",
 				},
@@ -1153,8 +783,8 @@ function M.createService(host)
 					finishSyncFailure("bootstrap query: " .. tostring(err2))
 					return
 				end
-				local qName, qData = findMethodResponse(responses2, "q")
-				local gName, gData = findMethodResponse(responses2, "g")
+				local qName, qData = protocol.findMethodResponse(responses2, "q")
+				local gName, gData = protocol.findMethodResponse(responses2, "g")
 				if
 					qName ~= "Email/query"
 					or gName ~= "Email/get"
@@ -1164,15 +794,7 @@ function M.createService(host)
 					finishSyncFailure("invalid bootstrap Email/get response")
 					return
 				end
-				local total = extractUnreadTotal(qData)
-				if total ~= nil then
-					runtime.unreadCount = total
-				end
-				if runtime.unreadCount == 0 then
-					runtime.unreadEmails = {}
-				elseif type(gData.list) == "table" then
-					runtime.unreadEmails = buildUnreadEmailList(qData and qData.ids, gData.list, MAX_INBOX_ITEMS)
-				end
+				updateUnreadSnapshot(qData, gData.list)
 				local initialIds = (type(qData) == "table" and type(qData.ids) == "table") and qData.ids or nil
 				stateStore.commitBootstrap(accountId, inboxId, gData.state, initialIds)
 				log("bootstrapped state=" .. gData.state .. " unread=" .. tostring(runtime.unreadCount))
@@ -1186,7 +808,7 @@ function M.createService(host)
 		local inboxId = stateStore.getInboxId()
 		log("running Email/query fallback (cannotCalculateChanges)")
 		postJmap({
-			unreadEmailQueryCall(accountId, inboxId, 50, true, "q"),
+			protocol.unreadEmailQueryCall(accountId, inboxId, 50, "q"),
 			{
 				"Email/get",
 				{
@@ -1196,7 +818,7 @@ function M.createService(host)
 						name = "Email/query",
 						path = "/ids",
 					},
-					properties = EMAIL_PROPERTIES,
+					properties = protocol.EMAIL_PROPERTIES,
 				},
 				"g",
 			},
@@ -1205,8 +827,8 @@ function M.createService(host)
 				finishSyncFailure("fallback query: " .. tostring(err))
 				return
 			end
-			local qName, qData = findMethodResponse(responses, "q")
-			local gName, gData = findMethodResponse(responses, "g")
+			local qName, qData = protocol.findMethodResponse(responses, "q")
+			local gName, gData = protocol.findMethodResponse(responses, "g")
 			if
 				qName ~= "Email/query"
 				or gName ~= "Email/get"
@@ -1217,15 +839,7 @@ function M.createService(host)
 				finishSyncFailure("invalid fallback response")
 				return
 			end
-			local total = extractUnreadTotal(qData)
-			if total ~= nil then
-				runtime.unreadCount = total
-			end
-			if runtime.unreadCount == 0 then
-				runtime.unreadEmails = {}
-			else
-				runtime.unreadEmails = buildUnreadEmailList(qData and qData.ids, gData.list, MAX_INBOX_ITEMS)
-			end
+			updateUnreadSnapshot(qData, gData.list)
 			local toNotify = stateStore.filterUnnotified(gData.list, inboxId)
 			deliverAndCommit(accountId, toNotify, gData.state, false, "fallback notification delivery failed")
 		end)
@@ -1260,11 +874,11 @@ function M.createService(host)
 						name = "Email/changes",
 						path = "/created",
 					},
-					properties = EMAIL_PROPERTIES,
+					properties = protocol.EMAIL_PROPERTIES,
 				},
 				"g",
 			},
-			unreadEmailQueryCall(accountId, inboxId, MAX_INBOX_ITEMS, true, "u"),
+			protocol.unreadEmailQueryCall(accountId, inboxId, protocol.MAX_INBOX_ITEMS, "u"),
 			{
 				"Email/get",
 				{
@@ -1274,7 +888,7 @@ function M.createService(host)
 						name = "Email/query",
 						path = "/ids",
 					},
-					properties = EMAIL_PROPERTIES,
+					properties = protocol.EMAIL_PROPERTIES,
 				},
 				"ug",
 			},
@@ -1284,19 +898,12 @@ function M.createService(host)
 				return
 			end
 
-			local cName, cData = findMethodResponse(responses, "c")
-			local uName, uData = findMethodResponse(responses, "u")
-			local ugName, ugData = findMethodResponse(responses, "ug")
+			local cName, cData = protocol.findMethodResponse(responses, "c")
+			local uName, uData = protocol.findMethodResponse(responses, "u")
+			local ugName, ugData = protocol.findMethodResponse(responses, "ug")
 			if uName == "Email/query" and type(uData) == "table" then
-				local total = extractUnreadTotal(uData)
-				if total ~= nil then
-					runtime.unreadCount = total
-				end
-				if runtime.unreadCount == 0 then
-					runtime.unreadEmails = {}
-				elseif ugName == "Email/get" and type(ugData) == "table" and type(ugData.list) == "table" then
-					runtime.unreadEmails = buildUnreadEmailList(uData.ids, ugData.list, MAX_INBOX_ITEMS)
-				end
+				local unreadList = (ugName == "Email/get" and type(ugData) == "table") and ugData.list or nil
+				updateUnreadSnapshot(uData, unreadList)
 			end
 
 			if cName == "error" and type(cData) == "table" and cData.type == "cannotCalculateChanges" then
@@ -1309,7 +916,7 @@ function M.createService(host)
 				return
 			end
 
-			local gName, gData = findMethodResponse(responses, "g")
+			local gName, gData = protocol.findMethodResponse(responses, "g")
 			if gName ~= "Email/get" or type(gData) ~= "table" or type(gData.list) ~= "table" then
 				finishSyncFailure("unexpected Email/get response: " .. tostring(gName))
 				return
@@ -1334,10 +941,10 @@ function M.createService(host)
 		if type(raw) ~= "string" then
 			return nil
 		end
-		return nonEmptyString(trim(raw))
+		return protocol.nonEmptyString(protocol.trim(raw))
 	end
 
-	local function fetchSession(onDone)
+	local function fetchSession(onDone, isCurrent)
 		requestJson({
 			url = cfg.sessionUrl,
 			method = "GET",
@@ -1350,17 +957,17 @@ function M.createService(host)
 				onDone(false, "session fetch: " .. tostring(err))
 				return
 			end
-			local parsed = parseSession(decoded)
+			local parsed = protocol.parseSession(decoded)
 			if parsed == nil then
 				onDone(false, "invalid jmap session payload")
 				return
 			end
 			runtime.session = parsed
 			onDone(true, nil)
-		end)
+		end, isCurrent)
 	end
 
-	local function ensureSession(onReady, onError)
+	local function ensureSession(onReady, onError, isCurrent)
 		if runtime.token == nil then
 			local token = loadToken()
 			if token == nil then
@@ -1379,110 +986,24 @@ function M.createService(host)
 			else
 				onError(err or "session unavailable")
 			end
-		end)
+		end, isCurrent)
 	end
 
+	bodyReader = createBodyReader(h, protocol, ensureSession, postJmap, function()
+		return runtime.session and runtime.session.accountId
+	end)
+
 	local function openEmailInClient(emailId)
-		local cmd = nonEmptyString(cfg.openCommand)
+		local cmd = protocol.nonEmptyString(cfg.openCommand)
 		if cmd == nil or type(h.runAsync) ~= "function" then
 			return
 		end
-		local targetId = nonEmptyString(emailId)
+		local targetId = protocol.nonEmptyString(emailId)
 		if targetId ~= nil then
 			h.runAsync({ cmd, targetId })
 		else
 			h.runAsync({ cmd })
 		end
-	end
-
-	local function publishBodyError(emailId, errMsg)
-		if h.state and h.state.set then
-			h.state.set("email_body", {
-				id = emailId,
-				status = "error",
-				error = tostring(errMsg),
-			})
-		end
-	end
-
-	local function handleBodyRequest(req)
-		if type(req) ~= "table" or nonEmptyString(req.id) == nil then
-			return
-		end
-		local emailId = req.id
-		runtime.activeBodyId = emailId
-
-		if bodyCache[emailId] ~= nil then
-			if h.state and h.state.set then
-				h.state.set("email_body", bodyCache[emailId])
-			end
-			return
-		end
-
-		if h.state and h.state.set then
-			h.state.set("email_body", { id = emailId, status = "loading" })
-		end
-
-		local reqBodyEpoch = runtime.bodyEpoch
-		ensureSession(function()
-			if reqBodyEpoch ~= runtime.bodyEpoch or runtime.activeBodyId ~= emailId then
-				return
-			end
-			postJmap({
-				{
-					"Email/get",
-					{
-						accountId = runtime.session.accountId,
-						ids = { emailId },
-						properties = EMAIL_BODY_PROPERTIES,
-						fetchTextBodyValues = true,
-						fetchHTMLBodyValues = true,
-						maxBodyValueBytes = 65536,
-					},
-					"body",
-				},
-			}, function(ok, responses, err)
-				if reqBodyEpoch ~= runtime.bodyEpoch or runtime.activeBodyId ~= emailId then
-					return
-				end
-				if not ok then
-					publishBodyError(emailId, err or "request failed")
-					return
-				end
-				local gName, gData = findMethodResponse(responses, "body")
-				if gName ~= "Email/get" or type(gData) ~= "table" or type(gData.list) ~= "table" then
-					publishBodyError(emailId, "unexpected Email/get body response")
-					return
-				end
-				local emailObj = gData.list[1]
-				if type(emailObj) ~= "table" then
-					publishBodyError(emailId, "message not found")
-					return
-				end
-				local subject = collapseWhitespace(emailObj.subject or "")
-				if subject == "" then
-					subject = "(No subject)"
-				end
-				local entry = {
-					id = emailId,
-					status = "ready",
-					sender = formatSender(emailObj),
-					to = formatRecipients(emailObj.to),
-					subject = truncate(subject, 200),
-					receivedAt = nonEmptyString(emailObj.receivedAt) or "",
-					text = extractEmailBodyText(emailObj),
-				}
-				cacheEmailBody(emailId, entry)
-				if h.state and h.state.set then
-					h.state.set("email_body", entry)
-				end
-			end)
-		end, function(err)
-			if reqBodyEpoch ~= runtime.bodyEpoch or runtime.activeBodyId ~= emailId then
-				return
-			end
-			publishBodyError(emailId, err)
-		end)
 	end
 
 	requestSync = function(reason)
@@ -1498,12 +1019,7 @@ function M.createService(host)
 		ensureSession(function()
 			runJmapSync(reason)
 		end, function(err)
-			runtime.syncActive = false
-			if runtime.token == nil then
-				scheduleSyncRetry(err)
-			else
-				finishSyncFailure(err)
-			end
+			finishSyncFailure(err)
 		end)
 	end
 
@@ -1536,7 +1052,7 @@ function M.createService(host)
 					return
 				end
 				lastBodyRequest = val
-				handleBodyRequest(val)
+				bodyReader.request(val)
 			end)
 		end
 		requestSync("startup")
@@ -1567,18 +1083,21 @@ function M.createService(host)
 
 	function controller.onSuspend()
 		runtime.suspended = true
+		runtime.resuming = false
 		stopStream()
 		bumpOpEpoch()
-		setStatus("suspended")
+		bodyReader.cancelPending("service suspended")
+		publishUiState()
 	end
 
 	function controller.onResume()
 		runtime.suspended = false
+		runtime.resuming = true
 		stopStream()
 		bumpOpEpoch()
 		resetRetry(runtime.syncRetry)
 		resetRetry(runtime.sseRetry)
-		setStatus("resuming")
+		publishUiState()
 		requestSync("resume")
 	end
 
@@ -1587,7 +1106,7 @@ function M.createService(host)
 		local prevSessionUrl = cfg.sessionUrl
 		readConfig()
 		if prevTokenFile ~= cfg.tokenFile or prevSessionUrl ~= cfg.sessionUrl then
-			invalidateAuth()
+			invalidateAuth("configuration changed")
 		end
 		resetRetry(runtime.syncRetry)
 		resetRetry(runtime.sseRetry)
@@ -1611,13 +1130,14 @@ function M.createService(host)
 			end
 			return
 		end
-		if nonEmptyString(context) ~= nil then
+		if protocol.nonEmptyString(context) ~= nil then
 			openEmailInClient(context)
 		end
 	end
 
 	function controller.onExit()
 		stopStream()
+		bodyReader.cancelPending("service exiting")
 	end
 
 	return controller

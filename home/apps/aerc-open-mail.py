@@ -34,7 +34,7 @@ def validate_email_id(email_id: str | None) -> str | None:
     return email_id
 
 
-def send_ipc(sock_path: str, arguments: list[str]) -> tuple[bool, str | None]:
+def send_ipc(sock_path: str, arguments: list[str]) -> tuple[str, str | None]:
     payload = (json.dumps({"arguments": arguments}) + "\n").encode("utf-8")
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -44,18 +44,22 @@ def send_ipc(sock_path: str, arguments: list[str]) -> tuple[bool, str | None]:
             with conn.makefile("r", encoding="utf-8") as reader:
                 line = reader.readline()
     except OSError as exc:
-        return False, str(exc)
+        return "unreachable", str(exc)
 
     if not line:
-        return False, "empty IPC response"
+        return "error", "empty IPC response"
 
     try:
         resp = json.loads(line)
     except json.JSONDecodeError as exc:
-        return True, f"invalid IPC JSON response: {exc}"
+        return "error", f"invalid IPC JSON response: {exc}"
 
     err = resp.get("error") or ""
-    return True, err if err != "" else None
+    if err == "":
+        return "ok", None
+    if err == "message store not ready":
+        return "not_ready", err
+    return "error", err
 
 
 def find_aerc_window_id(windows: object) -> int | None:
@@ -161,9 +165,9 @@ def main(argv: list[str] | None = None) -> int:
         wait_seconds = 12.0
 
     if email_id is None:
-        connected, _ = send_ipc(sock_path, [])
+        status, _ = send_ipc(sock_path, [])
         focused = focus_aerc_window(niri_bin)
-        if connected or focused:
+        if status != "unreachable" or focused:
             return 0
         try:
             launch_aerc(ghostty_bin, aerc_bin)
@@ -173,36 +177,33 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     ipc_cmd = [":view-uid", "-a", args.account, "-f", args.folder, email_id]
-    connected, ipc_err = send_ipc(sock_path, ipc_cmd)
-    if connected and ipc_err is None:
-        focus_aerc_window(niri_bin)
-        return 0
+    launched = False
+    deadline: float | None = None
+    last_reason = "socket unavailable"
 
-    if not connected:
-        try:
-            launch_aerc(ghostty_bin, aerc_bin)
-        except (OSError, RuntimeError) as exc:
-            print(f"aerc-open-mail: {exc}", file=sys.stderr)
+    while True:
+        status, detail = send_ipc(sock_path, ipc_cmd)
+        if status == "ok":
+            focus_aerc_window(niri_bin)
+            return 0
+        if status == "error":
+            print(f"aerc-open-mail: {detail}", file=sys.stderr)
             return 1
-    elif ipc_err != "message store not ready":
-        print(f"aerc-open-mail: {ipc_err}", file=sys.stderr)
-        return 1
+        if status == "unreachable" and not launched:
+            try:
+                launch_aerc(ghostty_bin, aerc_bin)
+            except (OSError, RuntimeError) as exc:
+                print(f"aerc-open-mail: {exc}", file=sys.stderr)
+                return 1
+            launched = True
 
-    deadline = time.monotonic() + max(0.0, wait_seconds)
-    last_reason = ipc_err or "socket unavailable"
-    while time.monotonic() < deadline:
+        last_reason = detail or "socket unavailable"
+        if deadline is None:
+            deadline = time.monotonic() + max(0.0, wait_seconds)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         time.sleep(min(0.15, remaining))
-        connected, ipc_err = send_ipc(sock_path, ipc_cmd)
-        if connected and ipc_err is None:
-            focus_aerc_window(niri_bin)
-            return 0
-        if connected and ipc_err != "message store not ready":
-            print(f"aerc-open-mail: {ipc_err}", file=sys.stderr)
-            return 1
-        last_reason = ipc_err or "socket unavailable"
 
     print(f"aerc-open-mail: timed out waiting for aerc IPC ({last_reason})", file=sys.stderr)
     return 1
