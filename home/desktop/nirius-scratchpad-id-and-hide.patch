@@ -1,15 +1,19 @@
+diff -ruN a/src/cmds.rs b/src/cmds.rs
 --- a/src/cmds.rs
 +++ b/src/cmds.rs
-@@ -20,6 +20,8 @@
+@@ -15,7 +15,10 @@
+ 
+ use crate::{
+     ipc,
+-    state::{STATE, State},
++    state::{
++        FocusTarget, STATE, ScratchpadShowAllPlan, ScratchpadToggleResult,
++        State,
++    },
+ };
  use niri_ipc::{
      Action, Request, Response, Window, Workspace, WorkspaceReferenceArg,
- };
-+use std::collections::HashSet;
-+
- use regex::Regex;
- use serde::{Deserialize, Serialize};
- 
-@@ -128,6 +130,9 @@
+@@ -128,6 +131,9 @@
              help = "Toggle scratchpad state without moving the window"
          )]
          no_move: bool,
@@ -19,7 +23,7 @@
      },
      /// Shows a window from the scratchpad or moves it back to the scratchpad
      /// if the current window is a scratchpad window.  Repeated invocations
-@@ -148,8 +153,29 @@
+@@ -148,8 +154,29 @@
      /// if current window is a scratchpad window.
      ScratchpadShowAll,
  
@@ -49,7 +53,7 @@
  }
  
  /// Determines when a window in follow-mode is moved to the workspace the user
-@@ -319,12 +345,17 @@
+@@ -319,12 +346,17 @@
          NiriusCmd::ScratchpadToggle {
              match_opts,
              no_move,
@@ -68,7 +72,7 @@
      }
  }
  
-@@ -416,53 +447,72 @@
+@@ -416,59 +448,63 @@
  }
  
  fn focus(match_opts: &MatchOptions) -> Result<String, String> {
@@ -145,47 +149,46 @@
 -/// workspace further down with all other scratchpad workspaces.
 -fn focus_window(id: u64, state: &State) -> Result<String, String> {
 -    if state.get_focused_win_id() == Some(id) {
+-        return Ok(format!("Window {id} is already focused."));
+-    }
+-    if state.scratchpad_win_ids.contains(&id) {
+-        let focused_ws_id = state.focused_workspace_id_or_err()?;
+-        move_window_to_workspace_and_focus(
+-            id,
+-            WorkspaceReferenceArg::Id(focused_ws_id),
+-        )
+-    } else {
+-        focus_window_by_id(id)
 +/// a stashed scratchpad or parked floating window is first pulled onto the
 +/// focused workspace so focusing it does not switch onto the stash workspace.
 +fn focus_window(id: u64) -> Result<String, String> {
-+    let (is_already_focused, needs_pull, focused_ws_id) = {
-+        let state = STATE.read().expect("Could not read() STATE.");
-+        let is_already_focused = state.get_focused_win_id() == Some(id);
-+        let is_scratchpad = state.scratchpad_win_ids.contains(&id);
-+        let is_parked = state.parked_float_wins.contains_key(&id);
-+        let needs_pull = is_scratchpad || is_parked;
-+        let focused_ws_id = if !is_already_focused && needs_pull {
-+            Some(state.focused_workspace_id_or_err()?)
-+        } else {
-+            None
-+        };
-+        (is_already_focused, needs_pull, focused_ws_id)
++    let target = {
++        let mut state = STATE.write().expect("Could not write() STATE.");
++        state.prepare_focus_window(id)?
 +    };
-+    if is_already_focused {
-         return Ok(format!("Window {id} is already focused."));
-     }
--    if state.scratchpad_win_ids.contains(&id) {
--        let focused_ws_id = state.focused_workspace_id_or_err()?;
-+    if needs_pull {
-+        {
-+            let mut state = STATE.write().expect("Could not write() STATE.");
-+            state.hidden_scratchpad_win_ids.remove(&id);
-+            state.parked_float_wins.remove(&id);
++    match target {
++        FocusTarget::AlreadyFocused => {
++            Ok(format!("Window {id} is already focused."))
 +        }
-+        let focused_ws_id =
-+            focused_ws_id.expect("Focused workspace missing for stashed window.");
-         move_window_to_workspace_and_focus(
-             id,
-             WorkspaceReferenceArg::Id(focused_ws_id),
-@@ -822,28 +872,37 @@
++        FocusTarget::PullToWorkspace(focused_ws_id) => {
++            move_window_to_workspace_and_focus(
++                id,
++                WorkspaceReferenceArg::Id(focused_ws_id),
++            )
++        }
++        FocusTarget::InPlace => focus_window_by_id(id),
+     }
+ }
+ 
+@@ -822,151 +858,215 @@
  fn scratchpad_toggle(
      match_opts: &MatchOptions,
      no_move: bool,
 +    id: Option<u64>,
  ) -> Result<String, String> {
-     let mut state = STATE.write().expect("Could not write() STATE.");
-     let matcher = WindowMatcher::new(match_opts, &state)?;
- 
+-    let mut state = STATE.write().expect("Could not write() STATE.");
+-    let matcher = WindowMatcher::new(match_opts, &state)?;
+-
 -    if let Some(window_id) = if match_opts.is_empty() {
 -        state.get_focused_win_id()
 -    } else {
@@ -195,39 +198,45 @@
 -            .find(|w| matcher.matches(w, &state.all_workspaces))
 -            .map(|w| w.id)
 -    } {
-+    if let Some(window_id) = id.or_else(|| {
-+        if match_opts.is_empty() {
-+            state.get_focused_win_id()
-+        } else {
-+            state
-+                .all_windows
-+                .iter()
-+                .find(|w| matcher.matches(w, &state.all_workspaces))
-+                .map(|w| w.id)
-+        }
-+    }) {
-+        state.parked_float_wins.remove(&window_id);
-         if toggle_vec_membership(window_id, &mut state.scratchpad_win_ids) {
+-        if toggle_vec_membership(window_id, &mut state.scratchpad_win_ids) {
 -            drop(state);
 -
-             if no_move {
-+                state.hidden_scratchpad_win_ids.remove(&window_id);
-+                drop(state);
-                 Ok(format!("Added window {window_id} to scratchpad (no move)."))
+-            if no_move {
+-                Ok(format!("Added window {window_id} to scratchpad (no move)."))
++    let outcome = {
++        let mut state = STATE.write().expect("Could not write() STATE.");
++        let matcher = WindowMatcher::new(match_opts, &state)?;
++        let window_id = id.or_else(|| {
++            if match_opts.is_empty() {
++                state.get_focused_win_id()
              } else {
 -                scratchpad_move()
-+                state.hidden_scratchpad_win_ids.insert(window_id);
-+                let all_parked = state.all_parked_win_ids();
-+                drop(state);
-+                scratchpad_move_ids(&all_parked)
++                state
++                    .all_windows
++                    .iter()
++                    .find(|w| matcher.matches(w, &state.all_workspaces))
++                    .map(|w| w.id)
              }
-         } else {
-+            state.hidden_scratchpad_win_ids.remove(&window_id);
-+            drop(state);
+-        } else {
++        });
++        let Some(window_id) = window_id else {
++            return Err(NO_MATCHING_WINDOW.to_owned());
++        };
++        (window_id, state.toggle_scratchpad(window_id, no_move))
++    };
++
++    match outcome {
++        (window_id, ScratchpadToggleResult::AddedNoMove) => {
++            Ok(format!("Added window {window_id} to scratchpad (no move)."))
++        }
++        (_, ScratchpadToggleResult::AddedAndStash(all_parked)) => {
++            scratchpad_move_ids(&all_parked)
++        }
++        (window_id, ScratchpadToggleResult::Removed) => {
              Ok(format!("Removed window {window_id} from scratchpad."))
          }
-     } else {
-@@ -851,123 +910,204 @@
+-    } else {
+-        Err(NO_MATCHING_WINDOW.to_owned())
      }
  }
  
@@ -313,12 +322,10 @@
 +pub(crate) fn scratchpad_move() -> Result<String, String> {
 +    let ids = {
 +        let mut state = STATE.write().expect("Could not write() STATE.");
-+        if state.scratchpad_win_ids.is_empty() {
-+            return Ok("No scratchpad windows to move.".to_owned());
-+        }
-+        let sp_ids = state.scratchpad_win_ids.clone();
-+        state.hidden_scratchpad_win_ids.extend(sp_ids);
-+        state.all_parked_win_ids()
++        state.mark_all_scratchpad_hidden()
++    };
++    let Some(ids) = ids else {
++        return Ok("No scratchpad windows to move.".to_owned());
 +    };
 +    scratchpad_move_ids(&ids)
 +}
@@ -365,7 +372,7 @@
 +    }
 +
 +    let plan = {
-+        let state = STATE.read().expect("Could not read STATE.");
++        let mut state = STATE.write().expect("Could not write STATE.");
 +        let matcher = WindowMatcher::new(match_opts, &state)?;
 +
 +        // If --id was given, show that exact window or error if that's no
@@ -410,6 +417,7 @@
 +                })
 +                .map(|w| w.id)
 +            {
++                state.mark_scratchpad_visible(window_id);
 +                ActionPlan::ShowMatched {
 +                    window_id,
 +                    focused_ws_id,
@@ -438,25 +446,12 @@
 +            focused_ws_id,
 +        } => {
 +            // In case a different scratchpad window is already visible, move
-+            // it back to the scratchpad.
++            // it back to the scratchpad before marking this window visible.
 +            scratchpad_move()?;
 +            {
-+                let mut state = STATE.write().expect("Could not write() STATE.");
-+                state.hidden_scratchpad_win_ids.remove(&window_id);
-+            }
-+            move_window_to_workspace_and_focus(
-+                window_id,
-+                WorkspaceReferenceArg::Id(focused_ws_id),
-+            )
-+        }
-+        ActionPlan::HideAll => scratchpad_move(),
-+        ActionPlan::ShowMatched {
-+            window_id,
-+            focused_ws_id,
-+        } => {
-+            {
-+                let mut state = STATE.write().expect("Could not write() STATE.");
-+                state.hidden_scratchpad_win_ids.remove(&window_id);
++                let mut state =
++                    STATE.write().expect("Could not write() STATE.");
++                state.mark_scratchpad_visible(window_id);
 +            }
              move_window_to_workspace_and_focus(
                  window_id,
@@ -465,6 +460,14 @@
 -        } else {
 -            Err("No matching scratchpad window.".to_string())
          }
++        ActionPlan::HideAll => scratchpad_move(),
++        ActionPlan::ShowMatched {
++            window_id,
++            focused_ws_id,
++        } => move_window_to_workspace_and_focus(
++            window_id,
++            WorkspaceReferenceArg::Id(focused_ws_id),
++        ),
      }
  }
  
@@ -474,60 +477,40 @@
 -        scratchpad_move()
 -    } else {
 -        let focused_ws_id = state.focused_workspace_id_or_err()?;
--
++    let plan = {
++        let mut state = STATE.write().expect("Could not write STATE.");
++        state.take_scratchpad_show_all()?
++    };
+ 
 -        let i = try_for_each_and_count(
 -            state
-+    let (focused_is_sp, focused_ws_id, ids) = {
-+        let state = STATE.read().expect("Could not read STATE.");
-+        if state.focused_win_is_scratchpad_window() {
-+            (true, 0, Vec::new())
-+        } else {
-+            let focused_ws_id = state.focused_workspace_id_or_err()?;
-+            let ids: Vec<u64> = state
-                 .all_windows
-                 .iter()
+-                .all_windows
+-                .iter()
 -                .filter(|w| state.scratchpad_win_ids.contains(&w.id)),
 -            |w| {
--                move_window_to_workspace_and_focus(
++    match plan {
++        ScratchpadShowAllPlan::HideAll => scratchpad_move(),
++        ScratchpadShowAllPlan::Show { focused_ws_id, ids } => {
++            let i = try_for_each_and_count(ids, |id| {
+                 move_window_to_workspace_and_focus(
 -                    w.id,
--                    WorkspaceReferenceArg::Id(focused_ws_id),
--                )
++                    id,
+                     WorkspaceReferenceArg::Id(focused_ws_id),
+                 )
 -            },
 -        )?;
 -        Ok(format!(
 -            "Moved {i} scratchpad windows to workspace with id {focused_ws_id}."
 -        ))
-+                .filter(|w| state.scratchpad_win_ids.contains(&w.id))
-+                .map(|w| w.id)
-+                .collect();
-+            (false, focused_ws_id, ids)
-+        }
-+    };
-+
-+    if focused_is_sp {
-+        return scratchpad_move();
-+    }
-+
-+    {
-+        let mut state = STATE.write().expect("Could not write() STATE.");
-+        for id in &ids {
-+            state.hidden_scratchpad_win_ids.remove(id);
++            })?;
++            Ok(format!(
++                "Moved {i} scratchpad windows to workspace with id {focused_ws_id}."
++            ))
 +        }
      }
-+
-+    let i = try_for_each_and_count(ids, |id| {
-+        move_window_to_workspace_and_focus(
-+            id,
-+            WorkspaceReferenceArg::Id(focused_ws_id),
-+        )
-+    })?;
-+    Ok(format!(
-+        "Moved {i} scratchpad windows to workspace with id {focused_ws_id}."
-+    ))
  }
  
- fn list_scratchpad() -> Result<String, String> {
-@@ -980,3 +1120,98 @@
+@@ -980,3 +1080,47 @@
      let str = list_windows(scratch_wins);
      Ok(str)
  }
@@ -535,12 +518,7 @@
 +fn float_park(home_ws_id: u64, ids: &[u64]) -> Result<String, String> {
 +    let all_parked = {
 +        let mut state = STATE.write().expect("Could not write() STATE.");
-+        for &id in ids {
-+            if !state.scratchpad_win_ids.contains(&id) {
-+                state.parked_float_wins.insert(id, home_ws_id);
-+            }
-+        }
-+        state.all_parked_win_ids()
++        state.park_floats(home_ws_id, ids)
 +    };
 +    scratchpad_move_ids(&all_parked)
 +}
@@ -548,52 +526,7 @@
 +fn float_restore(ws_id: Option<u64>) -> Result<String, String> {
 +    let (target_ws_id, to_restore) = {
 +        let mut state = STATE.write().expect("Could not write() STATE.");
-+        let target_ws_id = ws_id
-+            .or_else(|| state.get_focused_workspace().map(|ws| ws.id))
-+            .ok_or_else(|| "No focused workspace.".to_owned())?;
-+
-+        let live_ws_ids: HashSet<u64> =
-+            state.all_workspaces.iter().map(|ws| ws.id).collect();
-+        let live_floating_ids: HashSet<u64> = state
-+            .all_windows
-+            .iter()
-+            .filter(|w| w.is_floating)
-+            .map(|w| w.id)
-+            .collect();
-+
-+        state
-+            .parked_float_wins
-+            .retain(|id, _| live_floating_ids.contains(id));
-+
-+        let matching: Vec<u64> = state
-+            .all_windows
-+            .iter()
-+            .filter(|w| {
-+                state.parked_float_wins.get(&w.id) == Some(&target_ws_id)
-+            })
-+            .map(|w| w.id)
-+            .collect();
-+
-+        let to_restore = if !matching.is_empty() {
-+            matching
-+        } else {
-+            state
-+                .all_windows
-+                .iter()
-+                .filter(|w| {
-+                    state
-+                        .parked_float_wins
-+                        .get(&w.id)
-+                        .is_some_and(|home| !live_ws_ids.contains(home))
-+                })
-+                .map(|w| w.id)
-+                .collect()
-+        };
-+
-+        for id in &to_restore {
-+            state.parked_float_wins.remove(id);
-+        }
-+        (target_ws_id, to_restore)
++        state.take_parked_floats_to_restore(ws_id)?
 +    };
 +
 +    if to_restore.is_empty() {
@@ -617,8 +550,7 @@
 +    for win in &state.all_windows {
 +        if let Some(&home_ws) = state.parked_float_wins.get(&win.id) {
 +            let line = format!(
-+                "id: {}, home-workspace: {}, on workspace: {:?}
-+",
++                "id: {}, home-workspace: {}, on workspace: {:?}\n",
 +                win.id, home_ws, win.workspace_id
 +            );
 +            s.push_str(&line);
@@ -626,6 +558,7 @@
 +    }
 +    Ok(s)
 +}
+diff -ruN a/src/daemon.rs b/src/daemon.rs
 --- a/src/daemon.rs
 +++ b/src/daemon.rs
 @@ -130,14 +130,24 @@
@@ -674,6 +607,7 @@
  /// Moves all follow-mode windows which are due to move to the focused
  /// workspace.
  fn move_follow_mode_windows(state: &State) -> Result<String, String> {
+diff -ruN a/src/state.rs b/src/state.rs
 --- a/src/state.rs
 +++ b/src/state.rs
 @@ -14,7 +14,7 @@
@@ -685,7 +619,30 @@
      sync::{LazyLock, RwLock},
  };
  
-@@ -28,6 +28,9 @@
+@@ -22,12 +22,32 @@
+ 
+ use crate::cmds::FollowPolicy;
+ 
++pub enum FocusTarget {
++    AlreadyFocused,
++    InPlace,
++    PullToWorkspace(u64),
++}
++
++pub enum ScratchpadToggleResult {
++    AddedNoMove,
++    AddedAndStash(Vec<u64>),
++    Removed,
++}
++
++pub enum ScratchpadShowAllPlan {
++    HideAll,
++    Show { focused_ws_id: u64, ids: Vec<u64> },
++}
++
+ pub struct State {
+     pub all_windows: VecDeque<Window>,
+     pub all_workspaces: Vec<Workspace>,
      /// The windows in follow-mode together with their policy.
      pub follow_mode_wins: HashMap<u64, FollowPolicy>,
      pub scratchpad_win_ids: Vec<u64>,
@@ -695,7 +652,7 @@
      pub mark_to_win_ids: HashMap<String, Vec<u64>>,
  }
  
-@@ -36,6 +39,18 @@
+@@ -36,6 +56,151 @@
          self.all_windows.iter().find(|w| w.is_focused).map(|w| w.id)
      }
  
@@ -711,28 +668,161 @@
 +        ids.into_iter().collect()
 +    }
 +
++    fn clear_float_tracking(&mut self, id: u64) {
++        self.scratchpad_win_ids.retain(|w| *w != id);
++        self.hidden_scratchpad_win_ids.remove(&id);
++        self.parked_float_wins.remove(&id);
++    }
++
++    pub fn prepare_focus_window(&mut self, id: u64) -> Result<FocusTarget, String> {
++        if self.get_focused_win_id() == Some(id) {
++            return Ok(FocusTarget::AlreadyFocused);
++        }
++        let is_stashed = self.scratchpad_win_ids.contains(&id)
++            || self.parked_float_wins.contains_key(&id);
++        if is_stashed {
++            let focused_ws_id = self.focused_workspace_id_or_err()?;
++            self.hidden_scratchpad_win_ids.remove(&id);
++            self.parked_float_wins.remove(&id);
++            Ok(FocusTarget::PullToWorkspace(focused_ws_id))
++        } else {
++            Ok(FocusTarget::InPlace)
++        }
++    }
++
++    pub fn toggle_scratchpad(
++        &mut self,
++        id: u64,
++        no_move: bool,
++    ) -> ScratchpadToggleResult {
++        self.parked_float_wins.remove(&id);
++        if let Some(idx) = self.scratchpad_win_ids.iter().position(|x| *x == id)
++        {
++            self.scratchpad_win_ids.remove(idx);
++            self.hidden_scratchpad_win_ids.remove(&id);
++            ScratchpadToggleResult::Removed
++        } else {
++            self.scratchpad_win_ids.push(id);
++            if no_move {
++                self.hidden_scratchpad_win_ids.remove(&id);
++                ScratchpadToggleResult::AddedNoMove
++            } else {
++                self.hidden_scratchpad_win_ids.insert(id);
++                ScratchpadToggleResult::AddedAndStash(self.all_parked_win_ids())
++            }
++        }
++    }
++
++    pub fn mark_all_scratchpad_hidden(&mut self) -> Option<Vec<u64>> {
++        if self.scratchpad_win_ids.is_empty() {
++            return None;
++        }
++        self.hidden_scratchpad_win_ids
++            .extend(self.scratchpad_win_ids.iter().copied());
++        Some(self.all_parked_win_ids())
++    }
++
++    pub fn mark_scratchpad_visible(&mut self, id: u64) {
++        self.hidden_scratchpad_win_ids.remove(&id);
++    }
++
++    pub fn take_scratchpad_show_all(
++        &mut self,
++    ) -> Result<ScratchpadShowAllPlan, String> {
++        if self.focused_win_is_scratchpad_window() {
++            return Ok(ScratchpadShowAllPlan::HideAll);
++        }
++        let focused_ws_id = self.focused_workspace_id_or_err()?;
++        let ids: Vec<u64> = self
++            .all_windows
++            .iter()
++            .filter(|w| self.scratchpad_win_ids.contains(&w.id))
++            .map(|w| w.id)
++            .collect();
++        for id in &ids {
++            self.hidden_scratchpad_win_ids.remove(id);
++        }
++        Ok(ScratchpadShowAllPlan::Show { focused_ws_id, ids })
++    }
++
++    pub fn park_floats(&mut self, home_ws_id: u64, ids: &[u64]) -> Vec<u64> {
++        for &id in ids {
++            if !self.scratchpad_win_ids.contains(&id) {
++                self.parked_float_wins.insert(id, home_ws_id);
++            }
++        }
++        self.all_parked_win_ids()
++    }
++
++    pub fn take_parked_floats_to_restore(
++        &mut self,
++        ws_id: Option<u64>,
++    ) -> Result<(u64, Vec<u64>), String> {
++        let target_ws_id = ws_id
++            .or_else(|| self.get_focused_workspace().map(|ws| ws.id))
++            .ok_or_else(|| "No focused workspace.".to_owned())?;
++
++        let live_ws_ids: HashSet<u64> =
++            self.all_workspaces.iter().map(|ws| ws.id).collect();
++        let live_floating_ids: HashSet<u64> = self
++            .all_windows
++            .iter()
++            .filter(|w| w.is_floating)
++            .map(|w| w.id)
++            .collect();
++
++        self.parked_float_wins
++            .retain(|id, _| live_floating_ids.contains(id));
++
++        let matching: Vec<u64> = self
++            .all_windows
++            .iter()
++            .filter(|w| self.parked_float_wins.get(&w.id) == Some(&target_ws_id))
++            .map(|w| w.id)
++            .collect();
++
++        let to_restore = if !matching.is_empty() {
++            matching
++        } else {
++            self.all_windows
++                .iter()
++                .filter(|w| {
++                    self.parked_float_wins
++                        .get(&w.id)
++                        .is_some_and(|home| !live_ws_ids.contains(home))
++                })
++                .map(|w| w.id)
++                .collect()
++        };
++
++        for id in &to_restore {
++            self.parked_float_wins.remove(id);
++        }
++        Ok((target_ws_id, to_restore))
++    }
++
      /// Returns whether the currently focused window is a scratchpad window.
      pub fn focused_win_is_scratchpad_window(&self) -> bool {
          self.get_focused_win_id()
-@@ -62,6 +77,8 @@
+@@ -61,7 +226,7 @@
+ 
          // If it's not floating, then it's no scratchpad window anymore.
          if !win.is_floating {
-             self.scratchpad_win_ids.retain(|w| *w != id);
-+            self.hidden_scratchpad_win_ids.remove(&id);
-+            self.parked_float_wins.remove(&id);
+-            self.scratchpad_win_ids.retain(|w| *w != id);
++            self.clear_float_tracking(id);
          }
  
          // A window can become focused via a WindowOpenedOrChanged event (which
-@@ -102,6 +119,8 @@
+@@ -101,7 +266,7 @@
+     pub fn window_closed(&mut self, id: &u64) -> Result<String, String> {
          self.all_windows.retain(|w| w.id != *id);
          self.follow_mode_wins.remove(id);
-         self.scratchpad_win_ids.retain(|i| i != id);
-+        self.hidden_scratchpad_win_ids.remove(id);
-+        self.parked_float_wins.remove(id);
+-        self.scratchpad_win_ids.retain(|i| i != id);
++        self.clear_float_tracking(*id);
          for v in self.mark_to_win_ids.values_mut() {
              v.retain(|i| i != id);
          }
-@@ -111,6 +130,53 @@
+@@ -111,6 +276,53 @@
          ))
      }
  
@@ -786,7 +876,7 @@
      pub fn window_urgency_changed(
          &mut self,
          id: u64,
-@@ -260,11 +326,14 @@
+@@ -260,11 +472,14 @@
  
      pub fn is_bottom_workspace_focused(&self) -> bool {
          if let Some(ws) = self.get_focused_workspace() {
@@ -806,7 +896,7 @@
              // It's the bottom workspace if the max index of all workspaces on
              // the same output is this workspace's index + 1 because there is
              // always one empty workspace at the bottom.
-@@ -276,13 +345,13 @@
+@@ -276,13 +491,13 @@
  
      /// Returns whether the focused workspace is a scratchpad workspace, i.e.,
      /// the bottom-most non-empty workspace of its output which holds nothing
@@ -825,7 +915,7 @@
          // above the bottom-most non-empty one is out of the question.
          if !self.is_bottom_workspace_focused() {
              return false;
-@@ -299,13 +368,11 @@
+@@ -299,13 +514,11 @@
              .filter(|w| w.workspace_id == Some(ws_id))
              .peekable();
  
@@ -843,7 +933,7 @@
      }
  }
  
-@@ -315,6 +382,149 @@
+@@ -315,6 +528,233 @@
          all_workspaces: Vec::new(),
          follow_mode_wins: HashMap::new(),
          scratchpad_win_ids: vec![],
@@ -852,7 +942,6 @@
          mark_to_win_ids: HashMap::new(),
      })
  });
-+
 +
 +#[cfg(test)]
 +mod tests {
@@ -991,5 +1080,90 @@
 +        assert_eq!(st.hidden_scratchpad_win_ids, HashSet::from([2]));
 +        assert_eq!(st.parked_float_wins, HashMap::from([(5, 2)]));
 +        assert_eq!(st.mark_to_win_ids.get("m"), Some(&vec![1]));
++    }
++
++    #[test]
++    fn park_floats_skips_scratchpad_and_restores_matching_before_orphans() {
++        let mut st = empty_state();
++        st.all_workspaces = vec![
++            make_workspace(1, 1, true),
++            make_workspace(2, 2, false),
++            make_workspace(9, 9, false),
++        ];
++        st.all_windows = VecDeque::from([
++            make_window(10, Some(9), true, false),
++            make_window(11, Some(9), true, false),
++            make_window(20, Some(1), true, false),
++            make_window(30, Some(9), false, false),
++        ]);
++        st.scratchpad_win_ids = vec![20];
++        st.parked_float_wins.insert(30, 1);
++
++        let parked = st.park_floats(1, &[10, 20]);
++        assert!(!parked.contains(&20));
++        assert_eq!(st.parked_float_wins.get(&10), Some(&1));
++
++        let _ = st.park_floats(2, &[11]);
++        assert_eq!(st.parked_float_wins.get(&11), Some(&2));
++
++        // Restoring ws 1 prunes tiled 30, restores only 10, and keeps ws 2's float 11 parked.
++        let (ws_id, to_restore) = st.take_parked_floats_to_restore(None).unwrap();
++        assert_eq!(ws_id, 1);
++        assert_eq!(to_restore, vec![10]);
++        assert!(!st.parked_float_wins.contains_key(&30));
++        assert_eq!(st.parked_float_wins, HashMap::from([(11, 2)]));
++
++        // Once home workspace 2 disappears, 11 is recovered as an orphan onto ws 1.
++        st.all_workspaces.retain(|ws| ws.id != 2);
++        let (ws_id, to_restore) = st.take_parked_floats_to_restore(None).unwrap();
++        assert_eq!(ws_id, 1);
++        assert_eq!(to_restore, vec![11]);
++        assert!(st.parked_float_wins.is_empty());
++
++        // Enrolling an already-parked window in scratchpad removes its parked entry.
++        let _ = st.park_floats(1, &[10]);
++        assert!(matches!(
++            st.toggle_scratchpad(10, true),
++            ScratchpadToggleResult::AddedNoMove
++        ));
++        assert!(!st.parked_float_wins.contains_key(&10));
++    }
++
++    #[test]
++    fn prepare_focus_window_unstashes_scratchpad_and_parked_windows() {
++        let mut st = empty_state();
++        st.all_workspaces = vec![
++            make_workspace(1, 1, true),
++            make_workspace(9, 9, false),
++        ];
++        st.all_windows = VecDeque::from([
++            make_window(1, Some(1), false, true),
++            make_window(2, Some(1), false, false),
++            make_window(3, Some(9), true, false),
++            make_window(4, Some(9), true, false),
++        ]);
++        st.scratchpad_win_ids = vec![3];
++        st.hidden_scratchpad_win_ids = HashSet::from([3]);
++        st.parked_float_wins = HashMap::from([(4, 1)]);
++
++        assert!(matches!(
++            st.prepare_focus_window(1).unwrap(),
++            FocusTarget::AlreadyFocused
++        ));
++        assert!(matches!(
++            st.prepare_focus_window(2).unwrap(),
++            FocusTarget::InPlace
++        ));
++        assert!(matches!(
++            st.prepare_focus_window(3).unwrap(),
++            FocusTarget::PullToWorkspace(1)
++        ));
++        assert!(!st.hidden_scratchpad_win_ids.contains(&3));
++
++        assert!(matches!(
++            st.prepare_focus_window(4).unwrap(),
++            FocusTarget::PullToWorkspace(1)
++        ));
++        assert!(!st.parked_float_wins.contains_key(&4));
 +    }
 +}
