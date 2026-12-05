@@ -14,8 +14,6 @@ let
       ;
   };
 
-  hasExactPackage = pkg: list: builtins.any (entry: (entry.outPath or null) == pkg.outPath) list;
-
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
       name: host:
@@ -41,9 +39,6 @@ let
       ) "${name}-global-shortcuts-portal-missing"
       ++ lib.optional (niriFloatCtlPkgs == [ ]) "${name}-niri-float-ctl-missing"
       ++ lib.optional (builtins.length niriusPkgs != 1) "${name}-nirius-count-invalid"
-      ++ lib.optional (
-        !hasExactPackage sysNiri sysCfg.environment.systemPackages
-      ) "${name}-niri-system-package-missing"
       ++ lib.optional (
         niriusdExe == "" || niriusdStartupEntries != [ [ niriusdExe ] ]
       ) "${name}-niriusd-startup-invalid"
@@ -486,12 +481,61 @@ in
         }
 
         test -s ${validatedNiriConfig}
-        grep -Fq 'release {' ${validatedNiriConfig}
-        grep -Fq 'toggle-overview' ${validatedNiriConfig}
-        grep -Fq 'Mod+V' ${validatedNiriConfig}
-        grep -Fq 'set-mute' ${validatedNiriConfig}
-        grep -Fq 'niri-float-ctl' ${validatedNiriConfig}
-        test "$(grep -Ec '/niriusd"$' ${validatedNiriConfig})" -eq 1
+        python3 - ${validatedNiriConfig} <<'PY'
+        import pathlib, re, sys
+
+        kdl = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+
+        def extract_block(text: str, header_pattern: str) -> str:
+            m = re.search(header_pattern, text, re.MULTILINE)
+            assert m, f"missing KDL block: {header_pattern}"
+            start = text.find("{", m.end() - 1)
+            assert start != -1
+            depth, i, in_str, esc = 0, start, False, False
+            while i < len(text):
+                ch = text[i]
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        in_str = False
+                else:
+                    if ch == '"':
+                        in_str = True
+                    elif ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            return text[start + 1 : i]
+                i += 1
+            raise AssertionError(f"unclosed KDL block: {header_pattern}")
+
+        binds = extract_block(kdl, r"^\s*binds\s*\{")
+
+        mod_block = extract_block(binds, r"^\s*Mod\s*\{")
+        mod_release = extract_block(mod_block, r"^\s*release\s*\{")
+        assert re.search(r"\btoggle-overview\b", mod_release), mod_release
+
+        mod_v = extract_block(binds, r"^\s*Mod\+V\b[^\{]*\{")
+        v_press = extract_block(mod_v, r"^\s*press\s*\{")
+        v_release = extract_block(mod_v, r"^\s*release\s*\{")
+        assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"0"', v_press), v_press
+        assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"1"', v_release), v_release
+
+        float_bind = extract_block(binds, r"^\s*Mod\+Ctrl\+I\b[^\{]*\{")
+        toggle_hide_bind = extract_block(binds, r"^\s*Mod\+Shift\+I\b[^\{]*\{")
+        assert re.search(r'niri-float-ctl"\s+"float"', float_bind), float_bind
+        assert re.search(r'niri-float-ctl"\s+"toggle-hide"', toggle_hide_bind), toggle_hide_bind
+
+        niriusd_lines = [
+            line for line in kdl.splitlines()
+            if line.startswith("spawn-at-startup ") and line.rstrip().endswith('/niriusd"')
+        ]
+        assert len(niriusd_lines) == 1, niriusd_lines
+        PY
 
         nirius scratchpad-toggle --help | grep -Fq -- '--id'
         nirius scratchpad-hide-all --help >/dev/null

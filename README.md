@@ -199,8 +199,7 @@ opens an unrelated recent-window switcher. Print / Ctrl+Print / Alt+Print retain
 region / screen / window capture. Device keys retain volume, brightness, and
 playback control. Launches, closes, toggles, layer switches, column membership
 edits, preset cycles, and captures do not repeat while held; directional
-navigation, rearrangement, and size increments do. Workstations track
-`niri-unstable` from `niri-nix` (`26.04-unstable-2026-11-28`) for animated
+navigation, rearrangement, and size increments do. Workstations track `niri-unstable` from `niri-nix` for animated
 cross-workspace window movement, bare-`Super` release overview, guaranteed
 press/release binds (`Super+V` push-to-talk), and the `GlobalShortcuts` portal
 via `xdg-desktop-portal-gnome`.
