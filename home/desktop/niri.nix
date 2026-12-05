@@ -27,7 +27,10 @@ let
       ''
         mkdir -p "$out/bin"
         cc -O2 -std=c11 -Wall -Wextra -Werror \
-          ${./niri-float-ctl.c} \
+          -I${./niri-float-ctl} \
+          ${./niri-float-ctl/main.c} \
+          ${./niri-float-ctl/ipc.c} \
+          ${./niri-float-ctl/state.c} \
           $(pkg-config --cflags --libs jansson) -lm \
           -o "$out/bin/niri-float-ctl"
       '';
