@@ -12,8 +12,8 @@ Options:
   -h, --help    Show this help and next agenix enrollment steps
 
 Next steps after printing the public key:
-  1. Add the host key and admin recovery key to hosts/$HOST_NAME/tailscale-agenix-rules.nix.
-  2. Rekey/create hosts/$HOST_NAME/tailscale-cloudflare-dns.age and wire dnsSecretEnrollment.
+  1. Add the host key and admin recovery key to hosts/$HOST_NAME/tailscale-agenix-rules.nix (and any other host agenix rules).
+  2. Rekey/create hosts/$HOST_NAME/tailscale-cloudflare-dns.age (and any other host secrets) and wire dnsSecretEnrollment.
   3. Apply with nh os switch.
 EOF
 }
@@ -114,6 +114,6 @@ case "$mode" in
     fi
     pub_key="$(run_as_root age-keygen -y "$KEY_PATH")"
     printf 'Public key: %s\n' "$pub_key"
-    printf 'Next: update hosts/%s/tailscale-agenix-rules.nix and rekey DNS secret before nh os switch.\n' "$HOST_NAME"
+    printf 'Next: update hosts/%s/tailscale-agenix-rules.nix (and any other host agenix rules) and rekey secrets before nh os switch.\n' "$HOST_NAME"
     ;;
 esac
