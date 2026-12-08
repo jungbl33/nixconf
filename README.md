@@ -562,7 +562,7 @@ Tailscale IP `100.96.78.10`), use the host-scoped `host-setup aven`
 (`host-setup-aven`) wrapper or run the underlying commands directly:
 
 ```sh
-# On Orion (as jungblee; supports --status and --force)
+# On Orion (as jungblee; supports --status, --join, and --force)
 host-setup aven
 # Equivalent underlying steps:
 # aven server setup --url https://orion.tailscale.jungbl33.com
@@ -576,10 +576,13 @@ host-setup aven
 # aven config set sync.enabled true
 # aven daemon install
 
-# Add laptops or the iOS/Android Aven app
+# Add laptops or the iOS/Android Aven app (keep Tailscale enabled on the phone)
 host-setup aven --invite
 # Equivalent underlying command:
 # aven sync invite
+
+# Join Orion's own client DB for T3 agents (aven is on Orion T3 PATH) and aven-mcp
+host-setup aven --join
 ```
 
 `aven-server.service` is gated by
@@ -591,13 +594,34 @@ with the `agenix`-encrypted token in `hosts/orion/aven-cloudflare-dns.age`
 `RULES=./aven-agenix-rules.nix nix run ../..#agenix -- --rekey -i /path/to/recovery.agekey`),
 and Caddy terminates HTTPS on port `443` with HTTP redirects disabled while the
 host firewall allows port `443` only on `tailscale0`, keeping the public
-interface closed on ports `80`, `443`, and `3746`. The sync
-server holds only client-encrypted data and is not a backup; keep local backups
-(`aven backup`) separately. Package and configuration checks do not prove live
-ACME certificate issuance, TLS handshakes, sync, mobile pairing, or the desktop
-reminder daemon. Removing `exp/aven` from the composition removes the package
-and Orion units while leaving local SQLite databases under `~/.local/state/aven`
-for user review.
+interface closed on ports `80`, `443`, `3746`, and `3747`.
+
+For cloud MCP clients such as **Grok Bot**, `hosts/orion/aven.nix` also declares
+`aven-mcp.service` (`aven mcp --http --bind 127.0.0.1:3747 --sync`, refusing to
+start with exit `78` until `host-setup aven --join` completes) and
+`aven-mcp-tunnel.service` (`cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:0 run`).
+Both remain dormant until two `agenix` secrets are encrypted under
+`hosts/orion/aven-agenix-rules.nix` and wired via `mcpEnrollment` in
+`hosts/orion/default.nix`:
+
+1. `hosts/orion/aven-mcp-token.age`: `AVEN_MCP_TOKEN=<64-hex-token>` (generate with
+   `openssl rand -hex 32`; grants full read/write/delete access across all Aven
+   workspaces — Aven MCP has no read-only mode, and task content read by Grok Bot
+   leaves E2EE sync to xAI's cloud).
+2. `hosts/orion/aven-mcp-tunnel-token.age`: `TUNNEL_TOKEN=<cloudflare-tunnel-token>`
+   for a Cloudflare Zero Trust Tunnel routing e.g. `https://aven-mcp.jungbl33.com`
+   (path `/mcp`) to `http://127.0.0.1:3747`.
+3. In Grok Bot, add a Custom MCP connector for `https://aven-mcp.jungbl33.com/mcp`
+   (Streamable HTTP, `Authorization: Bearer <token>`). For **Grok Bot → T3 Code**,
+   copy Orion's existing T3 Connect MCP URL (**Settings → Sharing & access → MCP URL**)
+   and add it as an OAuth Custom MCP connector without opening any new tunnel.
+
+The sync server holds only client-encrypted data and is not a backup; keep local
+backups (`aven backup`) separately. Package and configuration checks do not prove
+live ACME certificate issuance, TLS handshakes, sync, mobile pairing, Cloudflare
+Tunnel reachability, Grok Bot MCP calls, or the desktop reminder daemon. Removing
+`exp/aven` from the composition removes the package and Orion units while leaving
+local SQLite databases under `~/.local/state/aven` for user review.
 
 ### T3 Code on Orion
 

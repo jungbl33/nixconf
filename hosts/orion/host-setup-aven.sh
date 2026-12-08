@@ -1,20 +1,32 @@
-# host-setup: Initialize Aven sync server on Orion and start aven-server.service
+# host-setup: Initialize Orion Aven sync server, join Orion client sync, or check MCP/tunnel status
 usage() {
   cat <<EOF
-Usage: host-setup-aven [--status] [--force]
+Usage: host-setup-aven [--status] [--join] [--force]
 
-Initialize Orion's encrypted Aven sync server (https://$SYNC_DOMAIN) as jungblee
-and start aven-server.service.
+Initialize Orion's encrypted Aven sync server (https://$SYNC_DOMAIN) as jungblee,
+start aven-server.service, or join Orion's local Aven client database for
+T3 agents and aven-mcp.service.
 
 Options:
-  --status    Check $SERVER_DATA_PATH and systemd units (exits non-zero if down)
+  --status    Check server DB, client sync, aven-server, caddy, aven-mcp, and aven-mcp-tunnel
+  --join      Join Orion's local Aven client ($CLIENT_DATA_PATH) via an invite from an existing device
   --force     Re-run 'aven server setup' even if the server SQLite DB already exists
   -h, --help  Show this help and post-setup steps
 EOF
 }
 
-mode="setup"
+mode=""
 force=false
+
+set_mode() {
+  local next_mode="$1" flag="$2"
+  if [[ -n "$mode" && "$mode" != "$next_mode" ]]; then
+    printf 'host-setup-aven: %s cannot be combined with --%s\n' "$flag" "$mode" >&2
+    usage >&2
+    exit 2
+  fi
+  mode="$next_mode"
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -23,7 +35,11 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --status)
-      mode="status"
+      set_mode "status" "$1"
+      shift
+      ;;
+    --join)
+      set_mode "join" "$1"
       shift
       ;;
     --force)
@@ -38,8 +54,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$mode" == "status" && "$force" == "true" ]]; then
-  printf 'host-setup-aven: --force cannot be combined with --status\n' >&2
+mode="${mode:-setup}"
+
+if [[ "$force" == "true" && "$mode" != "setup" ]]; then
+  printf 'host-setup-aven: --force cannot be combined with --%s\n' "$mode" >&2
   usage >&2
   exit 2
 fi
@@ -58,13 +76,40 @@ if [[ "$mode" == "status" ]]; then
   if ! systemctl is-active --quiet caddy; then
     rc=1
   fi
-  systemctl status "acme-$SYNC_DOMAIN" caddy aven-server --no-pager || true
+  for unit in aven-mcp aven-mcp-tunnel; do
+    if [[ "$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)" == "failed" ]]; then
+      rc=1
+    fi
+  done
+  printf '\nOrion client sync:\n'
+  "$AVEN_BIN" sync status || true
+  printf '\nSystemd units:\n'
+  systemctl status "acme-$SYNC_DOMAIN" caddy aven-server aven-mcp aven-mcp-tunnel --no-pager || true
   exit "$rc"
 fi
 
 if [[ "$(id -u)" -eq 0 ]]; then
-  printf 'host-setup-aven: run as jungblee (not root) so %s stays user-owned.\n' "$SERVER_DATA_PATH" >&2
+  printf 'host-setup-aven: run as jungblee (not root) so Aven databases stay user-owned.\n' >&2
   exit 1
+fi
+
+if [[ "$mode" == "join" ]]; then
+  status_json="$("$AVEN_BIN" sync status --json 2>/dev/null || true)"
+  if [[ -n "$status_json" ]] && jq -e '.state != "not-set-up" and (.server | type == "string" and length > 0)' <<<"$status_json" >/dev/null 2>&1; then
+    printf 'Orion Aven client sync is already configured.\n'
+    "$AVEN_BIN" sync status || true
+  else
+    "$AVEN_BIN" sync join
+  fi
+  "$AVEN_BIN" config set sync.enabled true
+  if [[ "$(systemctl show -p ConditionResult --value aven-mcp 2>/dev/null || true)" == "yes" ]]; then
+    sudo systemctl restart aven-mcp
+  fi
+  if [[ "$(systemctl show -p ConditionResult --value aven-mcp-tunnel 2>/dev/null || true)" == "yes" ]]; then
+    sudo systemctl restart aven-mcp-tunnel
+  fi
+  systemctl status aven-mcp aven-mcp-tunnel --no-pager || true
+  exit 0
 fi
 
 if [[ ! -f "$SERVER_DATA_PATH" || "$force" == "true" ]]; then

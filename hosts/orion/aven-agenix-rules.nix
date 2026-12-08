@@ -6,4 +6,6 @@ let
 in
 {
   "aven-cloudflare-dns.age".publicKeys = [ orion ] ++ recovery;
+  "aven-mcp-token.age".publicKeys = [ orion ] ++ recovery;
+  "aven-mcp-tunnel-token.age".publicKeys = [ orion ] ++ recovery;
 }

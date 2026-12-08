@@ -4,6 +4,7 @@
   claudeCodePackage,
   t3CodePackage,
   agenixNixosModule,
+  extraPathPackages ? [ ],
 }:
 {
   config,
@@ -230,37 +231,40 @@ let
     '';
   };
 
-  providerPath = lib.makeBinPath [
-    codexPackage
-    antigravityPackage
-    claudeCodePackage
-    pkgs.bashInteractive
-    pkgs.coreutils
-    pkgs.curl
-    pkgs.direnv
-    pkgs.findutils
-    pkgs.gawk
-    pkgs.gh
-    pkgs.git
-    pkgs.glibc.bin
-    pkgs.gnugrep
-    pkgs.gnused
-    pkgs.gnutar
-    pkgs.gzip
-    pkgs.jq
-    pkgs.jujutsu
-    pkgs.mise
-    pkgs.nix
-    pkgs.openssh
-    pkgs.procps
-    pkgs.python3
-    pkgs.ripgrep
-    pkgs.tailscale
-    pkgs.unzip
-    pkgs.util-linux
-    pkgs.which
-    pkgs.xz
-  ];
+  providerPath = lib.makeBinPath (
+    [
+      codexPackage
+      antigravityPackage
+      claudeCodePackage
+      pkgs.bashInteractive
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.direnv
+      pkgs.findutils
+      pkgs.gawk
+      pkgs.gh
+      pkgs.git
+      pkgs.glibc.bin
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.gnutar
+      pkgs.gzip
+      pkgs.jq
+      pkgs.jujutsu
+      pkgs.mise
+      pkgs.nix
+      pkgs.openssh
+      pkgs.procps
+      pkgs.python3
+      pkgs.ripgrep
+      pkgs.tailscale
+      pkgs.unzip
+      pkgs.util-linux
+      pkgs.which
+      pkgs.xz
+    ]
+    ++ extraPathPackages
+  );
 
   secondbrainPreflight = pkgs.writeShellApplication {
     name = "t3-orion-secondbrain-preflight";
