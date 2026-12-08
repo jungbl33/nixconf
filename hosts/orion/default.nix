@@ -26,6 +26,7 @@
         t3CodePackage
         agenixNixosModule
         ;
+      extraPathPackages = [ avenPackage ];
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
