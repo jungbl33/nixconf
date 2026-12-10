@@ -107,8 +107,8 @@ Neumann, Torvalds, and Turing use the same NetworkManager/systemd-resolved,
 Bluetooth, PipeWire/WirePlumber, UDisks2/GVfs, and fwupd configuration from
 `roles/jungblee-workstation/system.nix`. NetworkManager keeps running until the
 switch's restart phase, and Bluetooth controllers are enabled on boot. Disk
-and file-manager integration no longer depends on GNOME or Torvalds' fingerprint
-module. fwupd makes firmware updates available (ordered after Polkit, with the hourly
+and file-manager integration runs through UDisks2 and GVfs without requiring a
+GNOME desktop. fwupd makes firmware updates available (ordered after Polkit, with the hourly
 `fwupd-refresh` timer disabled so transient LVFS/network errors cannot break
 switches) and does not install them automatically.
 
@@ -566,28 +566,28 @@ that its remote controls reach the page before signing in.
 
 #### Browser and HTML previews
 
-T3 manages a hash-pinned Chrome for Testing headless shell under
-`~/.local/state/t3code/orion/tools/chrome-headless-shell/`. Its first use may
-download the browser; outbound access to `storage.googleapis.com` and writable
-T3 state are prerequisites. `html_preview` and general headless profiles use
-it. Orion's native Electron uses T3's built-in
-persistent `default` profile. Backend profile registration and native/headless
-selection remain upstream; upstream now also supplies the native viewport to
-viewers. An unattached native tab can use a separate
+The cached `llm-agents` T3 package patches `PreviewBrowser.ts` on Linux to run
+Nixpkgs' `playwright-driver.components.chromium-headless-shell` directly from
+the Nix store rather than downloading Chrome for Testing into `$T3CODE_HOME`.
+`html_preview` and general headless profiles use that Nix-packaged headless
+shell. Orion's native Electron uses T3's built-in persistent `default` profile.
+Backend profile registration, native/headless selection, and native viewport
+publication remain upstream. An unattached native tab can use a separate
 headless context, so verify the actual runtime and account rather than treating the
 profile name as authentication evidence.
 `html_render` can publish an HTML answer even when the browser fails,
 so successful publication alone does not verify rendering.
 
-`hosts/orion/t3/t3-runtime.nix` supplies the browser's libraries through a
-service-local `NIX_LD` and `NIX_LD_LIBRARY_PATH`, using Orion's package
-set and existing host nix-ld loader. A private Fontconfig configuration supplies
-DejaVu, Noto CJK Sans and color emoji. The cached original T3 and browser
-executables stay unchanged; Orion uses the upstream desktop output without a
-local overlay. Electron and its backend inherit only T3's exact libsecret library path.
+`hosts/orion/t3/t3-runtime.nix` retains a service-local `NIX_LD` and
+`NIX_LD_LIBRARY_PATH` (using Orion's package set and host nix-ld loader) so any
+other downloaded foreign ELF tools keep working without altering the cached T3
+package or exposing a global `LD_LIBRARY_PATH` to Nix-packaged providers. A
+private Fontconfig configuration supplies DejaVu, Noto CJK Sans and color
+emoji. Orion uses the upstream desktop output without a local overlay, and
+Electron and its backend inherit only T3's exact libsecret library path.
 `T3CODE_SERVER_BROWSER_SANDBOX=1` retains
 Chrome's sandbox under the nonroot service. Do not use `sudo t3 browser setup`,
-patch the downloaded binary, or disable the sandbox to repair NixOS libraries.
+patch downloaded binaries, or disable the sandbox to repair NixOS libraries.
 
 When troubleshooting previews, check the runtime in `preview_status` and
 open a disposable page. For HTML previews, include the text and emoji that
@@ -911,8 +911,8 @@ current lifecycle and recovery boundary are recorded in
 which supersedes the historical manual decision in
 [ADR 0004](docs/adr/0004-run-obsidian-sync-manually-in-tmux.md).
 
-The shared `a` alias and tmux bindings remain general interactive tools; they
-no longer own Obsidian Sync. `a` creates or reattaches the `main` session.
+The shared `a` alias and tmux bindings are general interactive tools; Obsidian
+Sync runs as a dedicated Orion user service. `a` creates or reattaches the `main` session.
 Detach with `Ctrl-a d`; use `Ctrl-a c` for a window, `Ctrl-a |` / `Ctrl-a -`
 for panes, `Ctrl-a h/j/k/l` to move, `Ctrl-a H/J/K/L` to resize, `Ctrl-a z` to
 zoom, and `Ctrl-a [` for vi-style copy mode.
@@ -1023,10 +1023,14 @@ dialogs go through XDG Desktop Portal and Niri routes FileChooser to the GTK
 portal. There is no Kvantum package or theme, and use of GTK/GNOME portal
 backends does not install or delegate appearance to a full GNOME desktop.
 
-The evaluation-time desktop-theme contract checks packages, effective toolkit
-options (`qt.style.name == "Fusion"`, `qt.style.package == null`), Qt session
-variables, `/gtk/apply.sh` runtime hook wiring, and portal routing on
-Neumann, Torvalds, and Turing. Doctor separately compares the active
+The evaluation-time `desktop-theme-contract` checks packages, GTK
+version/runtime-owner policy, `qt.style.package == null`, `qt5ct`/`qt6ct`
+Appearance (`style == "Fusion"`, custom palette, WhiteSur icons,
+`xdgdesktopportal`) and Sarasa font settings, Qt session variables
+(`QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE`), and FileChooser GTK portal
+routing on Neumann, Torvalds, and Turing; `theme-projection-contract` checks
+`/gtk/apply.sh` runtime hook wiring, Noctalia foreground startup, and community
+template projection. Doctor separately compares the active
 generation's GTK 3/4 settings and root imports, both qtct configuration files,
 and the live GSettings GTK theme and color scheme against the current Noctalia
 receipt mode. These checks do not prove every application's visual result or
@@ -1156,7 +1160,8 @@ PiP, Ghostty with Helix/Yazi, and Zed in both light and dark modes. Configuratio
 validation alone does not prove the rendered effect or GPU cost.
 
 Niri starts `apply-noctalia-community-themes` independently and in parallel.
-This best-effort worker owns its small root initialization and cleanup plus the
+This best-effort worker owns its small mutable root initialization (Bat and
+Fastfetch) plus the
 bounded cache observation, forced `templates-apply` requests, and resulting
 bootstrap status evidence. It never starts, supervises, or restarts Noctalia,
 and its failure cannot block the shell's startup or continued operation.
@@ -1356,7 +1361,7 @@ canonical file, then abandon or refine the JJ change.
 ```nu
 nix flake check --keep-going
 nu scripts/doctor.nu                 # infer the current host
-nu scripts/doctor.nu --host neumann # select the migrated desktop
+nu scripts/doctor.nu --host neumann # select the desktop workstation
 nu scripts/doctor.nu --host orion   # select Orion; reject a known-host mismatch
 nu scripts/doctor.nu --host turing  # select the GX701GX workstation
 ```

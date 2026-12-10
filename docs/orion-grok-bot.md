@@ -13,14 +13,14 @@ Orion에서 Grok Bot과 외부 브라우저 로그인 콜백을 구성하고 검
 
 ## 적용 후 설정 절차
 
-최초 적용에서 `~/.config/mimeapps.list` 충돌이 나면 기존 파일을 확인하고 한 번 보관한다. 기존 `t3code://` 연결은 Nix 선언에도 포함되어 있으며, 다른 수동 연결이 있다면 먼저 Nix 선언에 옮긴다. 기존 파일은 자동 병합하지 않으며 전역 백업이나 `force` 덮어쓰기를 켜지 않는다.
+적용 중 `~/.config/mimeapps.list` 소유권 충돌이 나면 기존 파일을 확인하고 보관한다. `t3code://` 연결은 Nix 선언에도 포함되어 있으며, 다른 수동 연결이 있다면 먼저 Nix 선언에 옮긴다. 기존 파일은 자동 병합하지 않으며 전역 백업이나 `force` 덮어쓰기를 켜지 않는다.
 
 ```nu
 open ~/.config/mimeapps.list
 mv -n ~/.config/mimeapps.list ~/.config/mimeapps.list.pre-nixconf
 ```
 
-이미 같은 백업이 있으면 덮어쓰지 말고 다른 보관 이름을 선택한다. 이 일회성 이행 뒤 적용을 다시 수행하면 이후 URL 연결은 Home Manager가 관리한다.
+이미 같은 백업이 있으면 덮어쓰지 말고 다른 보관 이름을 선택한다. 충돌 파일을 정리한 뒤 적용을 다시 수행하면 이후 URL 연결은 Home Manager가 관리한다.
 
 1. 승인된 관리자 경로에서 `nh os switch`로 적용한다. 이미 열린 세션에서의 최초 실행은 기존 비공개 provider console/Xfce에서 `grok-bot`으로 실행하고, 다음 Xfce 로그인부터는 XDG 항목이 실행한다.
 2. 암호화 키링을 잠금 해제한 뒤 Grok Bot에 직접 로그인하고, Chrome 인증 완료가 Orion 앱으로 돌아오는지 확인한다. 워크스테이션과 같은 계정을 사용하며 비밀번호·2FA는 인증 화면에서만 입력한다.
