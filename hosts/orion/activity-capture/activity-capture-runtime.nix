@@ -33,15 +33,36 @@ let
   '';
 
   secretaryPrompt = ./weekly-secretary-synthesis.md;
-  secretaryMcpArgs = builtins.toJSON [
-    "mcp"
-    "--vault-root"
-    vaultPath
-    "--state-root"
-    secondbrainState
-    "--profile"
-    "synthesizer"
-  ];
+  codexHomeRelative = lib.removePrefix "${homeDirectory}/" codexHome;
+  secretaryCodexProfileName = "weekly-secretary";
+  secretaryCodexProfilePath = "${codexHome}/${secretaryCodexProfileName}.config.toml";
+  secretaryCodexProfile =
+    (pkgs.formats.toml { }).generate "secondbrain-weekly-secretary-codex-profile.toml"
+      {
+        approval_policy = "never";
+        model_reasoning_effort = "high";
+        mcp_servers.secondbrain = {
+          command = secondbrainExecutable;
+          args = [
+            "mcp"
+            "--vault-root"
+            vaultPath
+            "--state-root"
+            secondbrainState
+            "--profile"
+            "synthesizer"
+          ];
+          default_tools_approval_mode = "approve";
+          enabled_tools = [
+            "secondbrain_context"
+            "secondbrain_activity_get"
+            "secondbrain_activity_synthesis_apply"
+          ];
+          required = true;
+          startup_timeout_sec = 15;
+          tool_timeout_sec = 120;
+        };
+      };
   secretaryOutputSchema = pkgs.writeText "secondbrain-weekly-secretary-output.schema.json" (
     builtins.toJSON {
       type = "object";
@@ -506,13 +527,13 @@ let
       output="$(mktemp "$runtime_dir/result.XXXXXX.json")"
       trap 'rm -f "$output"' EXIT
 
+      # Codex silently ignores a missing `-p` profile file and falls back to base
+      # `config.toml`; verify the synthesizer profile exists before invoking it.
+      test -f ${lib.escapeShellArg secretaryCodexProfilePath}
+
       ${lib.getExe codexPackage} \
         --strict-config \
-        -c 'approval_policy="never"' \
-        -c 'model_reasoning_effort="high"' \
-        -c 'mcp_servers.secondbrain.required=true' \
-        -c ${lib.escapeShellArg "mcp_servers.secondbrain.args=${secretaryMcpArgs}"} \
-        -c 'mcp_servers.secondbrain.enabled_tools=["secondbrain_context","secondbrain_activity_get","secondbrain_activity_synthesis_apply"]' \
+        -p ${lib.escapeShellArg secretaryCodexProfileName} \
         exec \
         --ephemeral \
         -C ${lib.escapeShellArg conversationWorkspace} \
@@ -569,121 +590,131 @@ let
   };
 in
 {
-  home-manager.users.${userName}.systemd.user = {
-    tmpfiles.rules = [
-      "d ${activityRuntime} 0700 - - -"
-      "d ${activityInbox} 0700 - - -"
-    ];
+  home-manager.users.${userName} = {
+    home.file."${codexHomeRelative}/${secretaryCodexProfileName}.config.toml".source =
+      secretaryCodexProfile;
 
-    services = {
-      t3-activity-export = {
-        Unit = {
-          Description = "Project T3 SQLite events into the private activity inbox";
-          StartLimitIntervalSec = 300;
-          StartLimitBurst = 10;
+    systemd.user = {
+      tmpfiles.rules = [
+        "d ${activityRuntime} 0700 - - -"
+        "d ${activityInbox} 0700 - - -"
+      ];
+
+      services = {
+        t3-activity-export = {
+          Unit = {
+            Description = "Project T3 SQLite events into the private activity inbox";
+            StartLimitIntervalSec = 300;
+            StartLimitBurst = 10;
+          };
+
+          Service = orionContract.userServiceHardening // {
+            Type = "oneshot";
+            ExecStart = lib.getExe activityExporter;
+            TimeoutStartSec = "1min";
+            KillMode = "control-group";
+            UMask = "0077";
+            Nice = 10;
+            IOSchedulingClass = "idle";
+          };
         };
 
-        Service = orionContract.userServiceHardening // {
-          Type = "oneshot";
-          ExecStart = lib.getExe activityExporter;
-          TimeoutStartSec = "1min";
-          KillMode = "control-group";
-          UMask = "0077";
-          Nice = 10;
-          IOSchedulingClass = "idle";
+        secondbrain-activity-capture = {
+          Unit = {
+            Description = "Drain private T3 exchanges into the typed weekly activity ledger";
+            Wants = [ "t3-activity-export.service" ];
+            After = [ "t3-activity-export.service" ];
+            ConditionFileIsExecutable = secondbrainExecutable;
+            ConditionPathIsDirectory = [
+              activityInbox
+              vaultPath
+            ];
+            StartLimitIntervalSec = 300;
+            # A level-active inbox path may wake this bounded runner repeatedly
+            # while a durable backlog drains. Allow that modest burst without
+            # weakening the five-minute safety window.
+            StartLimitBurst = 30;
+          };
+
+          Service = orionContract.userServiceHardening // {
+            Type = "oneshot";
+            ExecCondition = lib.getExe activityWorkPending;
+            ExecStart = lib.getExe activityCaptureRunner;
+            WorkingDirectory = conversationWorkspace;
+            TimeoutStartSec = "5min";
+            KillMode = "control-group";
+            UMask = "0077";
+          };
+        };
+
+        secondbrain-weekly-secretary = {
+          Unit = {
+            Description = "Synthesize human-readable weekly activity briefing and diary";
+            ConditionPathExists = [
+              "${codexHome}/auth.json"
+              "${codexHome}/config.toml"
+              secretaryCodexProfilePath
+            ];
+          };
+
+          Service = orionContract.userServiceHardening // {
+            Type = "oneshot";
+            # Start the real bounded units through systemd so path/timer races
+            # coalesce. A failed prerequisite fails this service and its normal
+            # restart catches up instead of waiting for the next daily cue.
+            ExecStartPre = [
+              (lib.getExe secondbrainPreflight)
+              "${pkgs.systemd}/bin/systemctl --user start --wait t3-activity-export.service secondbrain-activity-capture.service"
+            ];
+            ExecStart = lib.getExe secretaryRunner;
+            WorkingDirectory = conversationWorkspace;
+            Restart = "on-failure";
+            RestartSec = 300;
+            TimeoutStartSec = "20min";
+            KillMode = "control-group";
+            UMask = "0077";
+          };
         };
       };
 
-      secondbrain-activity-capture = {
-        Unit = {
-          Description = "Drain private T3 exchanges into the typed weekly activity ledger";
-          Wants = [ "t3-activity-export.service" ];
-          After = [ "t3-activity-export.service" ];
-          ConditionFileIsExecutable = secondbrainExecutable;
-          ConditionPathIsDirectory = [
-            activityInbox
-            vaultPath
-          ];
-          StartLimitIntervalSec = 300;
-          # A level-active inbox path may wake this bounded runner repeatedly
-          # while a durable backlog drains. Allow that modest burst without
-          # weakening the five-minute safety window.
-          StartLimitBurst = 30;
-        };
-
-        Service = orionContract.userServiceHardening // {
-          Type = "oneshot";
-          ExecCondition = lib.getExe activityWorkPending;
-          ExecStart = lib.getExe activityCaptureRunner;
-          WorkingDirectory = conversationWorkspace;
-          TimeoutStartSec = "5min";
-          KillMode = "control-group";
-          UMask = "0077";
-        };
-      };
-
-      secondbrain-weekly-secretary = {
-        Unit = {
-          Description = "Synthesize human-readable weekly activity briefing and diary";
-        };
-
-        Service = orionContract.userServiceHardening // {
-          Type = "oneshot";
-          # Start the real bounded units through systemd so path/timer races
-          # coalesce. A failed prerequisite fails this service and its normal
-          # restart catches up instead of waiting for the next daily cue.
-          ExecStartPre = [
-            (lib.getExe secondbrainPreflight)
-            "${pkgs.systemd}/bin/systemctl --user start --wait t3-activity-export.service secondbrain-activity-capture.service"
-          ];
-          ExecStart = lib.getExe secretaryRunner;
-          WorkingDirectory = conversationWorkspace;
-          Restart = "on-failure";
-          RestartSec = 300;
-          TimeoutStartSec = "20min";
-          KillMode = "control-group";
-          UMask = "0077";
-        };
-      };
-    };
-
-    paths.secondbrain-activity-capture = {
-      Unit.Description = "Notice projected T3 orchestration messages";
-      Path = {
-        PathExistsGlob = "${activityInbox}/*.json";
-        Unit = "secondbrain-activity-capture.service";
-      };
-      Install.WantedBy = [ "paths.target" ];
-    };
-
-    timers = {
-      secondbrain-activity-capture = {
-        Unit.Description = "Poll T3 activity and retry durable capture state";
-        Timer = {
-          # The source reader is pulled in before each capture. Polling avoids
-          # a restart storm on the live SQLite WAL while also waking retry state
-          # and pending exchanges whose inactivity deadline has elapsed.
-          OnCalendar = "*-*-* *:0/2:00";
-          Persistent = true;
-          RandomizedDelaySec = "10s";
-          AccuracySec = "15s";
+      paths.secondbrain-activity-capture = {
+        Unit.Description = "Notice projected T3 orchestration messages";
+        Path = {
+          PathExistsGlob = "${activityInbox}/*.json";
           Unit = "secondbrain-activity-capture.service";
         };
-        Install.WantedBy = [ "timers.target" ];
+        Install.WantedBy = [ "paths.target" ];
       };
 
-      secondbrain-weekly-secretary = {
-        Unit.Description = "Run the soft daily weekly-secretary wake-up";
-        Timer = {
-          # This is a non-authoritative maintenance cue, not a TaskNotes
-          # schedule, due time, completion claim, or work-time observation.
-          OnCalendar = "*-*-* 21:30:00";
-          Persistent = true;
-          RandomizedDelaySec = "45m";
-          AccuracySec = "1m";
-          Unit = "secondbrain-weekly-secretary.service";
+      timers = {
+        secondbrain-activity-capture = {
+          Unit.Description = "Poll T3 activity and retry durable capture state";
+          Timer = {
+            # The source reader is pulled in before each capture. Polling avoids
+            # a restart storm on the live SQLite WAL while also waking retry state
+            # and pending exchanges whose inactivity deadline has elapsed.
+            OnCalendar = "*-*-* *:0/2:00";
+            Persistent = true;
+            RandomizedDelaySec = "10s";
+            AccuracySec = "15s";
+            Unit = "secondbrain-activity-capture.service";
+          };
+          Install.WantedBy = [ "timers.target" ];
         };
-        Install.WantedBy = [ "timers.target" ];
+
+        secondbrain-weekly-secretary = {
+          Unit.Description = "Run the soft daily weekly-secretary wake-up";
+          Timer = {
+            # This is a non-authoritative maintenance cue, not a TaskNotes
+            # schedule, due time, completion claim, or work-time observation.
+            OnCalendar = "*-*-* 21:30:00";
+            Persistent = true;
+            RandomizedDelaySec = "45m";
+            AccuracySec = "1m";
+            Unit = "secondbrain-weekly-secretary.service";
+          };
+          Install.WantedBy = [ "timers.target" ];
+        };
       };
     };
   };

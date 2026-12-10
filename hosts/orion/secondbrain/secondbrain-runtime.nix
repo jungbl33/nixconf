@@ -18,10 +18,51 @@ let
   # be exercised once on the deployment day without replaying an older
   # generation's final receipt.
   maintenanceContract = "owner-soft-schedule-v3";
+  codexHomeRelative = lib.removePrefix "${homeDirectory}/" codexHome;
   codexConfig = "${codexHome}/config.toml";
   codexHomeAuth = "${codexHome}/auth.json";
+  maintenanceCodexProfileName = "secondbrain-maintenance";
+  maintenanceCodexProfilePath = "${codexHome}/${maintenanceCodexProfileName}.config.toml";
   obExecutable = "${homeDirectory}/.local/bin/ob";
   authToken = "${homeDirectory}/.config/obsidian-headless/auth_token";
+
+  # Complete profile layer for `codex --strict-config -p secondbrain-maintenance`.
+  # Codex 0.175+ deprecated `-c`/`--config` and validates profile TOMLs under
+  # `--strict-config` with full `[mcp_servers.*]` transport definitions.
+  maintenanceCodexProfile =
+    (pkgs.formats.toml { }).generate "secondbrain-maintenance-codex-profile.toml"
+      {
+        approval_policy = "never";
+        mcp_servers.secondbrain = {
+          command = secondbrainExecutable;
+          args = [
+            "mcp"
+            "--vault-root"
+            vaultPath
+            "--state-root"
+            secondbrainState
+            "--profile"
+            "foreground"
+          ];
+          default_tools_approval_mode = "approve";
+          enabled_tools = [
+            "secondbrain_context"
+            "secondbrain_conversation_open"
+            "secondbrain_conversation_get"
+            "secondbrain_conversation_list"
+            "secondbrain_conversation_reconcile"
+            "secondbrain_schedule_infer_apply"
+            "secondbrain_mutation_propose"
+            "secondbrain_review_list"
+            "secondbrain_review_resolve"
+            "secondbrain_structural_audit"
+            "secondbrain_semantic_audit_prepare"
+          ];
+          required = true;
+          startup_timeout_sec = 15;
+          tool_timeout_sec = 120;
+        };
+      };
 
   maintenanceOutputSchema = pkgs.writeText "secondbrain-maintenance-output.schema.json" (
     builtins.toJSON {
@@ -76,6 +117,9 @@ let
 
       test -f ${lib.escapeShellArg maintenancePrompt}
       test ! -L ${lib.escapeShellArg maintenancePrompt}
+      # Codex silently ignores a missing `-p` profile file and falls back to base
+      # `config.toml` (which enables `secondbrain_mutation_apply`); fail closed.
+      test -f ${lib.escapeShellArg maintenanceCodexProfilePath}
 
       ${orionContract.checkBlobHelper}
       check_provider() {
@@ -149,9 +193,7 @@ let
 
       ${lib.getExe codexPackage} \
         --strict-config \
-        -c 'approval_policy="never"' \
-        -c 'mcp_servers.secondbrain.required=true' \
-        -c 'mcp_servers.secondbrain.enabled_tools=["secondbrain_context","secondbrain_conversation_open","secondbrain_conversation_get","secondbrain_conversation_list","secondbrain_conversation_reconcile","secondbrain_schedule_infer_apply","secondbrain_mutation_propose","secondbrain_review_list","secondbrain_review_resolve","secondbrain_structural_audit","secondbrain_semantic_audit_prepare"]' \
+        -p ${lib.escapeShellArg maintenanceCodexProfileName} \
         exec \
         --ephemeral \
         -C ${lib.escapeShellArg conversationWorkspace} \
@@ -183,69 +225,75 @@ let
   };
 in
 {
-  home-manager.users.${userName}.systemd.user = {
-    services = {
-      obsidian-sync = {
-        Unit = {
-          Description = "Continuously synchronize the SecondBrain Obsidian vault";
-          ConditionFileIsExecutable = obExecutable;
-          ConditionPathIsDirectory = vaultPath;
-          ConditionPathExists = authToken;
-          StartLimitIntervalSec = 300;
-          StartLimitBurst = 5;
+  home-manager.users.${userName} = {
+    home.file."${codexHomeRelative}/${maintenanceCodexProfileName}.config.toml".source =
+      maintenanceCodexProfile;
+
+    systemd.user = {
+      services = {
+        obsidian-sync = {
+          Unit = {
+            Description = "Continuously synchronize the SecondBrain Obsidian vault";
+            ConditionFileIsExecutable = obExecutable;
+            ConditionPathIsDirectory = vaultPath;
+            ConditionPathExists = authToken;
+            StartLimitIntervalSec = 300;
+            StartLimitBurst = 5;
+          };
+
+          Service = {
+            Type = "simple";
+            ExecStart = "${lib.getExe pkgs.nodejs_22} ${lib.escapeShellArg obExecutable} sync --path ${lib.escapeShellArg vaultPath} --continuous";
+            WorkingDirectory = vaultPath;
+            Restart = "always";
+            RestartSec = 15;
+            TimeoutStopSec = 30;
+          };
+
+          Install.WantedBy = [ "default.target" ];
         };
 
-        Service = {
-          Type = "simple";
-          ExecStart = "${lib.getExe pkgs.nodejs_22} ${lib.escapeShellArg obExecutable} sync --path ${lib.escapeShellArg vaultPath} --continuous";
-          WorkingDirectory = vaultPath;
-          Restart = "always";
-          RestartSec = 15;
-          TimeoutStopSec = 30;
-        };
+        secondbrain-maintenance = {
+          Unit = {
+            Description = "Evaluate bounded TaskNotes and SecondBrain maintenance";
+            ConditionFileIsExecutable = secondbrainExecutable;
+            ConditionPathIsDirectory = [
+              vaultPath
+              conversationWorkspace
+            ];
+            ConditionPathExists = [
+              codexHomeAuth
+              codexConfig
+              maintenanceCodexProfilePath
+              maintenancePrompt
+            ];
+            StartLimitIntervalSec = 1800;
+            StartLimitBurst = 2;
+          };
 
-        Install.WantedBy = [ "default.target" ];
+          Service = orionContract.userServiceHardening // {
+            Type = "oneshot";
+            ExecStart = lib.getExe maintenanceRunner;
+            WorkingDirectory = conversationWorkspace;
+            Restart = "on-failure";
+            RestartSec = 300;
+            TimeoutStartSec = "20min";
+            KillMode = "control-group";
+            UMask = "0077";
+          };
+        };
       };
 
-      secondbrain-maintenance = {
-        Unit = {
-          Description = "Evaluate bounded TaskNotes and SecondBrain maintenance";
-          ConditionFileIsExecutable = secondbrainExecutable;
-          ConditionPathIsDirectory = [
-            vaultPath
-            conversationWorkspace
-          ];
-          ConditionPathExists = [
-            codexHomeAuth
-            codexConfig
-            maintenancePrompt
-          ];
-          StartLimitIntervalSec = 1800;
-          StartLimitBurst = 2;
+      timers.secondbrain-maintenance = {
+        Unit.Description = "Run daily bounded SecondBrain maintenance";
+        Timer = {
+          OnCalendar = "*-*-* 04:15:00";
+          Persistent = true;
+          RandomizedDelaySec = "15m";
+          Unit = "secondbrain-maintenance.service";
         };
-
-        Service = orionContract.userServiceHardening // {
-          Type = "oneshot";
-          ExecStart = lib.getExe maintenanceRunner;
-          WorkingDirectory = conversationWorkspace;
-          Restart = "on-failure";
-          RestartSec = 300;
-          TimeoutStartSec = "20min";
-          KillMode = "control-group";
-          UMask = "0077";
-        };
+        Install.WantedBy = [ "timers.target" ];
       };
-    };
-
-    timers.secondbrain-maintenance = {
-      Unit.Description = "Run daily bounded SecondBrain maintenance";
-      Timer = {
-        OnCalendar = "*-*-* 04:15:00";
-        Persistent = true;
-        RandomizedDelaySec = "15m";
-        Unit = "secondbrain-maintenance.service";
-      };
-      Install.WantedBy = [ "timers.target" ];
     };
   };
 }

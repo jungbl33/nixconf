@@ -5,6 +5,13 @@
 }:
 let
   orionHome = orion.config.home-manager.users.jungblee;
+  orionCodexPackage = lib.findFirst (
+    p: (lib.getName p) == "codex"
+  ) (throw "Orion does not install Codex.") orionHome.home.packages;
+  orionCodexBin = lib.getExe orionCodexPackage;
+  t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
+  maintenanceCodexProfile =
+    orionHome.home.file.".local/state/codex/t3-orion/secondbrain-maintenance.config.toml".source;
   obsidianSyncVaultPath = "/home/jungblee/Projects/SecondBrain";
   obsidianSyncExecutable = "/home/jungblee/.local/bin/ob";
   obsidianSyncAuthToken = "/home/jungblee/.config/obsidian-headless/auth_token";
@@ -59,6 +66,7 @@ in
           ${lib.escapeShellArg "ConditionPathIsDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
           ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/auth.json"} \
           ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/config.toml"} \
+          ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/secondbrain-maintenance.config.toml"} \
           ${lib.escapeShellArg "WorkingDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
           ${lib.escapeShellArg "Type=oneshot"} \
           ${lib.escapeShellArg "KillMode=control-group"} \
@@ -84,36 +92,239 @@ in
           echo "maintenance service does not reference one executable runner" >&2
           exit 1
         fi
-        for expected in \
-          ${lib.escapeShellArg "export CODEX_HOME=/home/jungblee/.local/state/codex/t3-orion"} \
-          ${lib.escapeShellArg "mcp_servers.secondbrain.required=true"} \
-          ${lib.escapeShellArg "approval_policy=\"never\""} \
-          ${lib.escapeShellArg "--ephemeral"} \
-          ${lib.escapeShellArg "-s read-only"} \
-          ${lib.escapeShellArg "/home/jungblee/Projects/SecondBrain/Extras/SecondBrain/maintenance-prompt.md"} \
-          ${lib.escapeShellArg "/home/jungblee/.local/state/secondbrain/orion-v1"}; do
-          if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$runner"; then
-            echo "SecondBrain maintenance runner is missing: $expected" >&2
-            exit 1
-          fi
-        done
 
-        if ! ${pkgs.gnugrep}/bin/grep -Eq 'Extras/SecondBrain/maintenance-prompt[.]md[[:blank:]]+[0-9a-f]{40}' "$runner"; then
-          echo "SecondBrain maintenance prompt must be pinned for preflight verification." >&2
-          exit 1
-        fi
+        ${lib.getExe orion.pkgs.python3} - \
+          "$runner" \
+          ${lib.escapeShellArg (toString t3CodexConfig)} \
+          ${lib.escapeShellArg (toString maintenanceCodexProfile)} \
+          ${lib.escapeShellArg orionCodexBin} \
+          ${lib.escapeShellArg (lib.getExe pkgs.git)} \
+          ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
+        import json
+        import os
+        import re
+        import subprocess
+        import sys
+        import tempfile
+        import tomllib
+        from pathlib import Path
 
-        for forbidden in \
-          ${lib.escapeShellArg "secondbrain_mutation_apply"} \
-          ${lib.escapeShellArg "-s workspace-write"} \
-          ${lib.escapeShellArg "danger-full-access"} \
-          ${lib.escapeShellArg "T3CODE_HOME"} \
-          ${lib.escapeShellArg "127.0.0.1:39773"}; do
-          if ${pkgs.gnugrep}/bin/grep -Fq -- "$forbidden" "$runner"; then
-            echo "SecondBrain maintenance runner contains forbidden text: $forbidden" >&2
-            exit 1
-          fi
-        done
+        runner_path, base_cfg, profile_cfg, codex_bin, git_bin, python_exe = sys.argv[1:]
+
+        # 1. Validate the generated maintenance Codex profile TOML structurally.
+        profile = tomllib.loads(Path(profile_cfg).read_text(encoding="utf-8"))
+        assert profile["approval_policy"] == "never", profile
+        mcp = profile["mcp_servers"]["secondbrain"]
+        assert mcp["required"] is True, mcp
+        assert mcp["command"] == "/home/jungblee/Projects/SecondBrain/secondbrain", mcp
+        assert mcp["args"] == [
+            "mcp",
+            "--vault-root", "/home/jungblee/Projects/SecondBrain",
+            "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
+            "--profile", "foreground",
+        ], mcp
+        assert mcp["default_tools_approval_mode"] == "approve", mcp
+        assert isinstance(mcp.get("enabled_tools"), list) and len(mcp["enabled_tools"]) > 0, mcp
+        assert "secondbrain_mutation_apply" not in mcp["enabled_tools"], mcp
+
+        # 2. Verify the real pinned Codex binary loads and strict-validates the layered profile.
+        with tempfile.TemporaryDirectory(prefix="secondbrain-codex-profile-") as tmp:
+            root = Path(tmp)
+            fake_home = root / "home"
+            codex_home = root / "codex"
+            work = root / "work"
+            fake_home.mkdir(mode=0o700)
+            codex_home.mkdir(mode=0o700)
+            work.mkdir(mode=0o700)
+            (codex_home / "config.toml").symlink_to(base_cfg)
+            (codex_home / "secondbrain-maintenance.config.toml").symlink_to(profile_cfg)
+
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(fake_home),
+                "CODEX_HOME": str(codex_home),
+            }
+            layered = json.loads(
+                subprocess.check_output(
+                    [codex_bin, "-p", "secondbrain-maintenance", "mcp", "get", "secondbrain", "--json"],
+                    env=env,
+                    text=True,
+                )
+            )
+            assert layered["transport"]["command"] == mcp["command"], layered
+            assert layered["transport"]["args"] == mcp["args"], layered
+            assert layered["enabled_tools"] == mcp["enabled_tools"], layered
+            assert "secondbrain_mutation_apply" not in layered["enabled_tools"], layered
+
+            strict = subprocess.run(
+                [
+                    codex_bin,
+                    "--strict-config",
+                    "-p", "secondbrain-maintenance",
+                    "exec",
+                    "--ephemeral",
+                    "--skip-git-repo-check",
+                    "-C", str(work),
+                    "-s", "read-only",
+                    "preflight",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            combined = strict.stdout + strict.stderr
+            assert "Error loading config.toml" not in combined, combined
+            assert "required MCP servers failed to initialize: secondbrain" in combined, combined
+
+        # 3. Exercise the generated maintenance runner behaviorally against stubs.
+        runner_text = Path(runner_path).read_text(encoding="utf-8")
+        pinned_blobs = re.findall(r"check_blob\s+'?([^\s']+)'?\s+'?([0-9a-f]{40})'?", runner_text)
+        assert any(rel == "Extras/SecondBrain/maintenance-prompt.md" for rel, _ in pinned_blobs), (
+            "maintenance prompt must be pinned with a 40-hex SHA-1 blob check"
+        )
+        assert codex_bin in runner_text, "runner must invoke the pinned Codex binary"
+
+        with tempfile.TemporaryDirectory(prefix="secondbrain-runner-test-") as tmp:
+            root = Path(tmp)
+            vault = root / "vault"
+            state = root / "state"
+            codex_home = root / "codex"
+            workspace = root / "workspace"
+            xdg_runtime = root / "runtime"
+            for d in (vault, state, codex_home, workspace, xdg_runtime):
+                d.mkdir(parents=True, mode=0o700)
+
+            prompt_rel = "Extras/SecondBrain/maintenance-prompt.md"
+            prompt_content = (
+                "cid=@@CONVERSATION_ID@@ audit=@@AUDIT_ID@@ ws=@@WORKSPACE@@ "
+                "now=@@NOW@@ since=@@SINCE@@"
+            )
+            harness_text = runner_text
+            for rel, old_sha in pinned_blobs:
+                target = vault / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if rel == "secondbrain":
+                    target.write_text(
+                        f"#!{python_exe}\n"
+                        "import json, os, sys\n"
+                        "from pathlib import Path\n"
+                        "req = json.loads(sys.stdin.read())\n"
+                        "Path(os.environ['SB_LOG']).open('a', encoding='utf-8').write(json.dumps(req) + '\\n')\n"
+                        "mode = os.environ['SB_MODE']\n"
+                        "if mode == 'existing-reconciled':\n"
+                        "    print(json.dumps({'ok': True, 'result': {'state': 'reconciled'}}))\n"
+                        "elif mode == 'fresh-reconciled':\n"
+                        "    if req['request_id'].startswith('maintenance-preflight-'):\n"
+                        "        sys.exit(1)\n"
+                        "    print(json.dumps({'ok': True, 'result': {'state': 'reconciled'}}))\n"
+                        "elif mode == 'mismatch-pending':\n"
+                        "    if req['request_id'].startswith('maintenance-preflight-'):\n"
+                        "        sys.exit(1)\n"
+                        "    print(json.dumps({'ok': True, 'result': {'state': 'pending'}}))\n"
+                        "else:\n"
+                        "    sys.exit(2)\n",
+                        encoding="utf-8",
+                    )
+                    os.chmod(target, 0o700)
+                elif rel == prompt_rel:
+                    target.write_text(prompt_content, encoding="utf-8")
+                else:
+                    target.write_text(f"fixture:{rel}\n", encoding="utf-8")
+                actual_sha = subprocess.check_output(
+                    [git_bin, "hash-object", str(target)], text=True
+                ).strip()
+                harness_text = harness_text.replace(old_sha, actual_sha)
+
+            stub_codex = root / "codex-stub"
+            stub_codex.write_text(
+                f"#!{python_exe}\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "argv = sys.argv[1:]\n"
+                "Path(os.environ['CODEX_CAPTURE']).write_text("
+                "json.dumps({'env': dict(os.environ), 'argv': argv}), encoding='utf-8')\n"
+                "out_idx = argv.index('--output-last-message') + 1\n"
+                "Path(argv[out_idx]).write_text("
+                "json.dumps({'status': 'ok', 'receipt_state': 'reconciled', 'summary': 'ok'}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            os.chmod(stub_codex, 0o700)
+
+            for old, new in [
+                (codex_bin, str(stub_codex)),
+                ("/home/jungblee/Projects/SecondBrain", str(vault)),
+                ("/home/jungblee/.local/state/secondbrain/orion-v1", str(state)),
+                ("/home/jungblee/.local/state/codex/t3-orion", str(codex_home)),
+                ("/home/jungblee/.local/share/t3code/workspaces/conversation", str(workspace)),
+            ]:
+                assert old in harness_text, f"runner missing expected path: {old}"
+                harness_text = harness_text.replace(old, new)
+
+            harness = root / "secondbrain-maintenance"
+            harness.write_text(harness_text, encoding="utf-8")
+            os.chmod(harness, 0o700)
+
+            profile_link = codex_home / "secondbrain-maintenance.config.toml"
+            profile_link.symlink_to(profile_cfg)
+            codex_capture = root / "codex-capture.json"
+            sb_log = root / "sb.jsonl"
+
+            def run_harness(mode: str) -> subprocess.CompletedProcess[str]:
+                codex_capture.unlink(missing_ok=True)
+                env = {
+                    "PATH": os.environ.get("PATH", ""),
+                    "XDG_RUNTIME_DIR": str(xdg_runtime),
+                    "SB_MODE": mode,
+                    "SB_LOG": str(sb_log),
+                    "CODEX_CAPTURE": str(codex_capture),
+                }
+                return subprocess.run([str(harness)], env=env, capture_output=True, text=True)
+
+            # A. Missing profile fails closed before invoking Codex.
+            profile_link.unlink()
+            res = run_harness("fresh-reconciled")
+            assert res.returncode != 0 and not codex_capture.exists(), res.stderr
+            profile_link.symlink_to(profile_cfg)
+
+            # B. Tampered prompt blob fails closed before invoking Codex.
+            (vault / prompt_rel).write_text("tampered prompt", encoding="utf-8")
+            res = run_harness("fresh-reconciled")
+            assert res.returncode != 0 and not codex_capture.exists(), res.stderr
+            (vault / prompt_rel).write_text(prompt_content, encoding="utf-8")
+
+            # C. Existing reconciled receipt short-circuits without invoking Codex.
+            res = run_harness("existing-reconciled")
+            assert res.returncode == 0 and not codex_capture.exists(), res.stderr
+            out_existing = json.loads(res.stdout)
+            assert out_existing["status"] == "ok" and out_existing["receipt_state"] == "reconciled"
+
+            # D. Fresh run invokes Codex with -p secondbrain-maintenance and read-only ephemeral exec.
+            res = run_harness("fresh-reconciled")
+            assert res.returncode == 0, res.stderr
+            out_fresh = json.loads(res.stdout)
+            assert out_fresh == {"status": "ok", "receipt_state": "reconciled", "summary": "ok"}
+            captured = json.loads(codex_capture.read_text(encoding="utf-8"))
+            cenv, argv = captured["env"], captured["argv"]
+            assert cenv["CODEX_HOME"] == str(codex_home)
+            assert "T3CODE_HOME" not in cenv
+            assert "-c" not in argv and "--config" not in argv, argv
+            assert argv[:9] == [
+                "--strict-config",
+                "-p", "secondbrain-maintenance",
+                "exec",
+                "--ephemeral",
+                "-C", str(workspace),
+                "-s", "read-only",
+            ], argv
+            assert "workspace-write" not in argv and "danger-full-access" not in argv, argv
+            assert not any("127.0.0.1:39773" in a for a in argv), argv
+            rendered_prompt = argv[-1]
+            assert "@@" not in rendered_prompt and str(workspace) in rendered_prompt, rendered_prompt
+
+            # E. Mismatched post-run receipt state fails closed.
+            res = run_harness("mismatch-pending")
+            assert res.returncode != 0, "mismatched receipt state must fail"
+        PY
 
         touch "$out"
       '';

@@ -416,13 +416,113 @@ in
     touch "$out"
   '';
 
-  t3-activity-tests = pkgs.runCommand "t3-activity-tests" { } ''
-    export PYTHONDONTWRITEBYTECODE=1
-    export T3_ACTIVITY_BRIDGE=${../hosts/orion/activity-capture/t3-activity-bridge.py}
-    export T3_SQLITE_EVENT_EXPORTER=${../hosts/orion/activity-capture/t3-sqlite-event-export.py}
-    ${lib.getExe pkgs.python3} -B ${./t3-activity-bridge-test.py}
-    ${lib.getExe pkgs.python3} -B ${./t3-sqlite-event-export-test.py}
-    touch "$out"
-  '';
+  t3-activity-tests =
+    let
+      orionCodexPackage = lib.findFirst (
+        p: (lib.getName p) == "codex"
+      ) (throw "Orion does not install Codex.") orionHome.home.packages;
+      orionCodexBin = lib.getExe orionCodexPackage;
+      t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
+      secretaryCodexProfile =
+        orionHome.home.file.".local/state/codex/t3-orion/weekly-secretary.config.toml".source;
+      secretaryUnit = orionHome.xdg.configFile."systemd/user/secondbrain-weekly-secretary.service".source;
+    in
+    pkgs.runCommand "t3-activity-tests" { } ''
+      export PYTHONDONTWRITEBYTECODE=1
+      export T3_ACTIVITY_BRIDGE=${../hosts/orion/activity-capture/t3-activity-bridge.py}
+      export T3_SQLITE_EVENT_EXPORTER=${../hosts/orion/activity-capture/t3-sqlite-event-export.py}
+      ${lib.getExe pkgs.python3} -B ${./t3-activity-bridge-test.py}
+      ${lib.getExe pkgs.python3} -B ${./t3-sqlite-event-export-test.py}
+
+      for expected in \
+        ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/auth.json"} \
+        ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/config.toml"} \
+        ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/weekly-secretary.config.toml"}; do
+        if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" ${lib.escapeShellArg (toString secretaryUnit)}; then
+          echo "generated weekly-secretary service is missing: $expected" >&2
+          exit 1
+        fi
+      done
+
+      ${lib.getExe orion.pkgs.python3} - \
+        ${lib.escapeShellArg (toString t3CodexConfig)} \
+        ${lib.escapeShellArg (toString secretaryCodexProfile)} \
+        ${lib.escapeShellArg orionCodexBin} <<'PY'
+      import json
+      import os
+      import subprocess
+      import sys
+      import tempfile
+      import tomllib
+      from pathlib import Path
+
+      base_cfg, profile_cfg, codex_bin = sys.argv[1:]
+      profile = tomllib.loads(Path(profile_cfg).read_text(encoding="utf-8"))
+      assert profile["approval_policy"] == "never", profile
+      assert profile["model_reasoning_effort"] == "high", profile
+      mcp = profile["mcp_servers"]["secondbrain"]
+      assert mcp["required"] is True, mcp
+      assert mcp["command"] == "/home/jungblee/Projects/SecondBrain/secondbrain", mcp
+      assert mcp["args"] == [
+          "mcp",
+          "--vault-root", "/home/jungblee/Projects/SecondBrain",
+          "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
+          "--profile", "synthesizer",
+      ], mcp
+      assert mcp["enabled_tools"] == [
+          "secondbrain_context",
+          "secondbrain_activity_get",
+          "secondbrain_activity_synthesis_apply",
+      ], mcp
+
+      with tempfile.TemporaryDirectory(prefix="weekly-secretary-codex-profile-") as tmp:
+          root = Path(tmp)
+          fake_home = root / "home"
+          codex_home = root / "codex"
+          work = root / "work"
+          fake_home.mkdir(mode=0o700)
+          codex_home.mkdir(mode=0o700)
+          work.mkdir(mode=0o700)
+          (codex_home / "config.toml").symlink_to(base_cfg)
+          (codex_home / "weekly-secretary.config.toml").symlink_to(profile_cfg)
+          env = {
+              "PATH": os.environ.get("PATH", ""),
+              "HOME": str(fake_home),
+              "CODEX_HOME": str(codex_home),
+          }
+          layered = json.loads(
+              subprocess.check_output(
+                  [codex_bin, "-p", "weekly-secretary", "mcp", "get", "secondbrain", "--json"],
+                  env=env,
+                  text=True,
+              )
+          )
+          assert layered["transport"]["command"] == mcp["command"], layered
+          assert layered["transport"]["args"] == mcp["args"], layered
+          assert layered["enabled_tools"] == mcp["enabled_tools"], layered
+
+          strict = subprocess.run(
+              [
+                  codex_bin,
+                  "--strict-config",
+                  "-p", "weekly-secretary",
+                  "exec",
+                  "--ephemeral",
+                  "--skip-git-repo-check",
+                  "-C", str(work),
+                  "-s", "read-only",
+                  "preflight",
+              ],
+              env=env,
+              capture_output=True,
+              text=True,
+          )
+          combined = strict.stdout + strict.stderr
+          assert "Error loading config.toml" not in combined, combined
+          assert "required MCP servers failed to initialize: secondbrain" in combined, combined
+      PY
+
+      touch "$out"
+    '';
 
 }
