@@ -244,12 +244,60 @@ in
       expect_exit 2 "torvalds: host-setup-aven --force --daemon-only" \
         ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --daemon-only
 
-      # Verify Orion's T3 runner exposes aven on its curated PATH.
+      # Verify Orion's T3 runner exposes the pinned aven binary on its runtime PATH.
       t3_runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' ${lib.escapeShellArg (toString orionT3Unit)})"
-      if ! ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg "${builtins.dirOf orionAvenBin}"} "$t3_runner"; then
-        echo "Orion t3-orion runner PATH is missing aven" >&2
-        exit 1
-      fi
+      t3_wait_bin="$(${lib.getExe' pkgs.coreutils "realpath"} ${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/wait-for-keyring/bin/t3-orion-wait-for-keyring"})"
+      ${lib.getExe orion.pkgs.python3} - \
+        "$t3_runner" \
+        "$t3_wait_bin" \
+        ${lib.escapeShellArg (lib.getExe' orion.config.system.build.t3OrionSessionDesktop "t3code-desktop")} \
+        ${lib.escapeShellArg orionAvenBin} \
+        ${lib.escapeShellArg pkgs.runtimeShell} \
+        ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
+      import json
+      import os
+      import shutil
+      import subprocess
+      import sys
+      import tempfile
+      from pathlib import Path
+
+      runner_src, old_wait, old_desktop, expected_aven, runtime_shell, python_exe = sys.argv[1:]
+      runner_text = Path(runner_src).read_text(encoding="utf-8")
+      assert old_wait in runner_text and old_desktop in runner_text, "runner binary paths drifted"
+
+      with tempfile.TemporaryDirectory(prefix="aven-t3-runner-test-") as tmp:
+          root = Path(tmp)
+          stub_wait = root / "wait-for-keyring"
+          stub_desktop = root / "t3code-desktop"
+          harness = root / "t3-orion"
+          capture_path = root / "capture.json"
+
+          stub_wait.write_text(f"#!{runtime_shell}\nexit 0\n", encoding="utf-8")
+          stub_desktop.write_text(
+              f"#!{python_exe}\n"
+              "import json, os\n"
+              "from pathlib import Path\n"
+              "Path(os.environ['AVEN_T3_CAPTURE']).write_text("
+              "json.dumps({'PATH': os.environ.get('PATH') or \"\"}), encoding='utf-8')\n",
+              encoding="utf-8",
+          )
+          harness.write_text(
+              runner_text.replace(old_wait, str(stub_wait)).replace(old_desktop, str(stub_desktop)),
+              encoding="utf-8",
+          )
+          for p in (stub_wait, stub_desktop, harness):
+              os.chmod(p, 0o700)
+
+          env = os.environ.copy()
+          env["AVEN_T3_CAPTURE"] = str(capture_path)
+          subprocess.run([str(harness)], check=True, env=env)
+          captured_path = json.loads(capture_path.read_text(encoding="utf-8"))["PATH"]
+          resolved = shutil.which("aven", path=captured_path)
+          assert resolved == expected_aven, (
+              f"Orion t3-orion runner PATH resolved aven to {resolved!r}, expected {expected_aven!r}"
+          )
+      PY
 
       # Exercise aven-mcp-preflight against stubbed aven sync status outputs.
       mkdir -p preflight-test
