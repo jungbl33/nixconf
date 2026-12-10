@@ -79,6 +79,15 @@
       ;
     lib = pkgs.lib;
   };
+  workstation-niri-rules-contract = import ./niri-workstation.nix {
+    inherit
+      neumann
+      pkgs
+      torvalds
+      turing
+      ;
+    lib = pkgs.lib;
+  };
   doctor-syntax = import ./doctor.nix { inherit pkgs; };
   formatting = pkgs.runCommand "nixconf-formatting" { } ''
     ${pkgs.findutils}/bin/find ${../.} -type f -name '*.nix' -exec ${pkgs.nixfmt}/bin/nixfmt --check {} +
