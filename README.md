@@ -86,7 +86,7 @@ The shared and graphical selections are `home/common.nix` and
 `home/workstation.nix`; app implementations live in `home/apps/`, and compositor
 and shell integration in `home/desktop/`. The account and persona keep their
 selection authority. See the [Home layout](home/README.md) for the base/desktop
-entry contracts and this change's navigation tradeoff.
+entry contracts and layout navigation tradeoffs.
 Common palette generation, toolkit endpoints and shared language policy each
 retain their own authority. File order is not an execution schedule; existing
 module merge order, service dependencies and template indices remain significant.
@@ -1150,8 +1150,8 @@ opaque RGB background with the palette receipt. Configuration checks do not
 prove the final contrast or rendered appearance on a particular wallpaper.
 
 Zen's current community stylesheet explicitly paints opaque browser backgrounds.
-It therefore uses the ordinary Niri window opacity; this change does not add
-profile edits or CSS overrides to make websites transparent. Blur is visible
+It therefore uses the ordinary Niri window opacity without profile edits or CSS
+overrides to make websites transparent. Blur is visible
 through translucent areas, while opaque content covers it.
 Compositor-defined blur follows surface geometry, so client-drawn margins or
 irregular shapes can show a blurred rectangle. After activation, verify windows,

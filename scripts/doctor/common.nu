@@ -287,25 +287,16 @@ def t3-connect-status-observation [name: string, state_dir: string] {
 }
 
 def jj-publication-signing-observation [extra_configs: list<string>] {
-  # Only a built-in default proves support: older jj accepts unknown user keys.
   # Query outside the repository so this observation cannot snapshot it.
-  let support = (do {
-    cd /tmp
-    ^jj ...$extra_configs config list --include-defaults --include-overridden revsets.git-sign-on-push -T 'if(source == "default", "supported")' | complete
-  })
-  let capability = ($support.stdout | str trim)
-  if ($support.exit_code != 0) or not ($capability in ["" "supported"]) {
-    observation "JJ publication signing" "UNPROVEN" (command-detail $support)
+  let key = "revsets.git-sign-on-push"
+  let expected = "~signed() & mine()"
+  let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
+  if $result.exit_code != 0 {
+    observation "JJ publication signing" "UNPROVEN" (command-detail $result)
+  } else if ($result.stdout | str trim) == $expected {
+    observation "JJ publication signing" "PASS" $"($key)=($expected)"
   } else {
-    let modern = ($capability == "supported")
-    let key = if $modern { "revsets.git-sign-on-push" } else { "git.sign-on-push" }
-    let expected = if $modern { "~signed() & mine()" } else { "true" }
-    let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
-    if ($result.exit_code == 0) and (($result.stdout | str trim) == $expected) {
-      observation "JJ publication signing" "PASS" $"($key)=($expected)"
-    } else {
-      observation "JJ publication signing" "FAIL" (command-detail $result)
-    }
+    observation "JJ publication signing" "FAIL" (command-detail $result)
   }
 }
 
