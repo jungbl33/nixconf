@@ -48,13 +48,9 @@ in
       input = {
         # `kr(kr104)` is a US-compatible Korean layout with physical right
         # Alt as the dedicated Hangul key (and right Ctrl as Hanja).
-        # `ctrl:nocaps` maps Caps Lock to an additional Left Ctrl without
-        # disturbing those right-side keys; `shift:both_capslock_cancel`
-        # toggles Caps Lock with both Shifts and cancels it with either Shift.
         keyboard.xkb = {
           layout = "kr";
           variant = "kr104";
-          options = "ctrl:nocaps,shift:both_capslock_cancel";
         };
         mouse.accel-profile = "flat";
         touchpad.tap = [ ];

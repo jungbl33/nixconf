@@ -29,12 +29,6 @@ in
       appearance.scheme = "Synced";
       output.scale = 1;
 
-      keyboard = {
-        layout = "kr";
-        variant = "kr104";
-        options = "ctrl:nocaps,shift:both_capslock_cancel";
-      };
-
       cursor = {
         theme = cursor.name;
         size = cursor.size;

@@ -93,15 +93,18 @@
     nerd-fonts.symbols-only
   ];
 
-  # Align Linux virtual consoles with the workstation XKB layout (kr104 + Caps Lock as Ctrl;
-  # VT keymaps keep ctrl:nocaps while Wayland/XKB also enables both-Shift Caps Lock cancel)
-  # without enabling an X.Org server.
-  services.xserver.xkb = {
-    layout = "kr";
-    variant = "kr104";
-    options = "ctrl:nocaps,shift:both_capslock_cancel";
+  # Remap Caps Lock to Left Ctrl at the evdev layer via keyd so Niri, Ghostty,
+  # fcitx5, Noctalia Greeter, and Linux TTYs all see a standard Left Ctrl key.
+  # keyd's canonical spelling `layer(control)` emits KEY_LEFTCTRL without warnings.
+  services.keyd = {
+    enable = true;
+    keyboards.default = {
+      ids = lib.mkDefault [ "*" ];
+      settings.main = {
+        capslock = "layer(control)";
+      };
+    };
   };
-  console.useXkbConfig = true;
 
   environment.systemPackages = with pkgs; [
     # Niri discovers this helper on demand for X11 applications.
