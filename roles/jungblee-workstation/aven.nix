@@ -21,6 +21,13 @@ in
 {
   home-manager.users.${userName} = {
     home.packages = [ hostSetupAven ];
+    # `aven daemon install` manages ~/.config/systemd/user/aven-daemon.service;
+    # override only the stop timeout via a drop-in so mid-sync shutdown cannot
+    # hang ~30s after the host tears down Tailscale and NetworkManager.
+    xdg.configFile."systemd/user/aven-daemon.service.d/shutdown-timeout.conf".text = ''
+      [Service]
+      TimeoutStopSec=5s
+    '';
     wayland.windowManager.niri.settings.binds."Mod+A" = {
       _props = {
         repeat = false;
