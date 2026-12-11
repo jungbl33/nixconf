@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 {
   programs.niri.enable = true;
 
@@ -50,6 +50,11 @@
   security = {
     polkit.enable = true;
     rtkit.enable = true;
+    # services.gnome.gnome-keyring enables PAM gnome-keyring on `login` by
+    # default, causing NixOS PAM to run `pam_unix.so` twice (`unix-early` +
+    # `unix`). Noctalia's lockscreen authenticates against `login`, so keep
+    # keyring unlock on `greetd` only to avoid double yescrypt verification.
+    pam.services.login.enableGnomeKeyring = lib.mkForce false;
   };
 
   services = {
