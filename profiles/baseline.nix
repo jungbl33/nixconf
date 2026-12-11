@@ -52,4 +52,7 @@
       extraArgs = "--keep 5 --keep-since 7d --no-direnv";
     };
   };
+
+  # Spread missed persistent weekly GC runs away from immediate post-boot I/O.
+  systemd.timers.nh-clean.timerConfig.RandomizedDelaySec = "15m";
 }

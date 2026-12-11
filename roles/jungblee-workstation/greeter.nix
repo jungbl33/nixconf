@@ -1,5 +1,10 @@
 { cursor }:
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   greeterUser = config.services.greetd.settings.default_session.user or null;
   greeterAccount = if greeterUser == null then { } else config.users.users.${greeterUser} or { };
@@ -46,6 +51,11 @@ in
     ];
     trusted-substituters = [ "https://noctalia.cachix.org" ];
   };
+
+  # Noctalia Greeter is a graphical Wayland greeter on VT1 (while bootvine owns
+  # tty12), so NixOS greetd's default Type=idle only adds a 5s stall waiting for
+  # background startup jobs to finish.
+  systemd.services.greetd.serviceConfig.Type = lib.mkForce "simple";
 
   security.pam.services.greetd.enableGnomeKeyring = true;
 }

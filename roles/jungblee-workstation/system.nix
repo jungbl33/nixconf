@@ -88,6 +88,18 @@
   };
   systemd.timers.fwupd-refresh.enable = false;
 
+  # Use the atomic nftables firewall backend instead of the sequential iptables
+  # shell script that blocks sysinit.target for ~2.5-3.5s during boot.
+  networking.nftables.enable = lib.mkDefault true;
+
+  # Tailscale and Caddy handle network interfaces arriving asynchronously; avoid
+  # blocking boot on NetworkManager-wait-online (~5.5-12s on Wi-Fi).
+  systemd.services.NetworkManager-wait-online.enable = false;
+
+  # Bound system and user service shutdown waits well below systemd's 90s default.
+  systemd.settings.Manager.DefaultTimeoutStopSec = lib.mkDefault "15s";
+  systemd.user.settings.Manager.DefaultTimeoutStopSec = lib.mkDefault "15s";
+
   fonts.packages = with pkgs; [
     sarasa-gothic
     nerd-fonts.symbols-only

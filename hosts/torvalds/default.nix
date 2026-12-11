@@ -38,6 +38,7 @@
 
   boot.kernelPackages = pkgs.linuxPackages_latest;
   boot.loader = {
+    timeout = 1;
     systemd-boot = {
       enable = true;
       consoleMode = "max";
