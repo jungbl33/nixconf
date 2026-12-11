@@ -320,6 +320,7 @@ def test-pinned-theme-and-toolkit-formats [] {
   ] | str join "\n")
   let gtk = "@define-color accent_color #112233;\n@define-color window_bg_color #223344;\n@define-color window_fg_color #334455;\n"
   let helix = "[palette]\nprimary = \"#112233\"\nbackground = \"#223344\"\nerror = \"#334455\"\nonSurface = \"#445566\"\n"
+  let luciole = "[colors]\nprimary = \"#112233\"\nsurface = \"#223344\"\non_surface = \"#334455\"\nerror = \"#445566\"\n"
   let niri = "layout {\n focus-ring {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n border {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n}\n"
   let qt = "[ColorScheme]\nactive_colors=#112233, #223344\ndisabled_colors=#112233, #223344\ninactive_colors=#112233, #223344\n"
   let gtk_settings = (open --raw $env.NIXCONF_GTK_SETTINGS_FIXTURE)
@@ -355,6 +356,7 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-true (not (gtk-root-css-valid ($gtk_root_css + "@import url(\"noctalia.css\");\n"))) "gtk root css duplicate rejected"
   assert-true (not (gtk-root-css-valid ($gtk_root_css + "window { color: red; }\n"))) "gtk root css extra rules rejected"
   assert-true (helix-theme-valid $helix) "helix valid"
+  assert-true (luciole-theme-valid $luciole) "luciole valid"
   assert-true (niri-theme-valid $niri) "niri valid"
   assert-true (qt-theme-valid $qt) "qt valid"
   assert-true (qtct-settings-valid $qt5_settings $qt5_color_path 5) "qt5ct valid"
@@ -382,12 +384,14 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-true (not (ghostty-theme-valid "")) "ghostty empty rejected"
   assert-true (not (gtk-theme-valid "")) "gtk empty rejected"
   assert-true (not (helix-theme-valid "")) "helix empty rejected"
+  assert-true (not (luciole-theme-valid "")) "luciole empty rejected"
   assert-true (not (niri-theme-valid "")) "niri empty rejected"
   assert-true (not (qt-theme-valid "")) "qt empty rejected"
   assert-true (not (btop-theme-valid ($btop + "# {{ colors.primary.default.hex }}\n"))) "btop unresolved rejected"
   assert-true (not (ghostty-theme-valid ($ghostty + "\n# {{ colors.primary.default.hex }}\n"))) "ghostty unresolved rejected"
   assert-true (not (gtk-theme-valid ($gtk + "/* {{ colors.primary.default.hex }} */\n"))) "gtk unresolved rejected"
   assert-true (not (helix-theme-valid ($helix + "# {{ colors.primary.default.hex }}\n"))) "helix unresolved rejected"
+  assert-true (not (luciole-theme-valid ($luciole + "# {{ colors.primary.default.hex }}\n"))) "luciole unresolved rejected"
   assert-true (not (niri-theme-valid ($niri + "// {{ colors.primary.default.hex }}\n"))) "niri unresolved rejected"
   assert-true (not (qt-theme-valid ($qt + "# {{ colors.primary.default.hex }}\n"))) "qt unresolved rejected"
 

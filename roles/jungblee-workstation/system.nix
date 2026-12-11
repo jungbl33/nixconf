@@ -1,3 +1,4 @@
+{ luciolePackage }:
 { lib, pkgs, ... }:
 {
   programs.niri.enable = true;
@@ -13,20 +14,27 @@
   # Restart NetworkManager in one step instead of stopping it before activation.
   systemd.services.NetworkManager.stopIfChanged = false;
 
-  # niri-nix owns portal activation and both backends. This concrete session
-  # owns only the complete routing policy, including the GTK file chooser.
+  # niri-nix owns portal activation and the GNOME/GTK backends. This concrete
+  # session owns the complete routing policy and registers Luciole for
+  # FileChooser with GTK fallback.
   programs.niri.useNautilus = false;
-  xdg.portal.config.niri = {
-    default = [
-      "gnome"
-      "gtk"
-    ];
-    "org.freedesktop.impl.portal.Access" = [ "gtk" ];
-    "org.freedesktop.impl.portal.FileChooser" = [ "gtk" ];
-    "org.freedesktop.impl.portal.Notification" = [ "gtk" ];
-    "org.freedesktop.impl.portal.ScreenCast" = [ "gnome" ];
-    "org.freedesktop.impl.portal.Screenshot" = [ "gnome" ];
-    "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
+  xdg.portal = {
+    extraPortals = [ luciolePackage ];
+    config.niri = {
+      default = [
+        "gnome"
+        "gtk"
+      ];
+      "org.freedesktop.impl.portal.Access" = [ "gtk" ];
+      "org.freedesktop.impl.portal.FileChooser" = [
+        "luciole"
+        "gtk"
+      ];
+      "org.freedesktop.impl.portal.Notification" = [ "gtk" ];
+      "org.freedesktop.impl.portal.ScreenCast" = [ "gnome" ];
+      "org.freedesktop.impl.portal.Screenshot" = [ "gnome" ];
+      "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
+    };
   };
 
   # Ghostty itself is private to the paired graphical Home configuration.

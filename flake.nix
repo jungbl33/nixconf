@@ -52,6 +52,11 @@
       # Keep the upstream configuration module; select runtime packages below.
       url = "github:noctalia-dev/noctalia/cachix";
     };
+    luciole = {
+      # Keep Luciole's pinned nixpkgs graph so its Glycin-backed build stays
+      # aligned with noctalia.cachix.org instead of compiling locally.
+      url = "github:noctalia-dev/luciole/cachix";
+    };
     noctalia-greeter = {
       url = "github:noctalia-dev/noctalia-greeter";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -76,6 +81,7 @@
       nixos-hardware,
       niri-nix,
       noctalia,
+      luciole,
       noctalia-greeter,
       stylix,
       zen-browser,
@@ -112,6 +118,8 @@
         niriHomeModule = niri-nix.homeModules.default;
         noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
         noctaliaHomeModule = noctalia.homeModules.default;
+        luciolePackage = luciole.packages.${system}.default;
+        lucioleHomeModule = luciole.homeModules.default;
         stylixHomeModule = stylix.homeModules.stylix;
         zenPackage = zen-browser.packages.${system}.default;
       };

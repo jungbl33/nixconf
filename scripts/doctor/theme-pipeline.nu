@@ -230,6 +230,7 @@ def workstation-pinned-theme-observations [config_home: string, state_home: stri
     (inspect-rendered-file ($config_home | path join "gtk-3.0" "noctalia.css") { |text| gtk-theme-valid $text })
     (inspect-rendered-file ($config_home | path join "gtk-4.0" "noctalia.css") { |text| gtk-theme-valid $text })
     (inspect-rendered-file ($config_home | path join "helix" "themes" "noctalia.toml") { |text| helix-theme-valid $text })
+    (inspect-rendered-file ($config_home | path join "luciole" "colors.toml") { |text| luciole-theme-valid $text })
     (inspect-rendered-file ($config_home | path join "niri" "noctalia.kdl") { |text| niri-theme-valid $text })
     (inspect-rendered-file ($config_home | path join "qt5ct" "colors" "noctalia.conf") { |text| qt-theme-valid $text })
     (inspect-rendered-file ($config_home | path join "qt6ct" "colors" "noctalia.conf") { |text| qt-theme-valid $text })

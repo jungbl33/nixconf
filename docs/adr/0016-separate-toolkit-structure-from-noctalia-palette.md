@@ -73,7 +73,7 @@ unsupported-style warning을 만든다. Home Manager가 대신 완전한 Qt endp
   `custom_palette=true`로 소비한다.
 - 두 설정은 같은 WhiteSur icon과 Sarasa application font를 사용한다.
 - `standard_dialogs=xdgdesktopportal`로 두고, Niri portal policy는 FileChooser를
-  GTK backend로 route한다.
+  Luciole 우선·GTK 폴백(`luciole;gtk`)으로 route한다(초기 도입 시점에는 GTK 단독).
 - Home Manager의 Qt module이 `qt5ct`, `qt6ct`, `QT_QPA_PLATFORMTHEME=qt5ct`와
   `QT_STYLE_OVERRIDE=Fusion`을 일반 session과 systemd user session에 투영한다.
 
@@ -88,7 +88,7 @@ Evaluation-time contract는 Neumann, Torvalds, Turing의 다음 결과를 함께
 - GTK 2 비활성, GTK 3·4 활성, static GTK theme·mode 부재와 `adw-gtk3` 설치
 - GTK 3·4 stable root의 단일 Noctalia import와 `/gtk/apply.sh` 런타임 sync hook 연결
 - Qt의 `qtct` / `Fusion` / `style.package = null` 설정, Qt 5·6 leaf 경로, font, icon과 portal dialog
-- Qt session environment와 Niri FileChooser의 GTK portal route
+- Qt session environment와 Niri FileChooser의 portal route(`luciole;gtk`)
 
 Doctor는 활성 Home Manager generation이 제공한 GTK 3·4 `settings.ini`와 root
 import, Qt 5·6 qtct config를 읽기 전용으로 비교한다. 또한 현재 Noctalia terminal

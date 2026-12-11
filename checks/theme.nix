@@ -152,7 +152,7 @@ in
               )
             ) "qt-runtime-environment"
             ++ lib.optional (
-              (portal."org.freedesktop.impl.portal.FileChooser" or null) != "gtk"
+              (portal."org.freedesktop.impl.portal.FileChooser" or null) != "luciole;gtk"
             ) "qt-filechooser-portal";
         in
         map (failure: "${name}:${failure}") failures

@@ -434,6 +434,26 @@ def helix-theme-valid [text: string] {
   })
 }
 
+def luciole-theme-valid [text: string] {
+  if not (resolved-template-text $text) {
+    return false
+  }
+  let parsed = try { { ok: true, value: ($text | from toml) } } catch { { ok: false, value: {} } }
+  let colors = try {
+    [
+      $parsed.value.colors.primary
+      $parsed.value.colors.surface
+      $parsed.value.colors.on_surface
+      $parsed.value.colors.error
+    ]
+  } catch {
+    []
+  }
+  $parsed.ok and (($colors | length) == 4) and ($colors | all { |color|
+    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$')
+  })
+}
+
 def niri-theme-valid [text: string] {
   let color_count = ($text | parse --regex '(?m)^\s*(?:active|inactive|urgent)-color\s+"#[0-9A-Fa-f]{6}"' | length)
   (

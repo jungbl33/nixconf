@@ -10,10 +10,10 @@ let
   noctaliaTemplateDirectory = "${config.programs.noctalia.package}/share/noctalia/assets/templates";
   brightnessctl = lib.getExe pkgs.brightnessctl;
   ghostty = lib.getExe config.programs.ghostty.package;
+  luciole = lib.getExe config.programs.luciole.package;
   noctalia = lib.getExe config.programs.noctalia.package;
   playerctl = lib.getExe pkgs.playerctl;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
-  yazi = lib.getExe config.programs.yazi.package;
 in
 {
   wayland.windowManager.niri = {
@@ -184,11 +184,7 @@ in
           repeat = false;
           hotkey-overlay-title = "Open the file manager";
         };
-        "Mod+E".spawn = [
-          ghostty
-          "-e"
-          yazi
-        ];
+        "Mod+E".spawn = [ luciole ];
 
         "Mod+Space"._props = {
           repeat = false;

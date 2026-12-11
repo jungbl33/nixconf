@@ -5,6 +5,7 @@
     ./desktop/noctalia.nix
     ./desktop/niri.nix
     ./apps/ghostty.nix
+    ./apps/luciole.nix
     ./desktop/toolkits.nix
     ./desktop/appearance.nix
     ./apps/btop.nix

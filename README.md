@@ -995,7 +995,7 @@ commands and fields; selecting an ID therefore accepts later same-ID topology
 changes unless that ID is removed or pinned locally. Noctalia owns the cache and
 apply lifecycle plus the runtime fields and lines named below:
 
-- Btop, Ghostty, GTK 3/4, Helix, Niri, and Qt use explicit templates from the
+- Btop, Ghostty, GTK 3/4, Helix, Luciole, Niri, and Qt use explicit templates from the
   pinned Noctalia package and retain their local, bounded projections.
 - The reviewed community inventory explicitly selects `bat`, `discord`,
   `fastfetch`, `lazygit`, `obsidian`, `yazi`, `zed`, and `zen-browser`. These
@@ -1020,16 +1020,19 @@ Adwaita/libadwaita structure.
 Qt is an explicit Home Manager endpoint rather than a Stylix Qt target. Qt 5
 and Qt 6 use qtct with the built-in Fusion style, enable their Noctalia custom
 palette, and retain the declared WhiteSur icons and Sarasa fonts. Standard file
-dialogs go through XDG Desktop Portal and Niri routes FileChooser to the GTK
-portal. There is no Kvantum package or theme, and use of GTK/GNOME portal
+dialogs go through XDG Desktop Portal and Niri routes FileChooser to Luciole
+with GTK fallback (`luciole;gtk`). There is no Kvantum package or theme, and use of GTK/GNOME portal
 backends does not install or delegate appearance to a full GNOME desktop.
 
 The evaluation-time `desktop-theme-contract` checks packages, GTK
 version/runtime-owner policy, `qt.style.package == null`, `qt5ct`/`qt6ct`
 Appearance (`style == "Fusion"`, custom palette, WhiteSur icons,
 `xdgdesktopportal`) and Sarasa font settings, Qt session variables
-(`QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE`), and FileChooser GTK portal
-routing on Neumann, Torvalds, and Turing; `theme-projection-contract` checks
+(`QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE`), and FileChooser portal
+routing (`luciole;gtk`) on Neumann, Torvalds, and Turing; `luciole-contract`
+checks Luciole's portal registration, `Mod+E` binding, directory MIME default,
+floating chooser rule, validated `config.toml`, and Noctalia palette template;
+`theme-projection-contract` checks
 `/gtk/apply.sh` runtime hook wiring, Noctalia foreground startup, and community
 template projection. Doctor separately compares the active
 generation's GTK 3/4 settings and root imports, both qtct configuration files,
