@@ -145,7 +145,9 @@ Neumann, Torvalds, and Turing share this
 keymap. `Super` selects, `Ctrl` rearranges the native layout unit, `Shift`
 transfers one window, `Ctrl+Shift` moves a workspace, and `Alt` changes size.
 Workspace focus always uses `J/K`; it never depends on reaching a column edge.
-Use left Alt/Ctrl: the `kr104` layout reserves the right keys for Hangul/Hanja.
+Use left Alt/Ctrl (or Caps Lock, remapped to Ctrl via `ctrl:nocaps`; press both
+Shifts to enable Caps Lock and either Shift to cancel via `shift:both_capslock_cancel`
+in Niri and Noctalia Greeter): the `kr104` layout reserves the right keys for Hangul/Hanja.
 
 All keys in this table include **Super**. `1..9,0` means workspace indices
 1 through 10 on the current monitor, not permanent workspace identities.

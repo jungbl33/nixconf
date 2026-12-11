@@ -93,6 +93,16 @@
     nerd-fonts.symbols-only
   ];
 
+  # Align Linux virtual consoles with the workstation XKB layout (kr104 + Caps Lock as Ctrl;
+  # VT keymaps keep ctrl:nocaps while Wayland/XKB also enables both-Shift Caps Lock cancel)
+  # without enabling an X.Org server.
+  services.xserver.xkb = {
+    layout = "kr";
+    variant = "kr104";
+    options = "ctrl:nocaps,shift:both_capslock_cancel";
+  };
+  console.useXkbConfig = true;
+
   environment.systemPackages = with pkgs; [
     # Niri discovers this helper on demand for X11 applications.
     xwayland-satellite
