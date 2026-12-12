@@ -121,16 +121,35 @@ let
     && (tunnel.unitConfig.RefuseManualStart or null) == (!isEnrolled)
     && (builtins.elem "aven-mcp-tunnel.service" (mcp.wants or [ ])) == isEnrolled;
   acceptsEnrollment = args: builtins.all (entry: entry.assertion) (evalMcpModule args).assertions;
+  durationSeconds =
+    value:
+    if builtins.isInt value then
+      value
+    else if builtins.isString value then
+      let
+        m = builtins.match "^([0-9]+)(s|sec|m|min)?$" value;
+      in
+      if m == null then
+        null
+      else
+        let
+          n = lib.toIntBase10 (builtins.elemAt m 0);
+          u = builtins.elemAt m 1;
+        in
+        if u == "m" || u == "min" then n * 60 else n
+    else
+      null;
   hasStartLimit =
     unit:
     let
-      interval = unit.unitConfig.StartLimitIntervalSec or null;
+      interval = durationSeconds (unit.unitConfig.StartLimitIntervalSec or null);
       burst = unit.unitConfig.StartLimitBurst or null;
-      restartSec = unit.serviceConfig.RestartSec or null;
+      restartSec = durationSeconds (unit.serviceConfig.RestartSec or null);
     in
-    builtins.isInt interval
+    (unit.serviceConfig.Restart or null) == "on-failure"
+    && interval != null
     && builtins.isInt burst
-    && builtins.isInt restartSec
+    && restartSec != null
     && burst > 0
     && restartSec > 0
     && interval > burst * restartSec;
@@ -651,16 +670,22 @@ in
             daemon_status,
             f"{client} sync status --json",
             f"{client} sync status",
+            "systemctl is-active --quiet aven-server",
+            "systemctl is-active --quiet caddy",
+            "systemctl show -p ActiveState -p Result aven-sync",
+            "systemctl show -p ActiveState -p Result aven-mcp",
+            "systemctl show -p ActiveState -p Result aven-mcp-tunnel",
+            "systemctl status acme-${syncDomain} caddy aven-server aven-sync aven-mcp aven-mcp-tunnel --no-pager",
         }
         def mutations(calls):
             return [call for call in calls if call not in readonly_probes]
 
-        run("workstation --status", 1, UID_STUB="0", diagnostic="without sudo")
-        run("workstation --status", 1, report=local, DAEMON=json.dumps(healthy))
-        run("workstation --status", DAEMON=json.dumps(healthy))
+        assert run("workstation --status", 1, UID_STUB="0", diagnostic="without sudo") == []
+        assert mutations(run("workstation --status", 1, report=local, DAEMON=json.dumps(healthy))) == []
+        assert mutations(run("workstation --status", DAEMON=json.dumps(healthy))) == []
         for bad_daemon in (dict(healthy, running=False), None, [], 42, dict(healthy, paths="bad")):
-            run("workstation --status", 1, DAEMON=json.dumps(bad_daemon))
-        run("workstation --status", 1, DAEMON=json.dumps(healthy), DAEMON_RC="23", diagnostic="cannot observe daemon status")
+            assert mutations(run("workstation --status", 1, DAEMON=json.dumps(bad_daemon))) == []
+        assert mutations(run("workstation --status", 1, DAEMON=json.dumps(healthy), DAEMON_RC="23", diagnostic="cannot observe daemon status")) == []
         for command, report, action in (
             ("workstation", local, "setup"),
             ("workstation", setting_up, "setup"),
@@ -724,26 +749,32 @@ in
         assert calls.index("systemctl stop aven-server") < calls.index("sudo systemctl start aven-server")
         assert setup not in calls
         calls = run("orion --force", 1, SUDO_STOP_FAIL="1")
+        assert "sudo systemctl stop aven-server" in calls
+        assert "systemctl stop aven-server" not in calls
+        assert setup not in calls
         assert "sudo systemctl start aven-server" not in calls
         calls = run("orion --force", 17, SETUP_RC="17", SERVER_RC="3")
         assert "sudo systemctl stop aven-server" in calls and "systemctl start aven-server" not in calls
         run("orion --force", 17, SETUP_RC="17", START_RC="42", diagnostic="failed to restore aven-server")
 
-        run("orion --status", report=local, SYNC="inactive exec-condition")
+        assert mutations(run("orion --status", report=local, SYNC="inactive exec-condition")) == []
         for incomplete in (joining, setting_up):
-            run("orion --status", 1, report=incomplete, SYNC="inactive exec-condition", diagnostic=incomplete["state"])
-            run("enrolled --status", 1, report=incomplete, MCP="inactive exec-condition", diagnostic=incomplete["state"])
+            assert mutations(run("orion --status", 1, report=incomplete, SYNC="inactive exec-condition", diagnostic=incomplete["state"])) == []
+            assert mutations(run("enrolled --status", 1, report=incomplete, MCP="inactive exec-condition", diagnostic=incomplete["state"])) == []
         calls = run("orion --status", SYNC="active success", MCP="inactive exec-condition")
         assert f"{client} sync status --json" in calls and f"{client} sync status" in calls
-        run("orion --status", 1, SYNC="inactive exec-condition")
-        run("orion --status", 1, SYNC="inactive success")
-        run("orion --status", 1, SYNC="active success", MCP="activating exit-code")
-        run("orion --status", 1, SYNC="active success", SHOW_ERROR="1")
-        run("enrolled --status", report=local, MCP="inactive exec-condition")
-        run("enrolled --status", MCP="active success", TUNNEL="active success")
-        run("enrolled --status", 1, MCP="active success", TUNNEL="inactive success")
-        run("enrolled --status", 1, MCP="inactive success", TUNNEL="active success")
-        run("enrolled --status", 1, SYNC="active success", MCP="active success", TUNNEL="active success")
+        assert mutations(calls) == [], calls
+        assert mutations(run("orion --status", 1, SYNC="inactive exec-condition")) == []
+        assert mutations(run("orion --status", 1, SYNC="inactive success")) == []
+        assert mutations(run("orion --status", 1, SYNC="active exit-code")) == []
+        assert mutations(run("orion --status", 1, SYNC="active success", MCP="activating success")) == []
+        assert mutations(run("orion --status", 1, SYNC="active success", MCP="inactive exit-code")) == []
+        assert mutations(run("orion --status", 1, SYNC="active success", SHOW_ERROR="1")) == []
+        assert mutations(run("enrolled --status", report=local, MCP="inactive exec-condition")) == []
+        assert mutations(run("enrolled --status", MCP="active success", TUNNEL="active success")) == []
+        assert mutations(run("enrolled --status", 1, MCP="active success", TUNNEL="inactive success")) == []
+        assert mutations(run("enrolled --status", 1, MCP="inactive success", TUNNEL="active success")) == []
+        assert mutations(run("enrolled --status", 1, SYNC="active success", MCP="active success", TUNNEL="active success")) == []
 
         run("enrolled --join", 1, diagnostic="missing client database")
         (root / "client.sqlite").touch()
