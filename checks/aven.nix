@@ -311,7 +311,7 @@ in
         #!${pkgs.runtimeShell}
         printf '%s\n' "$*" >> "$WS_AVEN_LOG"
         if [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "sync.enabled" ]; then
-          printf 'true\n'
+          printf '%s\n' "''${WS_AVEN_ENABLED:-true}"
           exit 0
         fi
         if [ "$1" = "sync" ] && [ "$2" = "status" ] && [ "''${3:-}" = "--json" ]; then
@@ -334,6 +334,17 @@ in
           expect_exit 0 "workstation: --join runs when sync.enabled=true but not joined" \
           "$PWD/ws-aven-test/host-setup-aven" --join
         ${pkgs.gnugrep}/bin/grep -Fqx -- "sync join" "$PWD/ws-aven-test/join.log"
+        WS_AVEN_LOG="$PWD/ws-aven-test/rejoin-disabled.log" \
+        WS_AVEN_ENABLED=false \
+        WS_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
+          expect_exit 0 "workstation: --join enables sync and installs daemon when joined with sync.enabled=false" \
+          "$PWD/ws-aven-test/host-setup-aven" --join
+        if ${pkgs.gnugrep}/bin/grep -Fqx -- "sync join" "$PWD/ws-aven-test/rejoin-disabled.log"; then
+          echo "workstation: --join unexpectedly re-ran sync join when already joined" >&2
+          exit 1
+        fi
+        ${pkgs.gnugrep}/bin/grep -Fqx -- "config set sync.enabled true" "$PWD/ws-aven-test/rejoin-disabled.log"
+        ${pkgs.gnugrep}/bin/grep -Fqx -- "daemon install" "$PWD/ws-aven-test/rejoin-disabled.log"
         WS_AVEN_LOG="$PWD/ws-aven-test/joined-status.log" \
         WS_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
           expect_exit 0 "workstation: --status passes when sync.enabled=true and joined" \
