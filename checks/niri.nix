@@ -138,11 +138,21 @@ in
                   check_spawn(child(binds, key), expected_float_ctl, action)
           PY
 
-          # Exercise push-to-talk across a default-source switch and a vanished source.
+          # Exercise push-to-talk across multi-KiB inspect output, default-source switch,
+          # vanished source, and stale recorded source when inspect fails.
           cat > "$TMPDIR/wpctl-stub" <<'EOF'
           #!${pkgs.runtimeShell}
           if [ "$1" = "inspect" ] && [ "$2" = "@DEFAULT_AUDIO_SOURCE@" ]; then
+            if [ -n "''${PTT_INSPECT_FAIL:-}" ]; then
+              exit 1
+            fi
             printf 'id %s, type PipeWire:Interface:Node\n' "$(cat "$PTT_DEFAULT_SOURCE")"
+            # Emit >8 KiB of metadata lines to catch pipe-to-head SIGPIPE under pipefail.
+            i=0
+            while [ "$i" -lt 200 ]; do
+              printf '    property.padding.%03d = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n' "$i"
+              i=$((i + 1))
+            done
             exit 0
           fi
           printf '%s\n' "$*" >> "$PTT_LOG"
@@ -174,6 +184,15 @@ in
           PTT_FAIL_TARGET=42 "$TMPDIR/niri-push-to-talk" release
           printf 'set-mute 42 0\nset-mute 42 1\nset-mute @DEFAULT_AUDIO_SOURCE@ 1\n' > "$TMPDIR/expected-ptt-fallback.log"
           cmp "$TMPDIR/expected-ptt-fallback.log" "$PTT_LOG"
+
+          # A subsequent press when inspect fails must still mute any prior recorded source.
+          : > "$PTT_LOG"
+          printf '42\n' > "$PTT_DEFAULT_SOURCE"
+          "$TMPDIR/niri-push-to-talk" press
+          PTT_INSPECT_FAIL=1 "$TMPDIR/niri-push-to-talk" press
+          printf 'set-mute 42 0\nset-mute 42 1\nset-mute @DEFAULT_AUDIO_SOURCE@ 0\n' > "$TMPDIR/expected-ptt-inspect-fail.log"
+          cmp "$TMPDIR/expected-ptt-inspect-fail.log" "$PTT_LOG"
+          "$TMPDIR/niri-push-to-talk" release
 
           nirius scratchpad-toggle --help | grep -Fq -- '--id'
           nirius scratchpad-remove --help | grep -Fq -- '--id'

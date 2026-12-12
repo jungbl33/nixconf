@@ -755,6 +755,116 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             self.assertIn(str(status), errors.getvalue())
             self.assertTrue(status.is_dir())
 
+    def test_bootstrap_reapplies_after_receipt_drift_before_status_publish(self) -> None:
+        inspector_sha = "1" * 64
+        bat_entry = f"bat:{'a' * 64}"
+        zed_entry = f"zed:{'b' * 64}"
+        full_frontier = [bat_entry, zed_entry]
+        with tempfile.TemporaryDirectory(prefix="theme-bootstrap-drift-") as tmp:
+            config_home = Path(tmp) / "config"
+            state_dir = Path(tmp) / "state" / "noctalia"
+            state_dir.mkdir(parents=True)
+            receipt_path = state_dir / "theme-apply-receipt.json"
+            status_path = state_dir / "theme-bootstrap-status.json"
+
+            now = [0.0]
+            applies = [0]
+            drifted_once = [False]
+            original_publish = self.runtime._publish_bootstrap_status
+
+            def fake_publish(**kwargs):
+                if not drifted_once[0]:
+                    drifted_once[0] = True
+                    # Simulate a concurrent receipt rewrite shrinking the frontier right
+                    # between settle_pending_apply and publish_bootstrap_status.
+                    receipt_path.write_text(
+                        json.dumps(
+                            _make_receipt_payload(
+                                inspector_sha256=inspector_sha,
+                                frontier=[bat_entry],
+                                mode="light",
+                            )
+                        ),
+                        encoding="utf-8",
+                    )
+                return original_publish(**kwargs)
+
+            def apply_fn(_timeout: float) -> None:
+                applies[0] += 1
+                receipt_path.write_text(
+                    json.dumps(
+                        _make_receipt_payload(
+                            inspector_sha256=inspector_sha,
+                            frontier=full_frontier,
+                            mode="dark" if applies[0] == 1 else "light",
+                        )
+                    ),
+                    encoding="utf-8",
+                )
+
+            def sleep_fn(seconds: float) -> None:
+                now[0] += seconds
+
+            with mock.patch.object(self.runtime, "_publish_bootstrap_status", side_effect=fake_publish):
+                with contextlib.redirect_stderr(io.StringIO()) as errors:
+                    rc = self.runtime.run_bootstrap(
+                        config_home=config_home,
+                        state_dir=state_dir,
+                        inspector_sha256=inspector_sha,
+                        community_ids=["bat", "zed"],
+                        frontier_fn=lambda _cache, _ids: list(full_frontier),
+                        apply_fn=apply_fn,
+                        sleep_fn=sleep_fn,
+                        monotonic=lambda: now[0],
+                        timeout_seconds=6.0,
+                    )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(applies[0], 2)
+            self.assertTrue(status_path.exists())
+            self.assertEqual(json.loads(status_path.read_text())["frontier"], full_frontier)
+            self.assertEqual(errors.getvalue(), "")
+
+    def test_bootstrap_warns_when_status_never_published(self) -> None:
+        inspector_sha = "1" * 64
+        bat_entry = f"bat:{'a' * 64}"
+        with tempfile.TemporaryDirectory(prefix="theme-bootstrap-unpub-") as tmp:
+            config_home = Path(tmp) / "config"
+            state_dir = Path(tmp) / "state" / "noctalia"
+            state_dir.mkdir(parents=True)
+            receipt_path = state_dir / "theme-apply-receipt.json"
+            # Block theme-bootstrap-status.json with a directory so publish hits OSError.
+            (state_dir / "theme-bootstrap-status.json").mkdir()
+            now = [0.0]
+
+            def apply_fn(_timeout: float) -> None:
+                receipt_path.write_text(
+                    json.dumps(
+                        _make_receipt_payload(
+                            inspector_sha256=inspector_sha,
+                            frontier=[bat_entry],
+                        )
+                    ),
+                    encoding="utf-8",
+                )
+
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                rc = self.runtime.run_bootstrap(
+                    config_home=config_home,
+                    state_dir=state_dir,
+                    inspector_sha256=inspector_sha,
+                    community_ids=["bat"],
+                    frontier_fn=lambda _cache, _ids: [bat_entry],
+                    apply_fn=apply_fn,
+                    sleep_fn=lambda s: now.__setitem__(0, now[0] + s),
+                    monotonic=lambda: now[0],
+                    timeout_seconds=3.0,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertIn("status_published=False", errors.getvalue())
+            self.assertIn("failed to write bootstrap status", errors.getvalue())
+
 
 class CommunityCacheInspectorTests(unittest.TestCase):
     @classmethod

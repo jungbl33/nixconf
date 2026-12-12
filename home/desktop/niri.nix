@@ -46,10 +46,11 @@ let
       state_dir="$runtime_root/niri-push-to-talk"
 
       resolve_default_source_id() {
-        local first_line=""
-        if ! first_line="$("$wpctl_bin" inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | head -n 1)"; then
+        local output="" first_line=""
+        if ! output="$("$wpctl_bin" inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null)"; then
           return 1
         fi
+        first_line="''${output%%$'\n'*}"
         if [[ "$first_line" =~ ^id[[:space:]]+([0-9]+), ]]; then
           printf '%s\n' "''${BASH_REMATCH[1]}"
           return 0
@@ -90,6 +91,9 @@ let
           mv -fT "$tmp_file" "$state_file"
           "$wpctl_bin" set-mute "$target" 0
         else
+          if [ -n "$recorded" ]; then
+            "$wpctl_bin" set-mute "$recorded" 1 2>/dev/null || true
+          fi
           rm -f "$state_file"
           "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 0
         fi

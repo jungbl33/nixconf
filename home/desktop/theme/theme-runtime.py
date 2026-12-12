@@ -149,13 +149,28 @@ class _BootstrapState:
             and not self.has_new_current_frontier
             and self.status_published_frontier != current_key
         ):
-            if publish_bootstrap_status(
+            outcome, live_frontier = _publish_bootstrap_status(
                 receipt_path=receipt_path,
                 bootstrap_status_path=bootstrap_status_path,
                 inspector_sha256=inspector_sha256,
                 expected_frontier=self.current_frontier_list,
-            ):
+            )
+            if outcome == "published":
                 self.status_published_frontier = current_key
+            elif outcome == "receipt_mismatch":
+                live_map = (
+                    dict(entry.split(":", 1) for entry in live_frontier)
+                    if live_frontier is not None
+                    else {}
+                )
+                self.completed = {
+                    tid: gen
+                    for tid, gen in self.completed.items()
+                    if live_map.get(tid) == gen
+                }
+                self.last_failure = "receipt drifted before bootstrap status publish"
+            else:
+                self.last_failure = "failed to write bootstrap status"
 
 
 def _is_schema_v1(value: object) -> bool:
@@ -617,18 +632,18 @@ def ensure_fastfetch_config(config_home: Path) -> None:
                 pass
 
 
-def publish_bootstrap_status(
+def _publish_bootstrap_status(
     *,
     receipt_path: Path,
     bootstrap_status_path: Path,
     inspector_sha256: str,
     expected_frontier: list[str],
-) -> bool:
+) -> tuple[str, list[str] | None]:
     try:
         with _theme_state_lock(bootstrap_status_path.parent):
             snapshot = read_valid_receipt(receipt_path, inspector_sha256)
             if snapshot is None or snapshot.frontier != expected_frontier:
-                return False
+                return ("receipt_mismatch", snapshot.frontier if snapshot else None)
             payload = {
                 "schema": 1,
                 "frontier": expected_frontier,
@@ -645,8 +660,24 @@ def publish_bootstrap_status(
             f"Failed to publish Noctalia bootstrap status {bootstrap_status_path}: {exc}",
             file=sys.stderr,
         )
-        return False
-    return True
+        return ("io_error", None)
+    return ("published", expected_frontier)
+
+
+def publish_bootstrap_status(
+    *,
+    receipt_path: Path,
+    bootstrap_status_path: Path,
+    inspector_sha256: str,
+    expected_frontier: list[str],
+) -> bool:
+    outcome, _ = _publish_bootstrap_status(
+        receipt_path=receipt_path,
+        bootstrap_status_path=bootstrap_status_path,
+        inspector_sha256=inspector_sha256,
+        expected_frontier=expected_frontier,
+    )
+    return outcome == "published"
 
 
 def run_noctalia_apply(noctalia_bin: Path, timeout: float) -> None:
@@ -727,13 +758,18 @@ def run_bootstrap(
         len(state.current_frontier_list) != state.selected_count
         or state.pending_apply is not None
         or state.has_new_current_frontier
+        or state.status_published_frontier != tuple(state.current_frontier_list)
     ):
         unready_count = state.selected_count - len(state.current_frontier_list)
+        status_published = (
+            state.status_published_frontier == tuple(state.current_frontier_list)
+        )
         print(
             "Noctalia community template observation window ended: "
             f"ready={len(state.current_frontier_list)} unready={unready_count} "
             f"pending_apply={state.pending_apply is not None} "
-            f"unapplied={state.has_new_current_frontier}"
+            f"unapplied={state.has_new_current_frontier} "
+            f"status_published={status_published}"
             + (f" last_error={state.last_failure}" if state.last_failure else ""),
             file=sys.stderr,
         )

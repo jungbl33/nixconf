@@ -51,11 +51,16 @@ let
   # silently seeds a duplicate or overlooks ambiguity when a profile is unreadable.
   discoverRitchieProfiles = ''
     discover_ritchie_profiles() {
-      local dir="$1" marker="$2" candidate="" rc=0
+      local dir="$1" marker="$2" candidate="" rc=0 had_nullglob=0
       discovered_profiles=()
-      if [ ! -d "$dir" ]; then
+      if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
         return 0
       fi
+      if [ ! -d "$dir" ] || [ ! -r "$dir" ] || [ ! -x "$dir" ]; then
+        printf 'Unable to inspect Remmina profile directory: %s\n' "$dir" >&2
+        return 2
+      fi
+      shopt -q nullglob && had_nullglob=1
       shopt -s nullglob
       for candidate in "$dir"/*.remmina; do
         if [ -f "$candidate" ]; then
@@ -64,13 +69,13 @@ let
           if [ "$rc" -eq 0 ]; then
             discovered_profiles+=("$candidate")
           elif [ "$rc" -ne 1 ]; then
-            shopt -u nullglob
+            [ "$had_nullglob" -eq 1 ] || shopt -u nullglob
             printf 'Unable to inspect Remmina profile: %s\n' "$candidate" >&2
             return 2
           fi
         fi
       done
-      shopt -u nullglob
+      [ "$had_nullglob" -eq 1 ] || shopt -u nullglob
     }
   '';
   seedRitchieProfile = pkgs.writeShellScript "seed-ritchie-remmina-profile" ''

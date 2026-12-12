@@ -1,5 +1,5 @@
 diff --git a/src/cmds.rs b/src/cmds.rs
-index 7efdf32..2086e86 100644
+index 7efdf32..64730b4 100644
 --- a/src/cmds.rs
 +++ b/src/cmds.rs
 @@ -15,7 +15,10 @@
@@ -193,20 +193,24 @@ index 7efdf32..2086e86 100644
      }
  }
  
-@@ -724,12 +772,73 @@ pub fn move_window_to_workspace(
+@@ -724,12 +772,72 @@ pub fn move_window_to_workspace(
  }
  
  /// Moves the window to the given workspace and then focuses it.
-+fn confirm_window_on_workspace(
++pub(crate) fn is_window_on_workspace(
++    windows: &[niri_ipc::Window],
 +    window_id: u64,
 +    target_ws_id: u64,
-+) -> Result<(), String> {
++) -> bool {
++    windows
++        .iter()
++        .any(|w| w.id == window_id && w.workspace_id == Some(target_ws_id))
++}
++
++fn confirm_window_on_workspace(window_id: u64, target_ws_id: u64) -> Result<(), String> {
 +    match ipc::query_niri(Request::Windows)? {
 +        Response::Windows(windows) => {
-+            if windows
-+                .iter()
-+                .any(|w| w.id == window_id && w.workspace_id == Some(target_ws_id))
-+            {
++            if is_window_on_workspace(&windows, window_id, target_ws_id) {
 +                Ok(())
 +            } else {
 +                Err(format!(
@@ -220,14 +224,14 @@ index 7efdf32..2086e86 100644
 +    }
 +}
 +
-+pub(crate) fn move_window_and_confirm(
++fn move_window_to_workspace_confirmed(
 +    window_id: u64,
 +    target_ws_id: u64,
-+    move_window: impl FnOnce() -> Result<String, String>,
-+    confirm_window: impl FnOnce(u64, u64) -> Result<(), String>,
++    focus: bool,
 +) -> Result<String, String> {
-+    let message = move_window()?;
-+    confirm_window(window_id, target_ws_id)?;
++    let message =
++        move_window_to_workspace(window_id, WorkspaceReferenceArg::Id(target_ws_id), focus)?;
++    confirm_window_on_workspace(window_id, target_ws_id)?;
 +    Ok(message)
 +}
 +
@@ -256,12 +260,7 @@ index 7efdf32..2086e86 100644
 +        &STATE,
 +        window_id,
 +        || match target_ws_id {
-+            Some(ws_id) => move_window_and_confirm(
-+                window_id,
-+                ws_id,
-+                || move_window_to_workspace(window_id, workspace_ref.clone(), true),
-+                confirm_window_on_workspace,
-+            ),
++            Some(ws_id) => move_window_to_workspace_confirmed(window_id, ws_id, true),
 +            None => move_window_to_workspace(window_id, workspace_ref.clone(), true),
 +        },
 +        focus_window_by_id,
@@ -269,7 +268,7 @@ index 7efdf32..2086e86 100644
  }
  
  /// Calls `f` for each item, returning the number of items processed or the
-@@ -822,151 +931,228 @@ fn list_all_marked() -> Result<String, String> {
+@@ -822,151 +930,210 @@ fn list_all_marked() -> Result<String, String> {
  fn scratchpad_toggle(
      match_opts: &MatchOptions,
      no_move: bool,
@@ -380,12 +379,7 @@ index 7efdf32..2086e86 100644
 +                "Moved to floating.",
 +            )?;
 +        }
-+        move_window_and_confirm(
-+            wid,
-+            ws_id,
-+            || move_window_to_workspace(wid, WorkspaceReferenceArg::Id(ws_id), false),
-+            confirm_window_on_workspace,
-+        )
++        move_window_to_workspace_confirmed(wid, ws_id, false)
 +    })?;
 +    Ok(format!(
 +        "Moved {i} scratchpad windows to workspace with id {ws_id}."
@@ -594,20 +588,7 @@ index 7efdf32..2086e86 100644
 +            let i = reveal_windows(
 +                &STATE,
 +                ids,
-+                |id| {
-+                    move_window_and_confirm(
-+                        id,
-+                        focused_ws_id,
-+                        || {
-+                            move_window_to_workspace(
-+                                id,
-+                                WorkspaceReferenceArg::Id(focused_ws_id),
-+                                true,
-+                            )
-+                        },
-+                        confirm_window_on_workspace,
-+                    )
-+                },
++                |id| move_window_to_workspace_confirmed(id, focused_ws_id, true),
 +                focus_window_by_id,
 +            )?;
 +            Ok(format!(
@@ -617,7 +598,7 @@ index 7efdf32..2086e86 100644
      }
  }
  
-@@ -980,3 +1166,52 @@ fn list_scratchpad() -> Result<String, String> {
+@@ -980,3 +1147,39 @@ fn list_scratchpad() -> Result<String, String> {
      let str = list_windows(scratch_wins);
      Ok(str)
  }
@@ -635,20 +616,7 @@ index 7efdf32..2086e86 100644
 +    let i = reveal_windows(
 +        &STATE,
 +        to_restore,
-+        |id| {
-+            move_window_and_confirm(
-+                id,
-+                target_ws_id,
-+                || {
-+                    move_window_to_workspace(
-+                        id,
-+                        WorkspaceReferenceArg::Id(target_ws_id),
-+                        true,
-+                    )
-+                },
-+                confirm_window_on_workspace,
-+            )
-+        },
++        |id| move_window_to_workspace_confirmed(id, target_ws_id, true),
 +        focus_window_by_id,
 +    )?;
 +    Ok(format!(
@@ -721,7 +689,7 @@ index 0161c58..df9dcf0 100644
  /// workspace.
  fn move_follow_mode_windows(state: &State) -> Result<String, String> {
 diff --git a/src/state.rs b/src/state.rs
-index 42592d1..9c94ac1 100644
+index 42592d1..5aa469e 100644
 --- a/src/state.rs
 +++ b/src/state.rs
 @@ -14,7 +14,7 @@
@@ -1068,7 +1036,7 @@ index 42592d1..9c94ac1 100644
      }
  }
  
-@@ -315,6 +549,379 @@ pub static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
+@@ -315,6 +549,342 @@ pub static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
          all_workspaces: Vec::new(),
          follow_mode_wins: HashMap::new(),
          scratchpad_win_ids: vec![],
@@ -1294,54 +1262,17 @@ index 42592d1..9c94ac1 100644
 +    }
 +
 +    #[test]
-+    fn acknowledged_noop_move_preserves_tracking() {
-+        let mut st = empty_state();
-+        st.all_workspaces = vec![make_workspace(1, 1, true), make_workspace(9, 9, false)];
-+        st.all_windows = VecDeque::from([
++    fn window_workspace_confirmation_matches_exact_window_and_workspace() {
++        let windows = vec![
 +            make_window(10, Some(1), true, false),
 +            make_window(20, Some(9), true, false),
-+        ]);
-+        st.scratchpad_win_ids = vec![20];
-+        st.hidden_scratchpad_win_ids = HashSet::from([20]);
-+        let state = RwLock::new(st);
-+
-+        // StashUpdate must not record tracking when Niri acknowledges a no-op move.
-+        let stash_err = StashUpdate::Add.execute(&state, 10, || {
-+            crate::cmds::move_window_and_confirm(
-+                10,
-+                9,
-+                || Ok("Moved successfully".to_owned()),
-+                |_, _| Err("Window 10 did not move to workspace with id 9.".to_owned()),
-+            )
-+        });
-+        assert!(stash_err.is_err());
-+        {
-+            let st = state.read().unwrap();
-+            assert!(!st.scratchpad_win_ids.contains(&10));
-+            assert!(!st.hidden_scratchpad_win_ids.contains(&10));
-+        }
-+
-+        // reveal_window must not clear hidden tracking when Niri acknowledges a no-op move.
-+        let mut focused = false;
-+        let reveal_err = reveal_window(
-+            &state,
-+            20,
-+            || {
-+                crate::cmds::move_window_and_confirm(
-+                    20,
-+                    1,
-+                    || Ok("Moved successfully".to_owned()),
-+                    |_, _| Err("Window 20 did not move to workspace with id 1.".to_owned()),
-+                )
-+            },
-+            |_| {
-+                focused = true;
-+                Ok(String::new())
-+            },
-+        );
-+        assert!(reveal_err.is_err());
-+        assert!(!focused);
-+        assert!(state.read().unwrap().hidden_scratchpad_win_ids.contains(&20));
++            make_window(30, None, true, false),
++        ];
++        assert!(crate::cmds::is_window_on_workspace(&windows, 10, 1));
++        assert!(crate::cmds::is_window_on_workspace(&windows, 20, 9));
++        assert!(!crate::cmds::is_window_on_workspace(&windows, 10, 9));
++        assert!(!crate::cmds::is_window_on_workspace(&windows, 30, 1));
++        assert!(!crate::cmds::is_window_on_workspace(&windows, 99, 1));
 +    }
 +
 +    #[test]
