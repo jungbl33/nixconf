@@ -14,6 +14,14 @@ from pathlib import Path
 
 src, stubs, out = sys.argv[1:]
 text = Path(src).read_text(encoding="utf-8")
+matches = re.findall(r"^(?:export )?T3_BIN=(.+)$", text, flags=re.M)
+assert len(matches) == 1, f"expected 1 T3_BIN assignment in {src}, found {matches!r}"
+orig_tokens = shlex.split(matches[0])
+assert len(orig_tokens) == 1, f"unexpected T3_BIN expression in {src}: {matches[0]!r}"
+orig_bin = orig_tokens[0]
+assert os.path.isabs(orig_bin) and os.path.isfile(orig_bin) and os.access(orig_bin, os.X_OK), (
+    f"packaged T3_BIN is not an executable file: {orig_bin!r}"
+)
 text, bin_count = re.subn(
     r"^(?:export )?T3_BIN=.*$",
     f"export T3_BIN={shlex.quote(f'{stubs}/t3')}",
@@ -32,6 +40,7 @@ prepare_t3_link_harness() {
   local work="$1"
   local exe="$2"
   local port="$3"
+  local expected_base_dir="$4"
   mkdir -p "$work/stubs"
   printf '#!%s\nprintf "active\\n"\n' "$RUNTIME_SHELL" >"$work/stubs/systemctl"
   printf '#!%s\nprintf "LISTEN 0 128 127.0.0.1:%s 0.0.0.0:*\\n"\n' \
@@ -44,9 +53,27 @@ if [ -n "${T3_STUB_SSH_OUT:-}" ]; then
 fi
 exit "${T3_STUB_SSH_RC:-1}"
 SH
-  printf '#!%s\n' "$RUNTIME_SHELL" >"$work/stubs/t3"
+  printf '#!%s\nEXPECTED_BASE_DIR=%q\n' "$RUNTIME_SHELL" "$expected_base_dir" >"$work/stubs/t3"
   cat >>"$work/stubs/t3" <<'SH'
+has_base_dir_and_json() {
+  local found_dir=0 found_json=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --base-dir)
+        shift
+        [ "${1:-}" = "$EXPECTED_BASE_DIR" ] && found_dir=1
+        ;;
+      --json) found_json=1 ;;
+    esac
+    shift || true
+  done
+  [ "$found_dir" -eq 1 ] && [ "$found_json" -eq 1 ]
+}
 if [ "$#" -ge 4 ] && [ "$3" = "environment" ] && [ "$4" = "list" ]; then
+  if ! has_base_dir_and_json "$@"; then
+    echo "environment list missing expected --base-dir $EXPECTED_BASE_DIR and --json: $*" >&2
+    exit 98
+  fi
   if [ "${T3_STUB_ENV_RC:-0}" -ne 0 ]; then
     echo "stub environment list error" >&2
     exit "$T3_STUB_ENV_RC"
@@ -112,7 +139,7 @@ run_t3_link_tests() {
       fi
     done
 
-    prepare_t3_link_harness "$work" "$exe" 3773
+    prepare_t3_link_harness "$work" "$exe" 3773 "/home/jungblee/.t3"
 
     if "$work/t3-link" orion PASTED_SECRET >"$work/unrecognized.log" 2>&1; then
       echo "accepted a pairing token as a positional peer" >&2
@@ -158,23 +185,28 @@ run_t3_link_tests() {
     # Requesting narrower --access against an existing broader link must fail with --force guidance,
     # and --force --access must verify the resulting access level after re-linking.
     if access_mismatch_out="$(T3_STUB_ENV_JSON="$work/all-reachable.json" \
+      T3_STUB_UNLINK_LOG="$work/access-mismatch-unlink.log" \
       T3_STUB_LINK_LOG="$work/access-mismatch-link.log" \
       "$work/t3-link" --access read-only orion 2>&1)"; then
       echo "torvalds: --access read-only succeeded against existing full-access link" >&2
       exit 1
     fi
+    test ! -s "$work/access-mismatch-unlink.log"
     test ! -s "$work/access-mismatch-link.log"
     "$GREP_EXE" -Fq -- "--force" <<<"$access_mismatch_out"
 
     cp "$work/all-reachable.json" "$work/access-downgrade-state.json"
-    if T3_STUB_ENV_JSON="$work/access-downgrade-state.json" \
+    if unchanged_access_out="$(T3_STUB_ENV_JSON="$work/access-downgrade-state.json" \
       T3_STUB_ENV_AFTER_LINK_JSON="$work/all-reachable.json" \
       T3_STUB_SSH_RC=0 \
       T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com unchanged_access_tok" \
-      "$work/t3-link" --force --access read-only orion >/dev/null 2>&1; then
+      T3_STUB_LINK_LOG="$work/unchanged-access-link.log" \
+      "$work/t3-link" --force --access read-only orion 2>&1)"; then
       echo "torvalds: --force --access read-only succeeded when resulting access stayed full-access" >&2
       exit 1
     fi
+    "$GREP_EXE" -Fq -- "unchanged_access_tok" "$work/unchanged-access-link.log"
+    "$GREP_EXE" -Fq -- "access=full-access instead of requested --access read-only" <<<"$unchanged_access_out"
 
     "$JQ_EXE" '.[0].access = "read-only"' "$work/all-reachable.json" >"$work/orion-readonly.json"
     cp "$work/all-reachable.json" "$work/access-downgrade-ok.json"
@@ -314,7 +346,7 @@ PY
     local exe="$ORION_T3_LINK_EXE"
     local work="$PWD/t3-link-orion"
     local code_line=""
-    prepare_t3_link_harness "$work" "$exe" 39773
+    prepare_t3_link_harness "$work" "$exe" 39773 "/home/jungblee/.local/state/t3code/orion"
 
     printf '%s\n' '[{"environmentId":"env_neumann","label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_torvalds","label":"torvalds","urls":["https://t3.torvalds.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_turing","label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/all-reachable.json"
     T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
@@ -328,6 +360,7 @@ PY
 prepare_t3_connect_harness() {
   local work="$1"
   local exe="$2"
+  local expected_base_dir="$3"
   mkdir -p "$work/stubs"
   cat >"$work/stubs/systemctl" <<EOF
 #!${RUNTIME_SHELL}
@@ -336,9 +369,27 @@ case "\$2" in
   restart) printf '%s\n' "\$*" >> "$work/restarts.log" ;;
 esac
 EOF
-  printf '#!%s\n' "$RUNTIME_SHELL" >"$work/stubs/t3"
+  printf '#!%s\nEXPECTED_BASE_DIR=%q\n' "$RUNTIME_SHELL" "$expected_base_dir" >"$work/stubs/t3"
   cat >>"$work/stubs/t3" <<'SH'
+has_base_dir_and_json() {
+  local found_dir=0 found_json=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --base-dir)
+        shift
+        [ "${1:-}" = "$EXPECTED_BASE_DIR" ] && found_dir=1
+        ;;
+      --json) found_json=1 ;;
+    esac
+    shift || true
+  done
+  [ "$found_dir" -eq 1 ] && [ "$found_json" -eq 1 ]
+}
 if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "status" ]; then
+  if ! has_base_dir_and_json "$@"; then
+    echo "connect status missing expected --base-dir $EXPECTED_BASE_DIR and --json: $*" >&2
+    exit 98
+  fi
   if [ "${T3_STUB_CONNECT_STATUS_RC:-0}" -ne 0 ]; then
     echo "stub connect status error" >&2
     exit "$T3_STUB_CONNECT_STATUS_RC"
@@ -382,7 +433,7 @@ run_t3_connect_tests() {
       fi
     done
 
-    prepare_t3_connect_harness "$work" "$exe"
+    prepare_t3_connect_harness "$work" "$exe" "/home/jungblee/.t3"
 
     printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' >"$work/reachable.json"
     printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' >"$work/unlinked.json"
@@ -463,7 +514,7 @@ run_t3_connect_tests() {
   (
     local exe="$ORION_T3_CONNECT_EXE"
     local work="$PWD/t3-connect-orion"
-    prepare_t3_connect_harness "$work" "$exe"
+    prepare_t3_connect_harness "$work" "$exe" "/home/jungblee/.local/state/t3code/orion"
 
     printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' >"$work/reachable.json"
     printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' >"$work/unlinked.json"

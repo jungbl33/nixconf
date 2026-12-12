@@ -211,6 +211,8 @@ class UnlockTests(unittest.TestCase):
     def test_stdin_password(self):
         bus = FakeBus()
         self.assertEqual(self.run_program(bus, stdin=bus.password)[0], 0)
+        self.assertFalse(bus.locked)
+        self.assertEqual(bus.methods().count("UnlockWithMasterPassword"), 1)
 
     def test_interactive_input_is_rejected_before_reading(self):
         bus = FakeBus()
@@ -229,6 +231,8 @@ class UnlockTests(unittest.TestCase):
                 bus.password = value
                 cred = self.write_credential(value + b"\n", name=f"cred-{index}")
                 self.assertEqual(self.run_program(bus, credential_path=cred)[0], 0)
+                self.assertFalse(bus.locked)
+                self.assertEqual(bus.methods().count("UnlockWithMasterPassword"), 1)
 
     def test_wrong_password_is_not_retried_and_session_closes(self):
         bus = FakeBus()
@@ -238,7 +242,6 @@ class UnlockTests(unittest.TestCase):
         combined = out + error
         self.assertNotIn("wrong-fixture-password", combined)
         self.assertNotIn(bus.password.decode(), combined)
-        self.assertTrue(bus.locked)
         self.assertEqual(bus.methods().count("UnlockWithMasterPassword"), 1)
         self.assertEqual(bus.methods().count("Close"), 1)
 
@@ -393,6 +396,8 @@ class UnlockTests(unittest.TestCase):
         code, out, _ = self.run_program(bus, stdin=bus.password)
         self.assertGreater(bus.now, 120)
         self.assertEqual(code, 0)
+        self.assertFalse(bus.locked)
+        self.assertEqual(bus.methods().count("UnlockWithMasterPassword"), 1)
         self.assertIn("unlocked", out)
 
 

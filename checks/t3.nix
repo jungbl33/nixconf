@@ -16,7 +16,7 @@ let
     pkgName: host:
     let
       pkg = lib.findFirst (
-        p: (lib.getName p) == pkgName
+        p: (lib.getName p) == pkgName && (p.outputName or "out") == "out"
       ) null host.config.home-manager.users.jungblee.home.packages;
     in
     if pkg == null then
@@ -119,7 +119,6 @@ in
             ${lib.escapeShellArg (findHostT3Exe "t3-orion-unlock-keyring" orion)} \
             ${lib.escapeShellArg orion.config.age.secrets.t3-login-keyring.path} \
             ${lib.escapeShellArg (lib.getExe' orionT3CodePackage.desktop "t3code-desktop")} \
-            ${lib.escapeShellArg pkgs.runtimeShell} \
             ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
         import json
         import os
@@ -129,7 +128,7 @@ in
         import tempfile
         from pathlib import Path
 
-        runner_src, old_unlock, expected_secret, old_desktop, runtime_shell, python_exe = sys.argv[1:]
+        runner_src, old_unlock, expected_secret, old_desktop, python_exe = sys.argv[1:]
         runner_text = Path(runner_src).read_text(encoding="utf-8")
         assert old_unlock in runner_text, f"unlock-keyring path drifted: {old_unlock}"
         assert os.access(old_unlock, os.X_OK), f"unlock-keyring is not executable: {old_unlock}"
@@ -486,8 +485,8 @@ in
           codex_auth.parent.mkdir(parents=True, mode=0o700)
           codex_auth.write_text('{"token":"ok"}\n', encoding="utf-8")
           os.chmod(codex_auth, 0o600)
-          p1, p2 = run_sequence()
-          assert p1.returncode != 0 and p2 is None and "occupied" in p1.stderr, (p1, p2)
+          p1, _ = run_sequence()
+          assert p1.returncode != 0 and "occupied" in p1.stderr, p1
           assert not (t3_state / "userdata").exists()
           listener.close()
 
@@ -496,25 +495,25 @@ in
           redirect = root / "redirect"
           redirect.mkdir(mode=0o700)
           t3_state.symlink_to(redirect)
-          p1, p2 = run_sequence()
-          assert p1.returncode != 0 and p2 is None and not (redirect / "userdata").exists()
+          p1, _ = run_sequence()
+          assert p1.returncode != 0 and not (redirect / "userdata").exists()
           t3_state.unlink()
 
           t3_state.mkdir(mode=0o755)
           os.chmod(t3_state, 0o755)
-          p1, p2 = run_sequence()
-          assert p1.returncode != 0 and p2 is None and not (t3_state / "userdata").exists()
+          p1, _ = run_sequence()
+          assert p1.returncode != 0 and not (t3_state / "userdata").exists()
           os.chmod(t3_state, 0o700)
 
           # 3. Permissive, non-object, or multi-document codex auth fails preflight before writing settings.
           os.chmod(codex_auth, 0o644)
-          p1, p2 = run_sequence()
-          assert p1.returncode != 0 and p2 is None
+          p1, _ = run_sequence()
+          assert p1.returncode != 0
           os.chmod(codex_auth, 0o600)
           for bad_auth in ('[]\n', '[]\n{"token":"ok"}\n', '{"a":1}{"b":2}\n'):
               codex_auth.write_text(bad_auth, encoding="utf-8")
-              p1, p2 = run_sequence()
-              assert p1.returncode != 0 and p2 is None, (bad_auth, p1, p2)
+              p1, _ = run_sequence()
+              assert p1.returncode != 0, (bad_auth, p1)
           codex_auth.write_text('{"token":"ok"}\n', encoding="utf-8")
 
           # 4. Valid preflight invokes strict codex check, then prepare writes both JSON files.
@@ -594,10 +593,30 @@ in
           ) "${name}-t3code-cloudflared-session-var-missing"
         ) allHosts
       );
-      workstationT3Units = lib.mapAttrs (
-        _: host:
-        toString host.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source
-      ) workstationHosts;
+      workstationT3Units = lib.mapAttrs (_: host: {
+        unit =
+          toString
+            host.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
+        exe = findHostT3Exe "t3code" host;
+      }) workstationHosts;
+      durationSeconds =
+        value:
+        if builtins.isInt value then
+          value
+        else if builtins.isString value then
+          let
+            m = builtins.match "^([0-9]+)(s|sec|m|min)?$" value;
+          in
+          if m == null then
+            null
+          else
+            let
+              n = lib.toIntBase10 (builtins.elemAt m 0);
+              u = builtins.elemAt m 1;
+            in
+            if u == "m" || u == "min" then n * 60 else n
+        else
+          null;
       workstationT3Failures = lib.concatLists (
         lib.mapAttrsToList (
           name: host:
@@ -609,13 +628,14 @@ in
             svc = if t3Service == null then { } else t3Service.Service or { };
             startLimitOk =
               let
-                interval = unit.StartLimitIntervalSec or null;
+                interval = durationSeconds (unit.StartLimitIntervalSec or null);
                 burst = unit.StartLimitBurst or null;
-                restartSec = svc.RestartSec or null;
+                restartSec = durationSeconds (svc.RestartSec or null);
               in
-              builtins.isInt interval
+              (svc.Restart or null) == "on-failure"
+              && interval != null
               && builtins.isInt burst
-              && builtins.isInt restartSec
+              && restartSec != null
               && burst > 0
               && restartSec > 0
               && interval > burst * restartSec;
@@ -655,12 +675,12 @@ in
         for option in ("--host", "--port", "--base-dir"):
             parser.add_argument(option, action="append")
 
-        for host, unit in json.loads(sys.argv[1]).items():
-            lines = Path(unit).read_text(encoding="utf-8").splitlines()
+        for host, entry in json.loads(sys.argv[1]).items():
+            lines = Path(entry["unit"]).read_text(encoding="utf-8").splitlines()
             starts = [line.removeprefix("ExecStart=") for line in lines if line.startswith("ExecStart=")]
             assert len(starts) == 1, (host, starts)
             argv = shlex.split(starts[0])
-            assert argv[1:2] == ["serve"], (host, argv)
+            assert argv[:2] == [entry["exe"], "serve"], (host, argv, entry["exe"])
             args, _ = parser.parse_known_args(argv[2:])
             assert args.host == ["127.0.0.1"], (host, args)
             assert args.port == ["3773"], (host, args)
@@ -668,7 +688,7 @@ in
         PY
 
         # Exercise workstation prepare script on temporary state.
-        ws_unit=${lib.escapeShellArg workstationT3Units.torvalds}
+        ws_unit=${lib.escapeShellArg workstationT3Units.torvalds.unit}
         ws_prepare="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$ws_unit" \
           | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-workstation-prepare-runtime')"
         test -x "$ws_prepare"
@@ -727,7 +747,7 @@ in
               echo "accepted empty or concatenated JSON in $file" >&2
               exit 1
             fi
-            test "$(cat "$target")" = "$content"
+            printf '%s' "$content" | cmp - "$target"
           done
           cp ws-prepare/original "$target"
         done

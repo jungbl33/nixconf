@@ -87,7 +87,7 @@ in
         assert len(serve_argv) >= 3 and Path(serve_argv[0]).name == "tailscale" and serve_argv[1] == "serve", serve_argv
         serve_tail = serve_argv[2:]
         assert "off" not in serve_tail, serve_argv
-        assert f"--https={expected_port}" in serve_tail, serve_argv
+        assert option_values(serve_tail, "--https") == [expected_port], serve_argv
         assert serve_tail[-1] == expected_socket, (serve_argv, expected_socket)
         PY
         touch "$out"
