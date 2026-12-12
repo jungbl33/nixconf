@@ -53,7 +53,7 @@ class ReceiptSnapshot:
 @dataclass
 class PendingApply:
     before_receipt_identity: str
-    frontier: frozenset[str]
+    generations: dict[str, str]
     attempts_waited: int = 0
 
 
@@ -281,6 +281,33 @@ def sync_gtk_appearance(noctalia_bin: Path, gtk_apply_script: Path) -> None:
     )
 
 
+@contextlib.contextmanager
+def _claim_receipt(staged_path: Path, claim_path: Path) -> Iterator[tuple[IO[Any], os.stat_result]]:
+    state_dir = staged_path.parent
+    # Keep the claimed inode open until publication. Another hook can replace
+    # it during GTK sync, but cannot recycle its identity while it is open.
+    with contextlib.ExitStack() as stack:
+        with _theme_state_lock(state_dir):
+            if not stat.S_ISREG(staged_path.lstat().st_mode):
+                raise RuntimeError("Staged theme receipt is not a regular file")
+            os.replace(staged_path, claim_path)
+            stream, claim = stack.enter_context(_open_regular_file(claim_path, os.O_RDONLY, "rb"))
+
+        try:
+            yield stream, claim
+        finally:
+            with _theme_state_lock(state_dir):
+                if _owns_claim(claim_path, claim):
+                    claim_path.unlink()
+
+
+def _owns_claim(path: Path, claim: os.stat_result) -> bool:
+    try:
+        return os.path.samestat(path.lstat(), claim)
+    except FileNotFoundError:
+        return False
+
+
 def publish_receipt(
     *,
     state_dir: Path,
@@ -298,69 +325,76 @@ def publish_receipt(
     staged_path = state_dir / "theme-apply-receipt.json.next"
     status_path = state_dir / "theme-bootstrap-status.json"
 
-    frontier = parse_frontier(sorted(set(frontier_fn(cache_dir, community_ids))))
-    if frontier is None:
-        raise RuntimeError("Cache inspector returned an invalid community frontier")
+    claim_path = state_dir / ".theme-apply-receipt.claim"
+    with _claim_receipt(staged_path, claim_path) as (stream, claim):
+        staged_doc = json.load(stream)
+        if not isinstance(staged_doc, dict):
+            raise RuntimeError("Staged theme receipt is not a JSON object")
+        frontier = parse_frontier(sorted(set(frontier_fn(cache_dir, community_ids))))
+        if frontier is None:
+            raise RuntimeError("Cache inspector returned an invalid community frontier")
 
-    staged_loaded = read_json_regular_file(staged_path)
-    if staged_loaded is None:
-        raise RuntimeError(f"Staged theme receipt is missing or invalid JSON object: {staged_path}")
-    staged_doc, _, _ = staged_loaded
+        palette = _validated_palette(staged_doc.get("palette"))
+        mode = staged_doc.get("mode")
+        if not _is_schema_v1(staged_doc.get("schema")) or mode not in ("dark", "light") or palette is None:
+            raise RuntimeError("Rendered theme receipt failed schema validation")
 
-    palette = _validated_palette(staged_doc.get("palette"))
-    mode = staged_doc.get("mode")
-    if not _is_schema_v1(staged_doc.get("schema")) or mode not in ("dark", "light") or palette is None:
-        raise RuntimeError("Rendered theme receipt failed schema validation")
+        published_doc: dict[str, object] = {
+            "schema": 1,
+            "mode": mode,
+            "palette": palette,
+            "frontier": frontier,
+            "inspector_sha256": inspector_sha256,
+        }
 
-    published_doc: dict[str, object] = {
-        "schema": 1,
-        "mode": mode,
-        "palette": palette,
-        "frontier": frontier,
-        "inspector_sha256": inspector_sha256,
-    }
+        published_bytes = encode_json(published_doc)
+        receipt_sha256 = hashlib.sha256(published_bytes).hexdigest()
 
-    published_bytes = encode_json(published_doc)
-    receipt_sha256 = hashlib.sha256(published_bytes).hexdigest()
+        # Run the terminal GTK appearance hook after GTK3/GTK4 leaves have rendered
+        # and before publishing the receipt so consumers observe a coherent apply.
+        sync_gtk_appearance(noctalia_bin, gtk_apply_script)
 
-    # Run the terminal GTK appearance hook after GTK3/GTK4 leaves have rendered
-    # and before publishing the receipt so consumers observe a coherent apply.
-    sync_gtk_appearance(noctalia_bin, gtk_apply_script)
-
-    with _theme_state_lock(state_dir):
-        atomic_write_bytes(
-            final_path,
-            published_bytes,
-            prefix=f"{final_path.name}.nixconf-publish.",
-        )
-        try:
-            staged_path.unlink()
-        except FileNotFoundError:
-            pass
-
-        # Keep an already-valid bootstrap proof correlated with later normal palette
-        # receipts only while the exact cache frontier is unchanged.
-        status_loaded = read_json_regular_file(status_path)
-        if status_loaded is None:
-            return
-        status_doc, _, _ = status_loaded
-        if bootstrap_status_is_valid(status_doc, inspector_sha256, frontier):
-            updated_status = {
-                "schema": 1,
-                "frontier": frontier,
-                "inspector_sha256": inspector_sha256,
-                "receipt_sha256": receipt_sha256,
-            }
+        with _theme_state_lock(state_dir):
+            if not _owns_claim(claim_path, claim) or os.path.lexists(staged_path):
+                raise RuntimeError("Theme receipt publication was superseded")
             atomic_write_bytes(
-                status_path,
-                encode_json(updated_status),
-                prefix=f"{status_path.name}.nixconf-publish.",
+                final_path,
+                published_bytes,
+                prefix=f"{final_path.name}.nixconf-publish.",
             )
+
+            # Keep an already-valid bootstrap proof correlated with later normal palette
+            # receipts only while the exact cache frontier is unchanged.
+            status_loaded = read_json_regular_file(status_path)
+            if status_loaded is None:
+                return
+            status_doc, _, _ = status_loaded
+            if bootstrap_status_is_valid(status_doc, inspector_sha256, frontier):
+                updated_status = {
+                    "schema": 1,
+                    "frontier": frontier,
+                    "inspector_sha256": inspector_sha256,
+                    "receipt_sha256": receipt_sha256,
+                }
+                atomic_write_bytes(
+                    status_path,
+                    encode_json(updated_status),
+                    prefix=f"{status_path.name}.nixconf-publish.",
+                )
 
 
 def ensure_bat_config(config_home: Path) -> None:
     bat_config = config_home / "bat" / "config"
-    bat_mapping = f"--map-syntax={config_home / 'ghostty' / 'config'}:Ghostty Config"
+    ghostty_config = str(config_home / "ghostty" / "config")
+    if "\n" in ghostty_config or "\r" in ghostty_config:
+        print("Cannot represent multiline Ghostty path in Bat config", file=sys.stderr)
+        return
+    escaped = ghostty_config.replace("\\", "\\\\").replace('"', '\\"')
+    bat_mapping = f'--map-syntax="{escaped}:Ghostty Config"'
+    legacy_mappings = {
+        f"--map-syntax={ghostty_config}:Ghostty Config",
+        f"--map-syntax {ghostty_config}:Ghostty Config",
+    }
     try:
         bat_config.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(
@@ -394,16 +428,15 @@ def ensure_bat_config(config_home: Path) -> None:
             file=sys.stderr,
         )
         return
-    if bat_mapping not in existing.splitlines():
-        prefix = "\n" if existing and not existing.endswith("\n") else ""
+    lines = existing.splitlines(keepends=True)
+    updated = "".join(line for line in lines if line.rstrip("\r\n") not in legacy_mappings)
+    if bat_mapping not in updated.splitlines():
+        if updated and not updated.endswith("\n"):
+            updated += "\n"
+        updated += bat_mapping + "\n"
+    if updated != existing:
         try:
-            with _open_regular_file(
-                bat_config,
-                os.O_WRONLY | os.O_APPEND,
-                "w",
-                encoding="utf-8",
-            ) as (stream, _):
-                stream.write(f"{prefix}{bat_mapping}\n")
+            atomic_write_bytes(bat_config, updated.encode("utf-8"), prefix=".nixconf-bat.")
         except OSError:
             print(
                 "Bat config could not be updated; its community hook may be degraded",
@@ -489,18 +522,14 @@ def publish_bootstrap_status(
     return True
 
 
-def run_noctalia_apply(noctalia_bin: Path) -> bool:
-    try:
-        result = subprocess.run(
-            [str(noctalia_bin), "msg", "templates-apply"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            timeout=SUBPROCESS_TIMEOUT_SECONDS,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0
+def run_noctalia_apply(noctalia_bin: Path, timeout: float) -> None:
+    subprocess.run(
+        [str(noctalia_bin), "msg", "templates-apply"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=timeout,
+    )
 
 
 def run_bootstrap(
@@ -510,11 +539,13 @@ def run_bootstrap(
     inspector_sha256: str,
     community_ids: Sequence[str],
     frontier_fn: Callable[[Path, Sequence[str]], list[str]],
-    apply_fn: Callable[[], bool],
+    apply_fn: Callable[[float], None],
     sleep_fn: Callable[[float], None] = time.sleep,
-    max_attempts: int = 90,
+    monotonic: Callable[[], float] = time.monotonic,
+    timeout_seconds: float = 90,
     max_pending_apply_ticks: int = MAX_PENDING_APPLY_TICKS,
 ) -> int:
+    deadline = monotonic() + timeout_seconds
     ensure_bat_config(config_home)
     ensure_fastfetch_config(config_home)
 
@@ -523,8 +554,9 @@ def run_bootstrap(
     receipt_path = state_dir / "theme-apply-receipt.json"
     bootstrap_status_path = state_dir / "theme-bootstrap-status.json"
 
-    completed_frontier: set[str] = set()
-    missing_once_frontier: set[str] = set()
+    completed: dict[str, str] = {}
+    missing_once: set[str] = set()
+    last_failure = ""
     pending_apply: PendingApply | None = None
     status_published_frontier: tuple[str, ...] | None = None
     selected_count = len(unique_ids)
@@ -532,25 +564,24 @@ def run_bootstrap(
     has_new_current_frontier = False
 
     def settle_pending_apply() -> None:
-        nonlocal pending_apply, status_published_frontier
+        nonlocal pending_apply, status_published_frontier, last_failure
         if pending_apply is None:
             return
         published = read_valid_receipt(receipt_path, inspector_sha256)
         if published is not None and published.identity != pending_apply.before_receipt_identity:
             # Complete only generations that were current both when the request
             # was sent and when the terminal receipt sampled cache state.
-            completed_frontier.update(
-                pending_apply.frontier.intersection(published.frontier)
-            )
+            for entry in published.frontier:
+                template_id, generation = entry.split(":", 1)
+                if pending_apply.generations.get(template_id) == generation:
+                    completed[template_id] = generation
+            last_failure = ""
             pending_apply = None
             status_published_frontier = None
             return
         pending_apply.attempts_waited += 1
         if pending_apply.attempts_waited >= max_pending_apply_ticks:
-            print(
-                "Noctalia community template apply timed out waiting for receipt update; retrying.",
-                file=sys.stderr,
-            )
+            last_failure = "receipt update timed out"
             pending_apply = None
 
     def maybe_publish_status() -> None:
@@ -570,48 +601,64 @@ def run_bootstrap(
             ):
                 status_published_frontier = current_key
 
-    for attempt in range(max_attempts):
+    current: dict[str, str] = {}
+    while monotonic() < deadline:
         settle_pending_apply()
-
         try:
             current_frontier_list = sorted(set(frontier_fn(cache_dir, unique_ids)))
-        except OSError:
+        except OSError as exc:
+            last_failure = f"cache inspection failed ({exc.strerror or exc})"
             current_frontier_list = []
-        current_set = frozenset(current_frontier_list)
+        current = dict(entry.split(":", 1) for entry in current_frontier_list)
 
-        # Require two consecutive misses before forgetting a completed generation
-        # so a non-atomic cache metadata rewrite does not churn every global hook.
-        next_completed: set[str] = set()
-        next_missing_once: set[str] = set()
-        for entry in completed_frontier:
-            if entry in current_set:
-                next_completed.add(entry)
-            elif entry not in missing_once_frontier:
-                next_completed.add(entry)
-                next_missing_once.add(entry)
-        completed_frontier = next_completed
-        missing_once_frontier = next_missing_once
+        # A metadata rewrite can briefly hide a generation. A replacement
+        # generation invalidates completion immediately, even on rollback.
+        for template_id, generation in list(completed.items()):
+            if template_id not in current and template_id not in missing_once:
+                missing_once.add(template_id)
+                continue
+            missing_once.discard(template_id)
+            if current.get(template_id) != generation:
+                del completed[template_id]
 
-        has_new_current_frontier = not current_set.issubset(completed_frontier)
+        has_new_current_frontier = not current.items() <= completed.items()
+        if pending_apply is not None:
+            # A late receipt for an earlier generation cannot complete a rollback.
+            for template_id, generation in current.items():
+                if pending_apply.generations.get(template_id) != generation:
+                    pending_apply.generations.pop(template_id, None)
+            if not pending_apply.generations:
+                pending_apply = None
 
         if pending_apply is None and has_new_current_frontier:
             before = read_valid_receipt(receipt_path, inspector_sha256)
-            before_identity = before.identity if before is not None else ""
-            if apply_fn():
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            try:
+                apply_fn(min(SUBPROCESS_TIMEOUT_SECONDS, remaining))
+            except subprocess.TimeoutExpired:
+                last_failure = "templates-apply timed out"
+            except subprocess.CalledProcessError as exc:
+                last_failure = f"templates-apply exited {exc.returncode}"
+            except OSError as exc:
+                last_failure = f"templates-apply failed ({exc.strerror or exc})"
+            else:
+                last_failure = "waiting for receipt"
                 pending_apply = PendingApply(
-                    before_receipt_identity=before_identity,
-                    frontier=current_set,
+                    before_receipt_identity=before.identity if before else "",
+                    generations=current.copy(),
                 )
 
         maybe_publish_status()
+        remaining = deadline - monotonic()
+        if remaining > 0:
+            sleep_fn(min(1.0, remaining))
 
-        if attempt + 1 < max_attempts:
-            sleep_fn(1.0)
-        elif pending_apply is not None:
-            sleep_fn(1.0)
-            settle_pending_apply()
-            has_new_current_frontier = not current_set.issubset(completed_frontier)
-            maybe_publish_status()
+    if pending_apply is not None:
+        settle_pending_apply()
+        has_new_current_frontier = not current.items() <= completed.items()
+        maybe_publish_status()
 
     if (
         len(current_frontier_list) != selected_count
@@ -623,7 +670,8 @@ def run_bootstrap(
             "Noctalia community template observation window ended: "
             f"ready={len(current_frontier_list)} unready={unready_count} "
             f"pending_apply={pending_apply is not None} "
-            f"unapplied={has_new_current_frontier}",
+            f"unapplied={has_new_current_frontier}"
+            + (f" last_error={last_failure}" if last_failure else ""),
             file=sys.stderr,
         )
     return 0
@@ -653,7 +701,7 @@ def build_parser() -> argparse.ArgumentParser:
     apply_cmd.add_argument("--noctalia-bin", type=Path, required=True)
     apply_cmd.add_argument("--inspector-path", type=Path, required=True)
     apply_cmd.add_argument("--community-ids", required=True)
-    apply_cmd.add_argument("--max-attempts", type=_positive_int, default=90)
+    apply_cmd.add_argument("--timeout-seconds", type=_positive_int, default=90)
 
     return parser
 
@@ -694,8 +742,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         inspector_sha256=inspector_sha256,
         community_ids=community_ids,
         frontier_fn=frontier_fn,
-        apply_fn=lambda: run_noctalia_apply(args.noctalia_bin),
-        max_attempts=args.max_attempts,
+        apply_fn=lambda timeout: run_noctalia_apply(args.noctalia_bin, timeout),
+        timeout_seconds=args.timeout_seconds,
     )
 
 

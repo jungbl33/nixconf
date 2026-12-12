@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import hashlib
 import importlib.util
 import json
@@ -10,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 THEME_TEXT = ":root { --fixture: {{ colors.primary.default.hex }}; }\n"
@@ -203,6 +206,17 @@ class ThemeReceiptHookTests(unittest.TestCase):
             self.assertEqual(status_after["receipt_sha256"], stale_sha)
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class ApplyCommunityThemesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -218,13 +232,42 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             self.runtime.ensure_bat_config(config_home)
             bat_config = config_home / "bat" / "config"
             expected_mapping = (
-                f"--map-syntax={config_home / 'ghostty' / 'config'}:Ghostty Config"
+                f'--map-syntax="{config_home / "ghostty" / "config"}:Ghostty Config"'
             )
             self.assertEqual(
                 bat_config.read_text(encoding="utf-8").splitlines(),
                 [expected_mapping],
             )
             self.assertEqual(stat.S_IMODE(bat_config.stat().st_mode), 0o600)
+
+    def test_real_bat_reads_only_the_requested_file_after_migration(self):
+        with tempfile.TemporaryDirectory(prefix="theme-bat-") as tmp:
+            root = Path(tmp)
+            config_home = root / 'my "config"'
+            bat_config = config_home / "bat" / "config"
+            bat_config.parent.mkdir(parents=True)
+            ghostty = config_home / "ghostty" / "config"
+            other = root / "unrelated.txt"
+            other.write_text("only this file\n")
+            for separator in ("=", " "):
+                with self.subTest(separator=separator):
+                    bat_config.write_text(
+                        f"# custom\n--map-syntax{separator}{ghostty}:Ghostty Config\n--style=plain"
+                    )
+                    self.runtime.ensure_bat_config(config_home)
+                    self.runtime.ensure_bat_config(config_home)
+                    escaped = str(ghostty).replace('"', '\\"')
+                    self.assertEqual(
+                        bat_config.read_text(),
+                        f'# custom\n--style=plain\n--map-syntax="{escaped}:Ghostty Config"\n',
+                    )
+                    result = subprocess.run(
+                        [os.environ["THEME_BAT"], "--paging=never", str(other)],
+                        env=dict(os.environ, BAT_CONFIG_PATH=str(bat_config)),
+                        capture_output=True, text=True, cwd=root,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "only this file\n")
 
     def test_ensure_fastfetch_config_creates_and_preserves_existing(self) -> None:
         with tempfile.TemporaryDirectory(prefix="theme-fastfetch-init-") as tmp:
@@ -310,7 +353,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             def frontier_fn(_cache_dir: Path, _ids: list[str]) -> list[str]:
                 return list(frontiers[tick["index"]])
 
-            def apply_fn() -> bool:
+            def apply_fn(_timeout: float) -> None:
                 snapshot = list(frontiers[tick["index"]])
                 apply_calls.append(snapshot)
                 payload = _make_receipt_payload(
@@ -323,7 +366,6 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 staged = state_dir / f"receipt-test-{len(apply_calls)}.tmp"
                 staged.write_bytes(encoded)
                 os.replace(staged, receipt_path)
-                return True
 
             def sleep_fn(_seconds: float) -> None:
                 tick["index"] += 1
@@ -336,7 +378,8 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 frontier_fn=frontier_fn,
                 apply_fn=apply_fn,
                 sleep_fn=sleep_fn,
-                max_attempts=len(frontiers),
+                monotonic=lambda: tick["index"],
+                timeout_seconds=len(frontiers),
             )
 
             self.assertEqual(exit_code, 0)
@@ -372,12 +415,12 @@ class ApplyCommunityThemesTests(unittest.TestCase):
 
             calls = 0
 
-            def apply_fn() -> bool:
+            def apply_fn(_timeout: float) -> None:
                 nonlocal calls
                 calls += 1
                 if calls == 1:
                     # Simulate a deduplicated/dropped first apply that never updates the receipt.
-                    return True
+                    return
                 payload = _make_receipt_payload(
                     inspector_sha256=inspector_sha,
                     frontier=[bat_entry],
@@ -385,8 +428,8 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 staged = state_dir / f"receipt-retry-{calls}.tmp"
                 staged.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
                 os.replace(staged, receipt_path)
-                return True
 
+            clock = FakeClock()
             exit_code = self.runtime.run_bootstrap(
                 config_home=config_home,
                 state_dir=state_dir,
@@ -394,14 +437,105 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 community_ids=["bat"],
                 frontier_fn=lambda _cache, _ids: [bat_entry],
                 apply_fn=apply_fn,
-                sleep_fn=lambda _s: None,
-                max_attempts=5,
+                sleep_fn=clock.sleep,
+                monotonic=clock.monotonic,
+                timeout_seconds=5,
                 max_pending_apply_ticks=2,
             )
             self.assertEqual(exit_code, 0)
             self.assertEqual(calls, 2)
             status_doc = json.loads(status_path.read_text(encoding="utf-8"))
             self.assertEqual(status_doc["frontier"], [bat_entry])
+
+    def test_same_id_replacement_invalidates_completion_even_on_fast_rollback(self):
+        a, b = "bat:" + "a" * 64, "bat:" + "b" * 64
+        for samples, expected in (
+            ([a, None, a], [a]),
+            ([a, b, b, a], [a, b, a]),
+            ([a, b, a, a, a], [a, b, a]),
+        ):
+            with self.subTest(samples=samples), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                clock = FakeClock()
+                applied = []
+
+                def frontier(_cache, _ids):
+                    sample = samples[int(clock.now)]
+                    return [sample] if sample else []
+
+                def apply(_timeout):
+                    entry = samples[int(clock.now)]
+                    applied.append(entry)
+                    payload = _make_receipt_payload(inspector_sha256="1" * 64, frontier=[entry])
+                    self.runtime.atomic_write_bytes(
+                        root / "theme-apply-receipt.json", json.dumps(payload).encode(), "receipt."
+                    )
+
+                self.runtime.run_bootstrap(
+                    config_home=root / "config", state_dir=root, inspector_sha256="1" * 64,
+                    community_ids=["bat"], frontier_fn=frontier, apply_fn=apply,
+                    sleep_fn=clock.sleep, monotonic=clock.monotonic, timeout_seconds=len(samples),
+                )
+                self.assertEqual(applied, expected)
+                status = json.loads((root / "theme-bootstrap-status.json").read_text())
+                self.assertEqual(status["frontier"], [a])
+
+    def test_bootstrap_caps_apply_and_sleep_to_the_monotonic_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clock = FakeClock()
+            timeouts = []
+            errors = io.StringIO()
+
+            def slow_apply(command, **kwargs):
+                timeouts.append(kwargs["timeout"])
+                clock.now += min(15.0, kwargs["timeout"] - 0.25)
+                raise subprocess.CalledProcessError(7, command)
+
+            with mock.patch.object(subprocess, "run", slow_apply), contextlib.redirect_stderr(errors):
+                self.runtime.run_bootstrap(
+                    config_home=root / "config", state_dir=root, inspector_sha256="1" * 64,
+                    community_ids=["bat"], frontier_fn=lambda *_: ["bat:" + "a" * 64],
+                    apply_fn=lambda timeout: self.runtime.run_noctalia_apply(Path("noctalia"), timeout),
+                    sleep_fn=clock.sleep, monotonic=clock.monotonic,
+                )
+            self.assertEqual(clock.now, 90.0)
+            self.assertEqual(timeouts, [15.0] * 5 + [11.25])
+            self.assertIn("templates-apply exited 7", errors.getvalue())
+
+    def test_newer_publisher_or_staged_input_supersedes_slow_gtk_sync(self):
+        for publish_light in (True, False):
+            with self.subTest(publish_light=publish_light), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                staged = root / "theme-apply-receipt.json.next"
+                final = root / "theme-apply-receipt.json"
+                dark = {"schema": 1, "mode": "dark", "palette": _valid_palette()}
+                light = dict(dark, mode="light")
+                staged.write_text(json.dumps(dark))
+
+                def publish():
+                    self.runtime.publish_receipt(
+                        state_dir=root, noctalia_bin=Path("noctalia"), gtk_apply_script=Path("gtk"),
+                        inspector_sha256="a" * 64, community_ids=[], frontier_fn=lambda *_: [],
+                    )
+
+                def sync_dark(*_args):
+                    self.assertFalse(staged.exists())
+                    staged.write_text(json.dumps(light))
+                    if publish_light:
+                        with mock.patch.object(self.runtime, "sync_gtk_appearance"):
+                            publish()
+
+                with mock.patch.object(self.runtime, "sync_gtk_appearance", sync_dark):
+                    with self.assertRaisesRegex(RuntimeError, "superseded"):
+                        publish()
+                if publish_light:
+                    self.assertEqual(json.loads(final.read_text())["mode"], "light")
+                    self.assertFalse(staged.exists())
+                else:
+                    self.assertFalse(final.exists())
+                    self.assertEqual(json.loads(staged.read_text()), light)
+                self.assertFalse((root / ".theme-apply-receipt.claim").exists())
 
     def test_publish_bootstrap_status_handles_oserror_cleanly(self) -> None:
         inspector_sha = "1" * 64
@@ -540,6 +674,36 @@ post_hook = "bash '{{ config_dir }}/uncatalogued.sh'"
             self.assertFalse(state["rerender_ready"])
             self.assertFalse(state["current"])
             self.assertEqual(state["reason"], "manifest_dependency_not_catalogued")
+
+    def test_manifest_digest_uses_the_bytes_parsed_before_replacement(self):
+        inspector = _load_module("cache_swap_test", self.inspector_path)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._populate_case(root, VALID_MANIFEST)
+            manifest = root / "fixture" / "template.toml"
+            manifest.write_text(VALID_MANIFEST + "# different bytes")
+            parse = inspector.tomllib.loads
+
+            def swap_after_parse(text):
+                parsed = parse(text)
+                manifest.write_text(VALID_MANIFEST)
+                return parsed
+
+            with mock.patch.object(inspector.tomllib, "loads", swap_after_parse):
+                _, states = inspector.inspect_ids(root, ["fixture"])
+            self.assertTrue(states[0].rerender_ready)
+            self.assertFalse(states[0].bytes_current)
+            self.assertFalse(states[0].current)
+
+    def test_config_dir_requires_a_complete_argument(self):
+        for continuation in ("+other", " other", "$suffix", "${suffix}", "'$suffix'"):
+            with self.subTest(continuation=continuation), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                manifest = VALID_MANIFEST.replace("apply.sh", "apply.sh" + continuation)
+                self._populate_case(root, manifest)
+                report = json.loads(self._run_inspector("--json", root, "fixture"))
+                self.assertEqual(report["ids"][0]["reason"], "manifest_invalid")
+                self.assertFalse(report["ids"][0]["current"])
 
     def test_inline_catalog_topology_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="community-cache-inline-") as tmp:

@@ -8,15 +8,15 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import tomllib
 
 
 MD5_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-CONFIG_DIR_REFERENCE_RE = re.compile(
-    r"\{\{\s*config_dir\s*\}\}/([A-Za-z0-9_.][A-Za-z0-9_./-]*)"
-)
+CONFIG_DIR_TOKEN_RE = re.compile(r"\{\{\s*config_dir\s*\}\}")
+CONFIG_DIR_REFERENCE_RE = re.compile(r"\{\{config_dir\}\}/([A-Za-z0-9_.][A-Za-z0-9_./-]*)")
 COMMAND_FIELDS = ("pre_hook", "post_hook", "input_path_dynamic", "output_path_dynamic")
 
 
@@ -205,12 +205,11 @@ def inspect_manifest(
     template_id: str,
     template_root: Path,
     catalog_file_names: set[str],
+    manifest_bytes: bytes | None,
 ) -> str | None:
     if "template.toml" not in catalog_file_names:
         return "manifest_not_catalogued"
-    try:
-        manifest_bytes = read_cache_bytes(template_root, Path("template.toml"))
-    except OSError:
+    if manifest_bytes is None:
         return "manifest_dependency_missing"
     try:
         manifest = tomllib.loads(manifest_bytes.decode("utf-8"))
@@ -256,10 +255,21 @@ def inspect_manifest(
                 continue
             if not isinstance(command, str) or not command:
                 return "manifest_invalid"
-            references = CONFIG_DIR_REFERENCE_RE.findall(command)
-            if len(references) != command.count("config_dir"):
+            if "config_dir" not in command:
+                continue
+            # Keep template whitespace inside one shell word, then require
+            # that the entire argument names a single literal dependency.
+            normalized = CONFIG_DIR_TOKEN_RE.sub("{{config_dir}}", command)
+            try:
+                arguments = shlex.split(normalized)
+            except ValueError:
                 return "manifest_invalid"
-            dependency_paths.extend(references)
+            for argument in arguments:
+                if "config_dir" in argument:
+                    reference = CONFIG_DIR_REFERENCE_RE.fullmatch(argument)
+                    if reference is None:
+                        return "manifest_invalid"
+                    dependency_paths.append(reference[1])
 
     for dependency in dependency_paths:
         try:
@@ -268,6 +278,8 @@ def inspect_manifest(
             return "manifest_invalid"
         if relative.as_posix() not in catalog_file_names:
             return "manifest_dependency_not_catalogued"
+        if relative == Path("template.toml"):
+            continue
         try:
             with open_cache_file(template_root, relative):
                 pass
@@ -305,12 +317,18 @@ def metadata_is_current(
 def bytes_are_current(
     template_root: Path,
     files: Sequence[CatalogFile],
+    manifest_bytes: bytes | None,
 ) -> bool:
     for item in files:
-        try:
-            actual = cache_file_md5(template_root, item.relative)
-        except OSError:
-            return False
+        if item.name == "template.toml":
+            if manifest_bytes is None:
+                return False
+            actual = hashlib.md5(manifest_bytes, usedforsecurity=False).hexdigest()
+        else:
+            try:
+                actual = cache_file_md5(template_root, item.relative)
+            except OSError:
+                return False
         if actual != item.md5:
             return False
     return True
@@ -357,14 +375,18 @@ def inspect_id(
         ).encode("utf-8")
     ).hexdigest()
 
+    manifest_bytes = None
+    if "template.toml" in catalog_file_names:
+        try:
+            manifest_bytes = read_cache_bytes(template_root, Path("template.toml"))
+        except OSError:
+            pass
     manifest_reason = inspect_manifest(
-        template_id,
-        template_root,
-        catalog_file_names,
+        template_id, template_root, catalog_file_names, manifest_bytes
     )
     rerender_ready = manifest_reason is None
     metadata_current = metadata_is_current(template_root, files)
-    bytes_current = bytes_are_current(template_root, files)
+    bytes_current = bytes_are_current(template_root, files, manifest_bytes)
 
     if rerender_ready and metadata_current and bytes_current:
         reason = "current"

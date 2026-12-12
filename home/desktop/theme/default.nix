@@ -61,6 +61,7 @@ let
       state_home="''${XDG_STATE_HOME:-$default_state_home}"
 
       exec python3 ${lib.escapeShellArg themeRuntimeScript} apply-community \
+        --timeout-seconds 90 \
         --config-home "$config_home" \
         --state-dir "$state_home/noctalia" \
         --noctalia-bin ${lib.escapeShellArg noctalia} \

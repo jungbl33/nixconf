@@ -236,6 +236,7 @@ in
           THEME_RECEIPT_HOOK = applyReceiptTemplate.post_hook;
           THEME_COMMUNITY_INSPECTOR = communityCacheInspector;
           THEME_RUNTIME_SCRIPT = ../home/desktop/theme/theme-runtime.py;
+          THEME_BAT = lib.getExe pkgs.bat;
           THEME_ADW_SHARE = "${pkgs.adw-gtk3}/share";
           THEME_RUNTIME_SHELL = pkgs.runtimeShell;
         }
