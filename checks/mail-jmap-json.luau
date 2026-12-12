@@ -74,6 +74,15 @@ function json.decode(str)
 
 	local parseValue
 
+	local function readHexUnit()
+		local digits = string.sub(str, pos, pos + 3)
+		if not string.match(digits, "^%x%x%x%x$") then
+			error("invalid Unicode escape")
+		end
+		pos += 4
+		return tonumber(digits, 16)
+	end
+
 	local function parseString()
 		pos = pos + 1
 		local out = {}
@@ -92,8 +101,28 @@ function json.decode(str)
 					table.insert(out, "\r")
 				elseif esc == "t" then
 					table.insert(out, "\t")
-				else
+				elseif esc == "u" then
+					local code = readHexUnit()
+					if code >= 0xD800 and code <= 0xDBFF then
+						if string.sub(str, pos, pos + 1) ~= "\\u" then
+							error("missing low surrogate")
+						end
+						pos += 2
+						local low = readHexUnit()
+						if low < 0xDC00 or low > 0xDFFF then
+							error("invalid low surrogate")
+						end
+						code = 0x10000 + (code - 0xD800) * 1024 + low - 0xDC00
+					elseif code >= 0xDC00 and code <= 0xDFFF then
+						error("unpaired low surrogate")
+					end
+					table.insert(out, utf8.char(code))
+				elseif esc == "b" or esc == "f" then
+					table.insert(out, esc == "b" and "\b" or "\f")
+				elseif esc == '"' or esc == "/" or esc == "\\" then
 					table.insert(out, esc)
+				else
+					error("unknown escape")
 				end
 			else
 				table.insert(out, c)
@@ -133,7 +162,11 @@ function json.decode(str)
 		end
 		while true do
 			skipWs()
-			table.insert(arr, parseValue())
+			local value = parseValue()
+			if value == nil then
+				error("array nulls are unsupported")
+			end
+			table.insert(arr, value)
 			skipWs()
 			local c = string.sub(str, pos, pos)
 			if c == "]" then
