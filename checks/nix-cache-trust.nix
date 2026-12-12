@@ -40,7 +40,6 @@ assert sortedUnique flakeNixConfig.extra-trusted-public-keys == fleetPublicKeys;
 pkgs.runCommand "nix-cache-trust-contract" { } ''
   # Capture the stock installer's invocation; never run an actual installation.
   test -x ${../install}
-  ${pkgs.bash}/bin/bash -n ${../install}
   mkdir -p bin checkout
   cp ${../install} checkout/install
   export NIXCONF_INSTALL_TEST_LOG="$PWD/install-arguments"

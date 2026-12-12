@@ -1,4 +1,4 @@
-{ pkgs }:
+{ pkgs, torvalds }:
 let
   home = {
     config = {
@@ -68,7 +68,17 @@ let
     };
   };
   packages = view.hosts.test.packages.system;
+  realView = import ../inspect.nix {
+    configurations = {
+      inherit torvalds;
+    };
+  };
 in
+assert realView.hosts.torvalds.system.networking.hostName == "torvalds";
+assert realView.hosts.torvalds.home.programs.helix.enable;
+assert
+  builtins.isList realView.hosts.torvalds.options.home.programs.helix.enable.definitionsWithLocations
+  && realView.hosts.torvalds.options.home.programs.helix.enable.definitionsWithLocations != [ ];
 assert
   builtins.attrNames view.hosts == [
     "system-only"

@@ -23,6 +23,9 @@ let
     ((rule.match._props.app-id or null) == "^dev\\.noctalia\\.luciole-chooser$")
     && (rule.open-floating or false);
 
+  torvaldsHome = torvalds.config.home-manager.users.jungblee;
+  torvaldsLuciole = torvaldsHome.programs.luciole.package or null;
+
   failures = lib.concatLists (
     lib.mapAttrsToList (
       name: host:
@@ -39,6 +42,10 @@ let
       in
       lib.optional (!(home.programs.luciole.enable or false)) "${name}:luciole-disabled"
       ++ lib.optional (luciolePkg == null) "${name}:luciole-package-missing"
+      ++ lib.optional (
+        luciolePkg != null && torvaldsLuciole != null && luciolePkg.outPath != torvaldsLuciole.outPath
+      ) "${name}:luciole-package-diverges-from-torvalds"
+      ++ lib.optional (sysCfg.programs.niri.useNautilus or false) "${name}:niri-useNautilus-enabled"
       ++ lib.optional (
         !hasExactPackage luciolePkg (sysCfg.xdg.portal.extraPortals or [ ])
       ) "${name}:luciole-portal-package-missing"
@@ -63,30 +70,25 @@ let
     ) workstations
   );
 
-  torvaldsHome = torvalds.config.home-manager.users.jungblee;
-  torvaldsLuciole = torvaldsHome.programs.luciole.package;
   validatedConfig = torvaldsHome.xdg.configFile."luciole/config.toml".source;
 in
 {
-  luciole-contract = pkgs.runCommand "luciole-contract" { } ''
-    ${
-      if failures == [ ] then
-        ""
-      else
-        throw "Luciole contract failed: ${lib.concatStringsSep ", " failures}"
-    }
+  luciole-contract =
+    if failures != [ ] then
+      throw "Luciole contract failed: ${lib.concatStringsSep ", " failures}"
+    else
+      pkgs.runCommand "luciole-contract" { } ''
+        test -s ${lib.escapeShellArg "${validatedConfig}"}
+        ${pkgs.gnugrep}/bin/grep -Fq 'color_scheme = "auto"' ${lib.escapeShellArg "${validatedConfig}"}
 
-    test -s ${lib.escapeShellArg "${validatedConfig}"}
-    ${pkgs.gnugrep}/bin/grep -Fq 'color_scheme = "auto"' ${lib.escapeShellArg "${validatedConfig}"}
+        portal_file=${lib.escapeShellArg "${torvaldsLuciole}/share/xdg-desktop-portal/portals/luciole.portal"}
+        test -s "$portal_file"
+        ${pkgs.gnugrep}/bin/grep -Fq 'org.freedesktop.impl.portal.FileChooser' "$portal_file"
 
-    portal_file=${lib.escapeShellArg "${torvaldsLuciole}/share/xdg-desktop-portal/portals/luciole.portal"}
-    test -s "$portal_file"
-    ${pkgs.gnugrep}/bin/grep -Fq 'org.freedesktop.impl.portal.FileChooser' "$portal_file"
+        test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/dbus-1/services/org.freedesktop.impl.portal.desktop.luciole.service"}
+        test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/dbus-1/services/dev.noctalia.luciole.FileManager1.service"}
+        test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/applications/dev.noctalia.luciole.desktop"}
 
-    test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/dbus-1/services/org.freedesktop.impl.portal.desktop.luciole.service"}
-    test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/dbus-1/services/dev.noctalia.luciole.FileManager1.service"}
-    test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/applications/dev.noctalia.luciole.desktop"}
-
-    touch "$out"
-  '';
+        touch "$out"
+      '';
 }

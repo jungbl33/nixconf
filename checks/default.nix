@@ -82,7 +82,7 @@
       turing
       ;
   };
-  inspect-contract = import ./inspect.nix { inherit pkgs; };
+  inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };
   package-search = import ./package-search.nix {
     inherit
       neumann

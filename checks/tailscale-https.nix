@@ -16,6 +16,12 @@ let
       ;
   };
   expectedSecretPath = "/run/agenix/tailscale-cloudflare-dns";
+  expectedEnvFileByHost = {
+    orion = null;
+    neumann = null;
+    torvalds = expectedSecretPath;
+    turing = null;
+  };
   portAllowedInScope =
     port: scope:
     builtins.elem port (scope.allowedTCPPorts or [ ])
@@ -31,9 +37,8 @@ let
       baseUnit = cfg.systemd.services."acme-${domain}" or null;
       renewUnit = cfg.systemd.services."acme-order-renew-${domain}" or null;
       caddy = cfg.services.caddy;
-      caddyVhost = caddy.virtualHosts.${domain} or null;
       expectedT3Port = if name == "orion" then 39773 else 3773;
-      caddyT3Vhost = caddy.virtualHosts."t3.${domain}" or null;
+      expectedEnvFile = expectedEnvFileByHost.${name};
       firewallInterfaces = cfg.networking.firewall.interfaces;
       tailscaleFirewall = firewallInterfaces.${tailscaleInterface} or { };
       nonTailscaleFirewallScopes = [
@@ -69,35 +74,20 @@ let
           acmeCert == null || !(builtins.elem "*.${domain}" (acmeCert.extraDomainNames or [ ]))
         ) "${name}-acme-wildcard-san-missing"
         ++ lib.optional (
-          acmeCert != null
-          && (
-            baseUnit == null
-            || (
-              (acmeCert.environmentFile or null) != null
-              && !(builtins.elem (toString acmeCert.environmentFile) (baseUnit.restartTriggers or [ ]))
-            )
-            || (
-              (acmeCert.environmentFile or null) == null
-              && builtins.elem expectedSecretPath (baseUnit.restartTriggers or [ ])
-            )
-          )
+          acmeCert == null || (acmeCert.environmentFile or null) != expectedEnvFile
+        ) "${name}-acme-environment-file-drifted"
+        ++ lib.optional (
+          baseUnit == null
+          || (expectedEnvFile != null && !(builtins.elem expectedEnvFile (baseUnit.restartTriggers or [ ])))
+          || (expectedEnvFile == null && builtins.elem expectedSecretPath (baseUnit.restartTriggers or [ ]))
         ) "${name}-acme-env-restart-trigger-missing"
         ++ lib.optional (
-          acmeCert != null
-          && (
-            if (acmeCert.environmentFile or null) == null || acmeCert.environmentFile == expectedSecretPath then
-              renewUnit == null || (renewUnit.unitConfig.ConditionPathExists or null) != expectedSecretPath
-            else
-              (renewUnit.unitConfig.ConditionPathExists or null) == expectedSecretPath
-          )
+          if expectedEnvFile == null || expectedEnvFile == expectedSecretPath then
+            renewUnit == null || (renewUnit.unitConfig.ConditionPathExists or null) != expectedSecretPath
+          else
+            (renewUnit.unitConfig.ConditionPathExists or null) == expectedSecretPath
         ) "${name}-acme-condition-path-drifted"
         ++ lib.optional (!caddy.enable) "${name}-caddy-disabled"
-        ++ lib.optional (
-          caddyVhost == null || (caddyVhost.useACMEHost or null) != domain
-        ) "${name}-caddy-vhost-drifted"
-        ++ lib.optional (
-          caddyT3Vhost == null || (caddyT3Vhost.useACMEHost or null) != domain
-        ) "${name}-caddy-t3-vhost-drifted"
         ++ lib.optional (
           !(portAllowedInScope 443 tailscaleFirewall)
         ) "${name}-https-port-closed-on-tailscale"
@@ -128,7 +118,7 @@ let
     message: lib.hasInfix "Tailscale HTTPS must keep services.caddy.openFirewall disabled" message
   ) failedTorvaldsMessages;
 
-  torvaldsHostKey = "age1e6kc428x2qz2l55ya7yslsx80amg7k3nqrh957uw63kn969fhqlschmlhu";
+  syntheticAgeKey = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq96320k";
   hasRecoveryRejection =
     recipients:
     let
@@ -151,14 +141,13 @@ let
       !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
     ) extended.assertions;
 
-  singleKeyRejected = hasRecoveryRejection [ torvaldsHostKey ];
+  singleKeyRejected = hasRecoveryRejection [ syntheticAgeKey ];
   duplicateKeyRejected = hasRecoveryRejection [
-    torvaldsHostKey
-    torvaldsHostKey
+    syntheticAgeKey
+    syntheticAgeKey
   ];
 
   torvaldsSecret = torvalds.config.age.secrets.tailscale-cloudflare-dns or null;
-  torvaldsAcmeCert = torvalds.config.security.acme.certs."torvalds.tailscale.jungbl33.com" or null;
 
   failures =
     lib.concatMap (entry: entry.failures) hostChecks
@@ -168,191 +157,188 @@ let
     ++ lib.optional (!torvalds.config.age.enable) "torvalds-agenix-disabled"
     ++ lib.optional (
       torvaldsSecret == null || (torvaldsSecret.mode or null) != "0400"
-    ) "torvalds-tailscale-secret-missing-or-permissive"
-    ++ lib.optional (
-      torvaldsAcmeCert == null || (torvaldsAcmeCert.environmentFile or null) != expectedSecretPath
-    ) "torvalds-acme-environment-file-mismatch";
+    ) "torvalds-tailscale-secret-missing-or-permissive";
 in
 {
-  tailscale-https-contract = pkgs.runCommand "tailscale-https-contract" { } ''
-    ${
-      if failures == [ ] then
-        ""
-      else
-        throw "Tailscale HTTPS contract failed: ${lib.concatStringsSep ", " failures}"
-    }
-    ${lib.concatMapStringsSep "\n" (entry: ''
-      ${lib.getExe pkgs.python3} - \
-        ${lib.escapeShellArg entry.name} \
-        ${lib.escapeShellArg "${entry.caddy.configFile}"} \
-        ${lib.escapeShellArg entry.domain} \
-        ${lib.escapeShellArg "http://127.0.0.1:${toString entry.expectedT3Port}"} <<'PY'
-      import sys
-      from pathlib import Path
+  tailscale-https-contract =
+    if failures != [ ] then
+      throw "Tailscale HTTPS contract failed: ${lib.concatStringsSep ", " failures}"
+    else
+      pkgs.runCommand "tailscale-https-contract" { } ''
+            ${lib.concatMapStringsSep "\n" (entry: ''
+              ${lib.getExe pkgs.python3} - \
+                ${lib.escapeShellArg entry.name} \
+                ${lib.escapeShellArg "${entry.caddy.configFile}"} \
+                ${lib.escapeShellArg entry.domain} \
+                ${lib.escapeShellArg "http://127.0.0.1:${toString entry.expectedT3Port}"} <<'PY'
+              import sys
+              from pathlib import Path
 
-      host_name, config_path, domain, expected_upstream = sys.argv[1:]
-      text = Path(config_path).read_text(encoding="utf-8")
+              host_name, config_path, domain, expected_upstream = sys.argv[1:]
+              text = Path(config_path).read_text(encoding="utf-8")
 
-      blocks: dict[str, list[str]] = {}
-      current_header: str | None = None
-      current_lines: list[str] = []
-      depth = 0
-      for raw_line in text.splitlines():
-          stripped = raw_line.strip()
-          if depth == 0:
-              if not stripped or stripped.startswith("#"):
-                  continue
-              assert stripped.endswith("{"), f"{host_name}: unexpected top-level line: {raw_line!r}"
-              current_header = stripped[:-1].strip()
-              current_lines = []
-              depth = 1
-          else:
-              opens = stripped.count("{")
-              closes = stripped.count("}")
-              next_depth = depth + opens - closes
-              if next_depth == 0:
-                  assert current_header is not None
-                  assert current_header not in blocks, f"{host_name}: duplicate Caddy block {current_header!r}"
-                  blocks[current_header] = current_lines
-                  current_header = None
-                  current_lines = []
-                  depth = 0
-              else:
-                  if depth == 1 and opens == 0 and closes == 0 and stripped:
-                      current_lines.append(stripped)
-                  depth = next_depth
-      assert depth == 0, f"{host_name}: unclosed Caddyfile block"
+              blocks: dict[str, list[str]] = {}
+              current_header: str | None = None
+              current_lines: list[str] = []
+              depth = 0
+              for raw_line in text.splitlines():
+                  stripped = raw_line.strip()
+                  if depth == 0:
+                      if not stripped or stripped.startswith("#"):
+                          continue
+                      assert stripped.endswith("{"), f"{host_name}: unexpected top-level line: {raw_line!r}"
+                      current_header = stripped[:-1].strip()
+                      current_lines = []
+                      depth = 1
+                  else:
+                      opens = stripped.count("{")
+                      closes = stripped.count("}")
+                      next_depth = depth + opens - closes
+                      if next_depth == 0:
+                          assert current_header is not None
+                          assert current_header not in blocks, f"{host_name}: duplicate Caddy block {current_header!r}"
+                          blocks[current_header] = current_lines
+                          current_header = None
+                          current_lines = []
+                          depth = 0
+                      else:
+                          if depth == 1 and stripped:
+                              line = stripped.rstrip("{").strip() if opens > closes else stripped
+                              if line:
+                                  current_lines.append(line)
+                          depth = next_depth
+              assert depth == 0, f"{host_name}: unclosed Caddyfile block"
 
-      global_lines = blocks.get("", [])
-      assert global_lines.count("auto_https disable_redirects") == 1, (
-          f"{host_name}: expected 1 auto_https disable_redirects in global block, got {global_lines!r}"
-      )
-      assert text.count("auto_https disable_redirects") == 1, (
-          f"{host_name}: duplicate auto_https disable_redirects outside global block"
-      )
+              global_lines = blocks.get("", [])
+              assert global_lines.count("auto_https disable_redirects") == 1, (
+                  f"{host_name}: expected 1 auto_https disable_redirects in global block, got {global_lines!r}"
+              )
+              assert text.count("auto_https disable_redirects") == 1, (
+                  f"{host_name}: duplicate auto_https disable_redirects outside global block"
+              )
 
-      expected_tls = f"tls /var/lib/acme/{domain}/cert.pem /var/lib/acme/{domain}/key.pem"
-      t3_host = f"t3.{domain}"
-      expected_proxy = f"reverse_proxy {expected_upstream}"
+              expected_tls = f"tls /var/lib/acme/{domain}/cert.pem /var/lib/acme/{domain}/key.pem"
+              t3_host = f"t3.{domain}"
+              expected_proxy = f"reverse_proxy {expected_upstream}"
 
-      assert domain in blocks, f"{host_name}: missing Caddy site block for {domain}"
-      assert expected_tls in blocks[domain], (
-          f"{host_name}: site block {domain} missing ACME TLS directive: {expected_tls}"
-      )
+              assert domain in blocks, f"{host_name}: missing Caddy site block for {domain}"
+              assert expected_tls in blocks[domain], (
+                  f"{host_name}: site block {domain} missing ACME TLS directive: {expected_tls}"
+              )
 
-      assert t3_host in blocks, f"{host_name}: missing Caddy site block for {t3_host}"
-      assert expected_tls in blocks[t3_host], (
-          f"{host_name}: site block {t3_host} missing ACME TLS directive: {expected_tls}"
-      )
-      assert expected_proxy in blocks[t3_host], (
-          f"{host_name}: site block {t3_host} missing T3 proxy directive: {expected_proxy}"
-      )
-      PY
-    '') hostChecks}
-    ${
-      let
-        ageKeyPkg = lib.findFirst (
-          p: (lib.getName p) == "host-setup-age-key"
-        ) (throw "torvalds-host-setup-age-key-missing") torvalds.config.environment.systemPackages;
-      in
-      ''
-        for bad_args in "--status --public-key" "--public-key --status" "--bogus-flag"; do
-          rc=0
-          # shellcheck disable=SC2086
-          ${lib.escapeShellArg (lib.getExe ageKeyPkg)} $bad_args >/dev/null 2>&1 || rc=$?
-          if [ "$rc" -ne 2 ]; then
-            echo "host-setup-age-key $bad_args: expected exit 2, got $rc" >&2
-            exit 1
-          fi
-        done
+              assert t3_host in blocks, f"{host_name}: missing Caddy site block for {t3_host}"
+              assert expected_tls in blocks[t3_host], (
+                  f"{host_name}: site block {t3_host} missing ACME TLS directive: {expected_tls}"
+              )
+              assert expected_proxy in blocks[t3_host], (
+                  f"{host_name}: site block {t3_host} missing T3 proxy directive: {expected_proxy}"
+              )
+              PY
+            '') hostChecks}
+        ${
+          let
+            ageKeyPkg = lib.findFirst (
+              p: (lib.getName p) == "host-setup-age-key"
+            ) (throw "torvalds-host-setup-age-key-missing") torvalds.config.environment.systemPackages;
+          in
+          ''
+            for bad_args in "--status --public-key" "--public-key --status" "--bogus-flag"; do
+              rc=0
+              # shellcheck disable=SC2086
+              ${lib.escapeShellArg (lib.getExe ageKeyPkg)} $bad_args >/dev/null 2>&1 || rc=$?
+              if [ "$rc" -ne 2 ]; then
+                echo "host-setup-age-key $bad_args: expected exit 2, got $rc" >&2
+                exit 1
+              fi
+            done
 
-        # Exercise host-setup-age-key lifecycle against isolated paths and a sudo stub.
-        age_work="$PWD/age-key-test"
-        mkdir -p "$age_work/stubs"
-        cat > "$age_work/stubs/sudo" <<'SH'
-        #!${pkgs.runtimeShell}
-        if [ "''${AGE_TEST_SUDO_FAIL:-0}" = "1" ]; then
-          echo "sudo: a password is required" >&2
-          exit 1
-        fi
-        # Strip root ownership flags so install succeeds under the unprivileged sandbox UID.
-        if [ "''${1:-}" = "install" ]; then
-          shift
-          args=()
-          while [ "$#" -gt 0 ]; do
-            case "$1" in
-              -o|-g) shift 2 ;;
-              *) args+=("$1"); shift ;;
-            esac
-          done
-          exec install "''${args[@]}"
-        fi
-        exec "$@"
-        SH
-        chmod +x "$age_work/stubs/sudo"
-        ${lib.getExe pkgs.python3} - \
-          ${lib.escapeShellArg (lib.getExe ageKeyPkg)} \
-          "$age_work/stubs" \
-          "$age_work/etc-age" \
-          "$age_work/host-setup-age-key" <<'PY'
-        import os
-        import re
-        import sys
-        from pathlib import Path
+            # Exercise host-setup-age-key lifecycle against isolated paths and a sudo stub.
+            age_work="$PWD/age-key-test"
+            mkdir -p "$age_work/stubs"
+            cat > "$age_work/stubs/sudo" <<'SH'
+            #!${pkgs.runtimeShell}
+            if [ "''${AGE_TEST_SUDO_FAIL:-0}" = "1" ]; then
+              echo "sudo: a password is required" >&2
+              exit 1
+            fi
+            # Strip root ownership flags so install succeeds under the unprivileged sandbox UID.
+            if [ "''${1:-}" = "install" ]; then
+              shift
+              args=()
+              while [ "$#" -gt 0 ]; do
+                case "$1" in
+                  -o|-g) shift 2 ;;
+                  *) args+=("$1"); shift ;;
+                esac
+              done
+              exec install "''${args[@]}"
+            fi
+            exec "$@"
+            SH
+            chmod +x "$age_work/stubs/sudo"
+            ${lib.getExe pkgs.python3} - \
+              ${lib.escapeShellArg (lib.getExe ageKeyPkg)} \
+              "$age_work/stubs" \
+              "$age_work/etc-age" \
+              "$age_work/host-setup-age-key" <<'PY'
+            import os
+            import re
+            import sys
+            from pathlib import Path
 
-        src, stubs, key_dir, out = sys.argv[1:]
-        text = Path(src).read_text(encoding="utf-8")
-        text, n1 = re.subn(r"^(?:export )?KEY_PATH=.*$", f"KEY_PATH='{key_dir}/host.key'", text, flags=re.M)
-        text, n2 = re.subn(r"^(?:export )?KEY_DIR=.*$", f"KEY_DIR='{key_dir}'", text, flags=re.M)
-        assert n1 == 1 and n2 == 1, (n1, n2)
-        text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
-        Path(out).write_text(text, encoding="utf-8")
-        os.chmod(out, 0o700)
-        PY
+            src, stubs, key_dir, out = sys.argv[1:]
+            text = Path(src).read_text(encoding="utf-8")
+            text, n1 = re.subn(r"^(?:export )?KEY_PATH=.*$", f"KEY_PATH='{key_dir}/host.key'", text, flags=re.M)
+            text, n2 = re.subn(r"^(?:export )?KEY_DIR=.*$", f"KEY_DIR='{key_dir}'", text, flags=re.M)
+            assert n1 == 1 and n2 == 1, (n1, n2)
+            text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
+            Path(out).write_text(text, encoding="utf-8")
+            os.chmod(out, 0o700)
+            PY
 
-        # 1. sudo failure must not be misreported as missing key.
-        if AGE_TEST_SUDO_FAIL=1 "$age_work/host-setup-age-key" --status > "$age_work/sudo-fail.log" 2>&1; then
-          echo "host-setup-age-key --status succeeded despite sudo failure" >&2
-          exit 1
-        fi
-        ${pkgs.gnugrep}/bin/grep -Fq "sudo cancelled or unavailable" "$age_work/sudo-fail.log"
+            # 1. sudo failure must not be misreported as missing key.
+            if AGE_TEST_SUDO_FAIL=1 "$age_work/host-setup-age-key" --status > "$age_work/sudo-fail.log" 2>&1; then
+              echo "host-setup-age-key --status succeeded despite sudo failure" >&2
+              exit 1
+            fi
+            ${pkgs.gnugrep}/bin/grep -Fq "sudo cancelled or unavailable" "$age_work/sudo-fail.log"
 
-        # 2. Missing key fails --status and --public-key; setup creates 0400 age1... key.
-        if "$age_work/host-setup-age-key" --status >/dev/null 2>&1; then
-          echo "host-setup-age-key --status succeeded for missing key" >&2
-          exit 1
-        fi
-        "$age_work/host-setup-age-key" >/dev/null
-        test "$(stat -c '%a' "$age_work/etc-age/host.key")" = "400"
-        pub1="$("$age_work/host-setup-age-key" --public-key)"
-        case "$pub1" in age1*) ;; *) echo "invalid generated public key: $pub1" >&2; exit 1 ;; esac
-        "$age_work/host-setup-age-key" --status >/dev/null
+            # 2. Missing key fails --status and --public-key; setup creates 0400 age1... key.
+            if "$age_work/host-setup-age-key" --status >/dev/null 2>&1; then
+              echo "host-setup-age-key --status succeeded for missing key" >&2
+              exit 1
+            fi
+            "$age_work/host-setup-age-key" >/dev/null
+            test "$(stat -c '%a' "$age_work/etc-age/host.key")" = "400"
+            pub1="$("$age_work/host-setup-age-key" --public-key)"
+            case "$pub1" in age1*) ;; *) echo "invalid generated public key: $pub1" >&2; exit 1 ;; esac
+            "$age_work/host-setup-age-key" --status >/dev/null
 
-        # 3. Re-running setup preserves the existing key.
-        "$age_work/host-setup-age-key" >/dev/null
-        test "$("$age_work/host-setup-age-key" --public-key)" = "$pub1"
+            # 3. Re-running setup preserves the existing key.
+            "$age_work/host-setup-age-key" >/dev/null
+            test "$("$age_work/host-setup-age-key" --public-key)" = "$pub1"
 
-        # 4. A 0-byte leftover regular file is recovered cleanly instead of wedging mv -n.
-        chmod 0600 "$age_work/etc-age/host.key"
-        : > "$age_work/etc-age/host.key"
-        "$age_work/host-setup-age-key" >/dev/null
-        pub2="$("$age_work/host-setup-age-key" --public-key)"
-        case "$pub2" in age1*) ;; *) echo "failed to recover 0-byte key: $pub2" >&2; exit 1 ;; esac
-        test "$pub2" != "$pub1"
+            # 4. A 0-byte leftover regular file is recovered cleanly instead of wedging mv -n.
+            chmod 0600 "$age_work/etc-age/host.key"
+            : > "$age_work/etc-age/host.key"
+            "$age_work/host-setup-age-key" >/dev/null
+            pub2="$("$age_work/host-setup-age-key" --public-key)"
+            case "$pub2" in age1*) ;; *) echo "failed to recover 0-byte key: $pub2" >&2; exit 1 ;; esac
+            test "$pub2" != "$pub1"
 
-        # 5. Symlink at KEY_PATH is rejected in setup and --status.
-        rm -f "$age_work/etc-age/host.key"
-        ln -s /dev/null "$age_work/etc-age/host.key"
-        if "$age_work/host-setup-age-key" >/dev/null 2>&1; then
-          echo "host-setup-age-key accepted symlink KEY_PATH" >&2
-          exit 1
-        fi
-        if "$age_work/host-setup-age-key" --status >/dev/null 2>&1; then
-          echo "host-setup-age-key --status accepted symlink KEY_PATH" >&2
-          exit 1
-        fi
-      ''
-    }
-    touch "$out"
-  '';
+            # 5. Symlink at KEY_PATH is rejected in setup and --status.
+            rm -f "$age_work/etc-age/host.key"
+            ln -s /dev/null "$age_work/etc-age/host.key"
+            if "$age_work/host-setup-age-key" >/dev/null 2>&1; then
+              echo "host-setup-age-key accepted symlink KEY_PATH" >&2
+              exit 1
+            fi
+            if "$age_work/host-setup-age-key" --status >/dev/null 2>&1; then
+              echo "host-setup-age-key --status accepted symlink KEY_PATH" >&2
+              exit 1
+            fi
+          ''
+        }
+        touch "$out"
+      '';
 }

@@ -29,6 +29,7 @@ let
     torvalds.config.assertions
     torvalds.config.home-manager.users.jungblee.assertions
   ];
+  themeOwnerMessage = "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots.";
   assertionResults = [
     (rejectSystem orion "Orion key-only administrator"
       "Key-only SSH requires a normal wheel user with a declared authorized key."
@@ -60,63 +61,46 @@ let
         services.greetd.settings.default_session.user = lib.mkForce "root";
       }
     )
-    (rejectHome "community theme writer target alias"
-      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
-      {
-        home-manager.users.jungblee.home.file.theme-writer-alias = {
-          target = ".config/bat/config";
-          text = "competing Bat writer";
-        };
-      }
-    )
-    (rejectHome "community theme writer ancestor"
-      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
-      {
-        home-manager.users.jungblee.home.file.theme-writer-ancestor = {
-          target = ".config/fastfetch";
-          text = "competing Fastfetch ancestor writer";
-        };
-      }
-    )
-    (rejectHome "community theme writer dot-dot alias"
-      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
-      {
-        home-manager.users.jungblee.home.file.theme-writer-dot-dot = {
-          target = ".config/other/../bat/config";
-          text = "competing Bat writer through dot-dot";
-        };
-      }
-    )
-    (rejectHome "community theme writer double-slash alias"
-      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
-      {
-        home-manager.users.jungblee.home.file.theme-writer-double-slash = {
-          target = ".config//bat/config";
-          text = "competing Bat writer through an empty path component";
-        };
-      }
-    )
-    (rejectHome "community theme writer leading-dot alias"
-      "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots."
-      {
-        home-manager.users.jungblee.home.file.theme-writer-leading-dot = {
-          target = "./.config/bat/config";
-          text = "competing Bat writer through a leading dot";
-        };
-      }
-    )
+    (rejectHome "community theme writer target alias" themeOwnerMessage {
+      home-manager.users.jungblee.home.file.theme-writer-alias = {
+        target = ".config/bat/config";
+        text = "competing Bat writer";
+      };
+    })
+    (rejectHome "community theme writer ancestor" themeOwnerMessage {
+      home-manager.users.jungblee.home.file.theme-writer-ancestor = {
+        target = ".config/fastfetch";
+        text = "competing Fastfetch ancestor writer";
+      };
+    })
+    (rejectHome "community theme writer dot-dot alias" themeOwnerMessage {
+      home-manager.users.jungblee.home.file.theme-writer-dot-dot = {
+        target = ".config/other/../bat/config";
+        text = "competing Bat writer through dot-dot";
+      };
+    })
+    (rejectHome "community theme writer double-slash alias" themeOwnerMessage {
+      home-manager.users.jungblee.home.file.theme-writer-double-slash = {
+        target = ".config//bat/config";
+        text = "competing Bat writer through an empty path component";
+      };
+    })
+    (rejectHome "community theme writer leading-dot alias" themeOwnerMessage {
+      home-manager.users.jungblee.home.file.theme-writer-leading-dot = {
+        target = "./.config/bat/config";
+        text = "competing Bat writer through a leading dot";
+      };
+    })
   ];
 in
 {
-  assertion-contracts = pkgs.runCommand "assertion-contracts" { } ''
-    ${
-      assert lib.assertMsg (lib.all (
-        entries: lib.all (entry: entry.assertion) entries
-      ) baselineAssertions) "The baseline configurations for the rejection checks must be valid.";
-      assert lib.all lib.id assertionResults;
-      ""
-    }
-    touch "$out"
-  '';
+  assertion-contracts =
+    assert lib.assertMsg (lib.all (
+      entries: lib.all (entry: entry.assertion) entries
+    ) baselineAssertions) "The baseline configurations for the rejection checks must be valid.";
+    assert lib.all lib.id assertionResults;
+    pkgs.runCommand "assertion-contracts" { } ''
+      touch "$out"
+    '';
 
 }

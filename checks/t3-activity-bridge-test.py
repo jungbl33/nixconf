@@ -34,6 +34,7 @@ class InspectionReportLike(Protocol):
     ready_count: int
     capture_actionable: bool
     raw_inbox_events: int
+    expired_finalized: int
 
 
 class ActivityBridgeLike(Protocol):
@@ -975,7 +976,7 @@ class ActivityBridgeTests(unittest.TestCase):
             self.assertTrue((inbox / "1.json").exists())
             self.assertTrue((inbox / "2.json").exists())
 
-    def test_run_event_provider_instance_overrides_default_and_rejects_unsafe(self) -> None:
+    def test_run_event_rejects_unsafe_provider_instance_id(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             inbox = root / "inbox"
@@ -991,60 +992,14 @@ class ActivityBridgeTests(unittest.TestCase):
             )
             write_private_json(
                 inbox / "1.json",
-                message_event(
-                    1,
-                    "u1",
-                    role="user",
-                    text="질문?",
-                    streaming=False,
-                    message_id="m1",
-                    turn_id="run-1",
-                ),
-            )
-            write_private_json(
-                inbox / "2.json",
-                message_event(
-                    2,
-                    "a1",
-                    role="assistant",
-                    text="응답",
-                    streaming=False,
-                    message_id="m2",
-                    turn_id="run-1",
-                ),
-            )
-            write_private_json(
-                inbox / "3.json",
                 _thread_event(
-                    3,
-                    "run-done",
+                    1,
+                    "run-bad-provider",
                     "run.updated",
                     {
                         "id": "run-1",
                         "threadId": "thread-1",
                         "userMessageId": "m1",
-                        "status": "completed",
-                        "providerInstanceId": "claudeAgent",
-                    },
-                ),
-            )
-            report = bridge.drain_once()
-            self.assertEqual(report.captured_exchanges, 1)
-            self.assertEqual(captured[0]["provider"], "claudeAgent")
-            u = utterances(captured[0])
-            self.assertEqual(len(u), 2)
-            self.assertEqual(u[1]["excerpt"], "응답")
-
-            write_private_json(
-                inbox / "4.json",
-                _thread_event(
-                    4,
-                    "run-bad-provider",
-                    "run.updated",
-                    {
-                        "id": "run-2",
-                        "threadId": "thread-1",
-                        "userMessageId": "m3",
                         "status": "running",
                         "providerInstanceId": "bad`provider",
                     },

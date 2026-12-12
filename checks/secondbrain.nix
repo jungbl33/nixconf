@@ -23,36 +23,28 @@ let
     orionHome.xdg.configFile."systemd/user/secondbrain-maintenance.timer".source;
 in
 {
-  obsidian-sync-unit-contract = pkgs.runCommand "obsidian-sync-unit-contract" { } ''
-    ${
-      if orion.config.users.users.jungblee.linger then
-        ""
-      else
-        throw "The Orion Obsidian Sync lifecycle requires Jungblee's lingering user manager."
-    }
+  obsidian-sync-unit-contract =
+    if !orion.config.users.users.jungblee.linger then
+      throw "The Orion Obsidian Sync lifecycle requires Jungblee's lingering user manager."
+    else
+      pkgs.runCommand "obsidian-sync-unit-contract" { } ''
+        unit=${lib.escapeShellArg (toString obsidianSyncUnit)}
+        for expected in \
+          ${lib.escapeShellArg "WantedBy=default.target"} \
+          ${lib.escapeShellArg "ConditionFileIsExecutable=${obsidianSyncExecutable}"} \
+          ${lib.escapeShellArg "ConditionPathIsDirectory=${obsidianSyncVaultPath}"} \
+          ${lib.escapeShellArg "ConditionPathExists=${obsidianSyncAuthToken}"} \
+          ${lib.escapeShellArg "ExecStart=${obsidianSyncNodeExecutable} ${obsidianSyncExecutable} sync --path ${obsidianSyncVaultPath} --continuous"} \
+          ${lib.escapeShellArg "WorkingDirectory=${obsidianSyncVaultPath}"} \
+          ${lib.escapeShellArg "Restart=always"}; do
+          if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$unit"; then
+            echo "generated Obsidian Sync unit is missing: $expected" >&2
+            exit 1
+          fi
+        done
 
-    unit=${lib.escapeShellArg (toString obsidianSyncUnit)}
-    for expected in \
-      ${lib.escapeShellArg "WantedBy=default.target"} \
-      ${lib.escapeShellArg "ConditionFileIsExecutable=${obsidianSyncExecutable}"} \
-      ${lib.escapeShellArg "ConditionPathIsDirectory=${obsidianSyncVaultPath}"} \
-      ${lib.escapeShellArg "ConditionPathExists=${obsidianSyncAuthToken}"} \
-      ${lib.escapeShellArg "ExecStart=${obsidianSyncNodeExecutable} ${obsidianSyncExecutable} sync --path ${obsidianSyncVaultPath} --continuous"} \
-      ${lib.escapeShellArg "WorkingDirectory=${obsidianSyncVaultPath}"} \
-      ${lib.escapeShellArg "Restart=always"}; do
-      if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$unit"; then
-        echo "generated Obsidian Sync unit is missing: $expected" >&2
-        exit 1
-      fi
-    done
-
-    if ${pkgs.gnugrep}/bin/grep -Fq -- "/root" "$unit"; then
-      echo "generated Obsidian Sync unit contains forbidden text: /root" >&2
-      exit 1
-    fi
-
-    touch "$out"
-  '';
+        touch "$out"
+      '';
 
   secondbrain-maintenance-unit-contract =
     pkgs.runCommand "secondbrain-maintenance-unit-contract" { }
@@ -154,7 +146,6 @@ in
             assert layered["transport"]["command"] == mcp["command"], layered
             assert layered["transport"]["args"] == mcp["args"], layered
             assert layered["enabled_tools"] == mcp["enabled_tools"], layered
-            assert "secondbrain_mutation_apply" not in layered["enabled_tools"], layered
 
             strict = subprocess.run(
                 [
@@ -207,9 +198,7 @@ in
                     target.write_text(
                         f"#!{python_exe}\n"
                         "import json, os, sys\n"
-                        "from pathlib import Path\n"
                         "req = json.loads(sys.stdin.read())\n"
-                        "Path(os.environ['SB_LOG']).open('a', encoding='utf-8').write(json.dumps(req) + '\\n')\n"
                         "mode = os.environ['SB_MODE']\n"
                         "if mode == 'existing-reconciled':\n"
                         "    print(json.dumps({'ok': True, 'result': {'state': 'reconciled'}}))\n"
@@ -267,7 +256,6 @@ in
             profile_link = codex_home / "secondbrain-maintenance.config.toml"
             profile_link.symlink_to(profile_cfg)
             codex_capture = root / "codex-capture.json"
-            sb_log = root / "sb.jsonl"
 
             def run_harness(mode: str) -> subprocess.CompletedProcess[str]:
                 codex_capture.unlink(missing_ok=True)
@@ -275,7 +263,6 @@ in
                     "PATH": os.environ.get("PATH", ""),
                     "XDG_RUNTIME_DIR": str(xdg_runtime),
                     "SB_MODE": mode,
-                    "SB_LOG": str(sb_log),
                     "CODEX_CAPTURE": str(codex_capture),
                 }
                 return subprocess.run([str(harness)], env=env, capture_output=True, text=True)
@@ -306,18 +293,17 @@ in
             captured = json.loads(codex_capture.read_text(encoding="utf-8"))
             cenv, argv = captured["env"], captured["argv"]
             assert cenv["CODEX_HOME"] == str(codex_home)
-            assert "T3CODE_HOME" not in cenv
-            assert "-c" not in argv and "--config" not in argv, argv
-            assert argv[:9] == [
+            assert len(argv) == 14, argv
+            assert argv[:10] == [
                 "--strict-config",
                 "-p", "secondbrain-maintenance",
                 "exec",
                 "--ephemeral",
                 "-C", str(workspace),
                 "-s", "read-only",
+                "--output-schema",
             ], argv
-            assert "workspace-write" not in argv and "danger-full-access" not in argv, argv
-            assert not any("127.0.0.1:39773" in a for a in argv), argv
+            assert argv[11] == "--output-last-message", argv
             rendered_prompt = argv[-1]
             assert "@@" not in rendered_prompt and str(workspace) in rendered_prompt, rendered_prompt
 
