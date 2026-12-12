@@ -26,7 +26,7 @@ Aim for an `(empty)` merge in routine use. An empty merge already contains the
 automatically combined changes from its parents. [Jujutsu FAQ](https://docs.jj-vcs.dev/latest/faq/#why-are-most-merge-commits-marked-as-empty)
 
 - Put changes that make sense on their own in the owning topic. For example,
-  a Rex version bump belongs on `exp/rex`.
+  a Fastmail plugin bump belongs on `exp/fastmail`.
 - Keep the smallest resolution needed by the selected combination in `ml`.
   If one topic moves a file and another edits the old path, carrying that edit
   to the new path can be part of resolving the merge.
