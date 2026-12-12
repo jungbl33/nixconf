@@ -96,11 +96,16 @@ case "$mode" in
     exec "$AVEN_BIN" sync invite
     ;;
   join)
+    sync_enabled="$("$AVEN_BIN" config get sync.enabled 2>/dev/null | tr -d '[:space:]' || true)"
     if sync_is_joined; then
-      printf "Aven client sync is already joined (use --daemon-only to refresh the daemon or --invite to add a device).\n"
-      exit 0
+      if [[ "$sync_enabled" == "true" ]]; then
+        printf "Aven client sync is already joined and enabled (use --daemon-only to refresh the daemon or --invite to add a device).\n"
+        exit 0
+      fi
+      printf "Aven client sync is already joined; enabling sync and refreshing the daemon.\n"
+    else
+      "$AVEN_BIN" sync join
     fi
-    "$AVEN_BIN" sync join
     "$AVEN_BIN" config set sync.enabled true
     "$AVEN_BIN" daemon install
     ;;
