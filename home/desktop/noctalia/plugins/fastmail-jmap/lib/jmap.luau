@@ -117,7 +117,9 @@ local function createStateStore(host, log, protocol)
 			state.notifiedIds = {}
 			state.notifiedSet = {}
 			dirty = false
+			return true
 		end
+		return false
 	end
 
 	function store.needsBootstrap()
@@ -224,7 +226,11 @@ local function createBodyReader(host, protocol, ensureSession, postJmap, getAcco
 	function reader.reset(reason)
 		cache = {}
 		cacheOrder = {}
+		local hadInFlight = inFlightId ~= nil
 		reader.cancelPending(reason)
+		if not hadInFlight then
+			publishBody({ id = "", status = "idle" })
+		end
 	end
 
 	function reader.request(req)
@@ -261,7 +267,7 @@ local function createBodyReader(host, protocol, ensureSession, postJmap, getAcco
 				return
 			end
 			postJmap({
-				protocol.emailBodyGetCall(getAccountId(), emailId, "body"),
+				protocol.emailBodyGetCall(getAccountId(), emailId),
 			}, function(ok, responses, err)
 				if not isCurrent() then
 					return
@@ -271,7 +277,7 @@ local function createBodyReader(host, protocol, ensureSession, postJmap, getAcco
 					publishBodyError(emailId, err or "request failed")
 					return
 				end
-				local entry, parseErr = protocol.parseEmailBodyResponse(responses, emailId, "body")
+				local entry, parseErr = protocol.parseEmailBodyResponse(responses, emailId)
 				if entry == nil then
 					publishBodyError(emailId, parseErr)
 					return
@@ -291,7 +297,7 @@ local function createBodyReader(host, protocol, ensureSession, postJmap, getAcco
 	return reader
 end
 
-local function createSseStream(host, protocol, opts)
+local function createSseStream(host, protocol, callbacks)
 	local activeStream = nil
 	local stream = {}
 
@@ -310,11 +316,11 @@ local function createSseStream(host, protocol, opts)
 		end
 	end
 
-	function stream.open()
-		if not opts.canOpen() or activeStream ~= nil then
+	function stream.open(eventSourceUrl, token, accountId)
+		if activeStream ~= nil or type(token) ~= "string" or token == "" then
 			return
 		end
-		local url = protocol.expandEventSourceUrl(opts.getEventSourceUrl(), 300)
+		local url = protocol.expandEventSourceUrl(eventSourceUrl, 300)
 		if url == nil then
 			return
 		end
@@ -327,7 +333,7 @@ local function createSseStream(host, protocol, opts)
 			url = url,
 			headers = {
 				"Accept: text/event-stream",
-				"Authorization: Bearer " .. opts.getToken(),
+				"Authorization: Bearer " .. token,
 			},
 		}, function(rawLine)
 			if activeStream ~= conn then
@@ -335,17 +341,17 @@ local function createSseStream(host, protocol, opts)
 			end
 			local frame, sawActivity = feedSseLine(rawLine)
 			if sawActivity then
-				opts.onHealthy()
+				callbacks.onHealthy()
 			end
 			if frame ~= nil then
 				local nextEmailState = protocol.parseSseStateChange(
 					frame.eventType,
 					frame.rawData,
-					opts.getAccountId(),
+					accountId,
 					host.json.decode
 				)
-				if nextEmailState ~= nil and nextEmailState ~= opts.getEmailState() then
-					opts.onStateChange()
+				if nextEmailState ~= nil then
+					callbacks.onStateChange(nextEmailState)
 				end
 			end
 		end, function(result)
@@ -353,14 +359,11 @@ local function createSseStream(host, protocol, opts)
 				return
 			end
 			activeStream = nil
-			if opts.isSuspended() then
-				return
-			end
 			local status = (type(result) == "table" and result.status) or 0
 			if status == 401 or status == 403 then
-				opts.onAuthRejected(status)
+				callbacks.onAuthRejected(status)
 			else
-				opts.onClosed("sse closed (status=" .. tostring(status) .. ")")
+				callbacks.onClosed("sse closed (status=" .. tostring(status) .. ")")
 			end
 		end)
 
@@ -372,7 +375,7 @@ local function createSseStream(host, protocol, opts)
 		end
 		if handle == nil then
 			activeStream = nil
-			opts.onClosed("httpStream refused")
+			callbacks.onClosed("httpStream refused")
 		else
 			conn.handle = handle
 		end
@@ -464,7 +467,7 @@ function M.createService(host, protocol)
 			lastPublishedUnreadJson = listKey
 			h.state.set("unread_emails", runtime.unreadEmails)
 		end
-		if runtime.lastSyncAtMs > 0 then
+		if runtime.lastSyncAtMs > 0 or lastPublished["last_sync_ms"] ~= nil then
 			setPublished("last_sync_ms", runtime.lastSyncAtMs)
 		end
 	end
@@ -531,21 +534,33 @@ function M.createService(host, protocol)
 		log("sse retry scheduled in " .. tostring(delaySec) .. "s (" .. reason .. ")")
 	end
 
-	local function bumpOpEpoch()
-		runtime.opEpoch = runtime.opEpoch + 1
-		runtime.syncState = "idle"
-		runtime.followUpCount = 0
-	end
-
 	local sseStream
 	local bodyReader
 	local requestSync
+
+	local function bumpOpEpoch(cancelReason)
+		runtime.opEpoch = runtime.opEpoch + 1
+		runtime.syncState = "idle"
+		runtime.followUpCount = 0
+		if cancelReason ~= nil and bodyReader ~= nil then
+			bodyReader.cancelPending(cancelReason)
+		end
+	end
+
+	local function resetAccountView(bodyResetReason)
+		runtime.unreadCount = 0
+		runtime.unreadEmails = {}
+		runtime.lastSyncAtMs = 0
+		if bodyResetReason ~= nil and bodyReader ~= nil then
+			bodyReader.reset(bodyResetReason)
+		end
+	end
 
 	local function invalidateAuth(reason)
 		if sseStream ~= nil then
 			sseStream.stop()
 		end
-		bumpOpEpoch()
+		bumpOpEpoch(nil)
 		if bodyReader ~= nil then
 			bodyReader.reset(reason or "auth reset")
 		end
@@ -562,32 +577,16 @@ function M.createService(host, protocol)
 	end
 
 	sseStream = createSseStream(h, protocol, {
-		canOpen = function()
-			return runtime.phase ~= "suspended" and runtime.token ~= nil and runtime.session ~= nil
-		end,
-		getEventSourceUrl = function()
-			return runtime.session and runtime.session.eventSourceUrl
-		end,
-		getToken = function()
-			return runtime.token
-		end,
-		getAccountId = function()
-			return runtime.session and runtime.session.accountId
-		end,
-		getEmailState = function()
-			return stateStore.getEmailState()
-		end,
-		isSuspended = function()
-			return runtime.phase == "suspended"
-		end,
 		onHealthy = function()
 			if runtime.sseRetry.step > 0 or runtime.sseRetry.nextAtMs > 0 then
 				resetRetry(runtime.sseRetry)
 				publishUiState()
 			end
 		end,
-		onStateChange = function()
-			requestSync("sse")
+		onStateChange = function(nextEmailState)
+			if nextEmailState ~= stateStore.getEmailState() then
+				requestSync("sse")
+			end
 		end,
 		onAuthRejected = function(status)
 			handleAuthRejected("sse auth rejected (" .. tostring(status) .. ")")
@@ -626,8 +625,14 @@ function M.createService(host, protocol)
 		publishUiState()
 
 		local epochBeforeStream = runtime.opEpoch
-		if runtime.phase ~= "suspended" and not sseStream.isActive() and runtime.sseRetry.nextAtMs == 0 then
-			sseStream.open()
+		if
+			runtime.phase ~= "suspended"
+			and runtime.token ~= nil
+			and runtime.session ~= nil
+			and not sseStream.isActive()
+			and runtime.sseRetry.nextAtMs == 0
+		then
+			sseStream.open(runtime.session.eventSourceUrl, runtime.token, runtime.session.accountId)
 		end
 
 		-- Abort follow-up if opening SSE synchronously rejected auth or suspended the service.
@@ -770,12 +775,12 @@ function M.createService(host, protocol)
 		local accountId = runtime.session.accountId
 		local inboxId = stateStore.getInboxId()
 		log("running Email/query fallback (cannotCalculateChanges)")
-		postJmap(protocol.unreadEmailsFetchCalls(accountId, inboxId, 50, "q", "g"), function(ok, responses, err)
+		postJmap(protocol.unreadEmailsFetchCalls(accountId, inboxId, 50), function(ok, responses, err)
 			if not ok then
 				finishSyncFailure("fallback query: " .. tostring(err))
 				return
 			end
-			local qData, gData, parseErr = protocol.parseUnreadEmailsResponse(responses, "q", "g", true)
+			local qData, gData, parseErr = protocol.parseUnreadEmailsResponse(responses)
 			if parseErr ~= nil then
 				finishSyncFailure("invalid fallback response")
 				return
@@ -795,36 +800,28 @@ function M.createService(host, protocol)
 				return
 			end
 
-			local cName, cData = protocol.findMethodResponse(responses, "c")
-			local uName, uData = protocol.findMethodResponse(responses, "u")
-			local ugName, ugData = protocol.findMethodResponse(responses, "ug")
-			if uName == "Email/query" and type(uData) == "table" then
-				local unreadList = (ugName == "Email/get" and type(ugData) == "table") and ugData.list or nil
-				updateUnreadSnapshot(uData, unreadList)
+			local parsed, parseErr, fallbackUnread = protocol.parseEmailChangesResponse(responses)
+			local unreadSnapshot = (parsed and parsed.unread) or fallbackUnread
+			if unreadSnapshot ~= nil then
+				updateUnreadSnapshot(unreadSnapshot.query, unreadSnapshot.list)
 			end
 
-			if cName == "error" and type(cData) == "table" and cData.type == "cannotCalculateChanges" then
+			if parseErr ~= nil then
+				finishSyncFailure(parseErr)
+				return
+			end
+
+			if parsed.kind == "cannotCalculateChanges" then
 				runFallbackFullSync()
 				return
 			end
 
-			if cName ~= "Email/changes" or type(cData) ~= "table" or type(cData.newState) ~= "string" then
-				finishSyncFailure("unexpected Email/changes response: " .. tostring(cName))
-				return
-			end
-
-			local gName, gData = protocol.findMethodResponse(responses, "g")
-			if gName ~= "Email/get" or type(gData) ~= "table" or type(gData.list) ~= "table" then
-				finishSyncFailure("unexpected Email/get response: " .. tostring(gName))
-				return
-			end
-
-			local toNotify = stateStore.filterUnnotified(gData.list, inboxId)
+			local toNotify = stateStore.filterUnnotified(parsed.createdEmails, inboxId)
 			deliverAndCommit(
 				accountId,
 				toNotify,
-				cData.newState,
-				cData.hasMoreChanges == true,
+				parsed.newState,
+				parsed.hasMoreChanges,
 				"notification delivery failed"
 			)
 		end)
@@ -832,19 +829,14 @@ function M.createService(host, protocol)
 
 	local function runBootstrap(reason)
 		local accountId = runtime.session.accountId
-		postJmap({ protocol.mailboxGetCall(accountId, "mb") }, function(ok, responses, err)
+		postJmap({ protocol.mailboxGetCall(accountId) }, function(ok, responses, err)
 			if not ok then
 				finishSyncFailure("mailbox lookup: " .. tostring(err))
 				return
 			end
-			local mbName, mbData = protocol.findMethodResponse(responses, "mb")
-			if mbName ~= "Mailbox/get" or type(mbData) ~= "table" or type(mbData.list) ~= "table" then
-				finishSyncFailure("unexpected Mailbox/get response")
-				return
-			end
-			local inboxId = protocol.findInboxId(mbData.list)
+			local inboxId, mbErr = protocol.parseMailboxInboxResponse(responses)
 			if inboxId == nil then
-				finishSyncFailure("inbox mailbox not found")
+				finishSyncFailure(mbErr)
 				return
 			end
 
@@ -854,18 +846,18 @@ function M.createService(host, protocol)
 				return
 			end
 
-			postJmap(protocol.unreadEmailsFetchCalls(accountId, inboxId, 50, "q", "g"), function(ok2, responses2, err2)
+			postJmap(protocol.unreadEmailsFetchCalls(accountId, inboxId, 50), function(ok2, responses2, err2)
 				if not ok2 then
 					finishSyncFailure("bootstrap query: " .. tostring(err2))
 					return
 				end
-				local qData, gData, parseErr = protocol.parseUnreadEmailsResponse(responses2, "q", "g", false)
+				local qData, gData, parseErr = protocol.parseUnreadEmailsResponse(responses2)
 				if parseErr ~= nil then
 					finishSyncFailure("invalid bootstrap Email/get response")
 					return
 				end
 				updateUnreadSnapshot(qData, gData.list)
-				local initialIds = (type(qData) == "table" and type(qData.ids) == "table") and qData.ids or nil
+				local initialIds = type(qData.ids) == "table" and qData.ids or nil
 				stateStore.commitBootstrap(accountId, inboxId, gData.state, initialIds)
 				log("bootstrapped state=" .. gData.state .. " unread=" .. tostring(runtime.unreadCount))
 				finishSyncSuccess(false, true)
@@ -875,7 +867,10 @@ function M.createService(host, protocol)
 
 	local function runJmapSync(reason)
 		local accountId = runtime.session.accountId
-		stateStore.resetForAccount(accountId)
+		if stateStore.resetForAccount(accountId) then
+			resetAccountView("account changed")
+			publishUiState()
+		end
 
 		if stateStore.needsBootstrap() then
 			runBootstrap(reason)
@@ -1001,7 +996,8 @@ function M.createService(host, protocol)
 					return
 				end
 				local lastTs = type(lastBodyRequest) == "table" and lastBodyRequest.requestedAt or nil
-				if val.requestedAt ~= nil and val.requestedAt == lastTs then
+				local lastId = type(lastBodyRequest) == "table" and lastBodyRequest.id or nil
+				if val.requestedAt ~= nil and val.requestedAt == lastTs and val.id == lastId then
 					return
 				end
 				lastBodyRequest = val
@@ -1026,7 +1022,7 @@ function M.createService(host, protocol)
 		if runtime.token ~= nil and runtime.session ~= nil then
 			if not sseStream.isActive() and (runtime.sseRetry.nextAtMs == 0 or now >= runtime.sseRetry.nextAtMs) then
 				runtime.sseRetry.nextAtMs = 0
-				sseStream.open()
+				sseStream.open(runtime.session.eventSourceUrl, runtime.token, runtime.session.accountId)
 			end
 			-- Re-check phase/auth/retry/idle because sseStream.open() may synchronously
 			-- reject auth (401/403) or suspend, and a slow sync must not queue poll-fallback.
@@ -1047,15 +1043,14 @@ function M.createService(host, protocol)
 	function controller.onSuspend()
 		runtime.phase = "suspended"
 		sseStream.stop()
-		bumpOpEpoch()
-		bodyReader.cancelPending("service suspended")
+		bumpOpEpoch("service suspended")
 		publishUiState()
 	end
 
 	function controller.onResume()
 		runtime.phase = "resuming"
 		sseStream.stop()
-		bumpOpEpoch()
+		bumpOpEpoch("service resuming")
 		resetRetry(runtime.syncRetry)
 		resetRetry(runtime.sseRetry)
 		publishUiState()
@@ -1068,6 +1063,7 @@ function M.createService(host, protocol)
 		readConfig()
 		if prevTokenFile ~= cfg.tokenFile or prevSessionUrl ~= cfg.sessionUrl then
 			invalidateAuth("configuration changed")
+			resetAccountView(nil)
 		end
 		resetRetry(runtime.syncRetry)
 		resetRetry(runtime.sseRetry)
@@ -1097,8 +1093,9 @@ function M.createService(host, protocol)
 	end
 
 	function controller.onExit()
+		runtime.phase = "suspended"
 		sseStream.stop()
-		bodyReader.cancelPending("service exiting")
+		bumpOpEpoch("service exiting")
 	end
 
 	return controller

@@ -427,39 +427,58 @@ function P.buildJmapRequest(methodCalls)
 	}
 end
 
-function P.mailboxGetCall(accountId, callId)
-	return {
-		"Mailbox/get",
-		{
-			accountId = accountId,
-			properties = { "id", "name", "role" },
-		},
-		callId,
-	}
+local function findMethodResponse(methodResponses, expectedCallId)
+	if type(methodResponses) ~= "table" then
+		return nil, nil
+	end
+	for _, entry in ipairs(methodResponses) do
+		if type(entry) == "table" and entry[3] == expectedCallId then
+			return entry[1], entry[2]
+		end
+	end
+	return nil, nil
 end
 
-function P.unreadEmailQueryCall(accountId, inboxId, limit, callId)
-	return {
-		"Email/query",
-		{
-			accountId = accountId,
-			filter = {
-				inMailbox = inboxId,
-				notKeyword = "$seen",
-			},
-			sort = {
-				{ property = "receivedAt", isAscending = false },
-			},
-			limit = limit,
-			calculateTotal = true,
-		},
-		callId,
-	}
+local function findInboxId(mailboxes)
+	if type(mailboxes) ~= "table" then
+		return nil
+	end
+	for _, mb in ipairs(mailboxes) do
+		if type(mb) == "table" and mb.role == "inbox" and P.nonEmptyString(mb.id) ~= nil then
+			return mb.id
+		end
+	end
+	for _, mb in ipairs(mailboxes) do
+		if
+			type(mb) == "table"
+			and type(mb.name) == "string"
+			and string.lower(mb.name) == "inbox"
+			and P.nonEmptyString(mb.id) ~= nil
+		then
+			return mb.id
+		end
+	end
+	return nil
 end
 
-function P.unreadEmailsFetchCalls(accountId, inboxId, limit, queryCallId, getCallId)
+local function unreadEmailsFetchPair(accountId, inboxId, limit, queryCallId, getCallId)
 	return {
-		P.unreadEmailQueryCall(accountId, inboxId, limit, queryCallId),
+		{
+			"Email/query",
+			{
+				accountId = accountId,
+				filter = {
+					inMailbox = inboxId,
+					notKeyword = "$seen",
+				},
+				sort = {
+					{ property = "receivedAt", isAscending = false },
+				},
+				limit = limit,
+				calculateTotal = true,
+			},
+			queryCallId,
+		},
 		{
 			"Email/get",
 			{
@@ -476,8 +495,23 @@ function P.unreadEmailsFetchCalls(accountId, inboxId, limit, queryCallId, getCal
 	}
 end
 
+function P.mailboxGetCall(accountId)
+	return {
+		"Mailbox/get",
+		{
+			accountId = accountId,
+			properties = { "id", "name", "role" },
+		},
+		"mb",
+	}
+end
+
+function P.unreadEmailsFetchCalls(accountId, inboxId, limit)
+	return unreadEmailsFetchPair(accountId, inboxId, limit, "q", "g")
+end
+
 function P.emailChangesFetchCalls(accountId, inboxId, sinceState, maxChanges)
-	local unreadCalls = P.unreadEmailsFetchCalls(accountId, inboxId, P.MAX_INBOX_ITEMS, "u", "ug")
+	local unreadCalls = unreadEmailsFetchPair(accountId, inboxId, P.MAX_INBOX_ITEMS, "u", "ug")
 	return {
 		{
 			"Email/changes",
@@ -506,7 +540,7 @@ function P.emailChangesFetchCalls(accountId, inboxId, sinceState, maxChanges)
 	}
 end
 
-function P.emailBodyGetCall(accountId, emailId, callId)
+function P.emailBodyGetCall(accountId, emailId)
 	return {
 		"Email/get",
 		{
@@ -517,39 +551,79 @@ function P.emailBodyGetCall(accountId, emailId, callId)
 			fetchHTMLBodyValues = true,
 			maxBodyValueBytes = P.MAX_BODY_VALUE_BYTES,
 		},
-		callId or "body",
+		"body",
 	}
 end
 
-function P.findMethodResponse(methodResponses, expectedCallId)
-	if type(methodResponses) ~= "table" then
-		return nil, nil
+function P.parseMailboxInboxResponse(methodResponses)
+	local mbName, mbData = findMethodResponse(methodResponses, "mb")
+	if mbName ~= "Mailbox/get" or type(mbData) ~= "table" or type(mbData.list) ~= "table" then
+		return nil, "unexpected Mailbox/get response"
 	end
-	for _, entry in ipairs(methodResponses) do
-		if type(entry) == "table" and entry[3] == expectedCallId then
-			return entry[1], entry[2]
-		end
+	local inboxId = findInboxId(mbData.list)
+	if inboxId == nil then
+		return nil, "inbox mailbox not found"
 	end
-	return nil, nil
+	return inboxId, nil
 end
 
-function P.parseUnreadEmailsResponse(methodResponses, queryCallId, getCallId, requireList)
-	local qName, qData = P.findMethodResponse(methodResponses, queryCallId or "q")
-	local gName, gData = P.findMethodResponse(methodResponses, getCallId or "g")
+function P.parseUnreadEmailsResponse(methodResponses)
+	local qName, qData = findMethodResponse(methodResponses, "q")
+	local gName, gData = findMethodResponse(methodResponses, "g")
+	local state = type(gData) == "table" and P.nonEmptyString(gData.state) or nil
 	if
 		qName ~= "Email/query"
+		or type(qData) ~= "table"
 		or gName ~= "Email/get"
-		or type(gData) ~= "table"
-		or type(gData.state) ~= "string"
-		or (requireList and type(gData.list) ~= "table")
+		or state == nil
+		or type(gData.list) ~= "table"
 	then
 		return nil, nil, "invalid unread Email/get response"
 	end
 	return qData, gData, nil
 end
 
-function P.parseEmailBodyResponse(methodResponses, emailId, callId)
-	local gName, gData = P.findMethodResponse(methodResponses, callId or "body")
+function P.parseEmailChangesResponse(methodResponses)
+	local cName, cData = findMethodResponse(methodResponses, "c")
+	local uName, uData = findMethodResponse(methodResponses, "u")
+	local ugName, ugData = findMethodResponse(methodResponses, "ug")
+	local unreadSnapshot = nil
+	if uName == "Email/query" and type(uData) == "table" then
+		unreadSnapshot = {
+			query = uData,
+			list = (ugName == "Email/get" and type(ugData) == "table" and type(ugData.list) == "table") and ugData.list
+				or nil,
+		}
+	end
+
+	if cName == "error" and type(cData) == "table" and cData.type == "cannotCalculateChanges" then
+		return {
+			kind = "cannotCalculateChanges",
+			unread = unreadSnapshot,
+		}, nil
+	end
+
+	local newState = type(cData) == "table" and P.nonEmptyString(cData.newState) or nil
+	if cName ~= "Email/changes" or newState == nil then
+		return nil, "unexpected Email/changes response: " .. tostring(cName), unreadSnapshot
+	end
+
+	local gName, gData = findMethodResponse(methodResponses, "g")
+	if gName ~= "Email/get" or type(gData) ~= "table" or type(gData.list) ~= "table" then
+		return nil, "unexpected Email/get response: " .. tostring(gName), unreadSnapshot
+	end
+
+	return {
+		kind = "changes",
+		newState = newState,
+		hasMoreChanges = cData.hasMoreChanges == true,
+		createdEmails = gData.list,
+		unread = unreadSnapshot,
+	}, nil
+end
+
+function P.parseEmailBodyResponse(methodResponses, emailId)
+	local gName, gData = findMethodResponse(methodResponses, "body")
 	if gName ~= "Email/get" or type(gData) ~= "table" or type(gData.list) ~= "table" then
 		return nil, "unexpected Email/get body response"
 	end
@@ -570,28 +644,6 @@ function P.parseEmailBodyResponse(methodResponses, emailId, callId)
 		receivedAt = P.nonEmptyString(emailObj.receivedAt) or "",
 		text = P.extractEmailBodyText(emailObj),
 	}, nil
-end
-
-function P.findInboxId(mailboxes)
-	if type(mailboxes) ~= "table" then
-		return nil
-	end
-	for _, mb in ipairs(mailboxes) do
-		if type(mb) == "table" and mb.role == "inbox" and P.nonEmptyString(mb.id) ~= nil then
-			return mb.id
-		end
-	end
-	for _, mb in ipairs(mailboxes) do
-		if
-			type(mb) == "table"
-			and type(mb.name) == "string"
-			and string.lower(mb.name) == "inbox"
-			and P.nonEmptyString(mb.id) ~= nil
-		then
-			return mb.id
-		end
-	end
-	return nil
 end
 
 function P.extractUnreadTotal(qData)
