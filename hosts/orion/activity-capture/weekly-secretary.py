@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Run bounded SecondBrain weekly activity synthesis with strict readback."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import cast
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+REQUEST_SCHEMA = "secondbrain.request.v1"
+ATTENTION_LIMIT = 32
+VALID_STATUSES = {"no-op", "applied", "needs-review"}
+
+JsonObject = dict[str, object]
+
+
+class SecretaryError(RuntimeError):
+    """Raised when weekly secretary preconditions or readback verification fail."""
+
+
+def owner_for_date(moment: dt.datetime) -> str:
+    iso = moment.isocalendar()
+    return f"Logs/{iso.year}/W{iso.week:02d}.md"
+
+
+def build_owner_inventory(
+    audit_result: Mapping[str, object],
+    *,
+    current_owner: str,
+    previous_owner: str,
+    attention_limit: int = ATTENTION_LIMIT,
+) -> dict[str, object]:
+    """Bound attention owners, separating capture gaps from synthesis candidates."""
+    raw_attention = cast(list[str], audit_result["attention_owners"])
+    attention = sorted(set(raw_attention))
+    selected = set(
+        attention[-attention_limit:] if len(attention) > attention_limit else attention
+    )
+    gaps = sorted(set(cast(list[str], audit_result["capture_gap_owners"])))
+    stale = sorted(set(cast(list[str], audit_result["synthesis_stale_owners"])))
+
+    capture_gaps = [owner for owner in gaps if owner in selected]
+    capture_gap_set = set(capture_gaps)
+    owners = sorted(
+        (
+            {owner for owner in stale if owner in selected}
+            | {previous_owner, current_owner}
+        )
+        - capture_gap_set
+    )
+
+    attention_count = int(cast(int, audit_result["attention_owner_count"]))
+    omitted = max(attention_count - attention_limit, 0)
+    truncated = bool(audit_result["attention_owners_truncated"]) or (
+        attention_count > attention_limit
+    )
+    return {
+        "owners": owners,
+        "capture_gaps": capture_gaps,
+        "omitted": omitted,
+        "truncated": truncated,
+    }
+
+
+def build_no_dirty_summary(
+    *,
+    review_owners: Sequence[str],
+    omitted: int,
+    truncated: bool,
+    limit: int = ATTENTION_LIMIT,
+) -> JsonObject:
+    """Build deterministic output when no bounded weekly ledger needs synthesis."""
+    if not review_owners and not truncated:
+        return {
+            "status": "no-op",
+            "processed_owners": [],
+            "summary": "No bounded weekly ledger has unsynthesized activity evidence.",
+        }
+
+    joined = ", ".join(review_owners)
+    if review_owners and omitted > 0:
+        summary = (
+            f"Weekly diagnostics require review for {joined}; the {limit}-owner "
+            f"attention bound also omitted {omitted} older attention owner(s)."
+        )
+    elif review_owners and truncated:
+        summary = (
+            f"Weekly diagnostics require review for {joined}; upstream activity "
+            "audit truncated attention owners."
+        )
+    elif review_owners:
+        summary = f"Weekly diagnostics require review for {joined}."
+    elif omitted > 0:
+        summary = (
+            f"The weekly scan is clean, but the {limit}-owner attention bound "
+            f"omitted {omitted} older attention owner(s)."
+        )
+    else:
+        summary = (
+            "The weekly scan is clean, but upstream activity audit truncated "
+            "attention owners."
+        )
+    return {
+        "status": "needs-review",
+        "processed_owners": [],
+        "summary": summary,
+    }
+
+
+def render_prompt(
+    template: str,
+    *,
+    now: str,
+    dirty_owners: Sequence[str],
+    review_owners: Sequence[str],
+    attention_truncated: bool,
+    omitted_attention_count: int,
+) -> str:
+    rendered = template
+    replacements = {
+        "@@NOW@@": now,
+        "@@OWNERS_JSON@@": json.dumps(list(dirty_owners), ensure_ascii=False),
+        "@@REVIEW_OWNERS_JSON@@": json.dumps(list(review_owners), ensure_ascii=False),
+        "@@ATTENTION_TRUNCATED@@": "true" if attention_truncated else "false",
+        "@@OMITTED_ATTENTION_COUNT@@": str(omitted_attention_count),
+    }
+    for token, value in replacements.items():
+        rendered = rendered.replace(token, value)
+    return rendered
+
+
+def validate_secretary_output(
+    result: object,
+    *,
+    dirty_owners: Sequence[str],
+    review_owners: Sequence[str],
+    attention_truncated: bool,
+) -> tuple[str, list[str]]:
+    """Validate structured Codex output against the bounded synthesis contract."""
+    if not isinstance(result, dict):
+        raise SecretaryError("Secretary output must be a JSON object.")
+    obj = cast(JsonObject, result)
+    status = obj.get("status")
+    processed_raw = obj.get("processed_owners")
+    summary = obj.get("summary")
+    if (
+        not isinstance(status, str)
+        or status not in VALID_STATUSES
+        or not isinstance(processed_raw, list)
+        or not all(isinstance(item, str) for item in processed_raw)
+        or not isinstance(summary, str)
+        or not summary
+    ):
+        raise SecretaryError("Secretary output violated the required schema.")
+    processed = cast(list[str], processed_raw)
+    if len(set(processed)) != len(processed):
+        raise SecretaryError("Secretary output contains duplicate processed_owners.")
+    if status == "no-op" and processed:
+        raise SecretaryError("Secretary status 'no-op' must not list processed_owners.")
+    dirty_set = set(dirty_owners)
+    unexpected = [owner for owner in processed if owner not in dirty_set]
+    if unexpected:
+        raise SecretaryError(
+            f"Secretary processed owners outside bounded candidates: {unexpected}"
+        )
+    if (review_owners or attention_truncated) and status == "applied":
+        raise SecretaryError(
+            "Secretary reported full application despite a bounded review condition."
+        )
+    if status == "applied" and sorted(processed) != sorted(dirty_owners):
+        raise SecretaryError(
+            "Secretary reported 'applied' without covering every dirty owner."
+        )
+    return status, processed
+
+
+def verify_clean_owners(
+    get_activity: Callable[[str, str], tuple[int, JsonObject]],
+    owners: Sequence[str],
+    *,
+    purpose: str,
+) -> None:
+    """Confirm via typed readback that every listed owner exists, is clean, and has no diagnostics."""
+    for owner in owners:
+        rc, response = get_activity(owner, purpose)
+        result = response.get("result")
+        result_obj = cast(JsonObject, result) if isinstance(result, dict) else {}
+        diagnostics = result_obj.get("diagnostics")
+        if (
+            rc != 0
+            or result_obj.get("exists") is not True
+            or result_obj.get("dirty") is not False
+            or not isinstance(diagnostics, list)
+            or len(diagnostics) != 0
+        ):
+            raise SecretaryError(
+                f"Typed readback ({purpose}) did not confirm clean ledger for {owner}."
+            )
+
+
+def _call_bridge_audit(bridge_cli: Path, phase: str) -> JsonObject:
+    proc = subprocess.run(
+        [str(bridge_cli), "--mode", "audit", "--audit-phase", phase],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        if proc.stderr:
+            _ = sys.stderr.write(proc.stderr)
+        raise SecretaryError(f"activity audit ({phase}) failed with exit {proc.returncode}")
+    decoded = cast(object, json.loads(proc.stdout))
+    if not isinstance(decoded, dict):
+        raise SecretaryError(f"activity audit ({phase}) returned non-object JSON")
+    return cast(JsonObject, decoded)
+
+
+def _call_get_activity(
+    *,
+    secondbrain_cli: Path,
+    vault_root: Path,
+    state_root: Path,
+    owner: str,
+    purpose: str,
+    now: str,
+) -> tuple[int, JsonObject]:
+    request = {
+        "schema": REQUEST_SCHEMA,
+        "request_id": f"secretary-{purpose}-{owner.replace('/', '_')}",
+        "operation": "activity.get",
+        "arguments": {
+            "owner": owner,
+            "now": now,
+            "timezone": "Asia/Seoul",
+            "max_events": 200,
+            "max_chars": 64000,
+        },
+    }
+    proc = subprocess.run(
+        [
+            str(secondbrain_cli),
+            "call",
+            "--vault-root",
+            str(vault_root),
+            "--state-root",
+            str(state_root),
+        ],
+        input=json.dumps(request, ensure_ascii=False, allow_nan=False) + "\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    try:
+        decoded = cast(object, json.loads(proc.stdout))
+    except json.JSONDecodeError as error:
+        if proc.stdout:
+            _ = sys.stderr.write(proc.stdout)
+        if proc.stderr:
+            _ = sys.stderr.write(proc.stderr)
+        raise SecretaryError(
+            f"activity.get ({purpose}, {owner}) returned invalid JSON"
+        ) from error
+    if not isinstance(decoded, dict):
+        raise SecretaryError(f"activity.get ({purpose}, {owner}) returned non-object JSON")
+    return proc.returncode, cast(JsonObject, decoded)
+
+
+def run_secretary(
+    *,
+    audit_fn: Callable[[str], JsonObject],
+    get_activity_fn: Callable[[str, str], tuple[int, JsonObject]],
+    invoke_codex_fn: Callable[[str, Path], None],
+    prompt_template: str,
+    now_dt: dt.datetime,
+    runtime_parent: Path,
+) -> JsonObject:
+    """Execute one bounded weekly secretary synthesis pass."""
+    now = now_dt.astimezone(KST).isoformat(timespec="seconds")
+    current_owner = owner_for_date(now_dt.astimezone(KST))
+    previous_owner = owner_for_date(now_dt.astimezone(KST) - dt.timedelta(days=7))
+
+    pre_audit = audit_fn("pre-synthesis")
+    pre_result = cast(Mapping[str, object], pre_audit["result"])
+    inventory = build_owner_inventory(
+        pre_result,
+        current_owner=current_owner,
+        previous_owner=previous_owner,
+    )
+    candidate_owners = cast(list[str], inventory["owners"])
+    review_owners = list(cast(list[str], inventory["capture_gaps"]))
+    attention_truncated = bool(inventory["truncated"])
+    omitted_attention_count = int(cast(int, inventory["omitted"]))
+
+    dirty_owners: list[str] = []
+    for owner in candidate_owners:
+        rc, response = get_activity_fn(owner, "preflight")
+        result = response.get("result")
+        result_obj = cast(JsonObject, result) if isinstance(result, dict) else {}
+        diagnostics = result_obj.get("diagnostics")
+        has_diagnostics = isinstance(diagnostics, list) and len(diagnostics) > 0
+        if rc != 0:
+            if not (
+                response.get("ok") is True
+                and response.get("exit_code") == 6
+                and has_diagnostics
+            ):
+                _ = sys.stderr.write(json.dumps(response, ensure_ascii=False) + "\n")
+                raise SystemExit(rc)
+        if has_diagnostics:
+            review_owners.append(owner)
+        elif (
+            result_obj.get("exists") is True
+            and result_obj.get("dirty") is True
+            and isinstance(result_obj.get("event_count"), int)
+            and cast(int, result_obj["event_count"]) > 0
+        ):
+            dirty_owners.append(owner)
+
+    if not dirty_owners:
+        _ = audit_fn("post-synthesis")
+        return build_no_dirty_summary(
+            review_owners=review_owners,
+            omitted=omitted_attention_count,
+            truncated=attention_truncated,
+        )
+
+    prompt = render_prompt(
+        prompt_template,
+        now=now,
+        dirty_owners=dirty_owners,
+        review_owners=review_owners,
+        attention_truncated=attention_truncated,
+        omitted_attention_count=omitted_attention_count,
+    )
+
+    runtime_dir = runtime_parent / "secondbrain-weekly-secretary"
+    runtime_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(runtime_dir, 0o700)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=runtime_dir, prefix="result.", suffix=".json"
+    )
+    os.close(fd)
+    output_path = Path(tmp_name)
+    try:
+        invoke_codex_fn(prompt, output_path)
+        decoded = cast(object, json.loads(output_path.read_text(encoding="utf-8")))
+    finally:
+        output_path.unlink(missing_ok=True)
+
+    output_status, processed_owners = validate_secretary_output(
+        decoded,
+        dirty_owners=dirty_owners,
+        review_owners=review_owners,
+        attention_truncated=attention_truncated,
+    )
+    verify_clean_owners(get_activity_fn, processed_owners, purpose="readback")
+    if output_status == "no-op":
+        verify_clean_owners(get_activity_fn, dirty_owners, purpose="noop-readback")
+
+    _ = audit_fn("post-synthesis")
+    return cast(JsonObject, decoded)
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    _ = parser.add_argument("--bridge-cli", required=True, type=Path)
+    _ = parser.add_argument("--secondbrain-cli", required=True, type=Path)
+    _ = parser.add_argument("--vault-root", required=True, type=Path)
+    _ = parser.add_argument("--secondbrain-state-root", required=True, type=Path)
+    _ = parser.add_argument("--prompt-file", required=True, type=Path)
+    _ = parser.add_argument("--codex-bin", required=True, type=Path)
+    _ = parser.add_argument("--codex-profile", required=True)
+    _ = parser.add_argument("--workspace", required=True, type=Path)
+    _ = parser.add_argument("--output-schema", required=True, type=Path)
+    return parser.parse_args(argv)
+
+
+def build_codex_command(
+    *,
+    codex_bin: Path,
+    codex_profile: str,
+    workspace: Path,
+    output_schema: Path,
+    output_path: Path,
+    prompt: str,
+) -> list[str]:
+    return [
+        str(codex_bin),
+        "--strict-config",
+        "-p",
+        codex_profile,
+        "exec",
+        "--ephemeral",
+        "-C",
+        str(workspace),
+        "-s",
+        "read-only",
+        "--output-schema",
+        str(output_schema),
+        "--output-last-message",
+        str(output_path),
+        prompt,
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    if not (args.secondbrain_cli.is_file() and os.access(args.secondbrain_cli, os.X_OK)):
+        print(f"secondbrain executable missing: {args.secondbrain_cli}", file=sys.stderr)
+        return 1
+    if not args.prompt_file.is_file() or args.prompt_file.is_symlink():
+        print(f"secretary prompt must be a regular file: {args.prompt_file}", file=sys.stderr)
+        return 1
+    codex_home_env = os.environ.get("CODEX_HOME")
+    if not codex_home_env:
+        print("CODEX_HOME is required", file=sys.stderr)
+        return 1
+    # Codex silently ignores a missing `-p` profile file and falls back to base
+    # `config.toml`; verify the synthesizer profile exists before running.
+    profile_path = Path(codex_home_env) / f"{args.codex_profile}.config.toml"
+    if not profile_path.is_file():
+        print(f"codex profile missing: {profile_path}", file=sys.stderr)
+        return 1
+    runtime_dir_env = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime_dir_env:
+        print("XDG_RUNTIME_DIR is required", file=sys.stderr)
+        return 1
+
+    now_dt = dt.datetime.now(tz=KST)
+    now_iso = now_dt.isoformat(timespec="seconds")
+
+    def invoke_codex(prompt: str, output_path: Path) -> None:
+        cmd = build_codex_command(
+            codex_bin=args.codex_bin,
+            codex_profile=args.codex_profile,
+            workspace=args.workspace,
+            output_schema=args.output_schema,
+            output_path=output_path,
+            prompt=prompt,
+        )
+        subprocess.run(cmd, check=True)
+
+    try:
+        result = run_secretary(
+            audit_fn=lambda phase: _call_bridge_audit(args.bridge_cli, phase),
+            get_activity_fn=lambda owner, purpose: _call_get_activity(
+                secondbrain_cli=args.secondbrain_cli,
+                vault_root=args.vault_root,
+                state_root=args.secondbrain_state_root,
+                owner=owner,
+                purpose=purpose,
+                now=now_iso,
+            ),
+            invoke_codex_fn=invoke_codex,
+            prompt_template=args.prompt_file.read_text(encoding="utf-8"),
+            now_dt=now_dt,
+            runtime_parent=Path(runtime_dir_env),
+        )
+    except (SecretaryError, subprocess.CalledProcessError, OSError, json.JSONDecodeError) as error:
+        print(f"secondbrain-weekly-secretary: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

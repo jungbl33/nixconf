@@ -55,6 +55,7 @@ class ActivityBridgeFactory(Protocol):
         capture: Callable[[JsonObject], object],
         surface: str = "t3",
         provider: str = "codex",
+        manifest_capacity: int = 512,
         clock: Callable[[], dt.datetime],
     ) -> ActivityBridgeLike: ...
 
@@ -63,6 +64,8 @@ class BridgeModule(Protocol):
     ActivityBridge: ActivityBridgeFactory
     CaptureDeferred: type[Exception]
     BridgeDataError: type[Exception]
+    run_bounded_capture: Callable[..., tuple[int, JsonObject]]
+    main: Callable[[list[str] | None], int]
 
 BRIDGE_PATH = Path(
     os.environ.get(
@@ -134,7 +137,7 @@ def message_event(
             "messageId": message_id,
             "role": role,
             "text": text,
-            "turnId": turn_id if role == "assistant" else None,
+            "turnId": turn_id,
             "streaming": streaming,
             "createdAt": created_at,
             "updatedAt": created_at,
@@ -971,6 +974,200 @@ class ActivityBridgeTests(unittest.TestCase):
             self.assertFalse(state.exists())
             self.assertTrue((inbox / "1.json").exists())
             self.assertTrue((inbox / "2.json").exists())
+
+    def test_run_event_provider_instance_overrides_default_and_rejects_unsafe(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            captured: list[dict[str, object]] = []
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=captured.append,
+                provider="codex",
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            write_private_json(
+                inbox / "1.json",
+                message_event(
+                    1,
+                    "u1",
+                    role="user",
+                    text="질문?",
+                    streaming=False,
+                    message_id="m1",
+                    turn_id="run-1",
+                ),
+            )
+            write_private_json(
+                inbox / "2.json",
+                message_event(
+                    2,
+                    "a1",
+                    role="assistant",
+                    text="응답",
+                    streaming=False,
+                    message_id="m2",
+                    turn_id="run-1",
+                ),
+            )
+            write_private_json(
+                inbox / "3.json",
+                _thread_event(
+                    3,
+                    "run-done",
+                    "run.updated",
+                    {
+                        "id": "run-1",
+                        "threadId": "thread-1",
+                        "userMessageId": "m1",
+                        "status": "completed",
+                        "providerInstanceId": "claudeAgent",
+                    },
+                ),
+            )
+            report = bridge.drain_once()
+            self.assertEqual(report.captured_exchanges, 1)
+            self.assertEqual(captured[0]["provider"], "claudeAgent")
+            u = utterances(captured[0])
+            self.assertEqual(len(u), 2)
+            self.assertEqual(u[1]["excerpt"], "응답")
+
+            write_private_json(
+                inbox / "4.json",
+                _thread_event(
+                    4,
+                    "run-bad-provider",
+                    "run.updated",
+                    {
+                        "id": "run-2",
+                        "threadId": "thread-1",
+                        "userMessageId": "m3",
+                        "status": "running",
+                        "providerInstanceId": "bad`provider",
+                    },
+                ),
+            )
+            with self.assertRaises(BRIDGE.BridgeDataError):
+                _ = bridge.prepare_once()
+
+    def test_retry_ready_does_not_mask_programming_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+
+            def buggy_capture(_payload: JsonObject) -> object:
+                raise TypeError("unexpected callback bug")
+
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=buggy_capture,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            write_private_json(
+                inbox / "1.json",
+                message_event(
+                    1, "u1", role="user", text="hello", streaming=False, message_id="m1"
+                ),
+            )
+            write_private_json(
+                inbox / "2.json",
+                _thread_event(2, "settle", "thread.settled", {"threadId": "thread-1"}),
+            )
+            with self.assertRaises(TypeError):
+                _ = bridge.drain_once()
+
+    def test_run_bounded_capture_loops_audits_and_respects_batch_bound(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            captured: list[JsonObject] = []
+            audits: list[tuple[str, int]] = []
+            preflight_calls = 0
+
+            def fake_audit(phase: str, source_events: list[JsonObject]) -> JsonObject:
+                audits.append((phase, len(source_events)))
+                return {"ok": True, "operation": "activity.audit", "result": {"status": "audited"}}
+
+            def fake_preflight() -> None:
+                nonlocal preflight_calls
+                preflight_calls += 1
+
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=captured.append,
+                manifest_capacity=1,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            for idx in (1, 2):
+                write_private_json(
+                    inbox / f"{idx * 2 - 1}.json",
+                    message_event(
+                        idx * 2 - 1,
+                        f"u{idx}",
+                        role="user",
+                        text=f"msg {idx}",
+                        streaming=False,
+                        message_id=f"m{idx}",
+                    ),
+                )
+                write_private_json(
+                    inbox / f"{idx * 2}.json",
+                    _thread_event(
+                        idx * 2,
+                        f"s{idx}",
+                        "thread.settled",
+                        {"threadId": "thread-1"},
+                    ),
+                )
+
+            rc, report = BRIDGE.run_bounded_capture(
+                bridge,
+                audit_fn=fake_audit,
+                max_batches=4,
+                preflight_fn=fake_preflight,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(preflight_calls, 1)
+            self.assertEqual(report["batches"], 2)
+            self.assertEqual(report["captured_exchanges"], 2)
+            self.assertEqual(
+                audits,
+                [
+                    ("pre-capture-0", 1),
+                    ("post-capture-0", 0),
+                    ("pre-capture-1", 1),
+                    ("post-capture-1", 0),
+                ],
+            )
+
+    def test_has_work_exits_255_on_malformed_bridge_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state_dir = root / "state"
+            state_dir.mkdir(mode=0o700)
+            state = state_dir / "bridge.json"
+            state.write_text("{not-json", encoding="utf-8")
+            state.chmod(0o600)
+            rc = BRIDGE.main([
+                "--inbox", str(inbox),
+                "--state", str(state),
+                "--secondbrain-cli", "/bin/true",
+                "--vault-root", str(root),
+                "--secondbrain-state-root", str(root),
+                "--mode", "has-work",
+            ])
+            self.assertEqual(rc, 255)
 
 
 if __name__ == "__main__":

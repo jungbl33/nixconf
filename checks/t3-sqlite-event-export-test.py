@@ -243,6 +243,7 @@ class SqliteEventExporterTests(unittest.TestCase):
                 self.assertEqual(len(cast(str, payload["text"])), 600)
                 projected = cast(list[JsonObject], payload["attachments"])
                 self.assertEqual(len(projected), 8)
+                self.assertEqual(payload["attachmentCount"], 10)
                 self.assertEqual(
                     set(projected[0]), {"type", "name", "mimeType"}
                 )
@@ -321,12 +322,24 @@ class V2ActivityReplayTests(unittest.TestCase):
         self.insert("message.updated", payload)
         return payload
 
-    def run_event(self, status, message_id="question", run_id="run-1", event_type="run.updated"):
-        self.insert(event_type, {
-            "id": run_id, "threadId": "thread-1", "userMessageId": message_id,
-            "status": status, "providerInstanceId": "codex-default",
+    def run_event(
+        self,
+        status,
+        message_id="question",
+        run_id="run-1",
+        event_type="run.updated",
+        provider_instance_id="codex-default",
+    ):
+        payload = {
+            "id": run_id,
+            "threadId": "thread-1",
+            "userMessageId": message_id,
+            "status": status,
             "modelSelection": {"ignored": "not exported"},
-        })
+        }
+        if provider_instance_id is not None:
+            payload["providerInstanceId"] = provider_instance_id
+        self.insert(event_type, payload)
 
     def export(self, limit=1):
         return EXPORTER.export_events(
@@ -477,6 +490,68 @@ class V2ActivityReplayTests(unittest.TestCase):
         self.run_event("completed", message_id="question", run_id="run-1")
         self.drain()
         self.assertEqual(len(self.captured), 1)
+
+    def test_over_limit_attachments_preserve_remainder_count_across_bridge(self):
+        attachments = [
+            {"type": "file", "name": f"f{i}.txt", "mimeType": "text/plain"}
+            for i in range(10)
+        ]
+        self.message("q-att", run_id="run-1", text="", attachments=attachments)
+        self.run_event("completed", message_id="q-att", run_id="run-1")
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        excerpt = self.captured[0]["utterances"][0]["excerpt"]
+        self.assertIn("첨부 10개:", excerpt)
+        self.assertIn("그 외 2개", excerpt)
+
+    def test_v2_run_provider_instance_id_propagates_to_capture(self):
+        self.message("q-agy", run_id="run-agy")
+        self.run_event(
+            "running",
+            message_id="q-agy",
+            run_id="run-agy",
+            event_type="run.created",
+            provider_instance_id="antigravity",
+        )
+        self.message("a-agy", "assistant", run_id="run-agy", text="agy answer")
+        self.run_event(
+            "completed",
+            message_id="q-agy",
+            run_id="run-agy",
+            event_type="run.updated",
+            provider_instance_id=None,
+        )
+
+        self.message("q-claude", run_id="run-claude")
+        self.message("a-claude", "assistant", run_id="run-claude", text="claude answer")
+        self.run_event(
+            "completed",
+            message_id="q-claude",
+            run_id="run-claude",
+            event_type="run.updated",
+            provider_instance_id="claudeAgent",
+        )
+
+        self.message("q-default", run_id="run-default")
+        self.message("a-default", "assistant", run_id="run-default", text="codex answer")
+        self.run_event(
+            "completed",
+            message_id="q-default",
+            run_id="run-default",
+            event_type="run.updated",
+            provider_instance_id=None,
+        )
+
+        self.drain()
+        self.assertEqual([item["provider"] for item in self.captured], [
+            "antigravity",
+            "claudeAgent",
+            "codex",
+        ])
+        self.assertIn("antigravity 제공자가 응답했다.", self.captured[0]["summary"])
+        self.assertIn("antigravity 제공자의 응답이다.", self.captured[0]["utterances"][1]["summary"])
+        self.assertIn("claudeAgent 제공자가 응답했다.", self.captured[1]["summary"])
+        self.assertIn("claudeAgent 제공자의 응답이다.", self.captured[1]["utterances"][1]["summary"])
 
 
 if __name__ == "__main__":

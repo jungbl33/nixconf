@@ -12,21 +12,31 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
-import tempfile
+import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TypedDict, cast, final
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from private_io import (  # noqa: E402
+    atomic_write_text,
+    exclusive_lock,
+    read_private_text,
+    require_private_directory,
+    serialize_json,
+)
 
 
 STATE_SCHEMA = "t3.activity-bridge-state.v2"
@@ -48,6 +58,21 @@ class InboxRecord:
     event: JsonObject
     surface_override: object
     provider_override: object
+
+
+@dataclass(frozen=True)
+class ParsedUserMessage:
+    event_id: str
+    activity_event_id: str
+    thread_id: str
+    message_id: str
+    occurred_at: str
+    surface: str
+    provider: str
+    user_text: str
+    attachment_count: int
+    attachment_summaries: list[str]
+    turn_id: str | None
 
 
 class PendingExchange(TypedDict):
@@ -124,6 +149,7 @@ class InspectionReport:
 
 Capture = Callable[[JsonObject], object]
 Clock = Callable[[], dt.datetime]
+AuditFn = Callable[[str, list[SourceManifestEntry]], JsonObject]
 
 
 def _default_state() -> BridgeState:
@@ -152,8 +178,12 @@ def _safe_excerpt(value: str) -> str:
     return _marker_safe(value.strip())[:MAX_EXCERPT]
 
 
-def _attachment_metadata(value: object) -> tuple[int, list[str]]:
+def _attachment_metadata(
+    value: object, count_override: object = None
+) -> tuple[int, list[str]]:
     if value is None:
+        if count_override is not None:
+            raise BridgeDataError("attachmentCount requires an attachments array")
         return 0, []
     if not isinstance(value, list):
         raise BridgeDataError("user message attachments must be an array")
@@ -179,7 +209,16 @@ def _attachment_metadata(value: object) -> tuple[int, list[str]]:
         )
         if index < 8:
             summaries.append(f"{name} [{attachment_type}; {mime_type}]")
-    return len(attachments), summaries
+    total_count = len(attachments)
+    if count_override is not None:
+        if (
+            not isinstance(count_override, int)
+            or isinstance(count_override, bool)
+            or count_override < total_count
+        ):
+            raise BridgeDataError("attachmentCount must be an integer >= len(attachments)")
+        total_count = count_override
+    return total_count, summaries
 
 
 def _portable_fragment(value: str) -> str:
@@ -229,68 +268,13 @@ def _require_timestamp(value: object, field: str) -> str:
     return _parse_timestamp(value, field).isoformat()
 
 
-def _require_private_directory(path: Path, label: str, *, create: bool) -> None:
-    if create:
-        try:
-            path.mkdir(mode=0o700)
-        except FileExistsError:
-            pass
-    try:
-        details = path.lstat()
-    except FileNotFoundError as error:
-        raise BridgeDataError(f"{label} does not exist") from error
-    if (
-        not stat.S_ISDIR(details.st_mode)
-        or details.st_uid != os.geteuid()
-        or stat.S_IMODE(details.st_mode) != 0o700
-    ):
-        raise BridgeDataError(
-            f"{label} must be a caller-owned real directory with mode 0700"
-        )
-
-
-def _require_private_file_details(details: os.stat_result, label: str) -> None:
-    if (
-        not stat.S_ISREG(details.st_mode)
-        or details.st_uid != os.geteuid()
-        or stat.S_IMODE(details.st_mode) != 0o600
-    ):
-        raise BridgeDataError(
-            f"{label} must be a caller-owned regular file with mode 0600"
-        )
-
-
-def _read_private_text(path: Path, label: str, *, error_message: str) -> str:
-    flags = os.O_RDONLY | os.O_CLOEXEC
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    try:
-        descriptor = os.open(path, flags)
-    except FileNotFoundError:
-        raise
-    except OSError as error:
-        raise BridgeDataError(
-            f"{label} must be a caller-owned regular file with mode 0600"
-        ) from error
-    try:
-        _require_private_file_details(os.fstat(descriptor), label)
-        stream = os.fdopen(descriptor, "r", encoding="utf-8")
-    except BaseException:
-        os.close(descriptor)
-        raise
-    try:
-        with stream:
-            return stream.read()
-    except (OSError, UnicodeDecodeError) as error:
-        raise BridgeDataError(error_message) from error
-
-
 def _load_json_file(path: Path) -> InboxRecord:
     try:
-        raw = _read_private_text(
+        raw = read_private_text(
             path,
             f"inbox entry {path.name}",
-            error_message=f"cannot decode inbox entry: {path.name}",
+            unreadable_message=f"cannot decode inbox entry: {path.name}",
+            error_cls=BridgeDataError,
         )
         decoded = cast(object, json.loads(raw))
     except (FileNotFoundError, json.JSONDecodeError) as error:
@@ -399,12 +383,13 @@ def _manifest_entry_from_json(value: object) -> SourceManifestEntry:
     }
 
 
-def _load_state(path: Path) -> BridgeState:
+def _load_state(path: Path, *, manifest_capacity: int = MAX_SOURCE_MANIFEST) -> BridgeState:
     try:
-        raw = _read_private_text(
+        raw = read_private_text(
             path,
             "bridge state",
-            error_message="cannot decode bridge state",
+            unreadable_message="cannot decode bridge state",
+            error_cls=BridgeDataError,
         )
     except FileNotFoundError:
         return _default_state()
@@ -452,7 +437,7 @@ def _load_state(path: Path) -> BridgeState:
         ready.append(cast(JsonObject, raw_payload))
     source_manifest: dict[str, SourceManifestEntry] = {}
     manifest_object = cast(dict[object, object], manifest_value)
-    if len(manifest_object) > MAX_SOURCE_MANIFEST:
+    if len(manifest_object) > manifest_capacity:
         raise BridgeDataError("source manifest exceeds the audit boundary")
     for event_id, raw_entry in manifest_object.items():
         if not isinstance(event_id, str):
@@ -494,39 +479,12 @@ def _load_state(path: Path) -> BridgeState:
 
 
 def _atomic_state_write(path: Path, state_value: BridgeState) -> None:
-    _require_private_directory(path.parent, "bridge state parent", create=False)
-    serialized = (
-        json.dumps(
-            state_value,
-            ensure_ascii=False,
-            allow_nan=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        + "\n"
+    atomic_write_text(
+        path,
+        serialize_json(state_value),
+        parent_label="bridge state parent",
+        error_cls=BridgeDataError,
     )
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            os.fchmod(output.fileno(), 0o600)
-            _ = output.write(serialized)
-            output.flush()
-            _ = os.fsync(output.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            _ = os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
 
 
 def _event_sequence(event: Mapping[str, object], path: Path) -> int:
@@ -575,14 +533,18 @@ class ActivityBridge:
         lock_path: Path | None = None,
         surface: str = "t3",
         provider: str = "codex",
+        manifest_capacity: int = MAX_SOURCE_MANIFEST,
         clock: Clock = _now,
     ) -> None:
+        if manifest_capacity < 1:
+            raise BridgeDataError("manifest capacity must be positive")
         self.inbox = inbox
         self.state_path = state_path
         self.lock_path = lock_path or state_path.with_name(state_path.name + ".lock")
         self.capture = capture
         self.surface = _validate_origin(surface, "surface")
         self.provider = _validate_origin(provider, "provider")
+        self.manifest_capacity = manifest_capacity
         self.clock = clock
 
     def _capture_payload(self, pending: PendingExchange) -> JsonObject:
@@ -783,9 +745,7 @@ class ActivityBridge:
             self._finalize(state_value, event_id)
         return len(expired)
 
-    def _user_event_identity(
-        self, record: InboxRecord
-    ) -> tuple[str, str, str] | None:
+    def _parse_user_message(self, record: InboxRecord) -> ParsedUserMessage | None:
         event = record.event
         if event.get("type") != "thread.message-sent":
             return None
@@ -797,194 +757,204 @@ class ActivityBridge:
             return None
         event_id = _require_string(event.get("eventId"), "eventId")
         surface = _record_origin(record, "surface", self.surface)
-        return event_id, surface, _activity_identity(surface, "event", event_id)
+        provider = _record_origin(record, "provider", self.provider)
+        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
+        message_id = _require_string(payload.get("messageId"), "payload.messageId")
+        occurred_at = payload.get("createdAt")
+        if occurred_at is None:
+            occurred_at = event.get("occurredAt")
+        normalized_occurred_at = _require_timestamp(occurred_at, "occurred_at")
+        text = payload.get("text")
+        if not isinstance(text, str):
+            raise BridgeDataError("user message text must be a string")
+        attachment_count, attachment_summaries = _attachment_metadata(
+            payload.get("attachments"), payload.get("attachmentCount")
+        )
+        turn_value = payload.get("turnId")
+        turn_id = (
+            _require_string(turn_value, "payload.turnId")
+            if turn_value is not None
+            else None
+        )
+        return ParsedUserMessage(
+            event_id=event_id,
+            activity_event_id=_activity_identity(surface, "event", event_id),
+            thread_id=thread_id,
+            message_id=message_id,
+            occurred_at=normalized_occurred_at,
+            surface=surface,
+            provider=provider,
+            user_text=text[:MAX_EXCERPT],
+            attachment_count=attachment_count,
+            attachment_summaries=attachment_summaries,
+            turn_id=turn_id,
+        )
 
-    def _apply_event(
+    def _apply_run_event(
         self,
         state_value: BridgeState,
-        record: InboxRecord,
-        sequence: int,
-        *,
-        user_identity: tuple[str, str, str] | None,
+        event: Mapping[str, object],
+        payload: JsonObject,
     ) -> None:
-        event = record.event
-        event_type = event.get("type")
-        payload_value = event.get("payload")
-        if not isinstance(payload_value, dict):
-            raise BridgeDataError("event payload must be an object")
-        payload = cast(JsonObject, payload_value)
-        pending_by_event = state_value["pending"]
-
-        if event_type == "thread.settled":
-            thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-            self._finalize_thread(state_value, thread_id)
-            return
-
-        if event_type in {"run.created", "run.updated"}:
-            thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-            run_id = _require_string(payload.get("id"), "payload.id")
-            message_id = _require_string(
-                payload.get("userMessageId"), "payload.userMessageId"
-            )
-            status = _require_string(payload.get("status"), "payload.status")
-            rebound_from: set[str] = set()
-            for pending in pending_by_event.values():
-                if pending["thread_id"] != thread_id:
-                    continue
-                if pending["user_message_id"] == message_id:
-                    previous_turn_id = pending["turn_id"]
-                    if previous_turn_id is not None and previous_turn_id != run_id:
-                        rebound_from.add(previous_turn_id)
-                    pending["turn_id"] = run_id
-                if pending["turn_id"] == run_id:
-                    self._observe(pending, event, payload)
-            for previous_turn_id in rebound_from:
-                self._prune_active_turn(state_value, thread_id, previous_turn_id)
-            if status in {"completed", "interrupted", "failed", "cancelled", "rolled_back"}:
-                # Steering can put several human messages in one V2 run.
-                # Preserve every utterance, without guessing which ambiguous
-                # assistant response belongs to which human message.
-                for event_id, _ in self._pending_for_turn(
-                    state_value, thread_id, run_id
-                ):
-                    self._finalize(state_value, event_id)
-            return
-
-        if event_type == "thread.turn-start-requested":
-            thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-            message_id = _require_string(payload.get("messageId"), "payload.messageId")
-            matches = [
-                item
-                for item in pending_by_event.values()
-                if item["thread_id"] == thread_id
-                and item["user_message_id"] == message_id
-            ]
-            if len(matches) == 1:
-                matches[0]["turn_requested"] = True
-                self._observe(matches[0], event, payload)
-            return
-
-        if event_type == "thread.turn-interrupt-requested":
-            thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-            turn_value = payload.get("turnId")
-            turn_id = (
-                _require_string(turn_value, "payload.turnId")
-                if turn_value is not None
-                else state_value["active_turns"].get(thread_id)
-            )
-            if turn_id is not None:
-                matches = self._pending_for_turn(state_value, thread_id, turn_id)
-                if len(matches) == 1:
-                    self._finalize(state_value, matches[0][0])
-            return
-
-        if event_type == "thread.session-set":
-            thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-            session_value = payload.get("session")
-            if not isinstance(session_value, dict):
-                raise BridgeDataError("payload.session must be an object")
-            session = cast(JsonObject, session_value)
-            status = _require_string(session.get("status"), "payload.session.status")
-            turn_value = session.get("activeTurnId")
-            active_turn_id = (
-                _require_string(turn_value, "payload.session.activeTurnId")
-                if turn_value is not None
-                else None
-            )
-            provider_value = session.get("providerName")
-            provider = (
-                _validate_origin(provider_value, "provider")
-                if provider_value is not None
-                else None
-            )
-            if status in {"starting", "running"} and active_turn_id is not None:
-                self._map_running_turn(
-                    state_value,
-                    thread_id=thread_id,
-                    turn_id=active_turn_id,
-                    provider=provider,
-                    event=event,
-                    payload=payload,
-                )
-                return
-            if status in {"ready", "interrupted", "stopped", "error"}:
-                terminal_turn = active_turn_id or state_value["active_turns"].get(
-                    thread_id
-                )
-                if terminal_turn is not None:
-                    matches = self._pending_for_turn(
-                        state_value, thread_id, terminal_turn
-                    )
-                    if len(matches) == 1:
-                        if provider is not None:
-                            matches[0][1]["provider"] = provider
-                        self._observe(matches[0][1], event, payload)
-                        self._finalize(state_value, matches[0][0])
-                _ = state_value["active_turns"].pop(thread_id, None)
-            return
-
-        if event_type != "thread.message-sent":
-            return
-
         thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-        role = payload.get("role")
-        if role == "user":
-            if user_identity is None:
-                raise BridgeDataError("user event identity is missing")
-            event_id, surface, activity_event_id = user_identity
-            message_id = _require_string(payload.get("messageId"), "payload.messageId")
-            occurred_at = payload.get("createdAt")
-            if occurred_at is None:
-                occurred_at = event.get("occurredAt")
-            text = payload.get("text")
-            if not isinstance(text, str):
-                raise BridgeDataError("user message text must be a string")
-            attachment_count, attachment_summaries = _attachment_metadata(
-                payload.get("attachments")
-            )
-            manifest = state_value["source_manifest"]
-            if event_id in pending_by_event or activity_event_id in manifest:
-                raise BridgeDataError("duplicate active event identity")
-            if len(manifest) >= MAX_SOURCE_MANIFEST:
-                raise BridgeDataError("source manifest reached its 512-event audit bound")
-            provider = _record_origin(record, "provider", self.provider)
-            normalized_occurred_at = _require_timestamp(occurred_at, "occurred_at")
-            new_pending: PendingExchange = {
-                "user_event_id": event_id,
-                "thread_id": thread_id,
-                "user_message_id": message_id,
-                "source_sequence": sequence,
-                "occurred_at": normalized_occurred_at,
-                "surface": surface,
-                "provider": provider,
-                "user_text": text[:MAX_EXCERPT],
-                "assistant_text": "",
-                "assistant_message_ids": [],
-                "attachment_count": attachment_count,
-                "attachment_summaries": attachment_summaries,
-                "turn_requested": False,
-                # V2 may emit run.created before the initial message; queued
-                # messages are bound later by run.userMessageId instead.
-                "turn_id": (
-                    _require_string(payload["turnId"], "payload.turnId")
-                    if payload.get("turnId") is not None
-                    else None
-                ),
-                # Keep occurred_at as source evidence, but start inactivity at
-                # admission so an old backfill page can meet its following page.
-                "last_observed_at": self._wait_frontier(
-                    normalized_occurred_at, "occurred_at"
-                ),
-            }
-            pending_by_event[event_id] = new_pending
-            manifest[activity_event_id] = {
-                "event_id": activity_event_id,
-                "occurred_at": normalized_occurred_at,
-            }
-            return
+        run_id = _require_string(payload.get("id"), "payload.id")
+        message_id = _require_string(
+            payload.get("userMessageId"), "payload.userMessageId"
+        )
+        status = _require_string(payload.get("status"), "payload.status")
+        provider_value = payload.get("providerInstanceId")
+        provider = (
+            _validate_origin(provider_value, "provider")
+            if provider_value is not None
+            else None
+        )
+        rebound_from: set[str] = set()
+        for pending in state_value["pending"].values():
+            if pending["thread_id"] != thread_id:
+                continue
+            if pending["user_message_id"] == message_id:
+                previous_turn_id = pending["turn_id"]
+                if previous_turn_id is not None and previous_turn_id != run_id:
+                    rebound_from.add(previous_turn_id)
+                pending["turn_id"] = run_id
+            if pending["turn_id"] == run_id:
+                if provider is not None:
+                    pending["provider"] = provider
+                self._observe(pending, event, payload)
+        for previous_turn_id in rebound_from:
+            self._prune_active_turn(state_value, thread_id, previous_turn_id)
+        if status in {"completed", "interrupted", "failed", "cancelled", "rolled_back"}:
+            # Steering can put several human messages in one V2 run.
+            # Preserve every utterance, without guessing which ambiguous
+            # assistant response belongs to which human message.
+            for event_id, _ in self._pending_for_turn(state_value, thread_id, run_id):
+                self._finalize(state_value, event_id)
 
-        if role != "assistant":
+    def _apply_turn_start(
+        self,
+        state_value: BridgeState,
+        event: Mapping[str, object],
+        payload: JsonObject,
+    ) -> None:
+        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
+        message_id = _require_string(payload.get("messageId"), "payload.messageId")
+        matches = [
+            item
+            for item in state_value["pending"].values()
+            if item["thread_id"] == thread_id and item["user_message_id"] == message_id
+        ]
+        if len(matches) == 1:
+            matches[0]["turn_requested"] = True
+            self._observe(matches[0], event, payload)
+
+    def _apply_turn_interrupt(
+        self,
+        state_value: BridgeState,
+        payload: JsonObject,
+    ) -> None:
+        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
+        turn_value = payload.get("turnId")
+        turn_id = (
+            _require_string(turn_value, "payload.turnId")
+            if turn_value is not None
+            else state_value["active_turns"].get(thread_id)
+        )
+        if turn_id is not None:
+            matches = self._pending_for_turn(state_value, thread_id, turn_id)
+            if len(matches) == 1:
+                self._finalize(state_value, matches[0][0])
+
+    def _apply_session_set(
+        self,
+        state_value: BridgeState,
+        event: Mapping[str, object],
+        payload: JsonObject,
+    ) -> None:
+        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
+        session_value = payload.get("session")
+        if not isinstance(session_value, dict):
+            raise BridgeDataError("payload.session must be an object")
+        session = cast(JsonObject, session_value)
+        status = _require_string(session.get("status"), "payload.session.status")
+        turn_value = session.get("activeTurnId")
+        active_turn_id = (
+            _require_string(turn_value, "payload.session.activeTurnId")
+            if turn_value is not None
+            else None
+        )
+        provider_value = session.get("providerName")
+        provider = (
+            _validate_origin(provider_value, "provider")
+            if provider_value is not None
+            else None
+        )
+        if status in {"starting", "running"} and active_turn_id is not None:
+            self._map_running_turn(
+                state_value,
+                thread_id=thread_id,
+                turn_id=active_turn_id,
+                provider=provider,
+                event=event,
+                payload=payload,
+            )
             return
+        if status in {"ready", "interrupted", "stopped", "error"}:
+            terminal_turn = active_turn_id or state_value["active_turns"].get(thread_id)
+            if terminal_turn is not None:
+                matches = self._pending_for_turn(state_value, thread_id, terminal_turn)
+                if len(matches) == 1:
+                    if provider is not None:
+                        matches[0][1]["provider"] = provider
+                    self._observe(matches[0][1], event, payload)
+                    self._finalize(state_value, matches[0][0])
+            _ = state_value["active_turns"].pop(thread_id, None)
+
+    def _admit_user_message(
+        self,
+        state_value: BridgeState,
+        message: ParsedUserMessage,
+        sequence: int,
+    ) -> None:
+        pending_by_event = state_value["pending"]
+        manifest = state_value["source_manifest"]
+        if (
+            message.event_id in pending_by_event
+            or message.activity_event_id in manifest
+        ):
+            raise BridgeDataError("duplicate active event identity")
+        pending_by_event[message.event_id] = {
+            "user_event_id": message.event_id,
+            "thread_id": message.thread_id,
+            "user_message_id": message.message_id,
+            "source_sequence": sequence,
+            "occurred_at": message.occurred_at,
+            "surface": message.surface,
+            "provider": message.provider,
+            "user_text": message.user_text,
+            "assistant_text": "",
+            "assistant_message_ids": [],
+            "attachment_count": message.attachment_count,
+            "attachment_summaries": message.attachment_summaries,
+            "turn_requested": False,
+            # V2 may emit run.created before the initial message; queued
+            # messages are bound later by run.userMessageId instead.
+            "turn_id": message.turn_id,
+            # Keep occurred_at as source evidence, but start inactivity at
+            # admission so an old backfill page can meet its following page.
+            "last_observed_at": self._wait_frontier(message.occurred_at, "occurred_at"),
+        }
+        manifest[message.activity_event_id] = {
+            "event_id": message.activity_event_id,
+            "occurred_at": message.occurred_at,
+        }
+
+    def _apply_assistant_message(
+        self,
+        state_value: BridgeState,
+        event: Mapping[str, object],
+        payload: JsonObject,
+    ) -> None:
+        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
         turn_value = payload.get("turnId")
         if turn_value is None:
             return
@@ -1006,6 +976,38 @@ class ActivityBridge:
             accumulated = current_pending["assistant_text"]
             current_pending["assistant_text"] = (accumulated + text)[:MAX_EXCERPT]
 
+    def _apply_event(
+        self,
+        state_value: BridgeState,
+        record: InboxRecord,
+        sequence: int,
+        *,
+        user_message: ParsedUserMessage | None,
+    ) -> None:
+        event = record.event
+        event_type = event.get("type")
+        payload_value = event.get("payload")
+        if not isinstance(payload_value, dict):
+            raise BridgeDataError("event payload must be an object")
+        payload = cast(JsonObject, payload_value)
+
+        if event_type == "thread.settled":
+            thread_id = _require_string(payload.get("threadId"), "payload.threadId")
+            self._finalize_thread(state_value, thread_id)
+        elif event_type in {"run.created", "run.updated"}:
+            self._apply_run_event(state_value, event, payload)
+        elif event_type == "thread.turn-start-requested":
+            self._apply_turn_start(state_value, event, payload)
+        elif event_type == "thread.turn-interrupt-requested":
+            self._apply_turn_interrupt(state_value, payload)
+        elif event_type == "thread.session-set":
+            self._apply_session_set(state_value, event, payload)
+        elif event_type == "thread.message-sent":
+            if user_message is not None:
+                self._admit_user_message(state_value, user_message, sequence)
+            elif payload.get("role") == "assistant":
+                self._apply_assistant_message(state_value, event, payload)
+
     def _retry_ready(self, state_value: BridgeState) -> int:
         ready = state_value["ready"]
         captured = 0
@@ -1014,12 +1016,10 @@ class ActivityBridge:
             try:
                 result = self.capture(payload)
                 if result is False:
-                    raise RuntimeError("capture callback rejected the payload")
-            except BridgeDataError:
+                    raise CaptureDeferred("capture callback rejected the payload")
+            except (BridgeDataError, CaptureDeferred):
                 raise
-            except CaptureDeferred:
-                raise
-            except Exception as error:
+            except (OSError, RuntimeError) as error:
                 raise CaptureDeferred(str(error)) from error
             captured_payload = ready.pop(0)
             event_id = _require_string(
@@ -1034,25 +1034,24 @@ class ActivityBridge:
 
     @contextlib.contextmanager
     def _locked_state(self) -> Iterator[BridgeState]:
-        _require_private_directory(self.inbox, "activity inbox", create=True)
-        _require_private_directory(
-            self.state_path.parent, "bridge state parent", create=True
+        require_private_directory(
+            self.inbox, "activity inbox", create=True, error_cls=BridgeDataError
         )
-        if self.lock_path.parent != self.state_path.parent:
-            _require_private_directory(
-                self.lock_path.parent, "bridge state lock parent", create=True
-            )
-        lock_descriptor = os.open(
+        require_private_directory(
+            self.state_path.parent,
+            "bridge state parent",
+            create=True,
+            error_cls=BridgeDataError,
+        )
+        with exclusive_lock(
             self.lock_path,
-            os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW,
-            0o600,
-        )
-        try:
-            _require_private_file_details(os.fstat(lock_descriptor), "bridge state lock")
-            fcntl.flock(lock_descriptor, fcntl.LOCK_EX)
-            yield _load_state(self.state_path)
-        finally:
-            os.close(lock_descriptor)
+            label="bridge state lock",
+            create_parent=True,
+            error_cls=BridgeDataError,
+        ):
+            yield _load_state(
+                self.state_path, manifest_capacity=self.manifest_capacity
+            )
 
     def _prepare_state(self, state_value: BridgeState) -> tuple[int, int, bool]:
         loaded: list[tuple[int, Path, InboxRecord]] = []
@@ -1066,16 +1065,12 @@ class ActivityBridge:
         unlink_paths: list[Path] = []
         seen_batch: dict[int, str] = {}
         for sequence, path, record in loaded:
-            fingerprint = json.dumps(
+            fingerprint = serialize_json(
                 {
                     "event": record.event,
                     "surface": record.surface_override,
                     "provider": record.provider_override,
-                },
-                ensure_ascii=False,
-                allow_nan=False,
-                sort_keys=True,
-                separators=(",", ":"),
+                }
             )
             prior = seen_batch.get(sequence)
             if prior is not None and prior != fingerprint:
@@ -1084,17 +1079,16 @@ class ActivityBridge:
                 )
             seen_batch[sequence] = fingerprint
             if sequence > state_value["last_sequence"]:
-                user_identity = self._user_event_identity(record)
+                user_message = self._parse_user_message(record)
                 manifest = state_value["source_manifest"]
-                if user_identity is not None:
-                    _, _, activity_event_id = user_identity
-                    if activity_event_id in manifest:
+                if user_message is not None:
+                    if user_message.activity_event_id in manifest:
                         raise BridgeDataError("duplicate active event identity")
-                    if len(manifest) >= MAX_SOURCE_MANIFEST:
+                    if len(manifest) >= self.manifest_capacity:
                         more_input = True
                         break
                 self._apply_event(
-                    state_value, record, sequence, user_identity=user_identity
+                    state_value, record, sequence, user_message=user_message
                 )
                 state_value["last_sequence"] = sequence
                 processed += 1
@@ -1106,10 +1100,7 @@ class ActivityBridge:
         # Unlink only after the updated cursor is durably renamed onto disk;
         # a crash before that leaves state untouched and inbox intact.
         for path in unlink_paths:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+            path.unlink(missing_ok=True)
         return processed, expired, more_input
 
     def _inspection(
@@ -1139,7 +1130,7 @@ class ActivityBridge:
                 for item in manifest
             ],
             source_event_count=len(manifest),
-            manifest_capacity=MAX_SOURCE_MANIFEST,
+            manifest_capacity=self.manifest_capacity,
             manifest_complete=not (more_input or raw_inbox_events),
             more_input=more_input or raw_inbox_events > 0,
             pending_exchanges=pending_count,
@@ -1194,9 +1185,29 @@ class ActivityBridge:
             )
 
 
+def _validate_audit_response(response: JsonObject) -> JsonObject:
+    result = response.get("result")
+    result_obj = cast(JsonObject, result) if isinstance(result, dict) else None
+    if (
+        response.get("ok") is not True
+        or response.get("operation") != "activity.audit"
+        or result_obj is None
+        or result_obj.get("status") != "audited"
+        or not isinstance(result_obj.get("checked_owners"), list)
+        or not isinstance(result_obj.get("attention_owners"), list)
+        or not isinstance(result_obj.get("capture_gap_owners"), list)
+        or not isinstance(result_obj.get("synthesis_stale_owners"), list)
+        or not isinstance(result_obj.get("attention_owner_count"), int)
+        or isinstance(result_obj.get("attention_owner_count"), bool)
+        or not isinstance(result_obj.get("attention_owners_truncated"), bool)
+    ):
+        raise BridgeError("SecondBrain activity.audit response violated contract")
+    return response
+
+
 @final
 class SecondBrainCliCapture:
-    """Typed ``activity.capture`` adapter used by the systemd oneshot."""
+    """Typed ``activity.capture`` and ``activity.audit`` adapter for SecondBrain."""
 
     def __init__(
         self,
@@ -1204,6 +1215,7 @@ class SecondBrainCliCapture:
         executable: Path,
         vault_root: Path,
         state_root: Path,
+        clock: Clock = _now,
     ) -> None:
         self.command = [
             str(executable),
@@ -1213,16 +1225,9 @@ class SecondBrainCliCapture:
             "--state-root",
             str(state_root),
         ]
+        self.clock = clock
 
-    def __call__(self, arguments: JsonObject) -> JsonObject:
-        event_id = _require_string(arguments.get("event_id"), "event_id")
-        request_id = "t3-bridge:" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()
-        request = {
-            "schema": REQUEST_SCHEMA,
-            "request_id": request_id,
-            "operation": "activity.capture",
-            "arguments": arguments,
-        }
+    def _invoke(self, request: JsonObject) -> tuple[subprocess.CompletedProcess[str], JsonObject | None]:
         try:
             process = subprocess.run(
                 self.command,
@@ -1236,17 +1241,29 @@ class SecondBrainCliCapture:
             raise CaptureDeferred("SecondBrain CLI is unavailable") from error
         try:
             decoded = cast(object, json.loads(process.stdout))
-        except json.JSONDecodeError as error:
-            raise CaptureDeferred("SecondBrain CLI returned malformed JSON") from error
-        response = cast(JsonObject, decoded) if isinstance(decoded, dict) else None
+        except json.JSONDecodeError:
+            return process, None
+        return process, cast(JsonObject, decoded) if isinstance(decoded, dict) else None
+
+    def __call__(self, arguments: JsonObject) -> JsonObject:
+        event_id = _require_string(arguments.get("event_id"), "event_id")
+        request_id = "t3-bridge:" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()
+        request: JsonObject = {
+            "schema": REQUEST_SCHEMA,
+            "request_id": request_id,
+            "operation": "activity.capture",
+            "arguments": arguments,
+        }
+        process, response = self._invoke(request)
+        if response is None:
+            raise CaptureDeferred("SecondBrain CLI returned malformed JSON")
         if (
             process.returncode != 0
-            or response is None
             or response.get("ok") is not True
             or response.get("operation") != "activity.capture"
         ):
             detail = process.stderr.strip()
-            if not detail and response is not None:
+            if not detail:
                 error_value = response.get("error")
                 if isinstance(error_value, dict):
                     error_object = cast(JsonObject, error_value)
@@ -1255,6 +1272,98 @@ class SecondBrainCliCapture:
                         detail = code
             raise CaptureDeferred(detail or "capture rejected")
         return response
+
+    def audit(
+        self, phase: str, source_events: list[SourceManifestEntry]
+    ) -> JsonObject:
+        audit_id = f"orion-activity:{phase}:{os.getpid()}:{time.time_ns()}"
+        audit_now = self.clock().astimezone(KST).isoformat(timespec="seconds")
+        request: JsonObject = {
+            "schema": REQUEST_SCHEMA,
+            "request_id": f"activity-audit-call-{audit_id}",
+            "operation": "activity.audit",
+            "arguments": {
+                "audit_id": audit_id,
+                "source": "t3",
+                "source_events": source_events,
+                "now": audit_now,
+                "timezone": "Asia/Seoul",
+            },
+        }
+        process, response = self._invoke(request)
+        if process.returncode != 0 or response is None:
+            detail = process.stderr.strip() or f"exit {process.returncode}"
+            raise BridgeError(f"SecondBrain activity.audit failed ({detail})")
+        return _validate_audit_response(response)
+
+
+def run_bounded_capture(
+    bridge: ActivityBridge,
+    *,
+    audit_fn: AuditFn,
+    max_batches: int = 4,
+    preflight_fn: Callable[[], None] | None = None,
+) -> tuple[int, JsonObject]:
+    """Run at most ``max_batches`` prepare/audit/capture/inspect iterations."""
+    if max_batches < 1:
+        raise BridgeDataError("max_batches must be positive")
+    batch_count = 0
+    captured_total = 0
+    preflight_done = False
+
+    while batch_count < max_batches:
+        pre_inspection = bridge.prepare_once()
+        if not pre_inspection.capture_actionable and not pre_inspection.more_input:
+            return 0, {
+                "status": "captured" if captured_total > 0 else "prepared",
+                "batches": batch_count,
+                "captured_exchanges": captured_total,
+                "inspection": asdict(pre_inspection),
+            }
+
+        if not preflight_done and preflight_fn is not None:
+            preflight_fn()
+            preflight_done = True
+        _ = audit_fn(f"pre-capture-{batch_count}", pre_inspection.source_events)
+
+        deferred = False
+        captured_this = 0
+        try:
+            capture_report = bridge.capture_once()
+            captured_this = capture_report.captured_exchanges
+        except CaptureDeferred:
+            deferred = True
+
+        post_inspection = bridge.inspect_once()
+        post_audit = audit_fn(
+            f"post-capture-{batch_count}", post_inspection.source_events
+        )
+        if deferred:
+            return 75, post_audit
+
+        captured_total += captured_this
+        batch_count += 1
+        if not post_inspection.more_input and not post_inspection.capture_actionable:
+            return 0, {
+                "status": "captured",
+                "batches": batch_count,
+                "captured_exchanges": captured_total,
+                "inspection": asdict(post_inspection),
+            }
+        if captured_this == 0:
+            # A full batch of still-active pending exchanges cannot make room
+            # for later input yet. Preserve it for the bounded retry timer.
+            return 75, post_audit
+
+    final_inspection = bridge.inspect_once()
+    if final_inspection.more_input or final_inspection.capture_actionable:
+        return 75, asdict(final_inspection)
+    return 0, {
+        "status": "captured",
+        "batches": batch_count,
+        "captured_exchanges": captured_total,
+        "inspection": asdict(final_inspection),
+    }
 
 
 @final
@@ -1267,7 +1376,11 @@ class CliNamespace(argparse.Namespace):
     secondbrain_state_root: Path
     surface: str
     provider: str
+    manifest_capacity: int
     mode: str
+    audit_phase: str
+    max_batches: int
+    preflight_cmd: Path | None
 
     def __init__(self) -> None:
         super().__init__()
@@ -1279,7 +1392,11 @@ class CliNamespace(argparse.Namespace):
         self.secondbrain_state_root = Path()
         self.surface = "t3"
         self.provider = "codex"
+        self.manifest_capacity = MAX_SOURCE_MANIFEST
         self.mode = "drain"
+        self.audit_phase = "inspect"
+        self.max_batches = 4
+        self.preflight_cmd = None
 
 
 def _parse_args(argv: list[str] | None) -> CliNamespace:
@@ -1295,10 +1412,24 @@ def _parse_args(argv: list[str] | None) -> CliNamespace:
     _ = parser.add_argument("--surface", default="t3")
     _ = parser.add_argument("--provider", default="codex")
     _ = parser.add_argument(
+        "--manifest-capacity", type=int, default=MAX_SOURCE_MANIFEST
+    )
+    _ = parser.add_argument(
         "--mode",
-        choices=("drain", "prepare", "capture", "inspect", "has-work"),
+        choices=(
+            "drain",
+            "prepare",
+            "capture",
+            "inspect",
+            "has-work",
+            "audit",
+            "run-capture",
+        ),
         default="drain",
     )
+    _ = parser.add_argument("--audit-phase", default="inspect")
+    _ = parser.add_argument("--max-batches", type=int, default=4)
+    _ = parser.add_argument("--preflight-cmd", type=Path, default=None)
     return parser.parse_args(argv, namespace=CliNamespace())
 
 
@@ -1317,6 +1448,7 @@ def main(argv: list[str] | None = None) -> int:
             capture=capture,
             surface=args.surface,
             provider=args.provider,
+            manifest_capacity=args.manifest_capacity,
         )
         if args.mode == "prepare":
             payload: JsonObject = asdict(bridge.prepare_once())
@@ -1324,9 +1456,32 @@ def main(argv: list[str] | None = None) -> int:
             payload = asdict(bridge.capture_once())
         elif args.mode in {"inspect", "has-work"}:
             inspection = bridge.inspect_once()
-            payload = asdict(inspection)
             if args.mode == "has-work" and not inspection.has_work:
                 return 1
+            payload = asdict(inspection)
+        elif args.mode == "audit":
+            inspection = bridge.inspect_once()
+            payload = capture.audit(args.audit_phase, inspection.source_events)
+        elif args.mode == "run-capture":
+            preflight_fn: Callable[[], None] | None = None
+            if args.preflight_cmd is not None:
+                preflight_path = args.preflight_cmd
+
+                def _run_preflight() -> None:
+                    proc = subprocess.run([str(preflight_path)], check=False)
+                    if proc.returncode != 0:
+                        raise SystemExit(proc.returncode)
+
+                preflight_fn = _run_preflight
+            exit_code, payload = run_bounded_capture(
+                bridge,
+                audit_fn=capture.audit,
+                max_batches=args.max_batches,
+                preflight_fn=preflight_fn,
+            )
+            stream = sys.stdout if exit_code == 0 else sys.stderr
+            _ = stream.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+            return exit_code
         else:
             payload = asdict(bridge.drain_once())
     except CaptureDeferred as error:
@@ -1334,8 +1489,10 @@ def main(argv: list[str] | None = None) -> int:
         return 75
     except (BridgeError, OSError) as error:
         _ = sys.stderr.write(f"t3-activity-bridge: {error}\n")
-        return 65
-    _ = sys.stdout.write(json.dumps(payload, sort_keys=True) + "\n")
+        # systemd treats ExecCondition 1..254 as a clean skip; exit 255 in
+        # has-work mode so corrupt or unsafe state fails the unit visibly.
+        return 255 if args.mode == "has-work" else 65
+    _ = sys.stdout.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
     return 0
 
 

@@ -9,24 +9,35 @@ an anchored cursor after the private spool page is durable.
 from __future__ import annotations
 
 import argparse
-import contextlib
-import fcntl
 import json
 import os
 import sqlite3
-import stat
 import sys
-import tempfile
-from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TypedDict, cast, final
 from urllib.parse import quote
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from private_io import (  # noqa: E402
+    atomic_write_text,
+    exclusive_lock,
+    fsync_directory,
+    read_private_text,
+    require_private_directory,
+    require_private_file_details,
+    serialize_json,
+    staged_private_file,
+)
+
 
 STATE_SCHEMA = "t3.sqlite-event-export-state.v1"
 MAX_PAGE_SIZE = 512
 MAX_TEXT_CHARS = 600
+MAX_PROJECTED_ATTACHMENTS = 8
 SELECTED_EVENT_TYPES = (
     "thread.message-sent",
     "thread.session-set",
@@ -81,84 +92,17 @@ class ExportDeferredError(ExportError):
     """The current spool page must drain before another page is made."""
 
 
-def _private_directory(path: Path, label: str) -> None:
-    try:
-        details = path.lstat()
-    except FileNotFoundError as error:
-        raise ExportError(f"{label} does not exist: {path}") from error
-    if (
-        not stat.S_ISDIR(details.st_mode)
-        or details.st_uid != os.geteuid()
-        or stat.S_IMODE(details.st_mode) != 0o700
-    ):
-        raise ExportError(f"{label} must be caller-owned with mode 0700")
-
-
-def _private_file_details(details: os.stat_result, label: str) -> None:
-    if (
-        not stat.S_ISREG(details.st_mode)
-        or details.st_uid != os.geteuid()
-        or stat.S_IMODE(details.st_mode) != 0o600
-    ):
-        raise ExportError(f"{label} must be caller-owned with mode 0600")
-
-
 def _private_database(path: Path) -> None:
-    _private_directory(path.parent, "T3 database parent")
+    require_private_directory(path.parent, "T3 database parent", error_cls=ExportError)
     try:
         details = path.lstat()
     except FileNotFoundError as error:
         raise ExportError(f"T3 database does not exist: {path}") from error
-    _private_file_details(details, "T3 database")
-
-
-def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def _serialize(value: object) -> str:
-    return (
-        json.dumps(
-            value,
-            ensure_ascii=False,
-            allow_nan=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        + "\n"
-    )
-
-
-@contextlib.contextmanager
-def _staged_private_file(path: Path, contents: str) -> Iterator[Path]:
-    descriptor, temporary_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            os.fchmod(output.fileno(), 0o600)
-            _ = output.write(contents)
-            output.flush()
-            os.fsync(output.fileno())
-        yield temporary
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _atomic_write(path: Path, contents: str) -> None:
-    with _staged_private_file(path, contents) as temporary:
-        _ = temporary.replace(path)
-        _fsync_directory(path.parent)
+    require_private_file_details(details, "T3 database", error_cls=ExportError)
 
 
 def _install_event(path: Path, contents: str) -> None:
-    with _staged_private_file(path, contents) as temporary:
+    with staged_private_file(path, contents) as temporary:
         try:
             os.link(temporary, path, follow_symlinks=False)
         except FileExistsError as error:
@@ -168,27 +112,18 @@ def _install_event(path: Path, contents: str) -> None:
 
 
 def _load_state(path: Path) -> ExportState:
-    flags = os.O_RDONLY | os.O_CLOEXEC
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
     try:
-        descriptor = os.open(path, flags)
+        raw = read_private_text(
+            path,
+            "export cursor",
+            unreadable_message="export cursor is unreadable",
+            error_cls=ExportError,
+        )
     except FileNotFoundError:
         return {"schema": STATE_SCHEMA, "sequence": 0, "event_id": None}
-    except OSError as error:
-        raise ExportError(
-            "export cursor must be a caller-owned regular file with mode 0600"
-        ) from error
     try:
-        _private_file_details(os.fstat(descriptor), "export cursor")
-        stream = os.fdopen(descriptor, "r", encoding="utf-8")
-    except BaseException:
-        os.close(descriptor)
-        raise
-    try:
-        with stream:
-            decoded = cast(object, json.loads(stream.read()))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        decoded = cast(object, json.loads(raw))
+    except json.JSONDecodeError as error:
         raise ExportError("export cursor is unreadable") from error
     if not isinstance(decoded, dict):
         raise ExportError("export cursor must be one JSON object")
@@ -224,11 +159,12 @@ def _pick(value: JsonObject, fields: tuple[str, ...]) -> JsonObject:
     return {field: value[field] for field in fields if field in value}
 
 
-def _project_attachments(value: object) -> list[JsonObject]:
+def _project_attachments(value: object) -> tuple[int, list[JsonObject]]:
     if not isinstance(value, list):
         raise ExportError("payload.attachments must be an array")
+    attachments = cast(list[object], value)
     projected: list[JsonObject] = []
-    for index, raw in enumerate(cast(list[object], value)[:8]):
+    for index, raw in enumerate(attachments[:MAX_PROJECTED_ATTACHMENTS]):
         attachment = _object(raw, f"payload.attachments[{index}]")
         projected.append(
             {
@@ -239,7 +175,7 @@ def _project_attachments(value: object) -> list[JsonObject]:
                 for field, limit in ATTACHMENT_FIELDS.items()
             }
         )
-    return projected
+    return len(attachments), projected
 
 
 def _project_payload(event_type: str, raw: JsonObject) -> JsonObject:
@@ -262,9 +198,11 @@ def _project_payload(event_type: str, raw: JsonObject) -> JsonObject:
             raise ExportError("payload.text must be a string")
         payload["text"] = text[:MAX_TEXT_CHARS]
         if raw.get("attachments") is not None:
-            payload["attachments"] = _project_attachments(
+            total_attachments, projected_attachments = _project_attachments(
                 raw.get("attachments")
             )
+            payload["attachments"] = projected_attachments
+            payload["attachmentCount"] = total_attachments
         return payload
     if event_type == "thread.session-set":
         payload = _pick(raw, ("threadId",))
@@ -283,8 +221,8 @@ def _project_payload(event_type: str, raw: JsonObject) -> JsonObject:
         "thread.settled": ("threadId", "settledAt", "updatedAt"),
         "thread.turn-interrupt-requested": ("threadId", "turnId", "createdAt"),
         "thread.turn-start-requested": ("threadId", "messageId", "createdAt"),
-        "run.created": ("id", "threadId", "userMessageId", "status"),
-        "run.updated": ("id", "threadId", "userMessageId", "status"),
+        "run.created": ("id", "threadId", "userMessageId", "status", "providerInstanceId"),
+        "run.updated": ("id", "threadId", "userMessageId", "status", "providerInstanceId"),
     }
     try:
         return _pick(raw, fields[event_type])
@@ -470,21 +408,14 @@ def export_events(
     if limit < 1 or limit > MAX_PAGE_SIZE:
         raise ExportError(f"limit must be between 1 and {MAX_PAGE_SIZE}")
     _private_database(database)
-    _private_directory(inbox, "activity inbox")
-    _private_directory(state_path.parent, "activity runtime")
+    require_private_directory(inbox, "activity inbox", error_cls=ExportError)
+    require_private_directory(state_path.parent, "activity runtime", error_cls=ExportError)
     if lock_path.parent != state_path.parent:
         raise ExportError(
             "transport lock and cursor must share a private parent"
         )
 
-    lock_descriptor = os.open(
-        lock_path,
-        os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW,
-        0o600,
-    )
-    try:
-        _private_file_details(os.fstat(lock_descriptor), "transport lock")
-        fcntl.flock(lock_descriptor, fcntl.LOCK_EX)
+    with exclusive_lock(lock_path, label="transport lock", error_cls=ExportError):
         state = _load_state(state_path)
         if next(inbox.glob("*.json"), None) is not None:
             raise ExportDeferredError(
@@ -497,12 +428,12 @@ def export_events(
             event = _project_event(row)
             sequence = cast(int, event["sequence"])
             projected.append(
-                (sequence, _serialize({"contractVersion": 1, "event": event}))
+                (sequence, serialize_json({"contractVersion": 1, "event": event}))
             )
         for sequence, payload in projected:
             _install_event(inbox / f"{sequence:020d}.json", payload)
         if projected:
-            _fsync_directory(inbox)
+            fsync_directory(inbox)
 
         if snapshot.through_sequence != state["sequence"]:
             if (
@@ -512,15 +443,17 @@ def export_events(
                 raise ExportError(
                     "non-empty source frontier has no event anchor"
                 )
-            _atomic_write(
+            atomic_write_text(
                 state_path,
-                _serialize(
+                serialize_json(
                     {
                         "schema": STATE_SCHEMA,
                         "sequence": snapshot.through_sequence,
                         "event_id": snapshot.through_event_id,
                     }
                 ),
+                parent_label="activity runtime",
+                error_cls=ExportError,
             )
         return ExportReport(
             from_sequence=state["sequence"],
@@ -529,8 +462,6 @@ def export_events(
             exported_events=len(snapshot.rows),
             more_events=snapshot.more_events,
         )
-    finally:
-        os.close(lock_descriptor)
 
 
 @final
@@ -581,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"T3 activity export failed: {error}", file=sys.stderr)
         return 2
     if report.exported_events or report.more_events:
-        print(_serialize(asdict(report)), end="")
+        print(serialize_json(asdict(report)), end="")
     return 75 if report.more_events else 0
 
 

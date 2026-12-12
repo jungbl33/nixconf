@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Private filesystem, locking, and atomic JSON helpers for Orion activity capture."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import stat
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+
+class PrivateIoError(RuntimeError):
+    """A private transport directory, file, or lock violated ownership/mode rules."""
+
+
+def serialize_json(value: object) -> str:
+    """Serialize one canonical compact JSON line."""
+    return (
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
+
+
+def require_private_directory(
+    path: Path,
+    label: str,
+    *,
+    create: bool = False,
+    error_cls: type[Exception] = PrivateIoError,
+) -> None:
+    """Verify (and optionally create) a caller-owned 0700 non-symlink directory."""
+    if create:
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    try:
+        details = path.lstat()
+    except FileNotFoundError as error:
+        raise error_cls(f"{label} does not exist: {path}") from error
+    if (
+        not stat.S_ISDIR(details.st_mode)
+        or details.st_uid != os.geteuid()
+        or stat.S_IMODE(details.st_mode) != 0o700
+    ):
+        raise error_cls(
+            f"{label} must be a caller-owned real directory with mode 0700"
+        )
+
+
+def require_private_file_details(
+    details: os.stat_result,
+    label: str,
+    *,
+    error_cls: type[Exception] = PrivateIoError,
+) -> None:
+    """Verify stat metadata for a caller-owned 0600 regular file."""
+    if (
+        not stat.S_ISREG(details.st_mode)
+        or details.st_uid != os.geteuid()
+        or stat.S_IMODE(details.st_mode) != 0o600
+    ):
+        raise error_cls(
+            f"{label} must be a caller-owned regular file with mode 0600"
+        )
+
+
+def read_private_text(
+    path: Path,
+    label: str,
+    *,
+    unreadable_message: str,
+    error_cls: type[Exception] = PrivateIoError,
+) -> str:
+    """Read a caller-owned 0600 non-symlink UTF-8 text file; propagates FileNotFoundError."""
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        raise error_cls(
+            f"{label} must be a caller-owned regular file with mode 0600"
+        ) from error
+    try:
+        require_private_file_details(os.fstat(descriptor), label, error_cls=error_cls)
+        stream = os.fdopen(descriptor, "r", encoding="utf-8")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    try:
+        with stream:
+            return stream.read()
+    except (OSError, UnicodeDecodeError) as error:
+        raise error_cls(unreadable_message) from error
+
+
+def fsync_directory(path: Path) -> None:
+    """Flush directory entry updates to durable storage."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+@contextlib.contextmanager
+def staged_private_file(path: Path, contents: str) -> Iterator[Path]:
+    """Create and fsync a 0600 temporary sibling file, removing it on exit."""
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            os.fchmod(output.fileno(), 0o600)
+            _ = output.write(contents)
+            output.flush()
+            os.fsync(output.fileno())
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def atomic_write_text(
+    path: Path,
+    contents: str,
+    *,
+    parent_label: str = "state parent",
+    error_cls: type[Exception] = PrivateIoError,
+) -> None:
+    """Atomically replace a private 0600 file inside an existing 0700 parent."""
+    require_private_directory(path.parent, parent_label, create=False, error_cls=error_cls)
+    with staged_private_file(path, contents) as temporary:
+        _ = temporary.replace(path)
+        fsync_directory(path.parent)
+
+
+@contextlib.contextmanager
+def exclusive_lock(
+    lock_path: Path,
+    *,
+    label: str,
+    create_parent: bool = False,
+    error_cls: type[Exception] = PrivateIoError,
+) -> Iterator[None]:
+    """Acquire an exclusive flock on a caller-owned 0600 non-symlink lock file."""
+    require_private_directory(
+        lock_path.parent,
+        f"{label} parent",
+        create=create_parent,
+        error_cls=error_cls,
+    )
+    flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        descriptor = os.open(lock_path, flags, 0o600)
+    except OSError as error:
+        raise error_cls(
+            f"{label} must be a caller-owned regular file with mode 0600"
+        ) from error
+    try:
+        require_private_file_details(os.fstat(descriptor), label, error_cls=error_cls)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)

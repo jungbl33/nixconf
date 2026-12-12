@@ -425,14 +425,30 @@ in
       t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
       secretaryCodexProfile =
         orionHome.home.file.".local/state/codex/t3-orion/weekly-secretary.config.toml".source;
+      activityCaptureSrc = ../hosts/orion/activity-capture;
+      exportUnit = orionHome.xdg.configFile."systemd/user/t3-activity-export.service".source;
+      captureUnit = orionHome.xdg.configFile."systemd/user/secondbrain-activity-capture.service".source;
       secretaryUnit = orionHome.xdg.configFile."systemd/user/secondbrain-weekly-secretary.service".source;
     in
     pkgs.runCommand "t3-activity-tests" { } ''
       export PYTHONDONTWRITEBYTECODE=1
-      export T3_ACTIVITY_BRIDGE=${../hosts/orion/activity-capture/t3-activity-bridge.py}
-      export T3_SQLITE_EVENT_EXPORTER=${../hosts/orion/activity-capture/t3-sqlite-event-export.py}
+      export T3_ACTIVITY_BRIDGE=${activityCaptureSrc}/t3-activity-bridge.py
+      export T3_SQLITE_EVENT_EXPORTER=${activityCaptureSrc}/t3-sqlite-event-export.py
+      export WEEKLY_SECRETARY=${activityCaptureSrc}/weekly-secretary.py
       ${lib.getExe pkgs.python3} -B ${./t3-activity-bridge-test.py}
       ${lib.getExe pkgs.python3} -B ${./t3-sqlite-event-export-test.py}
+      ${lib.getExe pkgs.python3} -B ${./weekly-secretary-test.py}
+
+      # Verify generated activity-capture systemd units build and reference executable wrappers.
+      for unit_file in \
+        ${lib.escapeShellArg "${exportUnit}"} \
+        ${lib.escapeShellArg "${captureUnit}"} \
+        ${lib.escapeShellArg "${secretaryUnit}"}; do
+        exec_bin="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$unit_file")"
+        test -x "$exec_bin"
+      done
+      cond_bin="$(${pkgs.gnused}/bin/sed -n 's/^ExecCondition=\([^[:space:]]*\).*/\1/p' ${lib.escapeShellArg "${captureUnit}"})"
+      test -x "$cond_bin"
 
       for expected in \
         ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/auth.json"} \
