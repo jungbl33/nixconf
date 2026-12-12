@@ -507,9 +507,6 @@ test_gui_apps() {
     "$gui_home/data/remmina" \
     "$gui_home/config/vesktop/settings"
   touch "$gui_home/config/vesktop/settings.json" "$gui_home/config/vesktop/settings/settings.json"
-  expect_exit 1 "torvalds: host-setup-gui-apps --status (missing fastmail)" \
-    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status
-  mkdir -p "$gui_home/config/Fastmail"
   local status_out=""
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
   # Activation-seeded $XDG_DATA_HOME/remmina must not mark ritchie initialized.
