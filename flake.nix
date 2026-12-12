@@ -95,8 +95,6 @@
       antigravityPackage = llmAgentsPackages.antigravity-cli;
       claudeCodePackage = llmAgentsPackages.claude-code;
       grokBotPackage = llmAgentsPackages.grok-bot;
-      bbPackage = llmAgentsPackages.bb-app;
-      herdrPackage = llmAgentsPackages.herdr;
       # Keep all three AI agent CLIs wrapped into every host's T3 runtime.
       # Reuse upstream's Connect-enabled build and cached implementation.
       t3CodePackage = llmAgentsPackages.t3code.override {
@@ -146,8 +144,6 @@
               antigravityPackage
               claudeCodePackage
               grokBotPackage
-              bbPackage
-              herdrPackage
               t3CodePackage
               ;
             homeManagerModule = home-manager.nixosModules.home-manager;

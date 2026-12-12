@@ -32,7 +32,7 @@ these four stages to complete non-declarative setup on a new or recovered host:
    [docs/onboarding.md](docs/onboarding.md) (`host-setup ai`, `host-setup gh`,
    `host-setup onepassword` / `host-setup grok-bot` / `host-setup gui-apps`,
    T3 desktop sign-in + `host-setup t3-connect` / `host-setup t3-link`, Tailscale
-   exit-node approval, Torvalds BIOS/firmware, Exo checkout, and any active
+   exit-node approval, Torvalds BIOS/firmware, and any active
    feature module post-steps).
 4. **Verify**: run `nu scripts/doctor.nu` in a fresh session and repair any
    remaining `FAIL` or `UNPROVEN` prerequisites.
@@ -49,8 +49,8 @@ concrete host capabilities:
 - `users/jungblee/default.nix` atomically provides the system account and the
   shared Home Manager environment across all hosts. Codex, Antigravity CLI,
   and Claude Code are installed here for every host from Numtide's pinned agent
-  package set. BB and Herdr are Orion-only evaluation capabilities. Orion's
-  host-local T3 capsule separately owns its persistent user service.
+  package set. Orion's host-local T3 capsule separately owns its persistent user
+  service.
 - `roles/jungblee-workstation/` is Jungblee's exact graphical persona, not a
   generic workstation interface. It pairs the NixOS and Home Manager session
   and explicitly selects Niri, Noctalia, Stylix, Zen, Obsidian, Zed, the
@@ -338,24 +338,12 @@ after activating a workstation and complete these one-time settings:
 
 On Orion, add the account once with Orion's `host-setup onepassword`
 (`host-setup-onepassword`, which runs `op account add` idempotently). `op-login`
-then signs in and keeps the session in the current Nushell. `api42` is a
-separate project command that resolves its two secret references and runs from
-any directory:
+then signs in and keeps the session in the current Nushell:
 
 ```nu
 host-setup onepassword
 op-login
-api42
 ```
-
-Project arguments pass through unchanged, for example `api42 --format csv`.
-
-For unattended or repeatedly scheduled 42api runs, use a read-only service
-account limited to a dedicated shared vault. 1Password does not allow service
-accounts to access the built-in `Personal` vault, so the existing `Winter`
-item must first be moved or copied to that dedicated vault. Keep
-`OP_SERVICE_ACCOUNT_TOKEN` out of Nix, the Nix store, shell profiles, and Git;
-provisioning that external token is a separate operator action.
 
 Local graphical clients point at `~/.1password/agent.sock`; remote SSH sessions
 continue to use their forwarded agent. This separation prevents a workstation's
@@ -390,7 +378,7 @@ sudo chown -R $"($env.USER):users" .jj .git
 ## Applications and command-line tools
 
 Codex, Antigravity CLI, and Claude Code are user capabilities on every host. Their packages,
-along with fleet-wide T3 Code and Grok Bot plus Orion's BB and Herdr packages, come from the separately pinned
+along with fleet-wide T3 Code and Grok Bot, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
 input follow the root flake's `nixpkgs`. The root flake projects the already
@@ -512,35 +500,6 @@ browser callback, login, or routing. Verify those after activation. To remove
 the client, remove its shared workstation package and protocol associations,
 and Orion's separate package, protocol associations, and autostart;
 local app data and the provider's account/cloud data need separate user review.
-
-### Exo on Orion
-
-Orion supplies Exo's host prerequisites but does not package its source. Exo
-keeps its self-modifying source, local state, and credentials in a writable
-checkout, while a rootless user Docker daemon owns its sandbox. This avoids
-giving Exo access to the root-owned Docker socket.
-
-After activating the Orion configuration, reconnect SSH so the new session
-receives `DOCKER_HOST`, then install Exo from its official checkout:
-
-```nu
-systemctl --user start docker
-docker info
-git clone https://github.com/exoharness/exo.git ~/Projects/exo
-cd ~/Projects/exo
-bash setup.sh
-```
-
-Do not pass `--install-deps`; Nix already supplies the host dependencies and
-Exo's `mise.toml` supplies its language toolchains. The interactive setup owns
-the API key and writes it only to Exo's user-private mutable state, never to
-this repository or the Nix store.
-
-For normal use, enter the checkout and run `./exo.sh`. `./exo.sh list` shows
-the existing agents and conversations, and `./exo.sh stop-all` stops Exo while
-preserving them. `./exo.sh fresh` deletes that state and is not a routine
-restart command. Exo's own launcher manages its scheduler and adapters, so
-there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
 ### T3 Code on Orion
 

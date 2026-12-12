@@ -3,8 +3,8 @@ usage() {
   cat <<'EOF'
 Usage: host-setup-onepassword [--status] [--force] [-- <op account add args...>]
 
-Enroll the 1Password CLI account on headless Orion so op-login and api42 can resolve
-secret references interactively.
+Enroll the 1Password CLI account on headless Orion so op-login can authenticate
+interactive CLI sessions.
 
 Options:
   --status    Check currently enrolled 1Password CLI accounts
@@ -13,7 +13,6 @@ Options:
 
 After enrolling:
   op-login    # in Nushell: caches OP_SESSION_* for the current shell
-  api42       # resolves Winter secret references and runs 42 API report
 EOF
 }
 
@@ -98,7 +97,7 @@ if [[ "$has_my" == "true" && "$force" == "false" && ${#extra_args[@]} -eq 0 ]]; 
   printf "1Password CLI account 'my' is already enrolled (%s total account(s)):\n" "$account_count"
   printf '%s\n' "$accounts_json" | jq -r '.[] | "  - \(.shorthand // "-") (\(.url // "-"), \(.email // "-"))"'
   printf "\nRun 'host-setup-onepassword --force' to add another, or in Nushell run:\n"
-  printf '  op-login\n  api42\n'
+  printf '  op-login\n'
   exit 0
 fi
 
@@ -108,4 +107,4 @@ if [[ "$has_my" != "true" ]]; then
   printf "host-setup-onepassword: enrollment did not register account shorthand 'my'.\n" >&2
   exit 1
 fi
-printf '\nNext in Nushell:\n  op-login\n  api42\n'
+printf '\nNext in Nushell:\n  op-login\n'

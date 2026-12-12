@@ -51,9 +51,8 @@ GUI 상태와 외부 계정 연결은 각 `host-setup-*` 래퍼가 앱 실행·�
 - **Tailscale Exit Node 승인**: `host-setup tailscale` 완료 후 Tailscale Admin Console → **Machines → `orion` → Edit route settings**에서 **Use as exit node**를 승인한다(제한 ACL 사용 시 소유자의 `autogroup:internet` 접근 허용 포함).
 - **로그인 키링 해제**: 자동 해제가 미등록된 상태에서 재부팅했다면 외부 SSH 세션에서 `t3-orion-unlock-keyring`으로 기존 로그인 키링을 연다([t3-operations.md](t3-operations.md)).
 - **CLI 연동 후속 확인**:
-  - `host-setup onepassword` 후 Nushell에서 `op-login`, `api42` 동작을 확인한다.
+  - `host-setup onepassword` 후 Nushell에서 `op-login` 동작을 확인한다.
   - T3 Connect 장애 복구가 필요할 때만 워크스테이션에서 SSH 로컬 포트 포워딩을 연 뒤 `host-setup t3-pair`로 임시 페어링 링크를 만든다([t3-operations.md](t3-operations.md)).
-- **Exo 체크아웃 및 초기화** ([README](../README.md#exo-on-orion)): 새 SSH 세션에서 `systemctl --user start docker`, `docker info`, `git clone https://github.com/exoharness/exo.git ~/Projects/exo`, `cd ~/Projects/exo && bash setup.sh`를 실행한다(`--install-deps`는 넘기지 않는다).
 - **Orion Grok Bot (선택: 웹 egress 라우팅 사용 시)**: 적용 중 `~/.config/mimeapps.list` 소유권 충돌이 나면 기존 파일을 보관하고, `host-setup grok-bot`(또는 Xfce Chrome 콜백)으로 로그인한 뒤 앱 설정에서 **Route traffic through this computer**를 켠다([orion-grok-bot.md](orion-grok-bot.md)).
 
 ## 6. 검증 (`doctor.nu`, 공통)

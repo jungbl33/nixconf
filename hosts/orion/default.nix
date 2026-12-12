@@ -3,8 +3,6 @@
   antigravityPackage,
   claudeCodePackage,
   grokBotPackage,
-  bbPackage,
-  herdrPackage,
   t3CodePackage,
   homeManagerModule,
   agenixNixosModule,
@@ -79,16 +77,8 @@
       "google-chrome"
     ];
 
-  # Exo owns a self-modifying checkout and runs its sandbox through Docker.
-  # Keep that daemon inside Jungblee's user namespace instead of granting the
-  # root-equivalent access carried by the system Docker socket.
-  virtualisation.docker.rootless = {
-    enable = true;
-    setSocketVariable = true;
-  };
-
-  # Orion's user manager owns persistent background lifecycles (T3 and rootless
-  # Docker), so linger belongs to the host rather than any application capsule.
+  # Orion's user manager owns persistent background lifecycles (such as T3),
+  # so linger belongs to the host rather than any application capsule.
   users.users.jungblee.linger = true;
 
   # Deployment history and local paths belong to this Home instance, not to
@@ -99,11 +89,6 @@
     useUserPackages = true;
     users.jungblee = {
       imports = [ ./home.nix ];
-      # BB and Herdr remain Orion-only evaluation packages.
-      home.packages = [
-        bbPackage
-        herdrPackage
-      ];
       home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
     };
   };
