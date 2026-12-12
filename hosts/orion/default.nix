@@ -9,18 +9,13 @@
   homeManagerModule,
   agenixNixosModule,
 }:
-{ lib, pkgs, ... }:
-let
-  orionContract = import ./secondbrain/contract.nix { inherit lib; };
-in
+{ pkgs, ... }:
 {
   imports = [
     ./hardware.nix
     ./memory.nix
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
-    (import ./secondbrain/secondbrain-runtime.nix { inherit codexPackage; })
-    (import ./activity-capture/activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3/t3-runtime.nix {
       inherit
         codexPackage
@@ -45,7 +40,7 @@ in
         homeManagerModule
         ;
       homeStateVersion = "26.05";
-      t3StateRel = orionContract.t3StateRelative;
+      t3StateRel = ".local/state/t3code/orion";
     })
   ];
 
@@ -92,9 +87,8 @@ in
     setSocketVariable = true;
   };
 
-  # Orion's user manager owns more than one independent persistent lifecycle
-  # (Obsidian Sync, T3, and rootless Docker), so linger belongs to the host
-  # rather than any application capsule.
+  # Orion's user manager owns persistent background lifecycles (T3 and rootless
+  # Docker), so linger belongs to the host rather than any application capsule.
   users.users.jungblee.linger = true;
 
   # Deployment history and local paths belong to this Home instance, not to

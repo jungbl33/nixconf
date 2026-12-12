@@ -23,8 +23,6 @@ let
       throw "${host.config.networking.hostName} is missing ${pkgName}."
     else
       lib.getExe pkg;
-
-  activityCaptureSrc = ../hosts/orion/activity-capture;
 in
 {
   t3code-unit-contract =
@@ -80,9 +78,9 @@ in
         assert one("Install", "WantedBy").split() == [graphical]
         assert graphical in one("Unit", "PartOf").split()
         assert one("Unit", "ConditionEnvironment") == "DISPLAY"
-        assert one("Unit", "ConditionFileIsExecutable") == "/home/jungblee/Projects/SecondBrain/secondbrain"
+        assert "ConditionFileIsExecutable" not in sections["Unit"]
         assert one("Unit", "ConditionPathExists") == "/home/jungblee/.codex/auth.json"
-        assert one("Service", "WorkingDirectory") == "/home/jungblee/.local/share/t3code/workspaces/conversation"
+        assert one("Service", "WorkingDirectory") == "/home/jungblee"
         assert one("Service", "Restart") == "always"
         assert one("Service", "RestartPreventExitStatus").split() == ["78"]
         assert int(one("Unit", "StartLimitBurst")) > 0
@@ -266,7 +264,6 @@ in
   t3-orion-policy-contract =
     let
       t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
-      t3CodeExecutable = lib.getExe orionT3CodePackage;
       t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
       t3CodexAuthProjection = orionHome.home.file.".local/state/codex/t3-orion/auth.json".source;
     in
@@ -278,29 +275,23 @@ in
         echo "generated T3 unit does not reference its executable policy reconciler" >&2
         exit 1
       fi
-
-      # Exercise the generated policy reconciler against temporary state and a
-      # stubbed t3 CLI instead of grepping jq source syntax.
-      mkdir -p prepare-test/state/userdata prepare-test/bin
-      cat > prepare-test/bin/t3-stub <<'SH'
-      #!/bin/sh
-      printf '%s\n' "$@" >> "$T3_STUB_LOG"
-      if [ -n "''${T3_STUB_EXISTS:-}" ]; then
-        printf "An active project already exists for '/home/jungblee/.local/share/t3code/workspaces/conversation'.\n" >&2
+      preflight="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$unit" \
+        | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-orion-preflight')"
+      if ! test -x "$preflight"; then
+        echo "generated T3 unit does not reference its executable preflight helper" >&2
         exit 1
       fi
-      SH
-      chmod +x prepare-test/bin/t3-stub
+
+      # Exercise the generated policy reconciler against temporary state instead
+      # of grepping jq source syntax.
+      mkdir -p prepare-test/state/userdata
       substitute "$prepare" "$PWD/prepare-test/prepare-harness" \
         --replace-fail \
           ${lib.escapeShellArg "/home/jungblee/.local/state/t3code/orion/userdata"} \
-          "$PWD/prepare-test/state/userdata" \
-        --replace-fail \
-          ${lib.escapeShellArg t3CodeExecutable} \
-          "$PWD/prepare-test/bin/t3-stub"
+          "$PWD/prepare-test/state/userdata"
       chmod 700 "$PWD/prepare-test/prepare-harness"
 
-      T3_STUB_LOG="$PWD/prepare-test/t3.log" "$PWD/prepare-test/prepare-harness"
+      "$PWD/prepare-test/prepare-harness"
       test "$(stat -c '%a' "$PWD/prepare-test/state/userdata/settings.json")" = "600"
       ${lib.getExe pkgs.jq} -e '
         .enableProviderUpdateChecks == false
@@ -320,9 +311,6 @@ in
         and .providerInstances.claudeAgent.enabled == true
         and (.providerInstances.claudeAgent.config.binaryPath | startswith("/nix/store/"))
       ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
-      ${pkgs.gnugrep}/bin/grep -Fqx -- "project" "$PWD/prepare-test/t3.log"
-      ${pkgs.gnugrep}/bin/grep -Fqx -- "add" "$PWD/prepare-test/t3.log"
-      ${pkgs.gnugrep}/bin/grep -Fqx -- "Conversation" "$PWD/prepare-test/t3.log"
 
       cat > "$PWD/prepare-test/state/userdata/settings.json" <<'JSON'
       {
@@ -336,7 +324,7 @@ in
         }
       }
       JSON
-      T3_STUB_LOG="$PWD/prepare-test/t3.log" T3_STUB_EXISTS=1 "$PWD/prepare-test/prepare-harness"
+      "$PWD/prepare-test/prepare-harness"
       ${lib.getExe pkgs.jq} -e '
         .projectSettingsFolded == true
         and (has("providers") | not)
@@ -359,7 +347,7 @@ in
       from pathlib import Path
 
       config = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-      assert config.pop("developer_instructions", "").strip(), "Codex must receive non-empty conversation instructions"
+      assert "developer_instructions" not in config
       assert config["approval_policy"] == "on-request"
       assert config["approvals_reviewer"] == "auto_review"
       assert config["check_for_update_on_startup"] is False
@@ -367,21 +355,8 @@ in
       assert isinstance(config.get("model_reasoning_effort"), str) and config["model_reasoning_effort"]
       assert config["sandbox_mode"] == "workspace-write"
       assert config["features"]["tool_call_mcp_elicitation"] is False
-      workspace = "/home/jungblee/.local/share/t3code/workspaces/conversation"
-      assert config["projects"][workspace]["trust_level"] == "trusted"
-
-      mcp = config["mcp_servers"]["secondbrain"]
-      assert mcp["command"] == "/home/jungblee/Projects/SecondBrain/secondbrain"
-      assert mcp["default_tools_approval_mode"] == "approve"
-      assert mcp["required"] is False
-      assert mcp["args"] == [
-          "mcp", "--vault-root", "/home/jungblee/Projects/SecondBrain",
-          "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
-          "--profile", "foreground",
-      ], "foreground SecondBrain invocation drifted"
-      assert isinstance(mcp.get("enabled_tools"), list) and len(mcp["enabled_tools"]) > 0, (
-          "foreground SecondBrain MCP must expose an explicit tool allowlist"
-      )
+      assert "projects" not in config
+      assert "mcp_servers" not in config
       PY
 
       auth_projection=${lib.escapeShellArg (toString t3CodexAuthProjection)}
@@ -480,83 +455,6 @@ in
           assert symlinked.returncode != 0, f"expected symlink failure, got 0: {symlinked.stderr}"
           assert settings.is_symlink() and target.read_text(encoding="utf-8") == '{"unrelated":true}'
       PY
-      touch "$out"
-    '';
-
-  t3-activity-tests =
-    let
-      orionCodexPackage = lib.findFirst (
-        p: (lib.getName p) == "codex"
-      ) (throw "Orion does not install Codex.") orionHome.home.packages;
-      orionCodexBin = lib.getExe orionCodexPackage;
-      t3CodexConfig = orionHome.home.file.".local/state/codex/t3-orion/config.toml".source;
-      secretaryCodexProfile =
-        orionHome.home.file.".local/state/codex/t3-orion/weekly-secretary.config.toml".source;
-      exportUnit = orionHome.xdg.configFile."systemd/user/t3-activity-export.service".source;
-      captureUnit = orionHome.xdg.configFile."systemd/user/secondbrain-activity-capture.service".source;
-      secretaryUnit = orionHome.xdg.configFile."systemd/user/secondbrain-weekly-secretary.service".source;
-    in
-    pkgs.runCommand "t3-activity-tests" { } ''
-      export PYTHONDONTWRITEBYTECODE=1
-      export T3_ACTIVITY_BRIDGE=${activityCaptureSrc}/t3-activity-bridge.py
-      export T3_SQLITE_EVENT_EXPORTER=${activityCaptureSrc}/t3-sqlite-event-export.py
-      export WEEKLY_SECRETARY=${activityCaptureSrc}/weekly-secretary.py
-      ${lib.getExe pkgs.python3} -B ${./t3-activity-bridge-test.py}
-      ${lib.getExe pkgs.python3} -B ${./t3-sqlite-event-export-test.py}
-      ${lib.getExe pkgs.python3} -B ${./weekly-secretary-test.py}
-
-      # Verify generated activity-capture systemd units build and reference executable wrappers.
-      for unit_file in \
-        ${lib.escapeShellArg "${exportUnit}"} \
-        ${lib.escapeShellArg "${captureUnit}"} \
-        ${lib.escapeShellArg "${secretaryUnit}"}; do
-        exec_bin="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=\([^[:space:]]*\).*/\1/p' "$unit_file")"
-        test -x "$exec_bin"
-      done
-      cond_bin="$(${pkgs.gnused}/bin/sed -n 's/^ExecCondition=\([^[:space:]]*\).*/\1/p' ${lib.escapeShellArg "${captureUnit}"})"
-      test -x "$cond_bin"
-
-      for expected in \
-        ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/auth.json"} \
-        ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/config.toml"} \
-        ${lib.escapeShellArg "ConditionPathExists=/home/jungblee/.local/state/codex/t3-orion/weekly-secretary.config.toml"}; do
-        if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" ${lib.escapeShellArg (toString secretaryUnit)}; then
-          echo "generated weekly-secretary service is missing: $expected" >&2
-          exit 1
-        fi
-      done
-
-      ${lib.getExe orion.pkgs.python3} ${./verify-codex-profile.py} \
-        --base-cfg ${lib.escapeShellArg (toString t3CodexConfig)} \
-        --profile-cfg ${lib.escapeShellArg (toString secretaryCodexProfile)} \
-        --profile-name weekly-secretary \
-        --codex-bin ${lib.escapeShellArg orionCodexBin} \
-        --expected-command /home/jungblee/Projects/SecondBrain/secondbrain \
-        --expected-args-json ${
-          lib.escapeShellArg (
-            builtins.toJSON [
-              "mcp"
-              "--vault-root"
-              "/home/jungblee/Projects/SecondBrain"
-              "--state-root"
-              "/home/jungblee/.local/state/secondbrain/orion-v1"
-              "--profile"
-              "synthesizer"
-            ]
-          )
-        } \
-        --expected-approval-policy never \
-        --expected-reasoning-effort high \
-        --expected-tools-json ${
-          lib.escapeShellArg (
-            builtins.toJSON [
-              "secondbrain_context"
-              "secondbrain_activity_get"
-              "secondbrain_activity_synthesis_apply"
-            ]
-          )
-        }
-
       touch "$out"
     '';
 

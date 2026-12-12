@@ -20,7 +20,7 @@ host-setup <name>          # 멱등 실행 또는 대화형 안내·검증
 host-setup <name> --help   # 옵션 및 CLI 이후 수동 후속 단계 확인
 ```
 
-공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, `agy`), `host-setup gh`, `host-setup grok-bot`, `host-setup t3-connect`, `host-setup t3-link`가 제공되며, 워크스테이션에는 `host-setup age-key`와 `host-setup gui-apps`가, 호스트별로는 `neumann`의 `host-setup sober`, `torvalds`의 `host-setup fingerprint`, `orion`의 `host-setup obsidian-sync`·`host-setup t3-pair`가 추가된다.
+공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, `agy`), `host-setup gh`, `host-setup grok-bot`, `host-setup t3-connect`, `host-setup t3-link`가 제공되며, 워크스테이션에는 `host-setup age-key`와 `host-setup gui-apps`가, 호스트별로는 `neumann`의 `host-setup sober`, `torvalds`의 `host-setup fingerprint`, `orion`의 `host-setup t3-pair`가 추가된다.
 
 ## 3. 워크스테이션 공통 설정 (`neumann`, `torvalds`, `turing`)
 
@@ -51,7 +51,6 @@ GUI 상태와 외부 계정 연결은 각 `host-setup-*` 래퍼가 앱 실행·�
 - **Tailscale Exit Node 승인**: `host-setup tailscale` 완료 후 Tailscale Admin Console → **Machines → `orion` → Edit route settings**에서 **Use as exit node**를 승인한다(제한 ACL 사용 시 소유자의 `autogroup:internet` 접근 허용 포함).
 - **로그인 키링 해제**: 자동 해제가 미등록된 상태에서 재부팅했다면 외부 SSH 세션에서 `t3-orion-unlock-keyring`으로 기존 로그인 키링을 연다([t3-operations.md](t3-operations.md)).
 - **CLI 연동 후속 확인**:
-  - `host-setup obsidian-sync` 실행 중 원격 vault를 선택하고 E2EE 암호를 대화형으로 입력한다.
   - `host-setup onepassword` 후 Nushell에서 `op-login`, `api42` 동작을 확인한다.
   - T3 Connect 장애 복구가 필요할 때만 워크스테이션에서 SSH 로컬 포트 포워딩을 연 뒤 `host-setup t3-pair`로 임시 페어링 링크를 만든다([t3-operations.md](t3-operations.md)).
 - **Exo 체크아웃 및 초기화** ([README](../README.md#exo-on-orion)): 새 SSH 세션에서 `systemctl --user start docker`, `docker info`, `git clone https://github.com/exoharness/exo.git ~/Projects/exo`, `cd ~/Projects/exo && bash setup.sh`를 실행한다(`--install-deps`는 넘기지 않는다).

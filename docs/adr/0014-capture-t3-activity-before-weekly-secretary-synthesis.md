@@ -1,7 +1,13 @@
 # ADR 0014: T3 활동을 먼저 수집하고 주간 비서 서술은 별도로 합성한다
 
-- 상태: Accepted; source transport는 ADR 0015가 개정
+- 상태: Retired (2026-12-13); source transport는 ADR 0015가 개정
 - 날짜: 2026-08-30
+
+## 2026-12-13 퇴역
+
+Orion의 SecondBrain 연동과 함께 T3 활동 수집(`t3-activity-export`,
+`secondbrain-activity-capture`) 및 주간 비서(`secondbrain-weekly-secretary`)를
+저장소에서 제거했다. 아래 내용은 퇴역 전 설계 기록으로 보존한다.
 
 > 2026-09-01 개정: 이 ADR의 broad-capture/typed-ledger/secretary 경계는
 > 유지한다. T3 source patch 방식만

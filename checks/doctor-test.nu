@@ -33,12 +33,6 @@ def replace-required [text: string, old: string, new: string] {
 }
 
 def test-process-and-t3-contracts [] {
-  let process = (parse-process-row "   385713    node ob sync --continuous")
-  assert-eq $process.pid 385713 "process pid"
-  assert-eq $process.command "node ob sync --continuous" "process command"
-  let invalid_processes = (["not a process row"] | each { |line| parse-process-row $line } | compact)
-  assert-true ($invalid_processes | is-empty) "invalid process rows filtered"
-
   let electron = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-electron-unwrapped-44.9.3/libexec/electron/electron"
   let desktop = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-t3code-0.1.7-desktop/libexec/t3code/apps/desktop"
   let native_argv = [$electron "--password-store=gnome-libsecret" $desktop]
@@ -178,27 +172,6 @@ def test-service-and-tailscale-contracts [] {
   assert-true (not (helix-health-confirms-tools "nixd: not found\nnixfmt: not found")) "helix health rejects missing tools"
   assert-true (not (has-enrolled-fingerprint "no fingers enrolled")) "no fingerprint"
   assert-true (has-enrolled-fingerprint "- #0: right-index-finger") "enrolled fingerprint"
-  assert-eq (explicit-sync-path ["ob" "sync" "--continuous"]) "" "sync path empty"
-  assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--continuous"]) "/vault" "sync path separate arg"
-  assert-eq (explicit-sync-path ["node" "cli.js" "sync" "--path=/vault" "--continuous"]) "/vault" "sync path equals arg"
-  assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--path" "/other" "--continuous"]) "" "duplicate separate --path rejected"
-  assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--path=/other" "--continuous"]) "" "mixed duplicate --path rejected"
-
-  assert-true (argv-is-ob-continuous-sync ["/bin/ob" "sync" "--continuous"]) "direct ob"
-  assert-true (argv-is-ob-continuous-sync ["/bin/node" "/bin/ob" "sync" "--path" "/vault" "--continuous"]) "node ob"
-  assert-true (argv-is-ob-continuous-sync ["node" "/lib/obsidian-headless/cli.js" "sync" "--continuous"]) "resolved ob"
-  for argv in [
-    ["echo" "ob" "sync" "--continuous"]
-    ["ob" "--continuous" "sync"]
-    ["node" "/other/cli.js" "sync" "--continuous"]
-    ["ob" "other" "sync" "--continuous"]
-  ] {
-    assert-true (not (argv-is-ob-continuous-sync $argv)) $"reject unrelated argv ($argv | to nuon)"
-  }
-  let processes = [{ pid: 10, command: "ob sync --continuous" } { pid: 99999999, command: "node /bin/ob sync --continuous" }]
-  let main_argv = ["ob" "sync" "--continuous"]
-  assert-eq (obsidian-sync-process-observation $processes 10 $main_argv true).status "UNPROVEN" "unreadable possible competitor"
-  assert-eq (obsidian-sync-process-observation ($processes | update 1.command "echo ob sync --continuous") 10 $main_argv true).status "PASS" "unrelated missing process"
 
   let orion_serve = {
     TCP: { "7297": { HTTPS: true } }
@@ -254,56 +227,15 @@ def test-service-and-tailscale-contracts [] {
 
 def test-command-observations [tmp: string] {
   let bin = ($tmp | path join "command-stubs")
-  let vault = ($tmp | path join "Projects" "SecondBrain")
-  let alias = ($tmp | path join "alias")
-  mkdir $bin $vault ($tmp | path join "obsidian-headless")
-  touch ($tmp | path join "obsidian-headless" "auth_token")
-  ^ln -s $vault $alias
-  let ob = ($bin | path join "ob")
+  mkdir $bin
   let tailscale = ($bin | path join "tailscale")
-  '#!/bin/sh
-case "$1" in
-  --version) echo 1 ;;
-  sync-list-remote) printf "%s" "$REMOTE" ;;
-  sync-list-local) printf "%s" "$LOCAL" ;;
-  sync-status) printf "%s" "$STATUS" ;;
-  *) exit 1 ;;
-esac' | save $ob
   '#!/bin/sh
 echo "$TAILSCALE_FIXTURE"
 exit 1' | save $tailscale
-  ^chmod +x $ob $tailscale
+  ^chmod +x $tailscale
   let checks = (with-env { PATH: $bin, TAILSCALE_FIXTURE: '{"BackendState":"Running","Self":{"HostName":"orion"}}' } { tailscale-observations "orion" })
   assert-eq (named-observation $checks "Tailscale backend").status "UNPROVEN" "tailscale nonzero overrides Running"
   assert-eq (named-observation $checks "Tailscale self hostname").status "UNPROVEN" "tailscale nonzero cannot establish Self"
-  let ctx = { home: $tmp, config_home: $tmp, uid: "" }
-  let fixture = {
-    PATH: $bin
-    REMOTE: '{"vaults":[{"id":"v"}],"shared":[]}'
-    LOCAL: ({ vaults: [{ id: "v", path: $vault }] } | to json)
-    STATUS: ({ vaultId: "v", vaultPath: $alias } | to json)
-  }
-  let valid = (with-env $fixture { orion-obsidian-observations $ctx })
-  let vault_checks = ["Obsidian login" "SecondBrain sync mapping" "Obsidian vault status"]
-  for name in $vault_checks {
-    assert-eq (named-observation $valid $name).status "PASS" $"($name) with valid lists and canonical vault alias"
-  }
-  for body in ["" "null" "{}" '{"vaults":null}' '{"vaults":[{"id":null}]}'] {
-    let invalid = (with-env ($fixture | merge { REMOTE: $body, LOCAL: $body, STATUS: $body }) { orion-obsidian-observations $ctx })
-    for name in $vault_checks {
-      assert-eq (named-observation $invalid $name).status "UNPROVEN" $"($name) with invalid vault lists"
-    }
-  }
-  for status in [
-    null {}
-    { vaultId: null, vaultPath: $vault }
-    { vaultId: "other", vaultPath: $vault }
-    { vaultId: "v", vaultPath: null }
-    { vaultId: "v", vaultPath: $tmp }
-  ] {
-    let wrong = (with-env ($fixture | update STATUS ($status | to json)) { orion-obsidian-observations $ctx })
-    assert-eq (named-observation $wrong "Obsidian vault status").status "UNPROVEN" "invalid or mismatched vault status"
-  }
 
   let noctalia = ($bin | path join "noctalia")
   '#!/bin/sh

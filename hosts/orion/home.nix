@@ -71,8 +71,7 @@ in
   };
 
   # Exo remains a writable checkout. Nix supplies its host-side build tools;
-  # mise installs the language versions declared by Exo itself. npm continues
-  # to own the optional Obsidian Headless CLI.
+  # mise installs the language versions declared by Exo itself.
   home = {
     packages = [
       hostSetupOnePassword

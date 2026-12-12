@@ -1,8 +1,14 @@
 # ADR 0008: Orion의 SecondBrain Sync를 user service로 운영한다
 
-- 상태: Accepted
+- 상태: Retired (2026-12-13)
 - 날짜: 2026-08-22
-- 후속 소유권 메모: `users.users.jungblee.linger = true`는 Obsidian Sync, T3, rootless Docker가 공유하므로 현재 `hosts/orion/default.nix`가 소유함.
+
+## 2026-12-13 퇴역
+
+Orion의 SecondBrain 연동(`obsidian-sync.service`, 일간 maintenance, 활동 수집,
+주간 비서 및 T3 SecondBrain MCP/Conversation 결합)은 실사용 종료에 따라
+저장소에서 제거했다. 디스크의 기존 체크아웃은 Nix가 삭제하지 않는다. 아래
+내용은 퇴역 전 설계 기록으로 보존한다.
 
 ## 맥락
 

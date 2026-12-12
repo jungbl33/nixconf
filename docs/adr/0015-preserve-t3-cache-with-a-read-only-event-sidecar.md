@@ -1,8 +1,13 @@
 # ADR 0015: cached T3와 read-only event sidecar의 운영 경계를 분리한다
 
-- 상태: Accepted
+- 상태: Retired (2026-12-13)
 - 날짜: 2026-09-01
 - 개정 범위: ADR 0014의 embedded T3 exporter transport만 대체
+
+## 2026-12-13 퇴역
+
+ADR 0014와 함께 read-only SQLite event sidecar(`hosts/orion/activity-capture/`)를
+저장소에서 제거했다. 아래 내용은 퇴역 전 설계 기록으로 보존한다.
 
 ## 맥락
 

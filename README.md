@@ -99,7 +99,7 @@ Start with the manifest for the scope you want to change:
 | Where are local Zed and remote language settings? | `home/apps/zed/desktop.nix` and `home/apps/zed/base.nix` |
 | Where are compositor behavior, shell startup, and theme bootstrap? | `home/desktop/niri.nix`, `noctalia.nix`, and `theme/` |
 | Where are OS + Niri vertical policies (browser, 1Password, input method)? | `roles/jungblee-workstation/{browser-vault,onepassword,input-method}.nix` |
-| Where are Orion's persistent capabilities? | `hosts/orion/t3/`, `activity-capture/`, `secondbrain/`, and `grok-bot.nix` |
+| Where are Orion's persistent capabilities? | `hosts/orion/t3/` and `grok-bot.nix` |
 | Where are package sources, validation, and host diagnostics? | `flake.nix`, `checks/default.nix`, and `scripts/doctor.nu` (`scripts/doctor/`) |
 
 App modules keep their package selection, settings and integration together.
@@ -552,43 +552,15 @@ recovery.
 
 The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
-authentication out of store, exposes Codex, Antigravity, and Claude Code while disabling
-provider updates, and projects the canonical SecondBrain
-stdio MCP through its current mutable checkout. Foreground TaskNotes lookup,
-typed mutation/receipt boundaries, and dependency rules are defined in
-[hosts/orion/t3/t3-conversation-adapter.md](hosts/orion/t3/t3-conversation-adapter.md);
-T3 SQLite and Codex history are runtime presentation while TaskNotes-backed
-SecondBrain Markdown remains semantic authority.
-
-An independent user timer runs bounded maintenance once per day at 04:15 KST
-(with up to 15 minutes of randomized delay) using an ephemeral pinned Codex
-turn and the same typed MCP/state root, without a T3 thread or database. It may
-apply only a model-inferred soft `scheduled` cue through the schedule-specific
-typed tool; cleanup, lifecycle, due, and dependency edits remain proposals, and
-the unattended path never invokes `rolling_planner.py --apply`. See [hosts/orion/secondbrain/secondbrain-runtime.nix](hosts/orion/secondbrain/secondbrain-runtime.nix)
-for the exact provenance and review rules.
-
-Inspect background maintenance with
-`systemctl --user status secondbrain-maintenance.timer` and
-`journalctl --user -u secondbrain-maintenance`. A manual one-shot is
-`systemctl --user start secondbrain-maintenance.service`; success requires a
-typed `no-op`, `needs-review`, or `reconciled` receipt readback.
-
-Inspect transport capture with `systemctl --user status t3-activity-export
-secondbrain-activity-capture.path secondbrain-activity-capture.timer` and
-`journalctl --user -u t3-activity-export -u secondbrain-activity-capture`.
-The exporter reads the live WAL database query-only. A source backlog or
-compatibility failure blocks secretary synthesis while the private spool can
-continue to drain. The secretary timer is a maintenance wake-up. TaskNotes
-owns study progress, work time, and schedules. See
-[ADR 0014](docs/adr/0014-capture-t3-activity-before-weekly-secretary-synthesis.md)
-and [ADR 0015](docs/adr/0015-preserve-t3-cache-with-a-read-only-event-sidecar.md).
+authentication out of store, exposes Codex, Antigravity, and Claude Code while
+disabling provider updates, and runs with `$HOME` as its default working
+directory.
 
 Use an external SSH session for maintenance that can restart T3 (or run
 `host-setup t3-pair` / `host-setup-t3-pair` when creating a temporary local
 port-forwarded pairing token). Select
 **Supervised** before the first message of a fresh thread when approval
-boundaries matter. The service-specific Codex defaults and typed MCP do not
+boundaries matter. The service-specific Codex defaults do not
 override a thread's explicit Full-access request. Repository checkpoint and
 revert ownership follows [ADR 0009](docs/adr/0009-separate-t3-conversation-runtime-from-repository-work.md).
 Use the repository's Jujutsu commands for history changes in colocated
@@ -669,8 +641,7 @@ must render, then check the preview before publishing it.
 1. Register the actual repository directory as a T3 Project, through the app
    or `t3_project_create` with its absolute `workspaceRoot`. Inspect
    `t3_project_list` first: `nixconf` is already registered at
-   `/home/jungblee/nixconf`. Keep ordinary conversation in `Conversation`;
-   neither `$HOME` nor the canonical SecondBrain vault is a substitute project.
+   `/home/jungblee/nixconf`.
 2. Keep implementation and independent review as separate assignments. Give an
    implementation task one outcome, an allowed file scope, and validation
    requirements. Give review a precise commit/diff and a read-only brief;
@@ -754,12 +725,7 @@ agent activity** under the environment's **Settings → Sharing & access**,
 then enable **Device Notifications** and allow OS notifications in the
 mobile app.
 
-T3 run/thread/PR/scheduler state describes execution in the app. Actual task
-completion, study progress, schedules and time entries remain SecondBrain's
-typed state. The V2 activity exporter still excludes scheduled inputs,
-cross-thread handoffs, notifications and other agent-generated messages, and
-deduplicates migrated/snapshot events. Do not add a second foreground capture
-or turn automated activity into user work evidence. See the upstream
+See the upstream
 [project settings](https://github.com/pingdotgg/t3code/blob/main/docs/user/project-settings.md),
 [remote access](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md),
 and [mobile notifications](https://github.com/pingdotgg/t3code/blob/main/docs/user/mobile-notifications.md)
@@ -1005,70 +971,11 @@ latency for avoiding an old executable merely because garbage collection has
 not removed it yet. Plain `comma` and `nix-index` packages are not installed in
 parallel with the database-provided wrappers.
 
-### Obsidian Sync on Orion
-
-Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
-an already-running GUI application. Nix instead provides Node.js and places
-`~/.local/bin` on `PATH`; it does not declaratively install Obsidian Headless.
-After the first activation, run `host-setup obsidian-sync`
-(`host-setup-obsidian-sync`, with `--status`, `--upgrade`, `--vault`, or
-`--force`), or run the underlying setup steps once as mutable operator state:
-
-```nu
-host-setup obsidian-sync
-# Equivalent underlying steps:
-# npm install --global --prefix ~/.local obsidian-headless
-# ob login
-# ob sync-list-remote
-# ob sync-setup --vault "REMOTE_VAULT_NAME_OR_ID" --path /home/jungblee/Projects/SecondBrain
-```
-
-Replace the example vault identifier and absolute path with the intended remote
-and local vault. `sync-setup` prompts for the end-to-end encryption password
-when it is not supplied; do not put that password in this repository or shell
-history.
-
-Orion owns the continuous-sync lifecycle as a `jungblee` systemd user service:
-
-```nu
-systemctl --user status obsidian-sync.service
-journalctl --user -u obsidian-sync.service -f
-systemctl --user restart obsidian-sync.service
-```
-
-The unit uses Nix's Node.js runtime and the mutable `~/.local/bin/ob`, token,
-vault mapping, and vault content owned by `jungblee`. It passes the exact
-`/home/jungblee/Projects/SecondBrain` path, starts from the user manager's
-`default.target`, and restarts ordinary exits after 15 seconds. Linger keeps
-that user manager independent of SSH login sessions. Missing executable, token,
-or vault directory prevents startup rather than creating fake state. After a
-repeated-failure start limit, repair the prerequisite and recover with:
-
-```nu
-systemctl --user reset-failed obsidian-sync.service
-systemctl --user restart obsidian-sync.service
-```
-
-`ob sync-status` exposes vault configuration, not a stable last successful
-transfer timestamp or replication lag. Therefore an active process is lifecycle
-evidence, not proof that the remote replica is current; the doctor notes that
-limit in `Obsidian vault status`. It observes linger, the loaded
-unit, its main PID, one exact continuous process and mutable prerequisites, but
-never installs the npm package, logs in, starts, or restarts the service. The
-current lifecycle and recovery boundary are recorded in
-[ADR 0008](docs/adr/0008-run-secondbrain-sync-as-an-orion-user-service.md),
-which supersedes the historical manual decision in
-[ADR 0004](docs/adr/0004-run-obsidian-sync-manually-in-tmux.md).
-
-The shared `a` alias and tmux bindings are general interactive tools; Obsidian
-Sync runs as a dedicated Orion user service. `a` creates or reattaches the `main` session.
+The shared `a` alias and tmux bindings are general interactive tools across all
+hosts. `a` creates or reattaches the `main` session.
 Detach with `Ctrl-a d`; use `Ctrl-a c` for a window, `Ctrl-a |` / `Ctrl-a -`
 for panes, `Ctrl-a h/j/k/l` to move, `Ctrl-a H/J/K/L` to resize, `Ctrl-a z` to
 zoom, and `Ctrl-a [` for vi-style copy mode.
-
-Note content remains ordinary Markdown for Codex and other tools. The npm
-package, authentication, and vault state are mutable operator data under the
-user's home and XDG directories, not Nix configuration.
 
 ## Laptop power and fingerprint
 
@@ -1486,7 +1393,7 @@ canonical file, then abandon or refine the JJ change.
   invariants in the narrowest concrete capability.
 - Apply DRY to values that must change together, not to things that merely look
   identical today. Unify shared internal protocols inside one subsystem
-  (`hosts/orion/secondbrain/contract.nix`, `home/desktop/theme/default.nix`),
+  (`profiles/t3-setup.nix`, `home/desktop/theme/default.nix`),
   but keep independent host manifests, hardware policies, and lifecycles
   separate even when their current values match.
 - Weigh the cost of removing friction before refactoring. Keep small explicit
@@ -1557,20 +1464,17 @@ T3 providers, and T3 Connect status.
 Turing adds the same workstation checks but skips fingerprint enrollment
 because GX701GX has no declared fingerprint capability. Neumann applies the
 same graphical checks and skips fingerprint and laptop power checks. Orion adds the
-forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
-user-manager linger, the user service and its sole explicit continuous-sync
-process. It also distinguishes the native T3 owner from its waiting runner,
-checks T3 providers and T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
-and ensures no Tailscale Serve target forwards to loopback port 39773 and
-Tailscale Funnel remains disabled. Missing external Tailscale enrollment
-remains `UNPROVEN`; runtime drift after those prerequisites is a failure.
-`Obsidian vault status` notes that the provider exposes no stable last-success
-or replication-lag contract. These are boundary observations, not proof of
+forwarded agent, user-manager linger, and T3 checks: it distinguishes the native T3
+owner from its waiting runner, checks private runtime roots, T3 providers, and T3
+Connect tunnel status, and ensures no Tailscale Serve target forwards to loopback
+port 39773 and Tailscale Funnel remains disabled. Missing external Tailscale
+enrollment remains `UNPROVEN`; runtime drift after those prerequisites is a failure.
+These are boundary observations, not proof of
 complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
 `NH_FLAKE` on all hosts.
 
 The doctor never applies templates, enrolls a fingerprint or Tailscale node,
-changes Serve/Funnel state, performs HTTPS consent, logs into Obsidian, starts a
+changes Serve/Funnel state, performs HTTPS consent, starts a
 service, or restarts a process. After inspecting a failure or unproven
 prerequisite, run `host-setup status` / `host-setup` (or the feature-specific `host-setup-<name>`
 command documented in the relevant section above) and follow

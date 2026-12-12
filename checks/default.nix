@@ -16,10 +16,6 @@
     ;
   lib = pkgs.lib;
 })
-// (import ./secondbrain.nix {
-  inherit orion pkgs;
-  lib = pkgs.lib;
-})
 // (import ./t3.nix {
   inherit
     neumann

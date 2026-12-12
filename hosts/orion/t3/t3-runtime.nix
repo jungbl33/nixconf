@@ -13,20 +13,13 @@
 }:
 
 let
-  orionContract = import ../secondbrain/contract.nix { inherit lib; };
-  inherit (orionContract)
-    userName
-    homeDirectory
-    tasknotesSkill
-    secondbrainExecutable
-    secondbrainState
-    t3State
-    codexHome
-    codexHomeRelative
-    conversationWorkspace
-    codexAuth
-    mkSecondbrainMcpServer
-    ;
+  userName = "jungblee";
+  homeDirectory = "/home/${userName}";
+  t3StateRelative = ".local/state/t3code/orion";
+  codexHomeRelative = ".local/state/codex/t3-orion";
+  t3State = "${homeDirectory}/${t3StateRelative}";
+  codexHome = "${homeDirectory}/${codexHomeRelative}";
+  codexAuth = "${homeDirectory}/.codex/auth.json";
   stableSshAgentSocket = "${homeDirectory}/.ssh/auth_sock";
   t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
@@ -131,47 +124,20 @@ let
     includes = [ "${pkgs.fontconfig.out}/etc/fonts/conf.d" ];
   };
 
-  conversationTools = [
-    "secondbrain_context"
-    "secondbrain_activity_get"
-    "secondbrain_activity_synthesis_apply"
-    "secondbrain_conversation_open"
-    "secondbrain_conversation_get"
-    "secondbrain_conversation_list"
-    "secondbrain_conversation_reconcile"
-    "secondbrain_mutation_apply"
-    "secondbrain_schedule_infer_apply"
-    "secondbrain_mutation_propose"
-    "secondbrain_review_list"
-    "secondbrain_review_resolve"
-    "secondbrain_structural_audit"
-    "secondbrain_semantic_audit_prepare"
-  ];
-
   codexConfig = (pkgs.formats.toml { }).generate "t3-orion-codex-config.toml" {
     approval_policy = "on-request";
     approvals_reviewer = "auto_review";
     check_for_update_on_startup = false;
-    developer_instructions = builtins.readFile ./t3-conversation-adapter.md;
     model = codexModel;
     model_reasoning_effort = codexReasoningEffort;
     sandbox_mode = "workspace-write";
 
     features.tool_call_mcp_elicitation = false;
-
-    projects.${conversationWorkspace}.trust_level = "trusted";
-
-    mcp_servers.secondbrain = mkSecondbrainMcpServer {
-      profile = "foreground";
-      required = false;
-      enabledTools = conversationTools;
-    };
   };
 
   # Reconcile Orion's mutable T3 settings: enforce the three pinned fleet
   # provider instances (dropping rogue entries and retired top-level .providers
-  # keys) while preserving unrelated user preferences, and ensure the
-  # Conversation project exists.
+  # keys) while preserving unrelated user preferences.
   t3SettingsPolicy = pkgs.writeShellApplication {
     name = "t3-orion-prepare-runtime";
     runtimeInputs = [
@@ -211,22 +177,6 @@ let
           launchArgs = "--strict-config";
         };
       }}
-
-      # The pinned CLI has no project-list command. Its exact already-exists
-      # result is the only idempotent success alternative to a new Project.
-      project_output=""
-      expected_exists=${lib.escapeShellArg "An active project already exists for '${conversationWorkspace}'."}
-      if ! project_output="$(${lib.escapeShellArg t3Executable} \
-        --log-level warn \
-        project add \
-        --base-dir ${lib.escapeShellArg t3State} \
-        --title Conversation \
-        ${lib.escapeShellArg conversationWorkspace} 2>&1)"; then
-        if [[ "$project_output" != *"$expected_exists"* ]]; then
-          printf '%s\n' "$project_output" >&2
-          exit 1
-        fi
-      fi
     '';
   };
 
@@ -262,25 +212,21 @@ let
     pkgs.xz
   ];
 
-  secondbrainPreflight = pkgs.writeShellApplication {
-    name = "t3-orion-secondbrain-preflight";
+  t3Preflight = pkgs.writeShellApplication {
+    name = "t3-orion-preflight";
     runtimeInputs = [
       pkgs.coreutils
-      pkgs.git
       pkgs.jq
     ];
     text = ''
       for private_directory in \
         ${lib.escapeShellArg t3State} \
-        ${lib.escapeShellArg codexHome} \
-        ${lib.escapeShellArg secondbrainState} \
-        ${lib.escapeShellArg conversationWorkspace}; do
+        ${lib.escapeShellArg codexHome}; do
         test -d "$private_directory"
         test ! -L "$private_directory"
         test "$(stat -c '%U:%a' "$private_directory")" = ${lib.escapeShellArg "${userName}:700"}
       done
 
-      test -x ${lib.escapeShellArg secondbrainExecutable}
       test -f ${lib.escapeShellArg codexAuth}
       test ! -L ${lib.escapeShellArg codexAuth}
       test -s ${lib.escapeShellArg codexAuth}
@@ -292,9 +238,6 @@ let
         CODEX_HOME=${lib.escapeShellArg codexHome} \
         ${lib.getExe codexPackage} --strict-config app-server --listen stdio:// \
         </dev/null >/dev/null
-
-      ${orionContract.checkBlobHelper}
-      ${orionContract.mkCheckBlobLines orionContract.t3Blobs}
     '';
   };
 
@@ -382,7 +325,6 @@ in
         "${codexHomeRelative}/AGENTS.md".source = ../../../home/agent-reply-policy.md;
         "${codexHomeRelative}/auth.json".source = config.lib.file.mkOutOfStoreSymlink codexAuth;
         "${codexHomeRelative}/config.toml".source = codexConfig;
-        "${codexHomeRelative}/skills/tasknotes".source = config.lib.file.mkOutOfStoreSymlink tasknotesSkill;
       };
 
       home.packages = [
@@ -403,14 +345,11 @@ in
       systemd.user.tmpfiles.rules = [
         "d ${t3State} 0700 - - -"
         "d ${codexHome} 0700 - - -"
-        "d ${secondbrainState} 0700 - - -"
-        "d ${conversationWorkspace} 0700 - - -"
       ];
 
       systemd.user.services.t3code = {
         Unit = {
-          Description = "T3 Code conversation surface on Orion";
-          ConditionFileIsExecutable = secondbrainExecutable;
+          Description = "T3 Code service on Orion";
           ConditionPathExists = codexAuth;
           StartLimitIntervalSec = 300;
           StartLimitBurst = 5;
@@ -423,11 +362,11 @@ in
           Type = "simple";
           ExecStartPre = [
             (lib.getExe desktopPrepare)
-            (lib.getExe secondbrainPreflight)
+            (lib.getExe t3Preflight)
             (lib.getExe t3SettingsPolicy)
           ];
           ExecStart = lib.getExe t3Runner;
-          WorkingDirectory = conversationWorkspace;
+          WorkingDirectory = homeDirectory;
           Restart = "always";
           RestartSec = 5;
           # Invalid bootstrap credentials require repair, not repeated attempts.

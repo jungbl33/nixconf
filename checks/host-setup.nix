@@ -57,10 +57,6 @@ let
     assert !hasCmd "orion" "host-setup-sober";
     assert !hasCmd "torvalds" "host-setup-sober";
     assert !hasCmd "turing" "host-setup-sober";
-    assert hasCmd "orion" "host-setup-obsidian-sync";
-    assert !hasCmd "neumann" "host-setup-obsidian-sync";
-    assert !hasCmd "torvalds" "host-setup-obsidian-sync";
-    assert !hasCmd "turing" "host-setup-obsidian-sync";
     assert hasCmd "orion" "host-setup-t3-pair";
     assert !hasCmd "neumann" "host-setup-t3-pair";
     assert !hasCmd "torvalds" "host-setup-t3-pair";
