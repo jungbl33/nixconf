@@ -96,7 +96,6 @@ let
       name: ws:
       let
         inherit (ws) home;
-        aercConf = home.home.file."${home.xdg.configHome}/aerc/aerc.conf".text or "";
         accountsConf = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".text or "";
         aercFilters = home.programs.aerc.extraConfig.filters or { };
         noctaliaSettings = home.programs.noctalia.settings or { };
@@ -109,12 +108,6 @@ let
       ++ lib.optional (ws.fastmailSetupPkgs == [ ]) "${name}-host-setup-fastmail-missing"
       ++ lib.optional (ws.w3mPkgs == [ ]) "${name}-w3m-missing"
       ++ lib.optional (!(home.programs.aerc.enable or false)) "${name}-aerc-disabled"
-      ++ lib.optional (
-        !lib.hasInfix "unsafe-accounts-conf = true" aercConf
-      ) "${name}-aerc-unsafe-accounts-conf-missing"
-      ++ lib.optional (
-        !lib.hasInfix "html-inline-images = true" aercConf
-      ) "${name}-aerc-html-inline-images-missing"
       ++ lib.optional (
         !lib.hasInfix "/bin/w3m " (aercFilters."text/html" or "")
       ) "${name}-aerc-html-filter-missing"
@@ -156,6 +149,13 @@ let
       !rejectsRecipients [ syntheticRecoveryKey ] validKeys keysWithExtraRecipient
     ) "fastmail-secrets-accepted-extra-mail-recipient"
     ++ lib.optional (!halfProvisionedRejected) "fastmail-secrets-accepted-half-provisioned-age-pair";
+
+  aercConfFiles = lib.mapAttrs (
+    name: ws:
+    pkgs.writeText "${name}-aerc.conf" (
+      ws.home.home.file."${ws.home.xdg.configHome}/aerc/aerc.conf".text or ""
+    )
+  ) workstationPackages;
 
   accountsConfFiles = lib.mapAttrs (
     name: ws:
@@ -242,7 +242,7 @@ in
                 echo "simulated second rename failure" >&2
                 return 1
               fi
-              command mv "$@"
+              command mv "$@" || return $?
               if [[ -n "''${TERM_AFTER_NOTIFY_ONCE:-}" && -f "$TERM_AFTER_NOTIFY_ONCE" && "''${!#}" == "$notify" ]]; then
                 rm -f "$TERM_AFTER_NOTIFY_ONCE"
                 kill -TERM "$BASHPID"
@@ -313,7 +313,13 @@ in
             printf 'runtime-notify' > "$NOTIFY_SECRET_PATH"
             printf 'runtime-mail' > "$MAIL_SECRET_PATH"
             setup --status >/dev/null
-            HOST_ENROLLED=false reject "run 'nh os switch'" --status
+            HOST_ENROLLED=false reject "so this build enrolls fixture" --status
+            rm "$NOTIFY_SECRET_PATH"
+            reject "to decrypt both tokens" --status
+            printf 'runtime-notify' > "$NOTIFY_SECRET_PATH"
+            rm "$MAIL_SECRET_PATH"
+            reject "to decrypt both tokens" --status
+            printf 'runtime-mail' > "$MAIL_SECRET_PATH"
             mv "$mail" "$mail.saved"
             reject "encrypt both tokens" --status
             mv "$mail.saved" "$mail"
@@ -332,8 +338,13 @@ in
             mv "$mail.saved" "$mail"
 
             setup --rekey
-            enroll "${syntheticHostKey}" "$recovery_key"
+            new_host="$TMPDIR/new-host.key"
+            age-keygen -pq=false -o "$new_host"
+            new_host_key=$(age-keygen -y "$new_host")
+            enroll "$new_host_key" "$recovery_key"
             setup --rekey -i "$recovery"
+            test "$(age -d -i "$new_host" "$notify")" = fmu1-rotated
+            test "$(age -d -i "$new_host" "$mail")" = fmu1-mail
             test "$(age -d -i "$recovery" "$notify")" = fmu1-rotated
             test "$(age -d -i "$recovery" "$mail")" = fmu1-mail
             if age -d -i "$AGE_IDENTITY_PATH" "$notify" >/dev/null 2>&1; then
@@ -346,18 +357,30 @@ in
             fi
           )
 
-          # Parse [Fastmail] section in each workstation's accounts.conf.
-          python3 - ${
-            lib.escapeShellArg (builtins.toJSON (lib.mapAttrs (_: toString) accountsConfFiles))
-          } <<'PY'
-          import configparser, json, sys
+          # Parse aerc.conf and [Fastmail] in each workstation's accounts.conf without DEFAULT inheritance.
+          python3 - \
+            ${lib.escapeShellArg (builtins.toJSON (lib.mapAttrs (_: toString) aercConfFiles))} \
+            ${lib.escapeShellArg (builtins.toJSON (lib.mapAttrs (_: toString) accountsConfFiles))} <<'PY'
+          import configparser, json, os, pathlib, shlex, sys
+
           for host, conf_path in json.loads(sys.argv[1]).items():
-              cp = configparser.ConfigParser(interpolation=None)
+              cp = configparser.ConfigParser(interpolation=None, default_section="___NO_DEFAULT___")
+              cp.read(conf_path, encoding="utf-8")
+              assert cp.has_section("general"), (host, cp.sections())
+              assert cp["general"]["unsafe-accounts-conf"] == "true", (host, dict(cp["general"]))
+              assert cp.has_section("viewer"), (host, cp.sections())
+              assert cp["viewer"]["html-inline-images"] == "true", (host, dict(cp["viewer"]))
+
+          for host, conf_path in json.loads(sys.argv[2]).items():
+              cp = configparser.ConfigParser(interpolation=None, default_section="___NO_DEFAULT___")
               cp.read(conf_path, encoding="utf-8")
               assert cp.has_section("Fastmail"), (host, cp.sections())
               sect = cp["Fastmail"]
               assert sect["source"] == "jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session", (host, sect["source"])
-              assert sect["source-cred-cmd"].endswith("/bin/cat /run/agenix/fastmail-jmap-mail"), (host, sect["source-cred-cmd"])
+              cred_argv = shlex.split(sect["source-cred-cmd"])
+              assert len(cred_argv) == 2 and cred_argv[1] == "/run/agenix/fastmail-jmap-mail", (host, cred_argv)
+              cat_path = pathlib.Path(cred_argv[0])
+              assert cat_path.is_absolute() and str(cat_path).startswith("/nix/store/") and cat_path.name == "cat" and os.access(cat_path, os.X_OK), (host, cred_argv)
               assert sect["outgoing"] == "jmap://", (host, sect["outgoing"])
               assert sect["cache-state"] == "true", (host, sect["cache-state"])
           PY
