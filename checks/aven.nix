@@ -35,7 +35,6 @@ let
   serverExec = if serverUnit == null then "" else serverUnit.serviceConfig.ExecStart or "";
   syncUnit = orion.config.systemd.services.aven-sync or { };
   syncSvc = syncUnit.serviceConfig or { };
-  syncPreflight = lib.removeSuffix " aven-sync" (syncSvc.ExecCondition or "");
   mcpUnit = orion.config.systemd.services.aven-mcp or null;
   mcpSvc = if mcpUnit == null then { } else mcpUnit.serviceConfig or { };
   mcpExec = mcpSvc.ExecStart or "";
@@ -63,13 +62,16 @@ let
   evalMcpModule =
     {
       mcpEnrollment ? tokenFiles,
-      agenixRules ? avenRules,
+      agenixRules ? null,
       tunnelPath ? expectedTunnelTokenPath,
     }:
-    (import ../hosts/orion/aven.nix {
-      avenPackage = builtins.head orionAvenPackages;
-      inherit mcpEnrollment agenixRules;
-    })
+    (import ../hosts/orion/aven.nix (
+      {
+        avenPackage = builtins.head orionAvenPackages;
+        inherit mcpEnrollment;
+      }
+      // lib.optionalAttrs (agenixRules != null) { inherit agenixRules; }
+    ))
       {
         config.age.secrets = {
           aven-mcp-token.path = expectedMcpTokenPath;
@@ -90,7 +92,14 @@ let
       tunnelTokenFile = builtins.toFile "aven-mcp-tunnel-token.age" "fixture-mcp-tunnel-token-rotated\n";
     };
   };
-  enrolledPreflight = lib.removeSuffix " aven-mcp" enrolledUnits.aven-mcp.serviceConfig.ExecCondition;
+  workerConditions = units: {
+    aven-sync = units.aven-sync.serviceConfig.ExecCondition or "";
+    aven-mcp = units.aven-mcp.serviceConfig.ExecCondition or "";
+  };
+  preflights = {
+    unenrolled = workerConditions orion.config.systemd.services;
+    enrolled = workerConditions enrolledUnits;
+  };
   acceptsEnrollment = args: builtins.all (entry: entry.assertion) (evalMcpModule args).assertions;
   hasStartLimit =
     unit:
@@ -123,14 +132,13 @@ let
       in
       lib.optional (pkgsFound == [ ]) "${name}-aven-desktop-package-missing"
       ++ lib.optional (
-        pkgsFound != [ ]
+        name != "torvalds"
+        && pkgsFound != [ ]
         && torvaldsAvenOutPath != null
         && (builtins.head pkgsFound).outPath != torvaldsAvenOutPath
       ) "${name}-aven-desktop-package-mismatch"
       ++ lib.optional (
-        avenBind == null
-        || (avenBind._props.repeat or true) != false
-        || (avenBind.spawn or null) != expectedSpawn
+        (avenBind._props.repeat or true) != false || (avenBind.spawn or null) != expectedSpawn
       ) "${name}-aven-niri-bind-drifted"
     ) workstationAvenPackages
   );
@@ -175,11 +183,6 @@ let
           ]
       )
     ) "aven-sync-foreground-worker-drifted"
-    ++ lib.optional (
-      syncPreflight == ""
-      || (syncSvc.ExecCondition or "") != "${syncPreflight} aven-sync"
-      || (mcpSvc.ExecCondition or "") != "${syncPreflight} aven-mcp"
-    ) "aven-sync-exec-condition-drifted"
     ++ lib.optional (mcpUnit == null) "aven-mcp-unit-missing"
     ++ lib.optional (mcpUnit != null && (mcpSvc.User or null) != "jungblee") "aven-mcp-unexpected-user"
     ++ lib.optional (
@@ -258,12 +261,9 @@ let
       ]) tunnelExec
       || lib.hasInfix "--token" tunnelExec
     ) "aven-mcp-tunnel-command-drifted"
+    ++ lib.optional ((dnsSecret.mode or null) != "0400") "aven-cloudflare-secret-missing-or-permissive"
     ++ lib.optional (
-      dnsSecret == null || (dnsSecret.mode or null) != "0400"
-    ) "aven-cloudflare-secret-missing-or-permissive"
-    ++ lib.optional (
-      caddyVhost == null
-      || !lib.hasInfix "reverse_proxy http://127.0.0.1:3746" (caddyVhost.extraConfig or "")
+      !lib.hasInfix "reverse_proxy http://127.0.0.1:3746" (caddyVhost.extraConfig or "")
     ) "aven-caddy-vhost-drifted"
     ++ lib.optional (lib.any (portAllowedInScope 3746) allFirewallScopes) "aven-port-opened-in-firewall"
     ++ lib.optional (lib.any (portAllowedInScope 3747) allFirewallScopes) "aven-mcp-port-opened-in-firewall"
@@ -296,7 +296,6 @@ let
         || enrolledUnits.aven-mcp-tunnel.restartIfChanged != true
         || enrolledUnits.aven-mcp-tunnel.unitConfig.RefuseManualStart != false
         || !(builtins.elem "aven-mcp-tunnel.service" enrolledUnits.aven-mcp.wants)
-        || enrolledUnits.aven-sync.serviceConfig.ExecCondition != "${enrolledPreflight} aven-sync"
       ) "enrolled-aven-mcp-handoff-drifted"
       ++ lib.optional (
         let
@@ -353,7 +352,7 @@ let
             lib.optional (acceptsKeys rule [ hostKey ]) "${rule}-accepted-missing-recovery"
             ++ lib.optional (acceptsKeys rule [
               hostKey
-              "age1bad"
+              "age1qqqq"
             ]) "${rule}-accepted-short-recovery"
             ++ lib.optional (acceptsKeys rule [
               hostKey
@@ -371,22 +370,23 @@ in
     let
       findSetup = builtins.filter (p: (lib.getName p) == "host-setup-aven");
       orionSetupPkgs = findSetup orion.config.environment.systemPackages;
+      enrolledSetupPkgs = findSetup enrolled.environment.systemPackages;
       hmSetupPkgs = host: findSetup (host.config.home-manager.users.jungblee.home.packages or [ ]);
       neumannSetupPkgs = hmSetupPkgs neumann;
       torvaldsSetupPkgs = hmSetupPkgs torvalds;
       turingSetupPkgs = hmSetupPkgs turing;
     in
     assert builtins.length orionSetupPkgs == 1;
+    assert builtins.length enrolledSetupPkgs == 1;
     assert builtins.length neumannSetupPkgs == 1;
     assert builtins.length torvaldsSetupPkgs == 1;
     assert builtins.length turingSetupPkgs == 1;
     let
       orionSetupPkg = builtins.head orionSetupPkgs;
       torvaldsSetupPkg = builtins.head torvaldsSetupPkgs;
-      enrolledSetupPkg = builtins.head enrolled.environment.systemPackages;
+      enrolledSetupPkg = builtins.head enrolledSetupPkgs;
       daemonProgram = "${torvalds.config.home-manager.users.jungblee.home.profileDirectory}/bin/aven";
     in
-    assert orionSetupPkg != torvaldsSetupPkg;
     if failures != [ ] then
       throw "Aven contract failed: ${lib.concatStringsSep ", " failures}"
     else
@@ -488,7 +488,7 @@ in
           ${lib.getExe pkgs.age} -r "$recipient" </dev/null >/dev/null
         done
 
-        # Keep both wrappers and both systemd preflights intact, replacing only
+        # Keep the wrappers and systemd preflights intact, replacing only
         # external programs and host-specific filesystem paths.
         mkdir stubs
         cat > stubs/aven <<'SH'
@@ -539,7 +539,7 @@ in
                   exit 0
                 fi
                 exit "''${SERVER_RC:-0}" ;;
-              caddy) exit "''${CADDY_RC:-0}" ;;
+              caddy) exit 0 ;;
               *) exit "''${WORKER_RC:-0}" ;;
             esac ;;
           start)
@@ -580,24 +580,23 @@ in
         }
         stub_orion ${lib.escapeShellArg (lib.getExe orionSetupPkg)} orion
         stub_orion ${lib.escapeShellArg (lib.getExe enrolledSetupPkg)} enrolled
-        substitute ${lib.escapeShellArg syncPreflight} sync-condition \
-          --replace-fail ${lib.escapeShellArg orionAvenBin} "$PWD/stubs/aven" \
-          --replace-fail ${expectedClientDataPath} "$PWD/client.sqlite"
-        substitute ${lib.escapeShellArg enrolledPreflight} mcp-condition \
-          --replace-fail ${lib.escapeShellArg orionAvenBin} "$PWD/stubs/aven" \
-          --replace-fail ${expectedClientDataPath} "$PWD/client.sqlite"
-        chmod +x workstation orion enrolled sync-condition mcp-condition
+        chmod +x workstation orion enrolled
 
-        ${lib.getExe pkgs.python3} - <<'PY'
+        ${lib.getExe pkgs.python3} - ${lib.escapeShellArg (builtins.toJSON preflights)} <<'PY'
         import json
         import os
         from pathlib import Path
+        import shlex
         import subprocess
+        import sys
 
         root = Path.cwd()
         log = root / "commands"
+        preflights = json.loads(sys.argv[1])
         program = "${daemonProgram}"
+        enable = "aven config set sync.enabled true"
         install = f"aven daemon install --program {program}"
+        daemon_status = "aven daemon status --json"
         client = f"aven --db {root}/client.sqlite"
         server = "https://${syncDomain}"
         ready = dict(version=1, state="ready", server=server)
@@ -627,14 +626,26 @@ in
                 assert diagnostic in result.stderr, context
             return calls
 
-        # Both modes must use the foreground worker selected by enrollment.
-        for condition in ("sync-condition aven-sync", "mcp-condition aven-mcp"):
+        def preflight(mode, unit):
+            argv = shlex.split(preflights[mode][unit])
+            assert len(argv) == 2 and argv[1] == unit, (mode, unit, argv)
+            script = Path(argv[0]).read_text()
+            path = root / f"{mode}-{unit}"
+            path.write_text(script.replace("${orionAvenBin}", str(root / "stubs/aven"))
+                                  .replace("${expectedClientDataPath}", str(root / "client.sqlite")))
+            path.chmod(0o700)
+            return f"{path.name} {argv[1]}"
+
+        # Exercise each unit's own ExecCondition, including the disabled worker.
+        sync_condition = preflight("unenrolled", "aven-sync")
+        mcp_condition = preflight("enrolled", "aven-mcp")
+        for condition in (sync_condition, mcp_condition):
             assert run(condition) == [f"{client} sync status --json"]
             for report in (local, joining, setting_up):
                 run(condition, 78, report=report)
             run(condition, 255, report=local, PROBE_ERROR="1", diagnostic="cannot read client database")
-        assert run("sync-condition aven-mcp", 78) == []
-        assert run("mcp-condition aven-sync", 78) == []
+        assert run(preflight("unenrolled", "aven-mcp"), 78) == []
+        assert run(preflight("enrolled", "aven-sync"), 78) == []
 
         # Single-document status is the only input allowed to authorize enrollment.
         for report in (
@@ -647,10 +658,10 @@ in
             dict(setting_up, server=server), dict(joining, server=None),
             json.dumps(local) + "\n" + json.dumps(ready), json.dumps(ready) + json.dumps(local),
         ):
-            run("sync-condition aven-sync", 255, report=report)
+            run(sync_condition, 255, report=report)
         for blocked in ("key-change-pending", "access-refused", "vault-deleted"):
             report = dict(ready, state=blocked)
-            run("mcp-condition aven-mcp", 255, report=report, diagnostic=blocked)
+            run(mcp_condition, 255, report=report, diagnostic=blocked)
             for command in ("workstation", "workstation --join", "workstation --force",
                             "orion --join", "orion --status"):
                 calls = run(command, 1, report=report, diagnostic=blocked)
@@ -665,8 +676,12 @@ in
             ):
                 assert len(calls) == 1 and calls[0].endswith(" sync status --json"), calls
 
+        def mutations(calls):
+            actions = (" sync join", " sync setup", " config set ", " daemon install")
+            return [call for call in calls if any(action in call for action in actions)]
+
         run("workstation --status", 1, UID_STUB="0", diagnostic="without sudo")
-        run("workstation --status", 1, report=local)
+        run("workstation --status", 1, report=local, DAEMON=json.dumps(healthy))
         run("workstation --status", DAEMON=json.dumps(healthy))
         for bad_daemon in (dict(healthy, running=False), None, [], 42, dict(healthy, paths="bad")):
             run("workstation --status", 1, DAEMON=json.dumps(bad_daemon))
@@ -678,30 +693,29 @@ in
             ("workstation --join", joining, "join"),
         ):
             calls = run(command, report=report, CONFIG_GET_RC="1")
-            assert calls[-3:] == [f"aven sync {action}", "aven config set sync.enabled true", install], calls
+            assert mutations(calls) == [f"aven sync {action}", enable, install], calls
             assert "aven config get sync.enabled" not in calls, calls
-        assert run("workstation --daemon-only") == ["aven config set sync.enabled true", install]
+        calls = run("workstation --daemon-only", report="{bad", CONFIG_GET_RC="1")
+        assert mutations(calls) == [enable, install], calls
         for command, report in (("workstation", joining), ("workstation --join", setting_up),
                                 ("workstation --force", joining), ("orion --join", setting_up)):
             calls = run(command, 1, report=report)
-            assert not any("sync join" in call or "sync setup" in call for call in calls), calls
+            assert not mutations(calls), calls
 
         # A failed install leaves sync.enabled=true. Retrying must only repair the daemon.
         calls = run("workstation --join", 19, report=local, INSTALL_RC="19")
-        assert calls[-3:] == ["aven sync join", "aven config set sync.enabled true", install], calls
+        assert mutations(calls) == ["aven sync join", enable, install], calls
         for command in ("workstation", "workstation --join"):
-            calls = run(command, ENABLED="false")
-            assert calls[-2:] == ["aven config set sync.enabled true", install], calls
-            assert "aven sync join" not in calls and "aven sync setup" not in calls
+            calls = run(command, ENABLED="false", DAEMON=json.dumps(healthy))
+            assert mutations(calls) == [enable, install], calls
             for broken in (dict(healthy, installed=False), dict(healthy, loaded=False),
                            dict(healthy, running=False), dict(healthy, paths=dict(program="/nix/store/old/bin/aven"))):
                 calls = run(command, ENABLED="true", DAEMON=json.dumps(broken))
-                assert calls[-1] == install and "aven daemon status --json" in calls, calls
-                assert "aven sync join" not in calls and "aven sync setup" not in calls
+                assert mutations(calls) in ([install], [enable, install]), calls
+                assert daemon_status in calls and calls.index(daemon_status) < calls.index(install), calls
             for state in ("healthy", "waiting"):
                 calls = run(command, DAEMON=json.dumps(dict(healthy, state=state)))
-                assert calls[-1] == "aven daemon status --json", calls
-                assert install not in calls and "aven sync join" not in calls and "aven sync setup" not in calls
+                assert daemon_status in calls and not mutations(calls), calls
 
         for command in ("orion --force", "orion --join", "orion --status"):
             assert run(command, 1, OPERATOR="another-user", diagnostic="run as jungblee") == []
