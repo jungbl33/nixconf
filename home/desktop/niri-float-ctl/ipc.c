@@ -652,6 +652,20 @@ bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move) {
     return nirius_request(sock_path, payload, NULL);
 }
 
+bool nirius_scratchpad_remove(const char *sock_path, uint64_t id) {
+    char payload[128];
+    int n = snprintf(
+        payload,
+        sizeof(payload),
+        "{\"ScratchpadRemove\":{\"id\":%llu}}",
+        (unsigned long long)id
+    );
+    if (n <= 0 || (size_t)n >= sizeof(payload)) {
+        return false;
+    }
+    return nirius_request(sock_path, payload, NULL);
+}
+
 bool nirius_list_scratchpad(const char *sock_path, id_list_t *ids_out) {
     char *text = NULL;
     if (!nirius_request(sock_path, "\"ListScratchpad\"", &text)) {

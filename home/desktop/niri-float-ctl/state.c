@@ -5,7 +5,9 @@
 #include <jansson.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void load_id_array(json_t *obj, const char *key, id_list_t *out) {
@@ -107,7 +109,7 @@ static json_t *build_pruned_parked_array(const parked_list_t *src, const win_lis
 
 void local_state_save(const char *path, const local_state_t *st, const win_list_t *live_wins) {
     char tmp_path[PATH_MAX];
-    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path, (long)getpid());
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", path);
     if (n <= 0 || (size_t)n >= sizeof(tmp_path)) {
         return;
     }
@@ -128,9 +130,24 @@ void local_state_save(const char *path, const local_state_t *st, const win_list_
     json_object_set_new(root, "hidden_ids", jhidden);
     json_object_set_new(root, "parked_floats", jparked);
 
-    int rc = json_dump_file(root, tmp_path, JSON_COMPACT);
+    int fd = mkstemp(tmp_path);
+    if (fd < 0) {
+        json_decref(root);
+        return;
+    }
+    (void)fchmod(fd, 0600);
+    FILE *fp = fdopen(fd, "w");
+    if (!fp) {
+        close(fd);
+        (void)unlink(tmp_path);
+        json_decref(root);
+        return;
+    }
+
+    int rc = json_dumpf(root, fp, JSON_COMPACT);
+    int close_rc = fclose(fp);
     json_decref(root);
-    if (rc == 0) {
+    if (rc == 0 && close_rc == 0) {
         if (rename(tmp_path, path) != 0) {
             (void)unlink(tmp_path);
         }

@@ -107,6 +107,7 @@ void niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pc
 
 bool nirius_list_scratchpad(const char *sock_path, id_list_t *ids_out);
 bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move);
+bool nirius_scratchpad_remove(const char *sock_path, uint64_t id);
 bool nirius_scratchpad_hide_all(const char *sock_path);
 bool nirius_scratchpad_show_all(const char *sock_path);
 bool nirius_float_park(const char *sock_path, uint64_t home_ws_id, const id_list_t *ids);

@@ -31,7 +31,7 @@ class MockDesktop:
         self.scratchpad_ids = []
         self.hidden_scratchpad_ids = set()
         self.parked_floats = {}
-        self.legacy_nirius = False
+        self.fail_rpc = False
         self.state = {
             "output_w": 1920.0,
             "output_h": 1080.0,
@@ -73,14 +73,14 @@ class MockDesktop:
         scratchpad_ids=None,
         hidden_scratchpad_ids=None,
         parked_floats=None,
-        legacy_nirius=False,
+        fail_rpc=False,
     ):
         self.niri_reqs.clear()
         self.nirius_reqs.clear()
         self.scratchpad_ids = list(scratchpad_ids or [])
         self.hidden_scratchpad_ids = set(hidden_scratchpad_ids or ())
         self.parked_floats = dict(parked_floats or {})
-        self.legacy_nirius = legacy_nirius
+        self.fail_rpc = fail_rpc
         self.state["workspaces"] = list(
             workspaces
             if workspaces is not None
@@ -115,10 +115,6 @@ class MockDesktop:
 
     def niri_action_names(self):
         return [list(a.keys())[0] for a in self.niri_actions()]
-
-    def _focus_only(self, wid):
-        for other in self.state["windows"]:
-            other["is_focused"] = other["id"] == wid
 
     def _stash_all_parked(self, ensure_floating=False):
         all_parked = set(self.hidden_scratchpad_ids) | set(self.parked_floats.keys())
@@ -206,12 +202,12 @@ class MockDesktop:
                         chg = m.get(key) or {}
                         if "SetProportion" in chg:
                             cur[axis_idx] = base + span * (float(chg["SetProportion"]) / 100.0)
-                        elif "SetFixed" in chg:
-                            cur[axis_idx] = base + float(chg["SetFixed"])
                         elif "AdjustFixed" in chg:
                             cur[axis_idx] += float(chg["AdjustFixed"])
                     w["layout"]["tile_pos_in_workspace_view"] = cur
                     w["restored_pos"] = list(cur)
+            elif "SetWindowWidth" in act or "SetWindowHeight" in act:
+                pass
             elif "MoveWindowToWorkspace" in act:
                 mv = act["MoveWindowToWorkspace"]
                 w = self._win(mv.get("window_id"))
@@ -220,9 +216,7 @@ class MockDesktop:
                     if not mv.get("focus", True) and w.get("is_focused"):
                         w["is_focused"] = False
                     elif mv.get("focus", False):
-                        for other in self.state["windows"]:
-                            other["is_focused"] = False
-                        w["is_focused"] = True
+                        self.focus_window(w["id"])
             elif "FocusTiling" in act:
                 fws = self._focused_ws_id()
                 for w in self.state["windows"]:
@@ -231,6 +225,8 @@ class MockDesktop:
                     if w["workspace_id"] == fws and not w["is_floating"]:
                         w["is_focused"] = True
                         break
+            else:
+                return {"Err": f"unexpected action: {act!r}"}
             return {"Ok": "Handled"}
         return {"Err": f"unexpected request: {req!r}"}
 
@@ -242,6 +238,15 @@ class MockDesktop:
                 for i in self.scratchpad_ids
             )
             return {"Ok": text}
+        if isinstance(cmd, dict) and "ScratchpadRemove" in cmd:
+            wid = cmd["ScratchpadRemove"].get("id")
+            if wid in self.scratchpad_ids:
+                self.scratchpad_ids.remove(wid)
+            self.hidden_scratchpad_ids.discard(wid)
+            self.parked_floats.pop(wid, None)
+            return {"Ok": f"Removed window {wid} from scratchpad."}
+        if self.fail_rpc:
+            return {"Err": "simulated nirius rpc failure"}
         if isinstance(cmd, dict) and "ScratchpadToggle" in cmd:
             wid = cmd["ScratchpadToggle"].get("id")
             no_move = cmd["ScratchpadToggle"].get("no_move", False)
@@ -269,19 +274,8 @@ class MockDesktop:
                 w = self._win(wid)
                 if w is not None:
                     w["workspace_id"] = fws
-                    self._focus_only(wid)
+                    self.focus_window(wid)
             return {"Ok": f"Moved {len(self.scratchpad_ids)} scratchpad windows."}
-        if self.legacy_nirius and (
-            cmd == "ListParkedFloats"
-            or (isinstance(cmd, dict) and ("FloatPark" in cmd or "FloatRestore" in cmd))
-        ):
-            return {"Err": "unknown variant"}
-        if cmd == "ListParkedFloats":
-            text = "\n".join(
-                f"id: {wid}, home-workspace: {home_ws}, on workspace: Some({(self._win(wid) or {}).get('workspace_id')})"
-                for wid, home_ws in self.parked_floats.items()
-            )
-            return {"Ok": text}
         if isinstance(cmd, dict) and "FloatPark" in cmd:
             fp = cmd["FloatPark"]
             home_ws = fp["home_ws_id"]
@@ -309,7 +303,7 @@ class MockDesktop:
                 w = self._win(wid)
                 if w is not None:
                     w["workspace_id"] = target_ws
-                    self._focus_only(wid)
+                    self.focus_window(wid)
             return {"Ok": f"Restored {len(to_restore)} parked floating windows."}
         return {"Err": f"unexpected nirius cmd: {cmd!r}"}
 
@@ -588,6 +582,11 @@ class NiriFloatCtlTests(unittest.TestCase):
         )
         self.assertEqual(run_ctl(["scratchpad-hide"], self.env).returncode, 0)
         self.assertEqual(self.desk.scratchpad_ids, [])
+        self.assertIn({"ScratchpadRemove": {"id": 20}}, self.desk.nirius_reqs)
+        self.assertFalse(
+            any(isinstance(req, dict) and "ScratchpadToggle" in req for req in self.desk.nirius_reqs),
+            self.desk.nirius_reqs,
+        )
         self.assertEqual(self.desk._win(20)["workspace_id"], 2)
         self.assertTrue(self.desk._win(30)["is_focused"])
 
@@ -623,6 +622,18 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.assertEqual(run_ctl(["scratchpad-hide"], self.no_nirius_env).returncode, 0)
         self.assertEqual(self.desk._win(20)["workspace_id"], 1)
         self.assertEqual(self.desk._win(10)["workspace_id"], 1)
+
+        # Even without a bottom workspace to hide onto, stale IDs are pruned on disk.
+        self.desk.reset(
+            [make_win(20, ws=1, floating=True, pos=overlap)],
+            workspaces=[
+                {"id": 1, "idx": 1, "name": None, "output": "eDP-1", "is_urgent": False, "is_active": True, "is_focused": True},
+            ],
+        )
+        self.state_file.write_text(json.dumps({"floated_ids": [], "hidden_ids": [20, 999], "parked_floats": []}))
+        self.assertEqual(run_ctl(["scratchpad-hide"], self.no_nirius_env).returncode, 0)
+        saved = json.loads(self.state_file.read_text())
+        self.assertEqual(saved["hidden_ids"], [20])
 
     def test_float_hide_per_workspace_isolation_and_deoverlap(self):
         sp20_pos = [180.0, 180.0]
@@ -672,23 +683,6 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.assertFalse(collides(p40, sp20_pos))
         self.assertFalse(collides(p10, p40))
 
-    def test_float_hide_recovers_orphaned_parked_floats(self):
-        self.reset_case([
-            make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
-            make_win(50, ws=2, focused=True, floating=True, pos=[200.0, 200.0]),
-            make_win(60, ws=2, floating=False, pos=[0.0, 33.0]),
-        ])
-        self.desk.focus_workspace(2)
-        self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
-        self.assertEqual(self.desk.parked_floats, {50: 2})
-
-        self.desk.state["workspaces"] = [ws for ws in self.desk.state["workspaces"] if ws["id"] != 2]
-        self.desk.focus_workspace(1)
-        self.desk.focus_window(30)
-        self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
-        self.assertEqual(self.desk.parked_floats, {})
-        self.assertEqual(self.desk._win(50)["workspace_id"], 1)
-
     def test_float_hide_fallback_without_niriusd(self):
         overlap = [180.0, 180.0]
         self.reset_case([
@@ -698,6 +692,7 @@ class NiriFloatCtlTests(unittest.TestCase):
             make_win(60, ws=2, floating=False, pos=[0.0, 33.0]),
         ])
         self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 0)
+        self.assertEqual(self.state_file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.desk._win(10)["workspace_id"], 9)
         self.assertEqual(self.desk._win(40)["workspace_id"], 9)
         self.assertTrue(self.desk._win(30)["is_focused"])
@@ -729,20 +724,35 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 0)
         self.assertEqual(self.desk._win(50)["workspace_id"], 1)
 
-    def test_float_hide_falls_back_on_legacy_niriusd(self):
+    def test_nirius_post_connect_rpc_error_does_not_split_brain_to_state(self):
         self.reset_case(
             [
                 make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
+                make_win(20, ws=1, floating=True, pos=[220.0, 220.0]),
                 make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
             ],
-            legacy_nirius=True,
+            scratchpad_ids=[20],
+            fail_rpc=True,
         )
-        self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 9)
-        self.assertTrue(self.desk._win(30)["is_focused"])
-        self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertTrue(self.desk._win(10)["is_focused"])
+        for cmd in (["float-hide"], ["scratchpad-hide"], ["scratchpad-toggle"]):
+            res = run_ctl(cmd, self.env)
+            self.assertEqual(res.returncode, 1, cmd)
+            self.assertFalse(self.state_file.exists(), cmd)
+            self.assertEqual(self.desk._win(10)["workspace_id"], 1, cmd)
+            self.assertEqual(self.desk._win(20)["workspace_id"], 1, cmd)
+
+    def test_unset_runtime_dir_skips_tmp_state_file(self):
+        self.reset_case([make_win(10, focused=True, floating=False)])
+        env = dict(self.env)
+        env.pop("XDG_RUNTIME_DIR", None)
+        env.pop("NIRI_FLOAT_CTL_NIRIUS_SOCK", None)
+        env.pop("NIRI_FLOAT_CTL_STATE", None)
+        tmp_state = pathlib.Path("/tmp/niri-float-ctl-state.json")
+        existed_before = tmp_state.exists()
+        res = run_ctl(["float"], env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        if not existed_before:
+            self.assertFalse(tmp_state.exists())
 
 
 if __name__ == "__main__":

@@ -75,7 +75,7 @@ static bool sync_live_scratchpad(const char *sock_path, const win_list_t *wins, 
         uint64_t id = raw_sp.items[i];
         const win_info_t *w = win_list_find(wins, id);
         if (!is_eligible_float(w)) {
-            (void)nirius_toggle_id(sock_path, id, true);
+            (void)nirius_scratchpad_remove(sock_path, id);
         } else {
             (void)id_list_push(live_sp_out, id);
         }
@@ -417,21 +417,21 @@ cleanup:
     return rc;
 }
 
-static bool float_hide_via_nirius(
+static nirius_outcome_t float_hide_via_nirius(
     niri_conn_t *c,
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap
 ) {
     if (!cfg->has_nirius_sock) {
-        return false;
+        return NIRIUS_FALLBACK;
     }
 
     id_list_t live_sp = {0};
     if (!sync_live_scratchpad(cfg->nirius_sock, &snap->wins, &live_sp)) {
-        return false;
+        return NIRIUS_FALLBACK;
     }
 
-    bool handled = false;
+    nirius_outcome_t res = NIRIUS_ERROR;
     id_list_t visible_ordinary = {0};
     collect_visible_ordinary_floats(&snap->wins, &live_sp, snap->focused_ws.id, &visible_ordinary);
 
@@ -439,13 +439,13 @@ static bool float_hide_via_nirius(
         bool focused_was_ordinary =
             snap->fw_status == FOCUSED_WIN_OK && id_list_contains(&visible_ordinary, snap->fw.id);
         if (nirius_float_park(cfg->nirius_sock, snap->focused_ws.id, &visible_ordinary)) {
-            handled = true;
+            res = NIRIUS_HANDLED;
             if (focused_was_ordinary) {
                 (void)niri_focus_tiling(c);
             }
         }
     } else if (nirius_float_restore(cfg->nirius_sock, snap->focused_ws.id)) {
-        handled = true;
+        res = NIRIUS_HANDLED;
         win_list_t after_wins = {0};
         if (niri_query_windows(c, &after_wins)) {
             id_list_t restored = {0};
@@ -460,7 +460,7 @@ static bool float_hide_via_nirius(
 
     id_list_free(&visible_ordinary);
     id_list_free(&live_sp);
-    return handled;
+    return res;
 }
 
 static void float_hide_via_state(
@@ -537,11 +537,17 @@ static int cmd_float_hide(niri_conn_t *c, const ctl_config_t *cfg) {
     if (!desktop_snapshot_load(c, &snap)) {
         return 1;
     }
-    if (snap.has_focused_ws && !float_hide_via_nirius(c, cfg, &snap)) {
-        float_hide_via_state(c, cfg, &snap);
+    int rc = 0;
+    if (snap.has_focused_ws) {
+        nirius_outcome_t nirius_res = float_hide_via_nirius(c, cfg, &snap);
+        if (nirius_res == NIRIUS_ERROR) {
+            rc = 1;
+        } else if (nirius_res == NIRIUS_FALLBACK) {
+            float_hide_via_state(c, cfg, &snap);
+        }
     }
     desktop_snapshot_free(&snap);
-    return 0;
+    return rc;
 }
 
 static nirius_outcome_t scratchpad_toggle_via_nirius(
@@ -559,7 +565,7 @@ static nirius_outcome_t scratchpad_toggle_via_nirius(
         return NIRIUS_FALLBACK;
     }
 
-    nirius_outcome_t res = NIRIUS_FALLBACK;
+    nirius_outcome_t res = NIRIUS_ERROR;
     uint64_t win_id = snap->fw.id;
     if (id_list_contains(&live_sp, win_id)) {
         if (nirius_toggle_id(cfg->nirius_sock, win_id, true)) {
@@ -667,18 +673,18 @@ cleanup:
     return rc;
 }
 
-static bool scratchpad_hide_via_nirius(
+static nirius_outcome_t scratchpad_hide_via_nirius(
     niri_conn_t *c,
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap
 ) {
     if (!cfg->has_nirius_sock) {
-        return false;
+        return NIRIUS_FALLBACK;
     }
 
     id_list_t live_sp = {0};
     if (!sync_live_scratchpad(cfg->nirius_sock, &snap->wins, &live_sp)) {
-        return false;
+        return NIRIUS_FALLBACK;
     }
 
     id_list_t visible_sp = {0};
@@ -691,26 +697,26 @@ static bool scratchpad_hide_via_nirius(
     bool focused_was_sp =
         snap->fw_status == FOCUSED_WIN_OK && id_list_contains(&visible_sp, snap->fw.id);
 
-    bool handled = false;
+    nirius_outcome_t res = NIRIUS_ERROR;
     if (visible_sp.len > 0) {
         if (nirius_scratchpad_hide_all(cfg->nirius_sock)) {
-            handled = true;
+            res = NIRIUS_HANDLED;
             if (focused_was_sp) {
                 (void)niri_focus_tiling(c);
             }
         }
     } else if (live_sp.len > 0) {
         if (nirius_scratchpad_show_all(cfg->nirius_sock)) {
-            handled = true;
+            res = NIRIUS_HANDLED;
             deoverlap_floating_windows(c, snap->focused_ws.id, &live_sp);
         }
     } else {
-        handled = true;
+        res = NIRIUS_HANDLED;
     }
 
     id_list_free(&visible_sp);
     id_list_free(&live_sp);
-    return handled;
+    return res;
 }
 
 static void scratchpad_hide_via_state(
@@ -753,8 +759,6 @@ static void scratchpad_hide_via_state(
             }
             dirty = true;
             focus_tiling = focused_was_sp;
-        } else {
-            dirty = false;
         }
     } else if (stashed_sp.len > 0) {
         for (size_t i = 0; i < stashed_sp.len; i++) {
@@ -787,11 +791,17 @@ static int cmd_scratchpad_hide(niri_conn_t *c, const ctl_config_t *cfg) {
     if (!desktop_snapshot_load(c, &snap)) {
         return 1;
     }
-    if (snap.has_focused_ws && !scratchpad_hide_via_nirius(c, cfg, &snap)) {
-        scratchpad_hide_via_state(c, cfg, &snap);
+    int rc = 0;
+    if (snap.has_focused_ws) {
+        nirius_outcome_t nirius_res = scratchpad_hide_via_nirius(c, cfg, &snap);
+        if (nirius_res == NIRIUS_ERROR) {
+            rc = 1;
+        } else if (nirius_res == NIRIUS_FALLBACK) {
+            scratchpad_hide_via_state(c, cfg, &snap);
+        }
     }
     desktop_snapshot_free(&snap);
-    return 0;
+    return rc;
 }
 
 /* --- Startup configuration & dispatch --- */
@@ -830,36 +840,40 @@ static bool load_config(ctl_config_t *cfg) {
     cfg->niri_sock = niri_sock;
 
     const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
-    if (!runtime_dir || runtime_dir[0] == '\0') {
-        runtime_dir = "/tmp";
-    }
+    bool has_runtime_dir = runtime_dir && runtime_dir[0] != '\0';
     const char *wayland_display = getenv("WAYLAND_DISPLAY");
     if (!wayland_display || wayland_display[0] == '\0') {
         wayland_display = "unknown";
     }
 
     const char *nirius_override = getenv("NIRI_FLOAT_CTL_NIRIUS_SOCK");
-    int n_nirius = (nirius_override && nirius_override[0] != '\0')
-                       ? snprintf(cfg->nirius_sock, sizeof(cfg->nirius_sock), "%s", nirius_override)
-                       : snprintf(
-                             cfg->nirius_sock,
-                             sizeof(cfg->nirius_sock),
-                             "%s/nirius-%s.sock",
-                             runtime_dir,
-                             wayland_display
-                         );
-    cfg->has_nirius_sock = n_nirius > 0 && (size_t)n_nirius < sizeof(cfg->nirius_sock);
+    if (nirius_override && nirius_override[0] != '\0') {
+        int n_nirius = snprintf(cfg->nirius_sock, sizeof(cfg->nirius_sock), "%s", nirius_override);
+        cfg->has_nirius_sock = n_nirius > 0 && (size_t)n_nirius < sizeof(cfg->nirius_sock);
+    } else if (has_runtime_dir) {
+        int n_nirius = snprintf(
+            cfg->nirius_sock,
+            sizeof(cfg->nirius_sock),
+            "%s/nirius-%s.sock",
+            runtime_dir,
+            wayland_display
+        );
+        cfg->has_nirius_sock = n_nirius > 0 && (size_t)n_nirius < sizeof(cfg->nirius_sock);
+    }
 
     const char *state_override = getenv("NIRI_FLOAT_CTL_STATE");
-    int n_state = (state_override && state_override[0] != '\0')
-                      ? snprintf(cfg->state_path, sizeof(cfg->state_path), "%s", state_override)
-                      : snprintf(
-                            cfg->state_path,
-                            sizeof(cfg->state_path),
-                            "%s/niri-float-ctl-state.json",
-                            runtime_dir
-                        );
-    cfg->has_state_path = n_state > 0 && (size_t)n_state < sizeof(cfg->state_path);
+    if (state_override && state_override[0] != '\0') {
+        int n_state = snprintf(cfg->state_path, sizeof(cfg->state_path), "%s", state_override);
+        cfg->has_state_path = n_state > 0 && (size_t)n_state < sizeof(cfg->state_path);
+    } else if (has_runtime_dir) {
+        int n_state = snprintf(
+            cfg->state_path,
+            sizeof(cfg->state_path),
+            "%s/niri-float-ctl-state.json",
+            runtime_dir
+        );
+        cfg->has_state_path = n_state > 0 && (size_t)n_state < sizeof(cfg->state_path);
+    }
     return true;
 }
 
