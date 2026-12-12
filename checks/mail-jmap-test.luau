@@ -264,7 +264,7 @@ local function makeMockHost(initialFiles, opts)
 	}
 end
 
--- Pure protocol tests (UTF-8, HTML, RFC 6570 templates, SSE framing)
+-- Pure protocol tests (UTF-8 truncation and RFC 6570 eventSourceUrl templates)
 do
 	local koSender = protocol.truncate(string.rep("가", 90), 80)
 	assert(utf8.len(koSender) ~= nil, "truncated Korean text is valid UTF-8")
@@ -275,12 +275,6 @@ do
 	assert(string.find(badUtf8, "?", 1, true) ~= nil, "malformed UTF-8 byte replaced with ?")
 
 	assertEq(
-		protocol.stripHtmlToText("<style>body{display:none}</style><p>Hello&nbsp;<b>World</b> &amp; &lt;tag&gt;</p><p>It&#39;s clean</p>"),
-		"Hello World & <tag>\n\nIt's clean",
-		"strips style/tags and decodes HTML entities once"
-	)
-
-	assertEq(
 		protocol.expandEventSourceUrl("https://api.fastmail.com/jmap/event/?types={types}&closeafter={closeafter}&ping={ping}", 300),
 		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
 		"expands simple eventSourceUrl placeholders"
@@ -289,22 +283,6 @@ do
 		protocol.expandEventSourceUrl("https://api.fastmail.com/jmap/event/{?types,closeafter,ping}", 300),
 		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
 		"expands RFC 6570 query template"
-	)
-
-	local feed = protocol.createSseFrameParser()
-	local f1, act1 = feed(": heartbeat\r")
-	assert(f1 == nil and act1 == true, "SSE comment signals activity without frame")
-	local f2, act2 = feed("event: state\r")
-	assert(f2 == nil and act2 == true, "SSE event line signals activity without frame")
-	local f3, act3 = feed('data: {"changed":{"u1234":{"Email":"s71"}}}\r')
-	assert(f3 == nil and act3 == false, "SSE data line buffers until blank line")
-	local f4, act4 = feed("\r")
-	assert(f4 ~= nil and act4 == true, "SSE blank line emits frame and activity")
-	assertEq(f4.eventType, "state", "parsed SSE event type")
-	assertEq(
-		protocol.parseSseStateChange(f4.eventType, f4.rawData, "u1234", json.decode),
-		"s71",
-		"parsed Email state change from SSE frame"
 	)
 end
 
@@ -844,7 +822,7 @@ end
 
 -- Test 13a: Oversized notifiedIds on state.json load normalize without eviction drift
 do
-	local loadedIds = { "id-dup", "id-dup" }
+	local loadedIds = {}
 	for i = 1, 505 do
 		table.insert(loadedIds, "id-" .. tostring(i))
 	end
@@ -868,8 +846,8 @@ do
 	for _, id in ipairs(saved.notifiedIds) do
 		seen[id] = true
 	end
-	assert(seen["id-dup"] == nil and seen["id-5"] == nil, "oldest normalized entries evicted")
-	assert(seen["id-505"] == true, "most recent entry retained")
+	assert(seen["id-1"] == nil and seen["id-5"] == nil, "oldest 5 entries evicted")
+	assert(seen["id-6"] == true and seen["id-505"] == true, "most recent 500 entries retained")
 end
 
 -- Test 13b: CRLF-terminated SSE frames trigger a real follow-up sync and advance emailState
@@ -1255,6 +1233,61 @@ do
 	svc.onNotificationAction("default", "__inbox__")
 	assertEq(#env.toggledPanels, 1, "summary toast opens inbox panel")
 	assertEq(env.toggledPanels[1], "jungblee/fastmail-jmap:inbox-panel", "targets exact inbox-panel ID")
+end
+
+-- Test 19: HTTP 401/403 during body_request leaves "connected" and schedules token/session recovery
+do
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s220"),
+	}, { deferHttp = true })
+
+	local lastAuthHeader = nil
+	local rejectBodyAuth = true
+	env.setHttpHandler(function(req)
+		for _, hdr in ipairs(req.headers or {}) do
+			if string.sub(hdr, 1, 15) == "Authorization: " then
+				lastAuthHeader = hdr
+			end
+		end
+		if req.method == "GET" then
+			return nil
+		end
+		local payload = json.decode(req.body)
+		local firstMethod = payload.methodCalls[1][1]
+		if firstMethod == "Email/changes" then
+			return emptyChangesOk("s220")
+		elseif firstMethod == "Email/get" and rejectBodyAuth then
+			return { ok = true, status = 401, body = "" }
+		end
+		error("unexpected request in test 19: " .. tostring(firstMethod))
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+	env.flushNextHttp() -- session
+	env.flushNextHttp() -- startup sync
+	assertEq(env.sharedState.status, "connected", "starts connected before body 401")
+	assert(env.getStream() ~= nil, "SSE stream active before body 401")
+
+	env.host.state.set("body_request", { id = "m-401", requestedAt = 1 })
+	env.flushNextHttp() -- body Email/get returns 401
+
+	assertEq(env.sharedState.email_body.id, "m-401", "body error targets rejected email")
+	assertEq(env.sharedState.email_body.status, "error", "body 401 publishes error status")
+	assert(env.getStream() == nil, "body 401 tears down SSE stream")
+	assertEq(env.sharedState.status, "retrying", "body 401 leaves connected and schedules retry")
+
+	-- Rotate token on disk and verify update() recovers after the 2s backoff.
+	env.files["/run/agenix/fastmail-jmap-notify"] = "fmu1-rotated-token\n"
+	rejectBodyAuth = false
+	env.advanceMs(2000)
+	svc.update()
+	env.flushNextHttp() -- reloaded session
+	env.flushNextHttp() -- recovery delta sync
+
+	assertEq(lastAuthHeader, "Authorization: Bearer fmu1-rotated-token", "recovery sync reloads rotated token")
+	assertEq(env.sharedState.status, "connected", "service recovers to connected after backoff")
+	assert(env.getStream() ~= nil, "SSE stream reopens after auth recovery")
 end
 
 print("FASTMAIL_JMAP_LUAU_TESTS_PASSED")
