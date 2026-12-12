@@ -32,7 +32,7 @@ def probe-command [cmd: string, args: list<string>] {
 
 def command-detail [result: record] {
   [$result.stdout $result.stderr]
-  | each { |part| $part | str trim }
+  | each { |part| if ($part | describe) == "string" { $part | str trim } else { "" } }
   | where { |part| $part | is-not-empty }
   | str join ", "
 }
@@ -54,29 +54,37 @@ def parse-json-record [text: any, --strict] {
   }
 }
 
-def parse-toml-record [text: string] {
-  try {
-    let value = ($text | from toml)
-    let is_record = (($value | describe) | str starts-with "record")
-    {
-      ok: $is_record
-      value: (if $is_record { $value } else { {} })
-    }
-  } catch {
+def parse-toml-record [text: any] {
+  if ($text | describe) != "string" {
     { ok: false, value: {} }
+  } else {
+    try {
+      let value = ($text | from toml)
+      let is_record = (($value | describe) | str starts-with "record")
+      {
+        ok: $is_record
+        value: (if $is_record { $value } else { {} })
+      }
+    } catch {
+      { ok: false, value: {} }
+    }
   }
 }
 
-def parse-yaml-record [text: string] {
-  try {
-    let value = ($text | from yaml)
-    let is_record = (($value | describe) | str starts-with "record")
-    {
-      ok: $is_record
-      value: (if $is_record { $value } else { {} })
-    }
-  } catch {
+def parse-yaml-record [text: any] {
+  if ($text | describe) != "string" {
     { ok: false, value: {} }
+  } else {
+    try {
+      let value = ($text | from yaml)
+      let is_record = (($value | describe) | str starts-with "record")
+      {
+        ok: $is_record
+        value: (if $is_record { $value } else { {} })
+      }
+    } catch {
+      { ok: false, value: {} }
+    }
   }
 }
 
@@ -303,7 +311,12 @@ def guarded-runtime-file-state [path: string] {
 
 def read-runtime-text [path: string, --allow-symlink] {
   let guard = (guarded-runtime-file-state $path)
-  if ($guard.state != "file") and not ($allow_symlink and ($guard.kind == "symlink")) {
+  let allowed_symlink = (
+    $allow_symlink
+    and ($guard.kind == "symlink")
+    and (try { ($path | path expand --strict | path type) == "file" } catch { false })
+  )
+  if ($guard.state != "file") and (not $allowed_symlink) {
     return { state: $guard.state, text: "" }
   }
   let text = try { open --raw $path } catch { return { state: "unreadable", text: "" } }

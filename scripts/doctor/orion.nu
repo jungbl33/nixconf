@@ -75,8 +75,10 @@ def tailscale-funnel-disabled [config: any, max_depth: int = 8] {
   })
 }
 
-def parse-tailscale-serve-config [text: string] {
-  if ($text | str trim) == "null" {
+def parse-tailscale-serve-config [text: any] {
+  if ($text | describe) != "string" {
+    { ok: false, value: {} }
+  } else if ($text | str trim) == "null" {
     # Tailscale serializes the absence of any background Serve config as JSON
     # null. Treat that documented empty state as an observable empty record.
     { ok: true, value: {} }

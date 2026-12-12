@@ -177,7 +177,7 @@ def community-cache-inspection [
   let catalog_observed = try { $parsed.value.catalog_observed } catch { false }
   let catalog_valid = try { $parsed.value.catalog_valid } catch { false }
   let states = ($reported_raw | each { |state| parse-community-cache-state $state })
-  let state_ids = ($states | get id)
+  let state_ids = ($states | each { |state| $state.id })
   let shape_ok = (
     (($parsed.value.version? | default 0) == 1)
     and ($selected_ids == $ids)
@@ -933,6 +933,29 @@ def workstation-obsidian-observations [cache_states: list<record>, env_ctx: reco
   [$obsidian_projection_check $obsidian_selector_check]
 }
 
+def receipt-projection-observation [
+  bootstrap_status_matches: bool
+  receipt_value: any
+  vesktop_leaf: record
+  zed_leaf: record
+] {
+  if not $bootstrap_status_matches {
+    observation "Receipt-to-live-leaf palette" "UNPROVEN" "no completed bootstrap status matches the active inspector, receipt, and cache frontier"
+  } else if ($vesktop_leaf.state == "unsafe") or ($zed_leaf.state == "unsafe") {
+    observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf is not a regular non-symlink file"
+  } else if ($vesktop_leaf.state == "invalid") or ($zed_leaf.state == "invalid") {
+    observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf failed validation"
+  } else if ($vesktop_leaf.state == "unreadable") or ($zed_leaf.state == "unreadable") {
+    observation "Receipt-to-live-leaf palette" "UNPROVEN" "a rendered live leaf is unreadable"
+  } else if ($vesktop_leaf.state == "absent") or ($zed_leaf.state == "absent") {
+    observation "Receipt-to-live-leaf palette" "UNPROVEN" "Vesktop or Zed has not initialized its rendered leaf"
+  } else if (live-theme-projections-match-receipt $receipt_value $vesktop_leaf.text $zed_leaf.text) {
+    observation "Receipt-to-live-leaf palette" "PASS" "Vesktop and the receipt-selected Zed variant agree with the terminal receipt palette"
+  } else {
+    observation "Receipt-to-live-leaf palette" "FAIL" "Vesktop or the receipt-selected Zed variant differs from the terminal receipt palette"
+  }
+}
+
 def workstation-theme-pipeline-observations [
   env_ctx: record
   graphical_session: string
@@ -972,19 +995,11 @@ def workstation-theme-pipeline-observations [
 
   let vesktop = (workstation-vesktop-observations $community_cache_states $config_home)
   let zed = (workstation-zed-observations $community_cache_states $config_home)
-  let receipt_projection_check = if not $receipt_state.bootstrap_status_matches {
-    observation "Receipt-to-live-leaf palette" "UNPROVEN" "no completed bootstrap status matches the active inspector, receipt, and cache frontier"
-  } else if ($vesktop.leaf.state == "absent") or ($zed.leaf.state == "absent") {
-    observation "Receipt-to-live-leaf palette" "UNPROVEN" "Vesktop or Zed has not initialized its rendered leaf"
-  } else if ($vesktop.leaf.state == "unsafe") or ($zed.leaf.state == "unsafe") {
-    observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf is not a regular non-symlink file"
-  } else if ($vesktop.leaf.state == "unreadable") or ($zed.leaf.state == "unreadable") {
-    observation "Receipt-to-live-leaf palette" "UNPROVEN" "a rendered live leaf is unreadable"
-  } else if (live-theme-projections-match-receipt $receipt_state.receipt_value $vesktop.leaf.text $zed.leaf.text) {
-    observation "Receipt-to-live-leaf palette" "PASS" "Vesktop and the receipt-selected Zed variant agree with the terminal receipt palette"
-  } else {
-    observation "Receipt-to-live-leaf palette" "FAIL" "Vesktop or the receipt-selected Zed variant differs from the terminal receipt palette"
-  }
+  let receipt_projection_check = (receipt-projection-observation
+    $receipt_state.bootstrap_status_matches
+    $receipt_state.receipt_value
+    $vesktop.leaf
+    $zed.leaf)
 
   (
     [

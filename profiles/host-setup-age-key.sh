@@ -166,6 +166,14 @@ case "$mode" in
         printf 'host-setup-age-key: %s is corrupt (%s)\n' "$KEY_PATH" "$key_detail" >&2
         exit 1
         ;;
+      invalid-directory)
+        printf 'host-setup-age-key: %s is a symlink (expected regular identity directory).\n' "$KEY_DIR" >&2
+        exit 1
+        ;;
+      symlink|non-regular)
+        printf 'host-setup-age-key: %s is a %s (expected regular file).\n' "$KEY_PATH" "$key_state" >&2
+        exit 1
+        ;;
       *)
         printf "host-setup-age-key: %s is %s (run 'host-setup-age-key' first).\n" "$KEY_PATH" "$key_state" >&2
         exit 1

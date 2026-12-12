@@ -114,6 +114,13 @@ def test-file-guards-and-exit-codes [tmp: string] {
   assert-true (not (parse-yaml-record "7").ok) "parse-yaml-record rejects scalar"
   assert-true (not (parse-yaml-record "- item\n").ok) "parse-yaml-record rejects sequence"
   assert-true (not (parse-yaml-record "").ok) "parse-yaml-record rejects empty document"
+  assert-true (not (parse-toml-record 0x[ff fe]).ok) "parse-toml-record rejects binary input"
+  assert-true (not (parse-yaml-record 0x[ff fe]).ok) "parse-yaml-record rejects binary input"
+  assert-true (not (parse-tailscale-serve-config 0x[ff fe]).ok) "parse-tailscale-serve-config rejects binary input"
+  let dir_link = ($tmp | path join "symlink-to-dir")
+  ^ln -s $tmp $dir_link
+  assert-eq (read-runtime-text --allow-symlink $dir_link).state "unsafe" "read-runtime-text --allow-symlink rejects symlink to directory"
+  assert-eq (read-runtime-text --allow-symlink $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "read-runtime-text --allow-symlink rejects dangling symlink"
 
   assert-eq (guarded-runtime-file-state $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "broken link unsafe"
   assert-eq (guarded-runtime-file-state $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "missing path absent"
@@ -300,6 +307,24 @@ exit 1' | save $tailscale
     let wrong = (with-env ($fixture | update STATUS ($status | to json)) { orion-obsidian-observations $ctx })
     assert-eq $wrong.3.status "UNPROVEN" "invalid or mismatched vault status"
   }
+
+  let noctalia = ($bin | path join "noctalia")
+  '#!/bin/sh
+printf "%b" "$NOCTALIA_FIXTURE"
+exit 0' | save $noctalia
+  ^chmod +x $noctalia
+  let non_record_cfg = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "lockscreen = \"bad\"\ntheme = \"bad\"\n" } {
+    workstation-noctalia-config-observations false
+  })
+  assert-eq ($non_record_cfg | get status) ["UNPROVEN" "SKIP"] "non-record lockscreen and theme tables do not crash"
+  let non_record_templates = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "[theme]\ntemplates = []\n" } {
+    workstation-noctalia-config-observations false
+  })
+  assert-eq ($non_record_templates | get status) ["UNPROVEN" "SKIP"] "non-record theme.templates does not crash"
+  let binary_cfg = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "\\377\\376" } {
+    workstation-noctalia-config-observations false
+  })
+  assert-eq ($binary_cfg | get status) ["FAIL" "FAIL"] "binary noctalia config stdout fails cleanly"
 }
 
 def test-t3-connect-status [tmp: string] {
@@ -606,6 +631,7 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-true (not (ghostty-theme-valid ($ghostty | str replace "15=" "0="))) "ghostty duplicate palette index"
   assert-true (not (ghostty-theme-valid ($ghostty | str replace "cursor-text" "foreground"))) "ghostty duplicate scalar"
   assert-true (not (ghostty-theme-valid ($ghostty + "\npalette = 16=#abcdef"))) "ghostty extra palette index"
+  assert-true (not (ghostty-theme-valid ((0..19 | each { |_| "background = #112233" }) | str join "\n"))) "ghostty 20 scalars with zero palette lines fails cleanly"
   assert-true (gtk-theme-valid $gtk) "gtk valid"
   assert-true (gtk-settings-valid $gtk_settings) "gtk settings valid"
   assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-theme-name=adw-gtk3\n"))) "gtk settings rejects theme override"
@@ -723,6 +749,15 @@ def test-receipt-bootstrap-and-live-projections [tmp: string] {
   assert-true (not (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed)) "live projections reject mismatched background"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\""))) "live projections reject zed mismatch"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\""))) "live projections reject opaque transparency mismatch"
+  assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "[\"#112233\"]"))) "live projections reject list style.background without crashing"
+  assert-true (not (theme-frontier-valid [1 "bat:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])) "theme-frontier-valid rejects mixed non-string list without crashing"
+  let ok_vesktop_leaf = { state: "ok", text: $vesktop }
+  let ok_zed_leaf = { state: "ok", text: $zed }
+  assert-eq (receipt-projection-observation true $projection_receipt { state: "absent", text: "" } { state: "unsafe", text: "" }).status "FAIL" "unsafe leaf overrides absent leaf"
+  assert-eq (receipt-projection-observation true $projection_receipt { state: "invalid", text: $vesktop } { state: "absent", text: "" }).status "FAIL" "invalid leaf overrides absent leaf"
+  assert-eq (receipt-projection-observation true $projection_receipt { state: "invalid", text: $vesktop } $ok_zed_leaf).status "FAIL" "invalid leaf never passes palette match"
+  assert-eq (receipt-projection-observation true $projection_receipt { state: "absent", text: "" } $ok_zed_leaf).status "UNPROVEN" "absent leaf without unsafe/invalid stays unproven"
+  assert-eq (receipt-projection-observation true $projection_receipt $ok_vesktop_leaf $ok_zed_leaf).status "PASS" "valid matching leaves pass"
 
   # Failed cache inspection (cache_ok=false, empty frontier) must not falsely PASS a receipt with frontier:[].
   let state_home = ($tmp | path join "failed-cache-state")

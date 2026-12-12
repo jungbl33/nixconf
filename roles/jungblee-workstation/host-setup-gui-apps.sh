@@ -63,7 +63,7 @@ declare -rA app_note=(
 )
 
 app_exists() {
-  [[ -n "${app_note[$1]+x}" ]]
+  [[ "$1" =~ ^[a-z0-9]+$ && -n "${app_note[$1]+x}" ]]
 }
 
 app_is_initialized() {

@@ -83,7 +83,7 @@ run_status() {
   done
 
   if [[ ${#failed_short[@]} -gt 0 ]]; then
-    printf "\nNext: run 'host-setup <name>' for each failed item (or 'host-setup help <name>' for details).\n"
+    printf "\nNext: run 'host-setup <name>' for: %s (or 'host-setup help <name>' for details).\n" "${failed_short[*]}"
     return 1
   fi
   return 0

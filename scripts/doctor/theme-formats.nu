@@ -365,6 +365,8 @@ def ghostty-theme-valid [text: string] {
   (
     (resolved-template-text $text)
     and (($assignments | length) == 20)
+    and (($palette | length) == 16)
+    and (($scalars | length) == 4)
     and (($palette | get index | into int | sort) == (0..15 | each { |index| $index }))
     and (($scalars | get key | sort) == ["background" "cursor-color" "cursor-text" "foreground"])
   )
@@ -539,13 +541,13 @@ def theme-frontier-valid [frontier: any] {
   if not ($frontier | describe | str starts-with "list") {
     return false
   }
-  [
+  (
     ($frontier | all { |entry|
       (($entry | describe) == "string") and ($entry =~ '^[A-Za-z0-9_.-]+:[0-9a-f]{64}$')
     })
-    (($frontier | sort) == $frontier)
-    (($frontier | uniq | length) == ($frontier | length))
-  ] | all { |valid| $valid }
+    and (($frontier | sort) == $frontier)
+    and (($frontier | uniq | length) == ($frontier | length))
+  )
 }
 
 def theme-apply-receipt-valid [value: any] {
@@ -611,8 +613,13 @@ def live-theme-projections-match-receipt [receipt: any, vesktop_text: string, ze
   let theme_name = if $mode == "dark" { "Noctalia Dark" } else { "Noctalia Light" }
   let zed = (parse-json-record $zed_text).value
   let selected = try { $zed.themes | where name == $theme_name } catch { [] }
-  let zed_background = if ($selected | length) == 1 {
-    try { ($selected | first | get style.background | str downcase) } catch { "" }
+  let raw_zed_background = if ($selected | length) == 1 {
+    try { $selected | first | get style.background } catch { "" }
+  } else {
+    ""
+  }
+  let zed_background = if ($raw_zed_background | describe) == "string" {
+    $raw_zed_background | str downcase
   } else {
     ""
   }

@@ -187,8 +187,13 @@ def workstation-noctalia-config-observations [fingerprint_required: bool] {
   } else {
     { ok: false, value: {} }
   }
-  let effective_lockscreen = if $parsed_noctalia_config.ok {
-    $parsed_noctalia_config.value | get -o lockscreen | default {}
+  let effective_lockscreen_raw = if $parsed_noctalia_config.ok {
+    try { $parsed_noctalia_config.value | get -o lockscreen } catch { {} }
+  } else {
+    {}
+  }
+  let effective_lockscreen = if (($effective_lockscreen_raw | describe) | str starts-with "record") {
+    $effective_lockscreen_raw
   } else {
     {}
   }
@@ -213,14 +218,23 @@ def workstation-noctalia-config-observations [fingerprint_required: bool] {
     observation "Noctalia lock posture" "UNPROVEN" "an allowed UI override differs from the configured lock defaults"
   }
 
-  let effective_templates = if $parsed_noctalia_config.ok {
-    $parsed_noctalia_config.value | get -o theme.templates | default {}
+  let effective_templates_raw = if $parsed_noctalia_config.ok {
+    try { $parsed_noctalia_config.value | get -o theme.templates } catch { {} }
+  } else {
+    {}
+  }
+  let effective_templates = if (($effective_templates_raw | describe) | str starts-with "record") {
+    $effective_templates_raw
   } else {
     {}
   }
   let selected_community_ids = try {
-    $effective_templates.community_ids
-    | each { |id| $id | into string }
+    let raw_ids = $effective_templates.community_ids
+    if (($raw_ids | describe) | str starts-with "list") {
+      $raw_ids | each { |id| $id | into string }
+    } else {
+      []
+    }
   } catch {
     []
   }

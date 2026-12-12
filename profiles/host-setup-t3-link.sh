@@ -333,7 +333,7 @@ run_status() {
 mint_orion_pairing_code() {
   local target_url="$1" ssh_out="" ssh_rc=0 minted_url="" auto_code="" extra=""
   printf 'Attempting automatic pairing code mint on Orion over SSH...\n' >&2
-  ssh_out="$(ssh -o BatchMode=yes -o ConnectTimeout=5 orion 2>/dev/null \
+  ssh_out="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 orion 2>/dev/null \
     "PATH=\"/etc/profiles/per-user/${USER_NAME}/bin:\$PATH\" host-setup-t3-link --code --label '${HOST_NAME}'")" || ssh_rc=$?
   if [[ "$ssh_rc" -ne 0 ]]; then
     printf 'host-setup-t3-link: automatic Orion pairing mint failed (exit %s); falling back to manual paste.\n' "$ssh_rc" >&2

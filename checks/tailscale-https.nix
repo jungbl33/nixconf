@@ -397,7 +397,7 @@ in
             fi
             ${pkgs.gnugrep}/bin/grep -Fq "corrupt" "$age_work/corrupt-pub.log"
 
-            # 6. Symlink at KEY_PATH is rejected in setup and --status.
+            # 6. Symlink at KEY_PATH is rejected in setup, --status, and --public-key.
             rm -f "$age_work/etc-age/host.key"
             ln -s /dev/null "$age_work/etc-age/host.key"
             if "$age_work/host-setup-age-key" >/dev/null 2>&1; then
@@ -408,6 +408,15 @@ in
               echo "host-setup-age-key --status accepted symlink KEY_PATH" >&2
               exit 1
             fi
+            if "$age_work/host-setup-age-key" --public-key > "$age_work/symlink-pub.log" 2>&1; then
+              echo "host-setup-age-key --public-key accepted symlink KEY_PATH" >&2
+              exit 1
+            fi
+            ${pkgs.gnugrep}/bin/grep -Fq "expected regular file" "$age_work/symlink-pub.log"
+            if ${pkgs.gnugrep}/bin/grep -Fq "run 'host-setup-age-key' first" "$age_work/symlink-pub.log"; then
+              echo "host-setup-age-key --public-key suggested running setup for symlink KEY_PATH" >&2
+              exit 1
+            fi
 
             # A symlinked parent must not redirect install, chmod, or public-key derivation.
             mv "$age_work/etc-age" "$age_work/original"
@@ -416,11 +425,16 @@ in
             chmod 0644 "$age_work/redirect/host.key"
             ln -s "$age_work/redirect" "$age_work/etc-age"
             for mode in setup --status --public-key; do
-              if "$age_work/host-setup-age-key" ''${mode#setup} >/dev/null 2>&1; then
+              if "$age_work/host-setup-age-key" ''${mode#setup} > "$age_work/dir-$mode.log" 2>&1; then
                 echo "accepted symlinked key directory in $mode" >&2
                 exit 1
               fi
             done
+            ${pkgs.gnugrep}/bin/grep -Fq "expected regular identity directory" "$age_work/dir---public-key.log"
+            if ${pkgs.gnugrep}/bin/grep -Fq "run 'host-setup-age-key' first" "$age_work/dir---public-key.log"; then
+              echo "host-setup-age-key --public-key suggested running setup for symlink KEY_DIR" >&2
+              exit 1
+            fi
             test "$(stat -c '%a' "$age_work/redirect")" = 755
             test "$(stat -c '%a' "$age_work/redirect/host.key")" = 644
           ''

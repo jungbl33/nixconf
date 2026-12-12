@@ -65,6 +65,7 @@ test_dispatcher() {
   fi
   grep -Fq -- '[FAIL] host-setup-alpha' <<<"$status_fail_out"
   grep -Fq -- '[PASS] host-setup-beta' <<<"$status_fail_out"
+  grep -Fq -- "for: alpha" <<<"$status_fail_out"
   rm -rf "$status_stub_dir"
 
   # Execute-only (0111) scripts on PATH must not abort `host-setup` under set -e.
@@ -460,6 +461,10 @@ test_gui_apps() {
     "$NEUMANN_BIN/host-setup-gui-apps" sober >/dev/null
   expect_exit 2 "torvalds: host-setup-gui-apps bogus-app" \
     env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps bogus-app
+  expect_exit 2 "torvalds: host-setup-gui-apps empty app name" \
+    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps ""
+  expect_exit 2 "torvalds: host-setup-gui-apps bracket app name" \
+    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps 'foo]'
   rm -rf "$gui_home"
 }
 
