@@ -58,6 +58,11 @@ let
     (window "zen" "Little Zen")
     (window "zen" "Search — Little Zen")
   ];
+  lucioleChooserWindows = [
+    (window "dev.noctalia.luciole-chooser" "Open File")
+    (window "dev.noctalia.luciole-chooser" "Save As")
+    (window "dev.noctalia.luciole-chooser" "")
+  ];
   ordinaryWindows = [
     (window "other" "Picture-in-Picture")
     (window "firefox-beta" "화면 속 화면")
@@ -67,6 +72,11 @@ let
     (window "zen" "Little Zen settings")
     (window "firefox" "Little Zen")
     (window "other.zen" "Search — Little Zen")
+    (window "dev.noctalia.luciole" "Files")
+    (window "other.dev.noctalia.luciole-chooser" "Open File")
+    (window "dev.noctalia.luciole-chooser-preview" "Open File")
+    (window "devXnoctalia.luciole-chooser" "Open File")
+    (window "dev.noctaliaXluciole-chooser" "Open File")
   ];
 
   failures = lib.concatLists (
@@ -97,6 +107,9 @@ let
       in
       checkWindows pipWindows pipMatches "pip-window-rule-invalid"
       ++ checkWindows littleZenWindows (w: (atOpen w).open-floating or false) "little-zen-not-floating"
+      ++ checkWindows lucioleChooserWindows (
+        w: (atOpen w).open-floating or false
+      ) "luciole-chooser-not-floating"
       ++ checkWindows ordinaryWindows (
         w:
         let
@@ -109,7 +122,7 @@ let
           builtins.length modBSpawn == 1
           && builtins.length modShiftBSpawn == 2
           && builtins.head modShiftBSpawn == builtins.head modBSpawn
-          && lib.hasPrefix "https://" (builtins.elemAt modShiftBSpawn 1)
+          && builtins.match "^https://[^/?#]+(/.*)?$" (builtins.elemAt modShiftBSpawn 1) != null
           && (modShiftB._props.repeat or true) == false
         )
       ) "${name}:little-zen-binding-invalid"

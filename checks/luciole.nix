@@ -18,21 +18,6 @@ let
     expected: packages:
     expected != null && lib.any (candidate: (candidate.outPath or null) == expected.outPath) packages;
 
-  chooserFloats =
-    rules: appId:
-    let
-      matches =
-        rule:
-        let
-          props = rule.match._props or { };
-        in
-        builtins.match ".*(${props.app-id or ".*"}).*" appId != null
-        && builtins.match ".*(${props.title or ".*"}).*" "" != null;
-    in
-    lib.foldl' (
-      floating: rule: if rule ? open-floating && matches rule then rule.open-floating else floating
-    ) false rules;
-
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
   torvaldsLuciole = torvaldsHome.programs.luciole.package or null;
 
@@ -46,7 +31,6 @@ let
         portal = sysCfg.xdg.portal.config.niri or { };
         niriSettings = home.wayland.windowManager.niri.settings or { };
         modESpawn = (niriSettings.binds."Mod+E" or { }).spawn or [ ];
-        rules = niriSettings.window-rule or [ ];
         template = home.programs.noctalia.settings.theme.templates.user.nix_luciole or { };
         directoryApps = home.xdg.mimeApps.defaultApplications."inode/directory" or [ ];
       in
@@ -69,16 +53,6 @@ let
         directoryApps != [ "dev.noctalia.luciole.desktop" ]
       ) "${name}:luciole-mime-directory-invalid"
       ++ lib.optional (
-        !(chooserFloats rules "dev.noctalia.luciole-chooser")
-        || lib.any (chooserFloats rules) [
-          "dev.noctalia.luciole"
-          "other.dev.noctalia.luciole-chooser"
-          "dev.noctalia.luciole-chooser-preview"
-          "devXnoctalia.luciole-chooser"
-          "dev.noctaliaXluciole-chooser"
-        ]
-      ) "${name}:luciole-chooser-floating-rule-invalid"
-      ++ lib.optional (
         !(
           (template.enabled or false)
           && (template.output_path or null) == "${home.xdg.configHome}/luciole/colors.toml"
@@ -95,13 +69,17 @@ in
       throw "Luciole contract failed: ${lib.concatStringsSep ", " failures}"
     else
       pkgs.runCommand "luciole-contract" { } ''
-        ${lib.getExe pkgs.python3} - ${lib.escapeShellArg "${validatedConfig}"} ${lib.escapeShellArg "${torvaldsLuciole}/share"} <<'PY'
+        ${lib.getExe pkgs.python3} - \
+          ${lib.escapeShellArg "${validatedConfig}"} \
+          ${lib.escapeShellArg "${torvaldsLuciole}/share"} \
+          ${lib.escapeShellArg (lib.getExe torvaldsLuciole)} <<'PY'
         import configparser
         from pathlib import Path
+        import shlex
         import sys
         import tomllib
 
-        config, share = map(Path, sys.argv[1:])
+        config, share, luciole_exe = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
         with config.open("rb") as stream:
             assert tomllib.load(stream)["browser"]["color_scheme"] == "auto", config
 
@@ -115,15 +93,19 @@ in
         portal = section("xdg-desktop-portal/portals/luciole.portal", "portal")
         assert "org.freedesktop.impl.portal.FileChooser" in portal["Interfaces"].split(";")
         assert portal["DBusName"] == "org.freedesktop.impl.portal.desktop.luciole"
-        for service, bus_name in (
-            (portal["DBusName"], portal["DBusName"]),
-            ("dev.noctalia.luciole.FileManager1", "org.freedesktop.FileManager1"),
+        for service, bus_name, expected_flag in (
+            (portal["DBusName"], portal["DBusName"], "--file-chooser-service"),
+            ("dev.noctalia.luciole.FileManager1", "org.freedesktop.FileManager1", "--file-manager-service"),
         ):
             entry = section(f"dbus-1/services/{service}.service", "D-BUS Service")
-            assert entry["Name"] == bus_name and entry["Exec"].strip(), service
+            assert entry["Name"] == bus_name, service
+            assert shlex.split(entry["Exec"]) == [luciole_exe, expected_flag], (service, entry["Exec"])
 
         desktop = section("applications/dev.noctalia.luciole.desktop", "Desktop Entry")
-        assert desktop["Type"] == "Application" and desktop["Exec"].strip()
+        assert desktop["Type"] == "Application"
+        desktop_argv = shlex.split(desktop["Exec"])
+        assert desktop_argv and desktop_argv[0] in ("luciole", luciole_exe), desktop_argv
+        assert "--file-chooser-service" not in desktop_argv and "--file-manager-service" not in desktop_argv
         assert "inode/directory" in desktop["MimeType"].split(";")
         PY
 

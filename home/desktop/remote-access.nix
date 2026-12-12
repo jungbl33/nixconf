@@ -46,6 +46,33 @@ let
   '';
   ritchieRemminaProfileDir = "${config.xdg.dataHome}/remmina";
   ritchieRemminaSeedPath = "${ritchieRemminaProfileDir}/nixconf-ritchie-seed.remmina";
+  # Shared marker discovery distinguishes non-matches (exit 1) from read errors
+  # (exit >= 2 or unreadable regular files) so neither launcher nor activation
+  # silently seeds a duplicate or overlooks ambiguity when a profile is unreadable.
+  discoverRitchieProfiles = ''
+    discover_ritchie_profiles() {
+      local dir="$1" marker="$2" candidate="" rc=0
+      discovered_profiles=()
+      if [ ! -d "$dir" ]; then
+        return 0
+      fi
+      shopt -s nullglob
+      for candidate in "$dir"/*.remmina; do
+        if [ -f "$candidate" ]; then
+          rc=0
+          ${lib.getExe pkgs.gnugrep} -Fqx -- "$marker" "$candidate" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            discovered_profiles+=("$candidate")
+          elif [ "$rc" -ne 1 ]; then
+            shopt -u nullglob
+            printf 'Unable to inspect Remmina profile: %s\n' "$candidate" >&2
+            return 2
+          fi
+        fi
+      done
+      shopt -u nullglob
+    }
+  '';
   seedRitchieProfile = pkgs.writeShellScript "seed-ritchie-remmina-profile" ''
     set -eu
     staged=$(${lib.getExe' pkgs.coreutils "mktemp"} "$1/.ritchie.XXXXXXXX")
@@ -65,25 +92,19 @@ let
         exit 2
       fi
 
-      profiles=()
-      shopt -s nullglob
-      for candidate in "$RITCHIE_REMMINA_DIR"/*.remmina; do
-        if [ -f "$candidate" ] && ${lib.getExe pkgs.gnugrep} -Fqx -- "$RITCHIE_REMMINA_MARKER" "$candidate"; then
-          profiles+=("$candidate")
-        fi
-      done
-      shopt -u nullglob
+      ${discoverRitchieProfiles}
+      discover_ritchie_profiles "$RITCHIE_REMMINA_DIR" "$RITCHIE_REMMINA_MARKER"
 
-      if [ "''${#profiles[@]}" -eq 0 ]; then
+      if [ "''${#discovered_profiles[@]}" -eq 0 ]; then
         printf '%s\n' 'The managed Ritchie Remmina profile is missing; activate the Home Manager configuration first.' >&2
         exit 1
       fi
-      if [ "''${#profiles[@]}" -ne 1 ]; then
+      if [ "''${#discovered_profiles[@]}" -ne 1 ]; then
         printf '%s\n' 'Multiple managed Ritchie Remmina profiles exist; keep exactly one profile with the nixconf marker.' >&2
         exit 1
       fi
 
-      exec ${lib.getExe pkgs.remmina} --connect "''${profiles[0]}"
+      exec ${lib.getExe pkgs.remmina} --connect "''${discovered_profiles[0]}"
     '';
   };
 in
@@ -111,18 +132,14 @@ in
     profile_dir=${lib.escapeShellArg ritchieRemminaProfileDir}
     profile_marker=${lib.escapeShellArg ritchieRemminaProfileMarker}
     seed_path=${lib.escapeShellArg ritchieRemminaSeedPath}
-    managed_profile_found=0
+    ${discoverRitchieProfiles}
 
-    shopt -s nullglob
-    for candidate in "$profile_dir"/*.remmina; do
-      if [ -f "$candidate" ] && ${lib.getExe pkgs.gnugrep} -Fqx -- "$profile_marker" "$candidate"; then
-        managed_profile_found=1
-        break
-      fi
-    done
-    shopt -u nullglob
+    if ! discover_ritchie_profiles "$profile_dir" "$profile_marker"; then
+      errorEcho "Refusing to seed Ritchie Remmina profile while an existing .remmina profile is unreadable"
+      exit 1
+    fi
 
-    if [ "$managed_profile_found" -eq 0 ]; then
+    if [ "''${#discovered_profiles[@]}" -eq 0 ]; then
       if [ -e "$seed_path" ] || [ -L "$seed_path" ]; then
         errorEcho "Refusing to overwrite the unmarked Ritchie Remmina seed path: $seed_path"
         exit 1

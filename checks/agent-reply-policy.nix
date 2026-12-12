@@ -36,7 +36,9 @@ let
       ];
 
   missing = map (entry: "${entry.hostName}:${entry.path}") (
-    builtins.filter (entry: entry.file == null || !entry.file.enable) projections
+    builtins.filter (
+      entry: entry.file == null || !entry.file.enable || (entry.file.target or null) != entry.path
+    ) projections
   );
 in
 assert lib.assertMsg (

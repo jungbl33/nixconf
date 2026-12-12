@@ -72,7 +72,6 @@ else
     const assert = require("node:assert/strict");
     const fs = require("node:fs");
     const { join } = require("node:path");
-    const { isDeepStrictEqual } = require("node:util");
     const vm = require("node:vm");
     const [root, libName] = process.argv.slice(2);
     const libDir = join(root, "lib", libName);
@@ -108,8 +107,7 @@ else
     ]) {
       assert(prefs.has(name), "missing defaultPref for " + name);
       const rules = JSON.parse(prefs.get(name));
-      assert(Array.isArray(rules) && rules.some(rule => isDeepStrictEqual(rule, expectedRule)),
-        name + " missing Discord WindowOuterSize override");
+      assert.deepEqual(rules, [expectedRule], name + " must declare only the scoped Discord WindowOuterSize override");
     }
 
     const policies = join(libDir, "distribution/policies.json");

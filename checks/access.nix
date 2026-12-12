@@ -172,6 +172,7 @@ let
       inherit (entry) name;
       inherit (home.home) homeDirectory;
       file = home.home.file.".bashrc".source;
+      sshRc = home.home.file.".ssh/rc".source;
       nu = lib.getExe home.programs.nushell.package;
     }
   ) fleetSystems;
@@ -214,22 +215,45 @@ in
     def check_shell(entry, home):
         stable = home / ".ssh/auth_sock"
         stable.parent.mkdir()
-        forwarded = home / "forwarded.sock"
+        forwarded_first = home / "forwarded-1.sock"
+        forwarded_second = home / "forwarded-2.sock"
         graphical = home / "graphical.sock"
-        stable.symlink_to(forwarded)
         recorder = home / "nu"
         recorder.write_text('#!${pkgs.runtimeShell}\nprintf "%s\\n" "$SSH_AUTH_SOCK" > "$HOME/observed"\n')
         recorder.chmod(0o700)
         rc = home / ".bashrc"
         text = Path(entry["file"]).read_text()
         rc.write_text(text.replace(entry["homeDirectory"], str(home)).replace(entry["nu"], str(recorder)))
+        ssh_rc = home / ".ssh/rc"
+        ssh_rc.write_text(Path(entry["sshRc"]).read_text().replace(entry["homeDirectory"], str(home)))
 
-        with socket.socket(socket.AF_UNIX) as remote, socket.socket(socket.AF_UNIX) as local:
-            remote.bind(str(forwarded))
+        with (
+            socket.socket(socket.AF_UNIX) as remote1,
+            socket.socket(socket.AF_UNIX) as remote2,
+            socket.socket(socket.AF_UNIX) as local,
+        ):
+            remote1.bind(str(forwarded_first))
+            remote2.bind(str(forwarded_second))
             local.bind(str(graphical))
-            for agent, expected in ((forwarded, stable), (graphical, graphical)):
+
+            # Execute the generated .ssh/rc for two sequential SSH logins so the
+            # stable symlink creation and target replacement are actually exercised.
+            for idx, target_sock in enumerate((forwarded_first, forwarded_second), start=1):
+                rc_res = subprocess.run(
+                    ["${pkgs.runtimeShell}", str(ssh_rc)],
+                    env={"HOME": str(home), "PATH": os.environ["PATH"], "SSH_AUTH_SOCK": str(target_sock)},
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                assert rc_res.returncode == 0, (entry["name"], idx, rc_res.stderr)
+                assert stable.is_symlink() and stable.resolve() == target_sock.resolve(), (
+                    entry["name"], idx, stable.readlink() if stable.is_symlink() else None, target_sock
+                )
+
+            for agent, expected in ((forwarded_second, stable), (graphical, graphical)):
                 env = dict(HOME=str(home), TERM="xterm", SSH_AUTH_SOCK=str(agent))
-                if agent == forwarded:
+                if agent == forwarded_second:
                     env["SSH_CONNECTION"] = "192.0.2.1 12345 192.0.2.2 22"
                 observed = home / "observed"
                 observed.unlink(missing_ok=True)
@@ -263,16 +287,30 @@ in
       else
         throw "Neumann, Torvalds, and Turing must share one T3 desktop, Grok Bot, and Moonlight client with generated mimeapps."
     }
-    ${lib.concatMapStringsSep "\n" (entry: ''
-      for expected in \
-        'x-scheme-handler/grokbot=grok-bot.desktop' \
-        'x-scheme-handler/sand=grok-bot.desktop'; do
-        if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" ${lib.escapeShellArg (toString entry.file)}; then
-          echo "generated mimeapps.list on ${entry.name} is missing: $expected" >&2
-          exit 1
-        fi
-      done
-    '') workstationMimeappsFiles}
+    ${lib.getExe pkgs.python3} - ${
+      lib.escapeShellArg (
+        builtins.toJSON (
+          map (e: {
+            inherit (e) name;
+            file = toString e.file;
+          }) workstationMimeappsFiles
+        )
+      )
+    } <<'PY'
+    import configparser
+    import json
+    import sys
+
+    for entry in json.loads(sys.argv[1]):
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.optionxform = str
+        parser.read(entry["file"], encoding="utf-8")
+        assert parser.has_section("Default Applications"), (entry["name"], "missing [Default Applications]")
+        defaults = parser["Default Applications"]
+        for scheme in ("x-scheme-handler/grokbot", "x-scheme-handler/sand"):
+            handlers = [h for h in defaults.get(scheme, "").split(";") if h]
+            assert handlers == ["grok-bot.desktop"], (entry["name"], scheme, handlers)
+    PY
     touch "$out"
   '';
 
@@ -405,6 +443,8 @@ in
           mv "$seed" "$edited"
           printf '\n# a user edit\n' >> "$edited"
           cp "$edited" "$TMPDIR/edited-profile"
+          # An unrelated unmarked .remmina profile must be ignored by both activation and launcher.
+          printf '[remmina]\nname=Unrelated\nprotocol=RDP\n' > "$profile_dir/other.remmina"
           "$BASH" -e "$TMPDIR/activate-ritchie"
           test ! -e "$seed"
           cmp "$TMPDIR/edited-profile" "$edited"
@@ -414,6 +454,24 @@ in
           cmp "$TMPDIR/expected-connection" "$RITCHIE_TEST_CONNECTION"
           ${pkgs.gnugrep}/bin/grep -Fq -- "/sentinel/session/bin" "$RITCHIE_TEST_PATH"
           rm "$RITCHIE_TEST_CONNECTION" "$RITCHIE_TEST_PATH"
+
+          # An unreadable .remmina profile must fail closed in both launcher and activation.
+          printf '[remmina]\nnixconf_id=ritchie-rdp-v1\n' > "$profile_dir/unreadable.remmina"
+          chmod 000 "$profile_dir/unreadable.remmina"
+          if "$BASH" "$TMPDIR/ritchie-rdp" >/dev/null 2>&1; then
+            chmod 600 "$profile_dir/unreadable.remmina"
+            echo "Ritchie launcher ignored an unreadable profile" >&2
+            exit 1
+          fi
+          test ! -e "$RITCHIE_TEST_CONNECTION"
+          if "$BASH" -e "$TMPDIR/activate-ritchie" >/dev/null 2>&1; then
+            chmod 600 "$profile_dir/unreadable.remmina"
+            echo "Ritchie activation ignored an unreadable profile" >&2
+            exit 1
+          fi
+          chmod 600 "$profile_dir/unreadable.remmina"
+          rm -f "$profile_dir/unreadable.remmina" "$profile_dir/other.remmina"
+
           if "$BASH" "$TMPDIR/ritchie-rdp" unrelated.remmina; then
             echo "Ritchie launcher accepted an argument" >&2
             exit 1
