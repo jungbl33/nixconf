@@ -11,6 +11,7 @@ local emailBody = noctalia.state.get("email_body")
 local isOpen = false
 local selectedEmail = nil
 local hoveredId = nil
+local lastBodyRequestAt = 0
 
 local function formatShortTimestamp(iso)
 	local ts = protocol.parseIsoTimestamp(iso)
@@ -54,9 +55,10 @@ local function selectEmail(email)
 	if type(emailBody) == "table" and emailBody.id == email.id and emailBody.status == "error" then
 		emailBody = nil
 	end
+	lastBodyRequestAt = math.max(lastBodyRequestAt + 1, noctalia.nowMs())
 	noctalia.state.set("body_request", {
 		id = email.id,
-		requestedAt = noctalia.nowMs(),
+		requestedAt = lastBodyRequestAt,
 	})
 	render()
 end

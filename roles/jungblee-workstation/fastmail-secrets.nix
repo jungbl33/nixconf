@@ -1,6 +1,10 @@
 {
   agenixNixosModule,
   userName,
+  enrollmentData ? import ./fastmail-enrollment.nix,
+  rules ? import ./fastmail-agenix-rules.nix,
+  notifyFile ? ./fastmail-jmap-notify.age,
+  mailFile ? ./fastmail-jmap-mail.age,
 }:
 {
   config,
@@ -10,22 +14,13 @@
 }:
 let
   hostName = config.networking.hostName;
-  enrollmentData = import ./fastmail-enrollment.nix;
-  rules = import ./fastmail-agenix-rules.nix;
-  notifyFile = ./fastmail-jmap-notify.age;
-  mailFile = ./fastmail-jmap-mail.age;
-  autoEnrollment =
-    if builtins.pathExists notifyFile && builtins.pathExists mailFile then
-      {
-        hosts = builtins.attrNames enrollmentData.hosts;
-        hostKeys = builtins.attrValues enrollmentData.hosts;
-        inherit notifyFile mailFile;
-        notifyRecipients = rules."fastmail-jmap-notify.age".publicKeys;
-        mailRecipients = rules."fastmail-jmap-mail.age".publicKeys;
-      }
-    else
-      null;
-  hostEnrolled = autoEnrollment != null && builtins.elem hostName autoEnrollment.hosts;
+  hasNotifyFile = builtins.pathExists notifyFile;
+  hasMailFile = builtins.pathExists mailFile;
+  hostNames = builtins.attrNames enrollmentData.hosts;
+  hostKeys = builtins.attrValues enrollmentData.hosts;
+  notifyRecipients = rules."fastmail-jmap-notify.age".publicKeys or [ ];
+  mailRecipients = rules."fastmail-jmap-mail.age".publicKeys or [ ];
+  hostEnrolled = hasNotifyFile && hasMailFile && builtins.elem hostName hostNames;
   mkSecret = file: {
     inherit file;
     owner = userName;
@@ -33,13 +28,12 @@ let
     mode = "0400";
   };
   hasIndependentRecovery =
-    hostKeys: recipients:
-    let
-      ageRecipients = lib.unique (builtins.filter (lib.hasPrefix "age1") recipients);
-    in
-    builtins.all (k: builtins.isString k && lib.hasPrefix "age1" k) hostKeys
-    && builtins.all (k: builtins.elem k ageRecipients) hostKeys
-    && builtins.any (k: !(builtins.elem k hostKeys)) ageRecipients;
+    keys: recipients:
+    builtins.isList recipients
+    && builtins.all (k: builtins.isString k && lib.hasPrefix "age1" k) keys
+    && builtins.all (k: builtins.isString k && lib.hasPrefix "age1" k) recipients
+    && builtins.all (k: builtins.elem k recipients) keys
+    && builtins.any (k: !(builtins.elem k keys)) recipients;
   hostSetupFastmail = pkgs.writeShellApplication {
     name = "host-setup-fastmail";
     runtimeInputs = [
@@ -71,8 +65,8 @@ in
   environment.systemPackages = [ hostSetupFastmail ];
 
   age.secrets = lib.optionalAttrs hostEnrolled {
-    fastmail-jmap-notify = mkSecret autoEnrollment.notifyFile;
-    fastmail-jmap-mail = mkSecret autoEnrollment.mailFile;
+    fastmail-jmap-notify = mkSecret notifyFile;
+    fastmail-jmap-mail = mkSecret mailFile;
   };
 
   assertions = [
@@ -81,13 +75,13 @@ in
       message = "Fastmail JMAP agenix secrets require a host age identity path (profiles/tailscale-https.nix).";
     }
     {
+      assertion = hasNotifyFile == hasMailFile;
+      message = "Fastmail JMAP agenix enrollment requires both fastmail-jmap-notify.age and fastmail-jmap-mail.age (found only one).";
+    }
+    {
       assertion =
-        autoEnrollment == null
-        || (
-          hasIndependentRecovery autoEnrollment.hostKeys autoEnrollment.notifyRecipients
-          && hasIndependentRecovery autoEnrollment.hostKeys autoEnrollment.mailRecipients
-        );
-      message = "Fastmail JMAP agenix enrollment requires every enrolled host key plus an independent administrator age recovery recipient.";
+        hasIndependentRecovery hostKeys notifyRecipients && hasIndependentRecovery hostKeys mailRecipients;
+      message = "Fastmail JMAP agenix enrollment requires every enrolled host key plus an independent administrator age recovery recipient (all recipients must be age1 public keys).";
     }
   ];
 }
