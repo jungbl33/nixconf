@@ -116,7 +116,11 @@ function json.decode(str)
 		if pos == startPos then
 			error("unexpected token at " .. tostring(pos))
 		end
-		return tonumber(string.sub(str, startPos, pos - 1))
+		local num = tonumber(string.sub(str, startPos, pos - 1))
+		if num == nil then
+			error("invalid number at " .. tostring(startPos))
+		end
+		return num
 	end
 
 	local function parseArray()
@@ -197,7 +201,14 @@ function json.decode(str)
 		end
 	end
 
-	local ok, result = pcall(parseValue)
+	local ok, result = pcall(function()
+		local value = parseValue()
+		skipWs()
+		if pos <= len then
+			error("trailing token at " .. tostring(pos))
+		end
+		return value
+	end)
 	if not ok then
 		return nil, result
 	end
