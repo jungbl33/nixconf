@@ -3,66 +3,65 @@
 def t3-port-absent-from-serve [config: any] {
   # Inspect destinations rather than reserving a hostname, path or HTTPS port:
   # other applications may continue to own Serve, including port 443 and Rex.
-  try {
-    let web = ($config.Web? | default {})
-    let tcp = ($config.TCP? | default {})
-    let foreground = ($config.Foreground? | default {})
-    if not ([$config $web $tcp $foreground] | all { |value|
-      ($value | describe) | str starts-with "record"
-    }) {
+  if not (($config | describe) | str starts-with "record") {
+    return false
+  }
+  let web = ($config.Web? | default {})
+  let tcp = ($config.TCP? | default {})
+  let foreground = ($config.Foreground? | default {})
+  if not ([$web $tcp $foreground] | all { |value|
+    ($value | describe) | str starts-with "record"
+  }) {
+    return false
+  }
+  let tcp_ok = ($tcp | transpose port handler | all { |entry|
+    if not (($entry.handler | describe) | str starts-with "record") {
       false
     } else {
-      let tcp_ok = ($tcp | transpose port handler | all { |entry|
-        let forward = ($entry.handler.TCPForward? | default "")
-        (
-          (($entry.handler | describe) | str starts-with "record")
-          and (($forward | describe) == "string")
-          and ($forward !~ '^(?:127\.0\.0\.1|localhost|\[::1\]):39773$')
-        )
-      })
-      let web_ok = ($web | transpose host server | all { |entry|
-        let handlers = ($entry.server.Handlers? | default {})
-        (
-          (($entry.server | describe) | str starts-with "record")
-          and (($handlers | describe) | str starts-with "record")
-          and ($handlers | transpose path handler | all { |route|
-            let proxy = ($route.handler.Proxy? | default "")
-            (
-              (($route.handler | describe) | str starts-with "record")
-              and (($proxy | describe) == "string")
-              and ($proxy !~ '^https?(?:\+insecure)?://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
-            )
-          })
-        )
-      })
-      $tcp_ok and $web_ok and ($foreground | transpose session config | all { |entry|
-        t3-port-absent-from-serve $entry.config
-      })
+      let forward = ($entry.handler.TCPForward? | default "")
+      (($forward | describe) == "string") and ($forward !~ '^(?:127\.0\.0\.1|localhost|\[::1\]):39773$')
     }
-  } catch {
-    false
-  }
+  })
+  let web_ok = ($web | transpose host server | all { |entry|
+    if not (($entry.server | describe) | str starts-with "record") {
+      false
+    } else {
+      let handlers = ($entry.server.Handlers? | default {})
+      (
+        (($handlers | describe) | str starts-with "record")
+        and ($handlers | transpose path handler | all { |route|
+          if not (($route.handler | describe) | str starts-with "record") {
+            false
+          } else {
+            let proxy = ($route.handler.Proxy? | default "")
+            (($proxy | describe) == "string") and ($proxy !~ '^https?(?:\+insecure)?://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
+          }
+        })
+      )
+    }
+  })
+  $tcp_ok and $web_ok and ($foreground | transpose session config | all { |entry|
+    t3-port-absent-from-serve $entry.config
+  })
 }
 
 def tailscale-funnel-disabled [config: any] {
-  try {
-    let allow_funnel = ($config.AllowFunnel? | default {})
-    let foreground = ($config.Foreground? | default {})
-    if not ([$config $allow_funnel $foreground] | all { |value|
-      ($value | describe) | str starts-with "record"
-    }) {
-      false
-    } else {
-      let funnel_ok = ($allow_funnel | transpose host_port enabled | all { |entry|
-        (($entry.enabled | describe) == "bool") and (not $entry.enabled)
-      })
-      $funnel_ok and ($foreground | transpose session config | all { |entry|
-        tailscale-funnel-disabled $entry.config
-      })
-    }
-  } catch {
-    false
+  if not (($config | describe) | str starts-with "record") {
+    return false
   }
+  let allow_funnel = ($config.AllowFunnel? | default {})
+  let foreground = ($config.Foreground? | default {})
+  if not ([$allow_funnel $foreground] | all { |value|
+    ($value | describe) | str starts-with "record"
+  }) {
+    return false
+  }
+  let funnel_ok = ($allow_funnel | transpose host_port enabled | all { |entry|
+    (($entry.enabled | describe) == "bool") and (not $entry.enabled)
+  })
+  $funnel_ok and ($foreground | transpose session config | all { |entry|
+    tailscale-funnel-disabled $entry.config
+  })
 }
 
 def parse-tailscale-serve-config [text: string] {
@@ -78,11 +77,7 @@ def parse-tailscale-serve-config [text: string] {
 def orion-tailscale-exposure-observations [] {
   # Persistent Serve state can outlive NixOS units. Check that loopback T3
   # (port 39773) is never exposed through Serve and Funnel remains disabled.
-  let serve_status = if (command-exists "tailscale") {
-    ^tailscale serve status --json | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "tailscale is unavailable" }
-  }
+  let serve_status = (probe-command "tailscale" ["serve" "status" "--json"])
   let parsed_serve = if $serve_status.exit_code == 0 {
     parse-tailscale-serve-config $serve_status.stdout
   } else {
@@ -162,179 +157,89 @@ def t3-native-process-valid [executable: string, argv: list<string>] {
   } else {
     $argv
   }
-  try {
-    let tail = ($arguments | skip 1)
-    let app_paths = ($tail | where { |argument|
-      $argument =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3code-[^/]+-desktop/libexec/t3code/apps/desktop$'
-    })
-    let forbidden_flags = ($tail | any { |argument|
-      ($argument == "--no-sandbox") or ($argument == "--password-store=basic")
-    })
-    (
-      ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-electron(?:-unwrapped)?-[^/]+/libexec/electron/electron$')
-      and (($arguments | length) >= 3)
-      and (($arguments | first) == $executable)
-      and (($app_paths | length) == 1)
-      and ("--password-store=gnome-libsecret" in $tail)
-      and (not $forbidden_flags)
-    )
-  } catch {
-    false
+  if ($arguments | length) < 3 {
+    return false
   }
+  let tail = ($arguments | skip 1)
+  let app_paths = ($tail | where { |argument|
+    $argument =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3code-[^/]+-desktop/libexec/t3code/apps/desktop$'
+  })
+  let forbidden_flags = ($tail | any { |argument|
+    ($argument == "--no-sandbox") or ($argument == "--password-store=basic")
+  })
+  (
+    ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-electron(?:-unwrapped)?-[^/]+/libexec/electron/electron$')
+    and (($arguments | first) == $executable)
+    and (($app_paths | length) == 1)
+    and ("--password-store=gnome-libsecret" in $tail)
+    and (not $forbidden_flags)
+  )
 }
 
 def t3-runner-process-valid [executable: string, argv: list<string>] {
   # The runner remains MainPID while its child waits for keyring readiness.
   # This shape proves only that Electron has not replaced the runner yet.
-  try {
-    (
-      ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-bash(?:-interactive)?-[^/]+/bin/bash$')
-      and (($argv | length) == 2)
-      and (($argv | first) == $executable)
-      and (($argv | get 1) =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3-orion$')
-    )
-  } catch {
-    false
+  if ($argv | length) != 2 {
+    return false
   }
+  (
+    ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-bash(?:-interactive)?-[^/]+/bin/bash$')
+    and (($argv | first) == $executable)
+    and (($argv | get 1) =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3-orion$')
+  )
 }
 
-def orion-obsidian-cli-observations [config_home: string] {
-  let ob_available = (command-exists "ob")
-  let ob_check = if not $ob_available {
-    observation "Obsidian Headless executable" "UNPROVEN" "ob is not installed in mutable operator state"
-  } else {
-    let result = (^ob --version | complete)
-    if $result.exit_code == 0 {
-      observation "Obsidian Headless executable" "PASS" $"ob version ($result.stdout | str trim)"
-    } else {
-      observation "Obsidian Headless executable" "FAIL" (command-detail $result)
-    }
+def orion-obsidian-sync-service-observation [
+  env_ctx: record
+  ob_available: bool
+  auth_token: string
+  expected_vault_path: string
+  expected_vault_configured: bool
+] {
+  if not $ob_available {
+    return (observation "Obsidian sync service" "UNPROVEN" "ob is unavailable")
   }
-
-  let auth_token = ($config_home | path join "obsidian-headless" "auth_token")
-  let login_check = if not $ob_available {
-    observation "Obsidian login" "UNPROVEN" "ob is unavailable"
-  } else if not ($auth_token | path exists) {
-    observation "Obsidian login" "UNPROVEN" "local login credential is absent"
-  } else {
-    let result = (^ob sync-list-remote --json | complete)
-    if $result.exit_code == 0 {
-      let valid_json = try { $result.stdout | from json | ignore; true } catch { false }
-      if $valid_json {
-        observation "Obsidian login" "PASS" "authenticated remote-vault listing succeeded"
-      } else {
-        observation "Obsidian login" "UNPROVEN" "remote listing returned invalid JSON"
-      }
-    } else {
-      observation "Obsidian login" "UNPROVEN" "remote authentication or network status is unobservable"
-    }
-  }
-
-  let local_vaults_result = if $ob_available {
-    ^ob sync-list-local --json | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "ob is unavailable" }
-  }
-  let local_vaults_parse = if $local_vaults_result.exit_code == 0 {
-    try { { ok: true, vaults: ($local_vaults_result.stdout | from json | get -o vaults | default []) } } catch { { ok: false, vaults: [] } }
-  } else {
-    { ok: false, vaults: [] }
-  }
-  let vault_count = ($local_vaults_parse.vaults | length)
-  let expected_vault_path = ($env.HOME | path join "Projects" "SecondBrain" | path expand)
-  let configured_vault_paths = if $local_vaults_parse.ok {
-    $local_vaults_parse.vaults
-    | each { |vault|
-        if (($vault | describe) | str starts-with "record") and ("path" in ($vault | columns)) and (($vault.path | describe) == "string") and ($vault.path | is-not-empty) {
-          try { $vault.path | path expand } catch { "" }
-        } else {
-          ""
-        }
-      }
-    | where { |path| $path | is-not-empty }
-    | uniq
-  } else {
-    []
-  }
-  let expected_vault_configured = ($expected_vault_path in $configured_vault_paths)
-  let vaults_check = if not $ob_available {
-    observation "SecondBrain sync mapping" "UNPROVEN" "ob is unavailable"
-  } else if not $local_vaults_parse.ok {
-    observation "SecondBrain sync mapping" "UNPROVEN" "local vault JSON is unavailable or invalid"
-  } else if $expected_vault_configured {
-    observation "SecondBrain sync mapping" "PASS" "the expected local vault is configured; identifiers and paths suppressed"
-  } else {
-    observation "SecondBrain sync mapping" "FAIL" "the expected local vault is not configured"
-  }
-
-  let vault_status_results = if $local_vaults_parse.ok {
-    $local_vaults_parse.vaults | each { |vault|
-      if not ((($vault | describe) | str starts-with "record") and ("path" in ($vault | columns))) {
-        { ok: false, reason: "local vault entry lacks a path" }
-      } else {
-        let result = (^ob sync-status --path $vault.path --json | complete)
-        if $result.exit_code != 0 {
-          { ok: false, reason: "status command failed" }
-        } else {
-          let parsed = (parse-json-record $result.stdout)
-          let status_columns = ($parsed.value | columns)
-          {
-            ok: ($parsed.ok and ("vaultId" in $status_columns) and ("vaultPath" in $status_columns))
-            reason: (if $parsed.ok { "status JSON observed" } else { "invalid status JSON" })
-          }
-        }
-      }
-    }
-  } else {
-    []
-  }
-  let bad_statuses = ($vault_status_results | where { |item| not $item.ok })
-  let vault_status_check = if not $ob_available {
-    observation "Obsidian vault status" "UNPROVEN" "ob is unavailable"
-  } else if not $local_vaults_parse.ok {
-    observation "Obsidian vault status" "UNPROVEN" "local vault configuration is unobservable"
-  } else if $vault_count == 0 {
-    observation "Obsidian vault status" "UNPROVEN" "no configured vault is available to inspect"
-  } else if not ($bad_statuses | is-empty) {
-    observation "Obsidian vault status" "UNPROVEN" $"status was unobservable for ($bad_statuses | length) of ($vault_count) vaults"
-  } else {
-    observation "Obsidian vault status" "PASS" $"configuration status observed for ($vault_count) vaults; provider exposes no last-success or replication-lag contract"
-  }
-
-  {
-    checks: [$ob_check $login_check $vaults_check $vault_status_check]
-    ob_available: $ob_available
-    auth_token: $auth_token
-    expected_vault_path: $expected_vault_path
-    expected_vault_configured: $expected_vault_configured
-  }
-}
-
-def orion-obsidian-sync-service-observation [uid: string, ob_state: record] {
-  let ob_executable = ($env.HOME | path join ".local" "bin" "ob")
-  let executable_probe = (^test -x $ob_executable | complete)
-  let vault_directory_ready = try { ($ob_state.expected_vault_path | path type) == "dir" } catch { false }
+  let ob_executable = ($env_ctx.home | path join ".local" "bin" "ob")
+  let executable_probe = (probe-command "test" ["-x" $ob_executable])
+  let vault_directory_ready = try { ($expected_vault_path | path type) == "dir" } catch { false }
   let runtime_prerequisites_ready = (
     ($executable_probe.exit_code == 0)
-    and ($ob_state.auth_token | path exists)
+    and ($auth_token | path exists)
     and $vault_directory_ready
-    and $ob_state.expected_vault_configured
+    and $expected_vault_configured
   )
+  if not $runtime_prerequisites_ready {
+    return (observation "Obsidian sync service" "UNPROVEN" "one or more mutable runtime prerequisites are absent")
+  }
 
   let sync_service = (systemd-unit-state --user "obsidian-sync.service")
-  let main_pid = $sync_service.main_pid
-  let service_running = (unit-active-running --require-pid $sync_service)
+  if not $sync_service.observable {
+    return (observation "Obsidian sync service" "UNPROVEN" "the user service state is unobservable")
+  } else if $sync_service.load != "loaded" {
+    return (observation "Obsidian sync service" "FAIL" "the declared user service is not loaded")
+  } else if (service-state-failed $sync_service) {
+    return (observation "Obsidian sync service" "FAIL" "the user service reports a failed result")
+  } else if not (unit-active-running --require-pid $sync_service) {
+    return (observation "Obsidian sync service" "FAIL" $"the user service is ($sync_service.active)/($sync_service.sub), not active/running")
+  }
 
-  let process_table = if (command-exists "ps") {
-    ^ps -u $uid -o pid=,ppid=,args= | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "ps is unavailable" }
+  let main_pid = $sync_service.main_pid
+  let main_argv = (read-proc-argv $main_pid)
+  let main_cwd = (probe-command "readlink" ["-f" $"/proc/($main_pid)/cwd"])
+  if (not $main_argv.ok) or ($main_cwd.exit_code != 0) {
+    return (observation "Obsidian sync service" "UNPROVEN" "the service process /proc metadata is unreadable")
   }
-  let processes = if $process_table.exit_code == 0 {
-    $process_table.stdout | lines | each { |line| parse-process-row $line } | compact
+
+  let process_table = if ($env_ctx.uid | is-not-empty) {
+    probe-command "ps" ["-u" $env_ctx.uid "-o" "pid=,ppid=,args="]
   } else {
-    []
+    { exit_code: 127, stdout: "", stderr: "numeric user ID is unavailable" }
   }
+  if $process_table.exit_code != 0 {
+    return (observation "Obsidian sync service" "UNPROVEN" "the user process table is unobservable")
+  }
+
+  let processes = ($process_table.stdout | lines | each { |line| parse-process-row $line } | compact)
   let continuous_syncs = (
     $processes
     | each { |process|
@@ -355,7 +260,7 @@ def orion-obsidian-sync-service-observation [uid: string, ob_state: record] {
           and $invokes_ob
         )
         if $is_sync {
-          let cwd_result = (^readlink -f $"/proc/($process.pid)/cwd" | complete)
+          let cwd_result = (probe-command "readlink" ["-f" $"/proc/($process.pid)/cwd"])
           $process | merge {
             sync_path: (explicit-sync-path $argv)
             cwd: (if $cwd_result.exit_code == 0 { $cwd_result.stdout | str trim } else { "" })
@@ -366,32 +271,18 @@ def orion-obsidian-sync-service-observation [uid: string, ob_state: record] {
       }
     | compact
   )
-  let service_processes = ($continuous_syncs | where pid == $main_pid)
   let exact_service_processes = (
-    $service_processes
+    $continuous_syncs
     | where { |process|
         (
-          ($process.sync_path | str starts-with "/")
-          and (try { ($process.sync_path | path expand) == $ob_state.expected_vault_path } catch { false })
-          and ($process.cwd == $ob_state.expected_vault_path)
+          ($process.pid == $main_pid)
+          and ($process.sync_path | str starts-with "/")
+          and (try { ($process.sync_path | path expand) == $expected_vault_path } catch { false })
+          and ($process.cwd == $expected_vault_path)
         )
       }
   )
-  if not $ob_state.ob_available {
-    observation "Obsidian sync service" "UNPROVEN" "ob is unavailable"
-  } else if not $runtime_prerequisites_ready {
-    observation "Obsidian sync service" "UNPROVEN" "one or more mutable runtime prerequisites are absent"
-  } else if not $sync_service.observable {
-    observation "Obsidian sync service" "UNPROVEN" "the user service state is unobservable"
-  } else if $sync_service.load != "loaded" {
-    observation "Obsidian sync service" "FAIL" "the declared user service is not loaded"
-  } else if (service-state-failed $sync_service) {
-    observation "Obsidian sync service" "FAIL" "the user service reports a failed result"
-  } else if not $service_running {
-    observation "Obsidian sync service" "FAIL" $"the user service is ($sync_service.active)/($sync_service.sub), not active/running"
-  } else if $process_table.exit_code != 0 {
-    observation "Obsidian sync service" "UNPROVEN" "the user process table is unobservable"
-  } else if ($continuous_syncs | length) != 1 {
+  if ($continuous_syncs | length) != 1 {
     observation "Obsidian sync service" "FAIL" $"expected one continuous-sync process but observed (($continuous_syncs | length))"
   } else if ($exact_service_processes | length) == 1 {
     observation "Obsidian sync service" "PASS" "one active user service owns the explicit SecondBrain continuous-sync process"
@@ -400,12 +291,127 @@ def orion-obsidian-sync-service-observation [uid: string, ob_state: record] {
   }
 }
 
+def orion-obsidian-observations [env_ctx: record] {
+  let ob_available = (command-exists "ob")
+  let ob_check = if not $ob_available {
+    observation "Obsidian Headless executable" "UNPROVEN" "ob is not installed in mutable operator state"
+  } else {
+    let result = (probe-command "ob" ["--version"])
+    if $result.exit_code == 0 {
+      observation "Obsidian Headless executable" "PASS" $"ob version ($result.stdout | str trim)"
+    } else {
+      observation "Obsidian Headless executable" "FAIL" (command-detail $result)
+    }
+  }
+
+  let auth_token = ($env_ctx.config_home | path join "obsidian-headless" "auth_token")
+  let login_check = if not $ob_available {
+    observation "Obsidian login" "UNPROVEN" "ob is unavailable"
+  } else if not ($auth_token | path exists) {
+    observation "Obsidian login" "UNPROVEN" "local login credential is absent"
+  } else {
+    let result = (probe-command "ob" ["sync-list-remote" "--json"])
+    if $result.exit_code == 0 {
+      let valid_json = try { $result.stdout | from json | ignore; true } catch { false }
+      if $valid_json {
+        observation "Obsidian login" "PASS" "authenticated remote-vault listing succeeded"
+      } else {
+        observation "Obsidian login" "UNPROVEN" "remote listing returned invalid JSON"
+      }
+    } else {
+      observation "Obsidian login" "UNPROVEN" "remote authentication or network status is unobservable"
+    }
+  }
+
+  let local_vaults_result = if $ob_available {
+    probe-command "ob" ["sync-list-local" "--json"]
+  } else {
+    { exit_code: 127, stdout: "", stderr: "ob is unavailable" }
+  }
+  let local_vaults_parse = if $local_vaults_result.exit_code == 0 {
+    try { { ok: true, vaults: ($local_vaults_result.stdout | from json | get -o vaults | default []) } } catch { { ok: false, vaults: [] } }
+  } else {
+    { ok: false, vaults: [] }
+  }
+  let vault_count = ($local_vaults_parse.vaults | length)
+  let expected_vault_path = ($env_ctx.home | path join "Projects" "SecondBrain" | path expand)
+  let parsed_vault_entries = if $local_vaults_parse.ok {
+    $local_vaults_parse.vaults | each { |vault|
+      let has_path = (
+        (($vault | describe) | str starts-with "record")
+        and ("path" in ($vault | columns))
+        and (($vault.path | describe) == "string")
+        and ($vault.path | is-not-empty)
+      )
+      if $has_path {
+        { valid: true, raw_path: $vault.path, expanded: (try { $vault.path | path expand } catch { "" }) }
+      } else {
+        { valid: false, raw_path: "", expanded: "" }
+      }
+    }
+  } else {
+    []
+  }
+  let configured_vault_paths = (
+    $parsed_vault_entries
+    | where { |entry| $entry.valid and ($entry.expanded | is-not-empty) }
+    | get expanded
+    | uniq
+  )
+  let expected_vault_configured = ($expected_vault_path in $configured_vault_paths)
+  let vaults_check = if not $ob_available {
+    observation "SecondBrain sync mapping" "UNPROVEN" "ob is unavailable"
+  } else if not $local_vaults_parse.ok {
+    observation "SecondBrain sync mapping" "UNPROVEN" "local vault JSON is unavailable or invalid"
+  } else if $expected_vault_configured {
+    observation "SecondBrain sync mapping" "PASS" "the expected local vault is configured; identifiers and paths suppressed"
+  } else {
+    observation "SecondBrain sync mapping" "FAIL" "the expected local vault is not configured"
+  }
+
+  let vault_status_results = ($parsed_vault_entries | each { |entry|
+    if not $entry.valid {
+      { ok: false }
+    } else {
+      let result = (probe-command "ob" ["sync-status" "--path" $entry.raw_path "--json"])
+      if $result.exit_code != 0 {
+        { ok: false }
+      } else {
+        let parsed = (parse-json-record $result.stdout)
+        let status_columns = ($parsed.value | columns)
+        { ok: ($parsed.ok and ("vaultId" in $status_columns) and ("vaultPath" in $status_columns)) }
+      }
+    }
+  })
+  let bad_statuses = ($vault_status_results | where { |item| not $item.ok })
+  let vault_status_check = if not $ob_available {
+    observation "Obsidian vault status" "UNPROVEN" "ob is unavailable"
+  } else if not $local_vaults_parse.ok {
+    observation "Obsidian vault status" "UNPROVEN" "local vault configuration is unobservable"
+  } else if $vault_count == 0 {
+    observation "Obsidian vault status" "UNPROVEN" "no configured vault is available to inspect"
+  } else if not ($bad_statuses | is-empty) {
+    observation "Obsidian vault status" "UNPROVEN" $"status was unobservable for ($bad_statuses | length) of ($vault_count) vaults"
+  } else {
+    observation "Obsidian vault status" "PASS" $"configuration status observed for ($vault_count) vaults; provider exposes no last-success or replication-lag contract"
+  }
+
+  let sync_service_check = (orion-obsidian-sync-service-observation
+    $env_ctx
+    $ob_available
+    $auth_token
+    $expected_vault_path
+    $expected_vault_configured)
+
+  [$ob_check $login_check $vaults_check $vault_status_check $sync_service_check]
+}
+
 def orion-t3-state-roots-observation [t3_roots: list<record>] {
   if not (command-exists "stat") {
     return (observation "T3 Code private state roots" "UNPROVEN" "stat is unavailable")
   }
   let t3_root_states = ($t3_roots | each { |root|
-    let stat_result = (^stat -c '%F:%a' $root.path | complete)
+    let stat_result = (probe-command "stat" ["-c" "%F:%a" $root.path])
     $root | merge {
       ok: (
         ($stat_result.exit_code == 0)
@@ -421,18 +427,18 @@ def orion-t3-state-roots-observation [t3_roots: list<record>] {
   }
 }
 
-def orion-t3-observations [] {
-  let t3_state = ($env.HOME | path join ".local" "state" "t3code" "orion")
-  let t3_codex_home = ($env.HOME | path join ".local" "state" "codex" "t3-orion")
-  let t3_secondbrain_state = ($env.HOME | path join ".local" "state" "secondbrain" "orion-v1")
-  let t3_workspace = ($env.HOME | path join ".local" "share" "t3code" "workspaces" "conversation")
+def orion-t3-observations [env_ctx: record] {
+  let t3_state = ($env_ctx.home | path join ".local" "state" "t3code" "orion")
+  let t3_codex_home = ($env_ctx.home | path join ".local" "state" "codex" "t3-orion")
+  let t3_secondbrain_state = ($env_ctx.home | path join ".local" "state" "secondbrain" "orion-v1")
+  let t3_workspace = ($env_ctx.home | path join ".local" "share" "t3code" "workspaces" "conversation")
 
   let t3_service = (systemd-unit-state --user "t3code.service")
   let t3_pid = $t3_service.main_pid
   let t3_running = (unit-active-running --require-pid $t3_service)
   let t3_cmdline = if $t3_running {
     let proc_argv = (read-proc-argv $t3_pid)
-    let executable = (^readlink -f $"/proc/($t3_pid)/exe" | complete)
+    let executable = (probe-command "readlink" ["-f" $"/proc/($t3_pid)/exe"])
     if $proc_argv.ok and ($executable.exit_code == 0) {
       {
         observable: true
@@ -445,12 +451,18 @@ def orion-t3-observations [] {
   } else {
     { observable: false, executable: "", argv: [] }
   }
-  let t3_argv_ok = (t3-native-process-valid $t3_cmdline.executable $t3_cmdline.argv)
-  let t3_waiting = (
-    $t3_running
-    and $t3_cmdline.observable
-    and (t3-runner-process-valid $t3_cmdline.executable $t3_cmdline.argv)
-  )
+  let t3_stage = if not $t3_running {
+    "not-running"
+  } else if not $t3_cmdline.observable {
+    "unobservable"
+  } else if (t3-runner-process-valid $t3_cmdline.executable $t3_cmdline.argv) {
+    "waiting-runner"
+  } else if (t3-native-process-valid $t3_cmdline.executable $t3_cmdline.argv) {
+    "native-electron"
+  } else {
+    "unexpected"
+  }
+
   let t3_service_check = if not $t3_service.observable {
     observation "T3 Code user service" "UNPROVEN" "the user service state is unobservable"
   } else if $t3_service.load != "loaded" {
@@ -461,23 +473,19 @@ def orion-t3-observations [] {
     } else {
       observation "T3 Code user service" "FAIL" $"the user service reports a failed result: Result=($t3_service.service_result), status=($t3_service.exec_main_status)"
     }
-  } else if $t3_waiting {
+  } else if $t3_stage == "waiting-runner" {
     observation "T3 Code user service" "UNPROVEN" "the service runner is active but has not reached Electron; keyring unlock or desktop startup is pending"
   } else if $t3_running {
     observation "T3 Code user service" "PASS" "the user service is active/running with one MainPID; process and listener readiness are checked separately"
   } else {
     observation "T3 Code user service" "FAIL" $"the user service is ($t3_service.active)/($t3_service.sub), not active/running"
   }
-  let t3_process_check = if not $t3_running {
-    observation "T3 Code process contract" "UNPROVEN" "the service is not running"
-  } else if not $t3_cmdline.observable {
-    observation "T3 Code process contract" "UNPROVEN" "MainPID argv or executable is unreadable"
-  } else if $t3_waiting {
-    observation "T3 Code process contract" "UNPROVEN" "the declared runner is waiting for keyring readiness or desktop startup"
-  } else if $t3_argv_ok {
-    observation "T3 Code process contract" "PASS" "MainPID is pinned Electron with the cached T3 desktop, gnome-libsecret and no extra sandbox-disabling arguments"
-  } else {
-    observation "T3 Code process contract" "FAIL" "MainPID executable or argv differs from the native T3 desktop contract"
+  let t3_process_check = match $t3_stage {
+    "not-running" => (observation "T3 Code process contract" "UNPROVEN" "the service is not running")
+    "unobservable" => (observation "T3 Code process contract" "UNPROVEN" "MainPID argv or executable is unreadable")
+    "waiting-runner" => (observation "T3 Code process contract" "UNPROVEN" "the declared runner is waiting for keyring readiness or desktop startup")
+    "native-electron" => (observation "T3 Code process contract" "PASS" "MainPID is pinned Electron with the cached T3 desktop, gnome-libsecret and no extra sandbox-disabling arguments")
+    _ => (observation "T3 Code process contract" "FAIL" "MainPID executable or argv differs from the native T3 desktop contract")
   }
 
   let t3_state_roots_check = (orion-t3-state-roots-observation [
@@ -487,11 +495,8 @@ def orion-t3-observations [] {
     { role: "conversation workspace", path: $t3_workspace }
   ])
 
-  let t3_listener_check = if $t3_waiting {
-    loopback-listener-observation "T3 Code loopback listener" 39773 $t3_running --waiting
-  } else {
-    loopback-listener-observation "T3 Code loopback listener" 39773 $t3_running
-  }
+  let listener_stage = if $t3_stage in ["not-running" "waiting-runner"] { $t3_stage } else { "running" }
+  let t3_listener_check = (t3-loopback-listener-observation "T3 Code loopback listener" 39773 $listener_stage)
 
   let t3_providers_check = (
     t3-providers-observation
@@ -531,12 +536,11 @@ def orion-secondbrain-triggers-observation [] {
 }
 
 def orion-observations [
-  uid: string
-  config_home: string
+  env_ctx: record
   expected_signing_key: string
 ] {
-  let ssh_context = (($env.SSH_CONNECTION? | default "") | is-not-empty)
-  let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
+  let ssh_context = ($env_ctx.ssh_connection | is-not-empty)
+  let agent_socket = $env_ctx.ssh_auth_sock
   let forwarded_agent_check = if not $ssh_context {
     observation "Forwarded SSH agent" "UNPROVEN" "not running inside an SSH connection"
   } else if ($agent_socket | is-empty) or not (is-socket $agent_socket) {
@@ -544,9 +548,9 @@ def orion-observations [
   } else {
     let keys = if (command-exists "ssh-add") {
       if (command-exists "timeout") {
-        ^timeout 3 ssh-add -L | complete
+        probe-command "timeout" ["3" "ssh-add" "-L"]
       } else {
-        ^ssh-add -L | complete
+        probe-command "ssh-add" ["-L"]
       }
     } else {
       { exit_code: 127, stdout: "", stderr: "ssh-add is absent from PATH" }
@@ -564,17 +568,11 @@ def orion-observations [
     }
   }
 
-  let obsidian = (orion-obsidian-cli-observations $config_home)
-  let obsidian_service_check = (orion-obsidian-sync-service-observation $uid $obsidian)
-  let t3_checks = (orion-t3-observations)
-  let secondbrain_timers_check = (orion-secondbrain-triggers-observation)
-
   (
     [$forwarded_agent_check]
-    ++ $obsidian.checks
-    ++ [$obsidian_service_check]
-    ++ $t3_checks
-    ++ [$secondbrain_timers_check]
+    ++ (orion-obsidian-observations $env_ctx)
+    ++ (orion-t3-observations $env_ctx)
+    ++ [(orion-secondbrain-triggers-observation)]
     ++ (orion-tailscale-exposure-observations)
   )
 }

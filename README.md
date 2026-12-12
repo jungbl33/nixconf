@@ -1537,7 +1537,7 @@ access contract, and exercises invalid compositions against their owning
 assertions.
 
 The doctor entrypoint (`scripts/doctor.nu`) delegates to domain modules under
-`scripts/doctor/{common,theme-formats,theme-pipeline,workstation,orion}.nu`. It accepts `auto`,
+`scripts/doctor/{common,t3,theme-formats,theme-pipeline,workstation,orion}.nu`. It accepts `auto`,
 `neumann`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
 the observed short hostname and fails when it is unknown. An explicit selector
 is allowed in a recovery or container context with an unknown hostname, but a

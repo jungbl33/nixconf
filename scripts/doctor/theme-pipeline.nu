@@ -1,4 +1,4 @@
-# Noctalia theme cache, receipt/bootstrap, GTK appearance, and workstation consumer pipeline observations.
+# Noctalia theme file inspection, cache, receipt/bootstrap, GTK appearance, and consumer pipeline observations.
 
 const noctalia_community_template_ids = [
   "bat"
@@ -10,6 +10,93 @@ const noctalia_community_template_ids = [
   "zed"
   "zen-browser"
 ]
+
+def active-store-projection [path: string] {
+  if not ($path | path exists) or (($path | path type) != "symlink") {
+    false
+  } else {
+    let resolved = try { $path | path expand --strict } catch { "" }
+    $resolved | str starts-with "/nix/store/"
+  }
+}
+
+def inspect-rendered-file [path: string, validator: closure] {
+  let guard = (guarded-runtime-file-state $path)
+  if $guard.state == "absent" {
+    { exists: false, readable: false, text: "", ok: false }
+  } else if $guard.state != "file" {
+    { exists: true, readable: false, text: "", ok: false }
+  } else {
+    let text = try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
+    {
+      exists: true
+      readable: $text.ok
+      text: $text.value
+      ok: ($text.ok and (do $validator $text.value))
+    }
+  }
+}
+
+def inspect-store-projection [path: string, validator: closure] {
+  let exists = ($path | path exists)
+  let store_backed = (active-store-projection $path)
+  let text = if $store_backed {
+    try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
+  } else {
+    { ok: false, value: "" }
+  }
+  {
+    path: $path
+    exists: $exists
+    store_backed: $store_backed
+    ok: ($store_backed and $text.ok and (do $validator $text.value))
+  }
+}
+
+def strict-json-object-inspection [path: string] {
+  let guard = (guarded-runtime-file-state $path)
+  if $guard.state == "absent" {
+    return { exists: false, ok: false, value: {} }
+  }
+  if ($guard.state != "file") or not (command-exists "jq") {
+    return { exists: true, ok: false, value: {} }
+  }
+  let strict = (probe-command "jq" ["-e" 'type == "object"' $path])
+  if $strict.exit_code != 0 {
+    return { exists: true, ok: false, value: {} }
+  }
+  let parsed = try { parse-json-record (open --raw $path) } catch { { ok: false, value: {} } }
+  { exists: true, ok: $parsed.ok, value: $parsed.value }
+}
+
+def store-backed-selector-observation [name: string, inspections: list<record>] {
+  let invalid = ($inspections | where ok == false)
+  if ($inspections | is-not-empty) and ($invalid | is-empty) {
+    observation $name "PASS" $"all ($inspections | length) selector roots are active store-backed projections"
+  } else {
+    let paths = ($invalid | get path | str join ", ")
+    observation $name "FAIL" $"missing, overridden, unreadable, or invalid selector roots: ($paths)"
+  }
+}
+
+def rendered-projection-observation [
+  name: string
+  cache_observed: bool
+  inspections: list<record>
+] {
+  let existing_count = ($inspections | where exists == true | length)
+  let invalid_count = ($inspections | where ok == false | length)
+
+  if ($inspections | is-not-empty) and ($invalid_count == 0) {
+    observation $name "PASS" $"all ($inspections | length) rendered outputs pass their format-specific representative structure checks"
+  } else if $existing_count > 0 {
+    observation $name "FAIL" "one or more rendered outputs are absent, unreadable, unresolved, or structurally invalid"
+  } else if not $cache_observed {
+    observation $name "UNPROVEN" "the selected community template cache has not been observed"
+  } else {
+    observation $name "FAIL" $"all ($inspections | length) expected rendered outputs are absent"
+  }
+}
 
 def parse-community-cache-state [state: any] {
   try {
@@ -76,7 +163,7 @@ def community-cache-inspection [
   if not ($helper | path exists) {
     return (invalid-cache-inspection "the installed community cache inspector is absent")
   }
-  let result = (^python3 $helper --json $root ...$ids | complete)
+  let result = (probe-command "python3" ([$helper "--json" $root] ++ $ids))
   if $result.exit_code != 0 {
     return (invalid-cache-inspection "the installed community cache inspector failed")
   }
@@ -211,7 +298,9 @@ def gtk-appearance-observation [
   }
 }
 
-def workstation-pinned-theme-observations [config_home: string, state_home: string] {
+def workstation-pinned-theme-observations [env_ctx: record] {
+  let config_home = $env_ctx.config_home
+  let state_home = $env_ctx.state_home
   let selector_inspections = [
     (inspect-store-projection
       ($config_home | path join "gtk-3.0" "settings.ini")
@@ -253,18 +342,20 @@ def workstation-pinned-theme-observations [config_home: string, state_home: stri
   )
 
   let expected_starship_config = ($state_home | path join "noctalia" "starship.toml")
-  let configured_starship = ($env.STARSHIP_CONFIG? | default "")
-  let starship_env_ok = ($configured_starship in ["" $expected_starship_config])
-  let starship_guard = (guarded-runtime-file-state $expected_starship_config)
+  let starship_env_ok = ($env_ctx.starship_config in ["" $expected_starship_config])
   let starship_check = if not $starship_env_ok {
     observation "Starship projection structure" "FAIL" "STARSHIP_CONFIG competes with Noctalia's starship.toml"
-  } else if $starship_guard.state == "absent" {
-    observation "Starship projection structure" "FAIL" "Starship projection is absent"
-  } else if $starship_guard.state == "unsafe" {
-    observation "Starship projection structure" "FAIL" "Starship projection is not a regular non-symlink file"
   } else {
-    let starship = try { { ok: true, value: (open --raw $expected_starship_config | from toml) } } catch { { ok: false, value: {} } }
-    if $starship.ok and (starship-theme-valid $starship.value) {
+    let inspected = (inspect-guarded-toml-record $expected_starship_config)
+    let guard_failure = (guarded-record-failure-observation
+      "Starship projection structure"
+      $inspected
+      "Starship projection"
+      "TOML"
+      --absent-status "FAIL")
+    if $guard_failure != null {
+      $guard_failure
+    } else if (starship-theme-valid $inspected.value) {
       observation "Starship projection structure" "PASS" "Noctalia selects a representative complete hex palette"
     } else {
       observation "Starship projection structure" "FAIL" "Starship projection is invalid or incomplete"
@@ -283,22 +374,21 @@ def workstation-receipt-and-bootstrap-observations [
   current_cache_frontier: list<string>
 ] {
   let receipt = (inspect-guarded-json-record ($state_home | path join "noctalia" "theme-apply-receipt.json"))
-  let receipt_ok = ($receipt.state == "ok")
-  let receipt_sha256 = if $receipt_ok { $receipt.raw | hash sha256 } else { "" }
-  let receipt_valid = ($receipt_ok and (theme-apply-receipt-valid $receipt.value))
+  let receipt_sha256 = if $receipt.state == "ok" { $receipt.raw | hash sha256 } else { "" }
+  let receipt_valid = (($receipt.state == "ok") and (theme-apply-receipt-valid $receipt.value))
   let receipt_matches_cache = (
     $receipt_valid
     and ($receipt.value.inspector_sha256 == $helper_sha256)
     and ($receipt.value.frontier == $current_cache_frontier)
   )
-  let receipt_check = if $receipt.state == "absent" {
-    observation "Noctalia theme apply receipt" "UNPROVEN" "the render worker has not published a terminal receipt"
-  } else if $receipt.state == "unreadable" {
-    observation "Noctalia theme apply receipt" "UNPROVEN" "the render worker receipt is unreadable"
-  } else if $receipt.state == "unsafe" {
-    observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt is not a regular non-symlink file"
-  } else if $receipt.state == "invalid" {
-    observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt is invalid JSON"
+  let receipt_guard = (guarded-record-failure-observation
+    "Noctalia theme apply receipt"
+    $receipt
+    "the render worker receipt"
+    "JSON"
+    --absent-detail "the render worker has not published a terminal receipt")
+  let receipt_check = if $receipt_guard != null {
+    $receipt_guard
   } else if not $receipt_valid {
     observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt has an invalid schema, mode, palette, inspector, or frontier"
   } else if ($receipt.value.inspector_sha256 != $helper_sha256) {
@@ -318,12 +408,14 @@ def workstation-receipt-and-bootstrap-observations [
     and ($bootstrap.value.receipt_sha256 == $receipt_sha256)
     and ($bootstrap.value.frontier == $current_cache_frontier)
   )
-  let bootstrap_status_check = if $bootstrap.state == "absent" {
-    observation "Noctalia theme bootstrap status" "UNPROVEN" "the bootstrap has not published a completed request frontier"
-  } else if $bootstrap.state == "unreadable" {
-    observation "Noctalia theme bootstrap status" "UNPROVEN" "the bootstrap status is unreadable"
-  } else if $bootstrap.state == "unsafe" {
-    observation "Noctalia theme bootstrap status" "FAIL" "the bootstrap status is not a regular non-symlink file"
+  let bootstrap_guard = (guarded-record-failure-observation
+    "Noctalia theme bootstrap status"
+    $bootstrap
+    "the bootstrap status"
+    "JSON"
+    --absent-detail "the bootstrap has not published a completed request frontier")
+  let bootstrap_status_check = if $bootstrap_guard != null {
+    $bootstrap_guard
   } else if not $bootstrap_valid {
     observation "Noctalia theme bootstrap status" "FAIL" "the bootstrap status has invalid JSON or schema"
   } else if $bootstrap_status_matches {
@@ -336,7 +428,7 @@ def workstation-receipt-and-bootstrap-observations [
     receipt_check: $receipt_check
     bootstrap_status_check: $bootstrap_status_check
     receipt_matches_cache: $receipt_matches_cache
-    receipt_document: { ok: $receipt_ok, value: $receipt.value }
+    receipt_value: $receipt.value
     bootstrap_status_matches: $bootstrap_status_matches
   }
 }
@@ -344,28 +436,31 @@ def workstation-receipt-and-bootstrap-observations [
 def workstation-gtk-appearance-observation [
   graphical_session: string
   receipt_matches_cache: bool
-  receipt_document: record
+  receipt_value: record
 ] {
-  let gtk_theme_result = if ($graphical_session == "active") and (command-exists "gsettings") {
-    ^gsettings get org.gnome.desktop.interface gtk-theme | complete
+  let receipt_mode = try { $receipt_value.mode | into string } catch { "" }
+  let should_query = ($graphical_session == "active") and $receipt_matches_cache and ($receipt_mode in ["dark" "light"])
+  let skipped = { exit_code: 127, stdout: "", stderr: "gsettings query skipped" }
+  let gtk_theme_result = if $should_query {
+    probe-command "gsettings" ["get" "org.gnome.desktop.interface" "gtk-theme"]
   } else {
-    { exit_code: 127, stdout: "", stderr: "an active graphical session and gsettings are required" }
+    $skipped
   }
-  let color_scheme_result = if ($graphical_session == "active") and (command-exists "gsettings") {
-    ^gsettings get org.gnome.desktop.interface color-scheme | complete
+  let color_scheme_result = if $should_query {
+    probe-command "gsettings" ["get" "org.gnome.desktop.interface" "color-scheme"]
   } else {
-    { exit_code: 127, stdout: "", stderr: "an active graphical session and gsettings are required" }
+    $skipped
   }
-  gtk-appearance-observation $graphical_session $receipt_matches_cache (try { $receipt_document.value.mode | into string } catch { "" }) $gtk_theme_result $color_scheme_result
+  gtk-appearance-observation $graphical_session $receipt_matches_cache $receipt_mode $gtk_theme_result $color_scheme_result
 }
 
-def workstation-bat-observations [cache_states: list<record>, config_home: string] {
+def workstation-bat-observations [cache_states: list<record>, env_ctx: record] {
   let bat_cache_observed = (community-cache-observed $cache_states "bat")
-  let bat_root = ($config_home | path join "bat")
+  let bat_root = ($env_ctx.config_home | path join "bat")
   let bat_config = ($bat_root | path join "config")
   let bat_environment_ok = (
-    (($env.BAT_THEME? | default "") in ["" "noctalia"])
-    and (($env.BAT_CONFIG_PATH? | default "") in ["" $bat_config])
+    ($env_ctx.bat_theme in ["" "noctalia"])
+    and ($env_ctx.bat_config_path in ["" $bat_config])
   )
   let bat_selector_check = if not $bat_environment_ok {
     observation "Bat theme selector" "FAIL" "BAT_THEME or BAT_CONFIG_PATH competes with the contracted selector"
@@ -378,7 +473,7 @@ def workstation-bat-observations [cache_states: list<record>, config_home: strin
   } else {
     let config_text = try { { ok: true, value: (open --raw $bat_config) } } catch { { ok: false, value: "" } }
     if not $config_text.ok {
-      observation "Bat theme selector" "FAIL" "Bat's configuration is unreadable"
+      observation "Bat theme selector" "UNPROVEN" "Bat's configuration is unreadable"
     } else if (bat-theme-selector-valid $config_text.value) {
       observation "Bat theme selector" "PASS" "the sole Bat theme selector is noctalia"
     } else {
@@ -399,6 +494,7 @@ def workstation-fastfetch-observations [cache_states: list<record>, config_home:
   let fastfetch_root = ($config_home | path join "fastfetch")
   let fastfetch_config = ($fastfetch_root | path join "config.jsonc")
   let fastfetch_theme = ($fastfetch_root | path join "themes" "noctalia.jsonc")
+  let jq_available = (command-exists "jq")
   let parsed_fastfetch_config = (strict-json-object-inspection $fastfetch_config)
   let parsed_fastfetch_theme = (strict-json-object-inspection $fastfetch_theme)
   let fastfetch_theme_structure_ok = (
@@ -410,17 +506,17 @@ def workstation-fastfetch-observations [cache_states: list<record>, config_home:
     and $fastfetch_theme_structure_ok
     and (fastfetch-theme-applied $parsed_fastfetch_config.value $parsed_fastfetch_theme.value)
   )
-  let fastfetch_selector_check = if not ($fastfetch_config | path exists) {
+  let fastfetch_selector_check = if not $parsed_fastfetch_config.exists {
     if $fastfetch_cache_observed {
       observation "Fastfetch theme root" "FAIL" "cache artifacts exist but Fastfetch's strict JSON root is absent"
     } else {
       observation "Fastfetch theme root" "UNPROVEN" "Fastfetch's strict JSON root has not been initialized"
     }
-  } else if not (command-exists "jq") {
+  } else if not $jq_available {
     observation "Fastfetch theme root" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified"
   } else if not $parsed_fastfetch_config.ok {
     observation "Fastfetch theme root" "FAIL" "Fastfetch's root is not a strict JSON object"
-  } else if not ($fastfetch_theme | path exists) {
+  } else if not $parsed_fastfetch_theme.exists {
     if $fastfetch_cache_observed {
       observation "Fastfetch theme root" "FAIL" "the rendered theme needed to verify Fastfetch's root is absent"
     } else {
@@ -433,14 +529,17 @@ def workstation-fastfetch-observations [cache_states: list<record>, config_home:
   } else {
     observation "Fastfetch theme root" "FAIL" "the strict JSON root does not contain the rendered theme structure"
   }
-  let fastfetch_projection_check = (rendered-projection-observation
-    "Fastfetch theme projection"
-    $fastfetch_cache_observed
-    [{
-      exists: $parsed_fastfetch_theme.exists
-      ok: $fastfetch_theme_structure_ok
-    }]
-  )
+  let fastfetch_projection_check = if $parsed_fastfetch_theme.exists and (not $jq_available) {
+    observation "Fastfetch theme projection" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified"
+  } else {
+    (rendered-projection-observation
+      "Fastfetch theme projection"
+      $fastfetch_cache_observed
+      [{
+        exists: $parsed_fastfetch_theme.exists
+        ok: $fastfetch_theme_structure_ok
+      }])
+  }
   [$fastfetch_selector_check $fastfetch_projection_check]
 }
 
@@ -449,49 +548,75 @@ def workstation-lazygit-observations [cache_states: list<record>, config_home: s
   let lazygit_root = ($config_home | path join "lazygit")
   let lazygit_config = ($lazygit_root | path join "config.yml")
   let lazygit_theme = ($lazygit_root | path join "themes" "noctalia.yml")
-  let lazygit_theme_leaf = (inspect-rendered-file $lazygit_theme { |text| lazygit-theme-yaml-valid $text })
-  let parsed_theme = if $lazygit_theme_leaf.readable {
-    try { { ok: true, value: ($lazygit_theme_leaf.text | from yaml) } } catch { { ok: false, value: {} } }
+  let theme_guard = (guarded-runtime-file-state $lazygit_theme)
+  let theme_read = if $theme_guard.state == "file" {
+    try { { ok: true, value: (open --raw $lazygit_theme) } } catch { { ok: false, value: "" } }
+  } else {
+    { ok: false, value: "" }
+  }
+  let parsed_theme = if $theme_read.ok {
+    try { { ok: true, value: ($theme_read.value | from yaml) } } catch { { ok: false, value: {} } }
   } else {
     { ok: false, value: {} }
   }
-  let lazygit_selector_check = if not ($lazygit_config | path exists) {
+  let theme_valid = (
+    $theme_read.ok
+    and $parsed_theme.ok
+    and (resolved-template-text $theme_read.value)
+    and (lazygit-theme-record-valid $parsed_theme.value)
+  )
+  let lazygit_theme_leaf = {
+    exists: ($theme_guard.state != "absent")
+    readable: $theme_read.ok
+    text: $theme_read.value
+    ok: $theme_valid
+  }
+
+  let config_guard = (guarded-runtime-file-state $lazygit_config)
+  let lazygit_selector_check = if $config_guard.state == "absent" {
     if $lazygit_cache_observed {
       observation "Lazygit theme root" "FAIL" "cache artifacts exist but Lazygit's configuration is absent"
     } else {
       observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's theme block"
     }
+  } else if $config_guard.state != "file" {
+    observation "Lazygit theme root" "FAIL" "Lazygit's configuration is not a regular non-symlink file"
   } else {
-    let parsed_config = try {
-      { ok: true, value: (open --raw $lazygit_config | from yaml) }
-    } catch {
-      { ok: false, value: {} }
-    }
-    let config_theme = try { $parsed_config.value.gui.theme } catch { {} }
-    let rendered_theme = try { $parsed_theme.value.gui.theme } catch { {} }
-    let theme_matches = (
-      $parsed_config.ok
-      and $parsed_theme.ok
-      and (($rendered_theme | describe) | str starts-with "record")
-      and (not ($rendered_theme | columns | is-empty))
-      and ($config_theme == $rendered_theme)
-    )
-    if not $parsed_config.ok {
-      observation "Lazygit theme root" "FAIL" "Lazygit's configuration is invalid YAML"
-    } else if not $lazygit_theme_leaf.exists {
-      if $lazygit_cache_observed {
-        observation "Lazygit theme root" "FAIL" "the rendered theme needed to verify Lazygit's root is absent"
-      } else {
-        observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's rendered theme"
-      }
-    } else if not $parsed_theme.ok {
-      observation "Lazygit theme root" "FAIL" "the rendered Lazygit theme is invalid YAML"
-    } else if $theme_matches {
-      observation "Lazygit theme root" "PASS" "the effective gui.theme exactly matches the rendered theme block"
-    } else if $lazygit_cache_observed {
-      observation "Lazygit theme root" "FAIL" "the effective gui.theme differs from the rendered theme block"
+    let raw_config = try { { ok: true, text: (open --raw $lazygit_config) } } catch { { ok: false, text: "" } }
+    if not $raw_config.ok {
+      observation "Lazygit theme root" "UNPROVEN" "Lazygit's configuration is unreadable"
     } else {
-      observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's theme block"
+      let parsed_config = try {
+        { ok: true, value: ($raw_config.text | from yaml) }
+      } catch {
+        { ok: false, value: {} }
+      }
+      let config_theme = try { $parsed_config.value.gui.theme } catch { {} }
+      let rendered_theme = try { $parsed_theme.value.gui.theme } catch { {} }
+      let theme_matches = (
+        $parsed_config.ok
+        and $parsed_theme.ok
+        and (($rendered_theme | describe) | str starts-with "record")
+        and (not ($rendered_theme | columns | is-empty))
+        and ($config_theme == $rendered_theme)
+      )
+      if not $parsed_config.ok {
+        observation "Lazygit theme root" "FAIL" "Lazygit's configuration is invalid YAML"
+      } else if not $lazygit_theme_leaf.exists {
+        if $lazygit_cache_observed {
+          observation "Lazygit theme root" "FAIL" "the rendered theme needed to verify Lazygit's root is absent"
+        } else {
+          observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's rendered theme"
+        }
+      } else if not $parsed_theme.ok {
+        observation "Lazygit theme root" "FAIL" "the rendered Lazygit theme is invalid YAML"
+      } else if $theme_matches {
+        observation "Lazygit theme root" "PASS" "the effective gui.theme exactly matches the rendered theme block"
+      } else if $lazygit_cache_observed {
+        observation "Lazygit theme root" "FAIL" "the effective gui.theme differs from the rendered theme block"
+      } else {
+        observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's theme block"
+      }
     }
   }
   let lazygit_projection_check = (rendered-projection-observation
@@ -584,7 +709,7 @@ def workstation-yazi-observations [cache_states: list<record>, config_home: stri
   } else if not ($yazi_settings | path exists) {
     observation "Yazi flavor selector" "FAIL" "the Yazi theme document is absent"
   } else {
-    let parsed = try { { ok: true, value: (open --raw $yazi_settings | from toml) } } catch { { ok: false, value: {} } }
+    let parsed = try { parse-toml-record (open --raw $yazi_settings) } catch { { ok: false, value: {} } }
     let selector_ok = try {
       ($parsed.value.flavor.dark == "noctalia")
       and ($parsed.value.flavor.light == "noctalia")
@@ -611,9 +736,9 @@ def workstation-yazi-observations [cache_states: list<record>, config_home: stri
   [$yazi_selector_check $yazi_projection_check]
 }
 
-def workstation-zen-observations [cache_states: list<record>, config_home: string, cache_home: string] {
+def workstation-zen-observations [cache_states: list<record>, env_ctx: record] {
   let zen_cache_observed = (community-cache-observed $cache_states "zen-browser")
-  let zen_projection_root = ($cache_home | path join "noctalia" "zen-browser")
+  let zen_projection_root = ($env_ctx.cache_home | path join "noctalia" "zen-browser")
   let zen_chrome_leaf = ($zen_projection_root | path join "zen-userChrome.css")
   let zen_content_leaf = ($zen_projection_root | path join "zen-userContent.css")
   let zen_projection_check = (rendered-projection-observation
@@ -626,17 +751,15 @@ def workstation-zen-observations [cache_states: list<record>, config_home: strin
   )
   let zen_profile_roots = (
     [
-      ($config_home | path join "zen")
-      ($env.HOME | path join ".zen")
+      ($env_ctx.config_home | path join "zen")
+      ($env_ctx.home | path join ".zen")
     ]
     | where { |path| ($path | path exists) and (($path | path type) == "dir") }
   )
   let zen_profile_scan = if ($zen_profile_roots | is-empty) {
     { exit_code: 0, stdout: "", stderr: "" }
-  } else if (command-exists "find") {
-    ^find ...$zen_profile_roots -mindepth 2 -maxdepth 2 -type f -name "prefs.js" -print | complete
   } else {
-    { exit_code: 127, stdout: "", stderr: "find is unavailable" }
+    probe-command "find" ($zen_profile_roots ++ ["-mindepth" "2" "-maxdepth" "2" "-type" "f" "-name" "prefs.js" "-print"])
   }
   let zen_profile_prefs = (
     $zen_profile_scan.stdout
@@ -675,8 +798,10 @@ def workstation-zen-observations [cache_states: list<record>, config_home: strin
       { ok: ($chrome_ok and $content_ok and $prefs_ok) }
     })
     let broken_profiles = ($profile_states | where ok == false | length)
-    if $broken_profiles == 0 {
+    if ($broken_profiles == 0) and ($zen_profile_scan.exit_code == 0) {
       observation "Zen Browser theme consumer" "PASS" $"all ($profile_states | length) discovered profiles import both leaves and enable both stylesheet preferences"
+    } else if $broken_profiles == 0 {
+      observation "Zen Browser theme consumer" "UNPROVEN" "discovered profiles passed, but profile discovery exited with errors"
     } else if $zen_cache_observed {
       observation "Zen Browser theme consumer" "FAIL" $"($broken_profiles) discovered profiles have incomplete imports or stylesheet preferences"
     } else {
@@ -686,81 +811,77 @@ def workstation-zen-observations [cache_states: list<record>, config_home: strin
   [$zen_projection_check $zen_consumer_check]
 }
 
-def workstation-obsidian-observations [cache_states: list<record>] {
+def workstation-obsidian-observations [cache_states: list<record>, env_ctx: record] {
   # The community Obsidian resolver creates snippet directories while
   # discovering outputs. Mirror only its read side here so doctor never
   # initializes a vault merely by observing it.
-  let obsidian_vault_scan = if (command-exists "find") {
-    ^find $env.HOME -maxdepth 4 -name ".obsidian" -type d -print | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "find is unavailable" }
-  }
+  let obsidian_vault_scan = (
+    probe-command "find" [$env_ctx.home "-maxdepth" "4" "-name" ".obsidian" "-type" "d" "-print"]
+  )
   let obsidian_vaults = (
     $obsidian_vault_scan.stdout
     | lines
     | where { |path| $path | is-not-empty }
     | uniq
   )
-  let obsidian_cache_observed = (community-cache-observed $cache_states "obsidian")
-  let obsidian_projection_check = if ($obsidian_vaults | is-empty) {
-    observation "Obsidian theme projection" "UNPROVEN" (
-      if $obsidian_vault_scan.exit_code == 0 {
-        "no Obsidian vault has initialized a configuration"
-      } else {
-        "Obsidian vault configuration is unobservable"
-      }
-    )
-  } else {
-    let snippets = ($obsidian_vaults | each { |vault|
-      $vault | path join "snippets" "noctalia.css"
-    })
-    (rendered-projection-observation
-      "Obsidian theme projection"
-      $obsidian_cache_observed
-      ($snippets | each { |snippet|
-        inspect-rendered-file $snippet { |text| obsidian-css-valid $text }
-      })
-    )
-  }
-  let obsidian_selector_check = if ($obsidian_vaults | is-empty) {
-    observation "Obsidian theme selector" "UNPROVEN" (
-      if $obsidian_vault_scan.exit_code == 0 {
-        "no Obsidian vault has initialized a configuration"
-      } else {
-        "Obsidian vault configuration is unobservable"
-      }
-    )
-  } else {
-    let appearance_states = ($obsidian_vaults | each { |vault|
-      let appearance = ($vault | path join "appearance.json")
-      if not ($appearance | path exists) {
-        { ok: false }
-      } else {
-        let parsed = try { parse-json-record (open --raw $appearance) } catch { { ok: false, value: {} } }
-        let enabled = try { $parsed.value.enabledCssSnippets } catch { [] }
-        let enabled_ok = try { $enabled | any { |snippet| $snippet == "noctalia" } } catch { false }
-        { ok: ($parsed.ok and $enabled_ok) }
-      }
-    })
-    let broken_vaults = ($appearance_states | where ok == false | length)
-    if $broken_vaults == 0 {
-      observation "Obsidian theme selector" "PASS" $"all ($appearance_states | length) discovered vaults enable the noctalia CSS snippet"
-    } else if $obsidian_cache_observed {
-      observation "Obsidian theme selector" "FAIL" $"($broken_vaults) discovered vaults have a missing, invalid, or disabled CSS snippet selector"
+  if ($obsidian_vaults | is-empty) {
+    let detail = if $obsidian_vault_scan.exit_code == 0 {
+      "no Obsidian vault has initialized a configuration"
     } else {
-      observation "Obsidian theme selector" "UNPROVEN" "the community cache has not initialized discovered vault selectors"
+      "Obsidian vault configuration is unobservable"
     }
+    return [
+      (observation "Obsidian theme projection" "UNPROVEN" $detail)
+      (observation "Obsidian theme selector" "UNPROVEN" $detail)
+    ]
+  }
+  let obsidian_cache_observed = (community-cache-observed $cache_states "obsidian")
+  let snippets = ($obsidian_vaults | each { |vault|
+    $vault | path join "snippets" "noctalia.css"
+  })
+  let obsidian_projection_base = (rendered-projection-observation
+    "Obsidian theme projection"
+    $obsidian_cache_observed
+    ($snippets | each { |snippet|
+      inspect-rendered-file $snippet { |text| obsidian-css-valid $text }
+    })
+  )
+  let obsidian_projection_check = if ($obsidian_projection_base.status == "PASS") and ($obsidian_vault_scan.exit_code != 0) {
+    observation "Obsidian theme projection" "UNPROVEN" "discovered vaults passed, but vault discovery exited with errors"
+  } else {
+    $obsidian_projection_base
+  }
+  let appearance_states = ($obsidian_vaults | each { |vault|
+    let appearance = ($vault | path join "appearance.json")
+    if not ($appearance | path exists) {
+      { ok: false }
+    } else {
+      let parsed = try { parse-json-record (open --raw $appearance) } catch { { ok: false, value: {} } }
+      let enabled = try { $parsed.value.enabledCssSnippets } catch { [] }
+      let enabled_ok = try { $enabled | any { |snippet| $snippet == "noctalia" } } catch { false }
+      { ok: ($parsed.ok and $enabled_ok) }
+    }
+  })
+  let broken_vaults = ($appearance_states | where ok == false | length)
+  let obsidian_selector_check = if ($broken_vaults == 0) and ($obsidian_vault_scan.exit_code == 0) {
+    observation "Obsidian theme selector" "PASS" $"all ($appearance_states | length) discovered vaults enable the noctalia CSS snippet"
+  } else if $broken_vaults == 0 {
+    observation "Obsidian theme selector" "UNPROVEN" "discovered vaults passed, but vault discovery exited with errors"
+  } else if $obsidian_cache_observed {
+    observation "Obsidian theme selector" "FAIL" $"($broken_vaults) discovered vaults have a missing, invalid, or disabled CSS snippet selector"
+  } else {
+    observation "Obsidian theme selector" "UNPROVEN" "the community cache has not initialized discovered vault selectors"
   }
   [$obsidian_projection_check $obsidian_selector_check]
 }
 
 def workstation-theme-pipeline-observations [
-  config_home: string
-  cache_home: string
-  state_home: string
+  env_ctx: record
   graphical_session: string
 ] {
-  let pinned = (workstation-pinned-theme-observations $config_home $state_home)
+  let config_home = $env_ctx.config_home
+  let state_home = $env_ctx.state_home
+  let pinned = (workstation-pinned-theme-observations $env_ctx)
   let community_cache_root = ($state_home | path join "noctalia" "community-templates")
   let community_cache_helper = ($config_home | path join "nixconf" "community-cache-ready.py")
   let helper_is_active = (active-store-projection $community_cache_helper)
@@ -788,7 +909,7 @@ def workstation-theme-pipeline-observations [
   let gtk_appearance_check = (workstation-gtk-appearance-observation
     $graphical_session
     $receipt_state.receipt_matches_cache
-    $receipt_state.receipt_document)
+    $receipt_state.receipt_value)
 
   let vesktop = (workstation-vesktop-observations $community_cache_states $config_home)
   let zed = (workstation-zed-observations $community_cache_states $config_home)
@@ -798,7 +919,7 @@ def workstation-theme-pipeline-observations [
     observation "Receipt-to-live-leaf palette" "UNPROVEN" "Vesktop or Zed has not initialized its rendered leaf"
   } else if not $vesktop.leaf.readable or not $zed.leaf.readable {
     observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf is unreadable or not a regular file"
-  } else if (live-theme-projections-match-receipt $receipt_state.receipt_document.value $vesktop.leaf.text $zed.leaf.text) {
+  } else if (live-theme-projections-match-receipt $receipt_state.receipt_value $vesktop.leaf.text $zed.leaf.text) {
     observation "Receipt-to-live-leaf palette" "PASS" "Vesktop and the receipt-selected Zed variant agree with the terminal receipt palette"
   } else {
     observation "Receipt-to-live-leaf palette" "FAIL" "Vesktop or the receipt-selected Zed variant differs from the terminal receipt palette"
@@ -813,14 +934,14 @@ def workstation-theme-pipeline-observations [
       $gtk_appearance_check
     ]
     ++ $pinned.tail_checks
-    ++ (workstation-bat-observations $community_cache_states $config_home)
+    ++ (workstation-bat-observations $community_cache_states $env_ctx)
     ++ (workstation-fastfetch-observations $community_cache_states $config_home)
     ++ (workstation-lazygit-observations $community_cache_states $config_home)
     ++ $vesktop.checks
     ++ $zed.checks
     ++ [$receipt_projection_check]
     ++ (workstation-yazi-observations $community_cache_states $config_home)
-    ++ (workstation-zen-observations $community_cache_states $config_home $cache_home)
-    ++ (workstation-obsidian-observations $community_cache_states)
+    ++ (workstation-zen-observations $community_cache_states $env_ctx)
+    ++ (workstation-obsidian-observations $community_cache_states $env_ctx)
   )
 }

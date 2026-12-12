@@ -1,7 +1,6 @@
 # Shared doctor observation primitives and fleet-wide checks.
 
 const known_hosts = ["neumann" "orion" "torvalds" "turing"]
-const t3_required_providers = ["codex" "antigravity" "claudeAgent"]
 const jj_expected_sign_on_push = '~signed() & mine() & (::bookmarks(exact:"main") | ::bookmarks(exact:"master") | ::bookmarks(exact:"trunk") | bookmarks())'
 
 def observation [name: string, status: string, detail: string] {
@@ -9,6 +8,18 @@ def observation [name: string, status: string, detail: string] {
     name: $name
     status: $status
     detail: $detail
+  }
+}
+
+def command-exists [name: string] {
+  which --all $name | any { |entry| $entry.type == "external" }
+}
+
+def probe-command [cmd: string, args: list<string>] {
+  if (command-exists $cmd) {
+    run-external $cmd ...$args | complete
+  } else {
+    { exit_code: 127, stdout: "", stderr: $"($cmd) is absent from PATH" }
   }
 }
 
@@ -36,6 +47,19 @@ def parse-json-record [text: string] {
   }
 }
 
+def parse-toml-record [text: string] {
+  try {
+    let value = ($text | from toml)
+    let is_record = (($value | describe) | str starts-with "record")
+    {
+      ok: $is_record
+      value: (if $is_record { $value } else { {} })
+    }
+  } catch {
+    { ok: false, value: {} }
+  }
+}
+
 def systemd-unit-state [unit: string, --user] {
   if not (command-exists "systemctl") {
     {
@@ -51,14 +75,18 @@ def systemd-unit-state [unit: string, --user] {
   } else {
     let scope_args = if $user { ["--user"] } else { [] }
     let result = (
-      ^systemctl ...$scope_args show $unit
-        --property=LoadState
-        --property=ActiveState
-        --property=SubState
-        --property=MainPID
-        --property=Result
-        --property=ExecMainStatus
-      | complete
+      probe-command "systemctl" (
+        $scope_args ++ [
+          "show"
+          $unit
+          "--property=LoadState"
+          "--property=ActiveState"
+          "--property=SubState"
+          "--property=MainPID"
+          "--property=Result"
+          "--property=ExecMainStatus"
+        ]
+      )
     )
     let properties = ($result.stdout | lines | parse --regex '^(?<key>[^=]+)=(?<value>.*)$')
     let load = try { $properties | where key == "LoadState" | first | get value } catch { "" }
@@ -91,26 +119,11 @@ def unit-active-running [state: record, --require-pid] {
   )
 }
 
-def graphical-session-state [] {
-  let result = if (command-exists "systemctl") {
-    ^systemctl --user is-active graphical-session.target | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "systemctl is absent from PATH" }
-  }
-  if ($result.exit_code == 0) and (($result.stdout | str trim) == "active") {
-    "active"
-  } else if ($result.stdout | str trim) == "inactive" {
-    "inactive"
-  } else {
-    "unobservable"
-  }
-}
-
 def user-linger-observation [uid: string] {
-  let linger_result = if (command-exists "loginctl") and ($uid | is-not-empty) {
-    ^loginctl show-user $uid --property=Linger --value | complete
+  let linger_result = if ($uid | is-not-empty) {
+    probe-command "loginctl" ["show-user" $uid "--property=Linger" "--value"]
   } else {
-    { exit_code: 127, stdout: "", stderr: "loginctl or numeric user ID is unavailable" }
+    { exit_code: 127, stdout: "", stderr: "numeric user ID is unavailable" }
   }
   let linger_value = ($linger_result.stdout | str trim | str downcase)
   if $linger_result.exit_code != 0 {
@@ -156,58 +169,14 @@ def service-state-observation [name: string, state: record, accepted_substates: 
   }
 }
 
-def loopback-tcp-listener-state [port: int] {
-  let socket = if (command-exists "ss") {
-    ^ss -H --tcp --listening --numeric $"sport = :($port)" | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "ss is unavailable" }
-  }
-  let listener_lines = (
-    $socket.stdout
-    | lines
-    | where { |line| $line | str trim | is-not-empty }
-  )
-  let loopback_pattern = ('^\s*LISTEN\s+\d+\s+\d+\s+127\.0\.0\.1:' + ($port | into string) + '\s+')
-  let loopback_lines = (
-    $listener_lines
-    | where { |line| $line =~ $loopback_pattern }
-  )
-  {
-    observable: (not (
-      ($socket.exit_code != 0)
-      or (($socket.stderr | str trim | is-not-empty) and ($listener_lines | is-empty))
-    ))
-    detail: (command-detail $socket)
-    listener_count: ($listener_lines | length)
-    loopback_only: ((($listener_lines | length) == 1) and (($loopback_lines | length) == 1))
-  }
-}
-
-def loopback-listener-observation [name: string, port: int, running: bool, --waiting] {
-  if not $running {
-    return (observation $name "UNPROVEN" "t3code.service is not running")
-  }
-  let listener = (loopback-tcp-listener-state $port)
-  if not $listener.observable {
-    observation $name "UNPROVEN" $listener.detail
-  } else if $waiting and ($listener.listener_count == 0) {
-    observation $name "UNPROVEN" $"the runner has not reached Electron and port ($port) is not ready"
-  } else if $waiting {
-    observation $name "FAIL" $"port ($port) is occupied while the declared service is still in its startup runner"
-  } else if $listener.loopback_only {
-    observation $name "PASS" $"port ($port) listens only on 127.0.0.1"
-  } else {
-    observation $name "FAIL" $"port ($port) is absent or has a non-loopback/additional listener"
-  }
-}
-
 def tailscale-observations [target_host: string] {
   let daemon_state = (systemd-unit-state "tailscaled.service")
   let daemon_check = (
     service-state-observation "Tailscale daemon" $daemon_state ["running"]
   )
-  let status_result = if (command-exists "tailscale") {
-    ^tailscale status --json | complete
+  let tailscale_installed = (command-exists "tailscale")
+  let status_result = if $tailscale_installed {
+    probe-command "tailscale" ["status" "--json"]
   } else {
     { exit_code: 127, stdout: "", stderr: "tailscale is absent from PATH" }
   }
@@ -218,7 +187,7 @@ def tailscale-observations [target_host: string] {
     ""
   }
   let status_detail = (command-detail $status_result)
-  let backend_check = if not (command-exists "tailscale") {
+  let backend_check = if not $tailscale_installed {
     observation "Tailscale backend" "FAIL" "tailscale is absent from PATH"
   } else if not $parsed_status.ok {
     if $status_result.exit_code == 0 {
@@ -264,14 +233,10 @@ def tailscale-observations [target_host: string] {
   [$daemon_check $backend_check $self_check]
 }
 
-def command-exists [name: string] {
-  which --all $name | any { |entry| $entry.type == "external" }
-}
-
 def is-socket [path: string] {
   # Unlike `path type`, POSIX `test -S` follows the stable symlink used for
   # Orion's forwarded agent socket.
-  (^test -S $path | complete).exit_code == 0
+  (probe-command "test" ["-S" $path]).exit_code == 0
 }
 
 def short-hostname [] {
@@ -288,15 +253,6 @@ def helix-health-confirms-tools [health: string] {
   ] | all { |value| $value }
 }
 
-def active-store-projection [path: string] {
-  if not ($path | path exists) or (($path | path type) != "symlink") {
-    false
-  } else {
-    let resolved = try { $path | path expand --strict } catch { "" }
-    $resolved | str starts-with "/nix/store/"
-  }
-}
-
 def guarded-runtime-file-state [path: string] {
   let kind = try { $path | path type } catch { "" }
   if $kind == "symlink" {
@@ -310,7 +266,7 @@ def guarded-runtime-file-state [path: string] {
   }
 }
 
-def inspect-guarded-json-record [path: string] {
+def inspect-guarded-record [path: string, parser: closure] {
   let guard = (guarded-runtime-file-state $path)
   if $guard.state != "file" {
     return { state: $guard.state, raw: "", value: {} }
@@ -319,11 +275,38 @@ def inspect-guarded-json-record [path: string] {
   if not $raw_read.ok {
     return { state: "unreadable", raw: "", value: {} }
   }
-  let parsed = (parse-json-record $raw_read.text)
+  let parsed = (do $parser $raw_read.text)
   if not $parsed.ok {
     { state: "invalid", raw: $raw_read.text, value: {} }
   } else {
     { state: "ok", raw: $raw_read.text, value: $parsed.value }
+  }
+}
+
+def inspect-guarded-json-record [path: string] {
+  inspect-guarded-record $path { |text| parse-json-record $text }
+}
+
+def inspect-guarded-toml-record [path: string] {
+  inspect-guarded-record $path { |text| parse-toml-record $text }
+}
+
+def guarded-record-failure-observation [
+  name: string
+  inspected: record
+  subject: string
+  format: string
+  --absent-status: string = "UNPROVEN"
+  --absent-detail: string = ""
+] {
+  match $inspected.state {
+    "absent" => (observation $name $absent_status (
+      if ($absent_detail | is-not-empty) { $absent_detail } else { $"($subject) is absent" }
+    ))
+    "unreadable" => (observation $name "UNPROVEN" $"($subject) is unreadable")
+    "unsafe" => (observation $name "FAIL" $"($subject) is not a regular non-symlink file")
+    "invalid" => (observation $name "FAIL" $"($subject) is invalid ($format)")
+    _ => null
   }
 }
 
@@ -337,63 +320,29 @@ def result-exit-code [checks: list<record>] {
   }
 }
 
-def t3-connect-status-observation [name: string, state_dir: string] {
-  if not (command-exists "t3") {
-    return (observation $name "UNPROVEN" "t3 CLI is absent from PATH")
-  }
-
-  let result = (^t3 connect status --base-dir $state_dir --json | complete)
-  if $result.exit_code != 0 {
-    return (observation $name "UNPROVEN" (command-detail $result))
-  }
-
-  let parsed = (parse-json-record $result.stdout)
-  if not $parsed.ok {
-    return (observation $name "FAIL" "t3 connect status --json returned invalid JSON")
-  }
-
-  let value = $parsed.value
-  let desired = (try { ($value.desired? | default false) == true } catch { false })
-  let authenticated = (try { ($value.authenticated? | default false) == true } catch { false })
-  let linked = (try { ($value.linked? | default false) == true } catch { false })
-  let revoked = (try { ($value.revoked? | default false) == true } catch { false })
-  let relay_url = (try { $value.relayUrl? | default "" | into string } catch { "" })
-  let relay_client = (try { $value.relayClient?.status? | default "unknown" | into string } catch { "unknown" })
-  let link_mode = (try { $value.linkMode? | default "unknown" | into string } catch { "unknown" })
-  let reachability = (try { $value.reachability?.status? | default "none" | into string } catch { "none" })
-
-  if $revoked {
-    observation $name "FAIL" "T3 Connect link is revoked"
-  } else if (not $desired) and ($authenticated or $linked) {
-    observation $name "FAIL" "T3 Connect exposure is disabled"
-  } else if (not $authenticated) or (not $linked) {
-    let detail = if $desired {
-      $"T3 Connect link is incomplete: desired=true, authenticated=($authenticated), linked=($linked)"
-    } else {
-      $"T3 Connect is not linked: desired=false, authenticated=($authenticated), linked=($linked)"
-    }
-    observation $name "UNPROVEN" $detail
-  } else if $relay_client != "available" {
-    observation $name "FAIL" $"T3 Connect relay client is unavailable: status=($relay_client)"
-  } else if ($reachability == "reachable") or ($link_mode == "publish-only") {
-    let summary = $"mode=($link_mode), reachability=($reachability)"
-    let detail = if ($relay_url | is-not-empty) { $"($relay_url), ($summary)" } else { $summary }
-    observation $name "PASS" $detail
-  } else {
-    observation $name "UNPROVEN" $"T3 Connect reachability=($reachability), mode=($link_mode)"
+def jj-config-get [extra_configs: list<string>, key: string] {
+  # Query outside the repository so this observation cannot snapshot it.
+  let result = (do { cd /tmp; probe-command "jj" ($extra_configs ++ ["config" "get" $key]) })
+  let missing_key = ($result.stderr | str downcase | str contains "no matching config key")
+  {
+    ok: ($result.exit_code == 0)
+    missing: (($result.exit_code != 0) and $missing_key)
+    value: ($result.stdout | str trim)
+    detail: (command-detail $result)
   }
 }
 
 def jj-publication-signing-observation [extra_configs: list<string>] {
-  # Query outside the repository so this observation cannot snapshot it.
   let key = "revsets.git-sign-on-push"
-  let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
-  if $result.exit_code != 0 {
-    observation "JJ publication signing" "UNPROVEN" (command-detail $result)
-  } else if ($result.stdout | str trim) == $jj_expected_sign_on_push {
+  let query = (jj-config-get $extra_configs $key)
+  if $query.missing {
+    observation "JJ publication signing" "FAIL" $query.detail
+  } else if not $query.ok {
+    observation "JJ publication signing" "UNPROVEN" $query.detail
+  } else if $query.value == $jj_expected_sign_on_push {
     observation "JJ publication signing" "PASS" $"($key)=($jj_expected_sign_on_push)"
   } else {
-    observation "JJ publication signing" "FAIL" (command-detail $result)
+    observation "JJ publication signing" "FAIL" $query.detail
   }
 }
 
@@ -412,39 +361,51 @@ def jj-signing-observations [repo: string, config_home: string] {
     $jj_config_id_files
     | where { |path| $path | path exists }
     | each { |path|
-        let config_id = (open --raw $path | str trim)
-        $config_home | path join "jj" "repos" $config_id "config.toml"
+        let config_id = try { open --raw $path | str trim } catch { "" }
+        if ($config_id | is-empty) {
+          ""
+        } else {
+          $config_home | path join "jj" "repos" $config_id "config.toml"
+        }
       }
-    | where { |path| $path | path exists }
+    | where { |path| ($path | is-not-empty) and ($path | path exists) }
     | each { |path| ["--config-file" $path] }
     | flatten
   }
   let jj_available = (command-exists "jj") and ($repo | is-not-empty) and ($repo | path exists)
-  let jj_signing_key_result = if $jj_available {
-    do { cd /tmp; ^jj ...$jj_extra_configs config get signing.key | complete }
+  let jj_signing_key_query = if $jj_available {
+    jj-config-get $jj_extra_configs "signing.key"
   } else {
-    { exit_code: 127, stdout: "", stderr: "jj or repository is unavailable" }
+    { ok: false, missing: false, value: "", detail: "jj or repository is unavailable" }
   }
-  let expected_signing_key = if $jj_signing_key_result.exit_code == 0 {
-    $jj_signing_key_result.stdout | str trim
+  let expected_signing_key = if $jj_signing_key_query.ok {
+    $jj_signing_key_query.value
   } else {
     ""
   }
   let jj_signing_key_check = if not $jj_available {
     observation "JJ signing key policy" "UNPROVEN" "jj or repository is unavailable"
+  } else if $jj_signing_key_query.missing {
+    observation "JJ signing key policy" "FAIL" "effective signing.key is absent"
+  } else if not $jj_signing_key_query.ok {
+    observation "JJ signing key policy" "UNPROVEN" $jj_signing_key_query.detail
   } else if ($expected_signing_key | str starts-with "ssh-") {
     observation "JJ signing key policy" "PASS" "effective SSH signing key is observable"
   } else {
-    observation "JJ signing key policy" "FAIL" "effective signing.key is absent or is not an SSH public key"
+    observation "JJ signing key policy" "FAIL" "effective signing.key is not an SSH public key"
   }
   let jj_behavior_check = if not $jj_available {
     observation "JJ rewrite signing" "UNPROVEN" "jj or repository is unavailable"
   } else {
-    let result = (do { cd /tmp; ^jj ...$jj_extra_configs config get signing.behavior | complete })
-    if ($result.exit_code == 0) and (($result.stdout | str trim) == "drop") {
+    let query = (jj-config-get $jj_extra_configs "signing.behavior")
+    if $query.missing {
+      observation "JJ rewrite signing" "FAIL" $query.detail
+    } else if not $query.ok {
+      observation "JJ rewrite signing" "UNPROVEN" $query.detail
+    } else if $query.value == "drop" {
       observation "JJ rewrite signing" "PASS" "signing.behavior=drop"
     } else {
-      observation "JJ rewrite signing" "FAIL" (command-detail $result)
+      observation "JJ rewrite signing" "FAIL" $query.detail
     }
   }
   let jj_push_check = if not $jj_available {
@@ -458,56 +419,12 @@ def jj-signing-observations [repo: string, config_home: string] {
     expected_signing_key: $expected_signing_key
   }
 }
-def t3-providers-observation [name: string, settings_path: string, required_providers: list<string>] {
-  let inspected = (inspect-guarded-json-record $settings_path)
-  if $inspected.state == "absent" {
-    observation $name "UNPROVEN" "T3 settings.json is absent"
-  } else if $inspected.state == "unreadable" {
-    observation $name "UNPROVEN" "T3 settings.json is unreadable"
-  } else if $inspected.state == "unsafe" {
-    observation $name "FAIL" "T3 settings.json is not a regular non-symlink file"
-  } else if $inspected.state == "invalid" {
-    observation $name "FAIL" "T3 settings.json is invalid JSON"
-  } else {
-    let instances = (try { $inspected.value.providerInstances? | default {} } catch { {} })
-    let invalid = if not (($instances | describe) | str starts-with "record") {
-      $required_providers
-    } else {
-      $required_providers | where { |provider|
-        let entry = ($instances | get -o $provider)
-        if ($entry == null) or not (($entry | describe) | str starts-with "record") {
-          true
-        } else {
-          let driver = (try { $entry.driver? | default "" | into string } catch { "" })
-          let enabled = (try { ($entry.enabled? | default false) == true } catch { false })
-          let bin = (try { $entry.config?.binaryPath? | default "" | into string } catch { "" })
-          let exe_ok = if ($bin | str starts-with "/nix/store/") {
-            (^test -x $bin | complete).exit_code == 0
-          } else {
-            false
-          }
-          not (($driver == $provider) and $enabled and $exe_ok)
-        }
-      }
-    }
-    if ($invalid | is-empty) {
-      observation $name "PASS" $"($required_providers | str join ', ') enabled with executable Nix store binaries"
-    } else {
-      observation $name "FAIL" $"invalid or disabled providers: ($invalid | str join ', ')"
-    }
-  }
-}
-def common-observations [
-  target_host: string
-  uid: string
-  repo: string
-  config_home: string
-  cache_home: string
-] {
+
+def common-observations [target_host: string, env_ctx: record] {
   let python_check = if not (command-exists "python3") {
     observation "Python 3 executable" "FAIL" "python3 is absent from PATH"
   } else {
-    let result = (^python3 --version | complete)
+    let result = (probe-command "python3" ["--version"])
     if ($result.exit_code == 0) and (command-detail $result | str starts-with "Python 3.") {
       observation "Python 3 executable" "PASS" (command-detail $result)
     } else {
@@ -515,8 +432,8 @@ def common-observations [
     }
   }
 
-  let helix_config = ($config_home | path join "helix")
-  let helix_cache = ($cache_home | path join "helix")
+  let helix_config = ($env_ctx.config_home | path join "helix")
+  let helix_cache = ($env_ctx.cache_home | path join "helix")
   let helix_check = if not (command-exists "hx") {
     observation "Helix Nix tooling" "FAIL" "hx is absent from PATH"
   } else if not ($helix_config | path exists) {
@@ -527,7 +444,7 @@ def common-observations [
     # Helix also creates its cache directory during a health query.
     observation "Helix Nix tooling" "UNPROVEN" "Helix cache directory is absent"
   } else {
-    let result = (^hx --health nix | complete)
+    let result = (probe-command "hx" ["--health" "nix"])
     let health = ([$result.stdout $result.stderr] | str join "\n")
     let tools_ready = (
       (command-exists "nixd")
@@ -541,17 +458,17 @@ def common-observations [
     }
   }
 
-  let repo_check = if ($repo | is-empty) {
+  let repo_check = if ($env_ctx.repo | is-empty) {
     observation "NH_FLAKE repository" "FAIL" "NH_FLAKE is unset"
-  } else if not ($repo | path exists) {
+  } else if not ($env_ctx.repo | path exists) {
     observation "NH_FLAKE repository" "FAIL" "NH_FLAKE does not exist"
   } else {
-    observation "NH_FLAKE repository" "PASS" $repo
+    observation "NH_FLAKE repository" "PASS" $env_ctx.repo
   }
 
-  let git_metadata = ($repo | path join ".git")
-  let jj_metadata = ($repo | path join ".jj")
-  let ownership_check = if ($repo | is-empty) or not ($repo | path exists) {
+  let git_metadata = ($env_ctx.repo | path join ".git")
+  let jj_metadata = ($env_ctx.repo | path join ".jj")
+  let ownership_check = if ($env_ctx.repo | is-empty) or not ($env_ctx.repo | path exists) {
     observation "Repository metadata ownership" "UNPROVEN" "repository is unavailable"
   } else if not (command-exists "find") {
     observation "Repository metadata ownership" "UNPROVEN" "find is absent from PATH"
@@ -560,7 +477,7 @@ def common-observations [
     if ($existing_metadata | is-empty) {
       observation "Repository metadata ownership" "FAIL" "neither .git nor .jj exists"
     } else {
-      let root_owned = (^find ...$existing_metadata -user root -print -quit | complete)
+      let root_owned = (probe-command "find" ($existing_metadata ++ ["-user" "root" "-print" "-quit"]))
       if $root_owned.exit_code != 0 {
         observation "Repository metadata ownership" "UNPROVEN" (command-detail $root_owned)
       } else if ($root_owned.stdout | str trim | is-not-empty) {
@@ -571,12 +488,12 @@ def common-observations [
     }
   }
 
-  let jj_signing = (jj-signing-observations $repo $config_home)
+  let jj_signing = (jj-signing-observations $env_ctx.repo $env_ctx.config_home)
 
   let user_units_check = if not (command-exists "systemctl") {
     observation "Systemd user services" "UNPROVEN" "systemctl is absent from PATH"
   } else {
-    let result = (^systemctl --user --failed --no-legend --plain | complete)
+    let result = (probe-command "systemctl" ["--user" "--failed" "--no-legend" "--plain"])
     let detail = (command-detail $result)
     if $result.exit_code != 0 {
       observation "Systemd user services" "UNPROVEN" $detail
@@ -587,7 +504,7 @@ def common-observations [
     }
   }
 
-  let linger_check = (user-linger-observation $uid)
+  let linger_check = (user-linger-observation $env_ctx.uid)
   let tailscale_checks = (tailscale-observations $target_host)
 
   let common_checks = (

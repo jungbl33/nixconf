@@ -1,6 +1,7 @@
 # Pure unit tests for doctor helpers, executed with `-I scripts`.
 
 source doctor/common.nu
+source doctor/t3.nu
 source doctor/theme-formats.nu
 source doctor/theme-pipeline.nu
 source doctor/workstation.nu
@@ -51,12 +52,7 @@ def test-process-and-t3-contracts [] {
   assert-true (not (t3-runner-process-valid $electron $native_argv)) "native process not accepted as runner"
 }
 
-def test-jj-and-file-guards [] {
-  let pass = (observation "pass" "PASS" "fixture")
-  let skip = (observation "skip" "SKIP" "fixture")
-  let fail = (observation "fail" "FAIL" "fixture")
-  let unproven = (observation "unproven" "UNPROVEN" "fixture")
-
+def test-jj-signing-and-agent [] {
   assert-eq $jj_expected_sign_on_push $env.NIXCONF_EXPECTED_JJ_SIGN_ON_PUSH "jj sign-on-push matches evaluated Nix config"
   assert-eq (jj-publication-signing-observation ["--config" $"revsets.git-sign-on-push='($jj_expected_sign_on_push)'"]).status "PASS" "jj signing pass"
   assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"none()\""]).status "FAIL" "jj signing disabled fail"
@@ -70,9 +66,22 @@ def test-jj-and-file-guards [] {
 
   assert-true (has-noctalia-sleep-inhibitor "WHO UID USER PID COMM WHAT WHY MODE\nnoctalia 1000 jungblee 1234 noctalia sleep Lock before sleep delay\n") "single-line noctalia sleep inhibitor matches"
   assert-true (not (has-noctalia-sleep-inhibitor "noctalia 1000 jungblee 1234 noctalia idle Keep awake delay\nother 1000 jungblee 5678 app sleep Lock before sleep delay\n")) "split-line inhibitor rejected"
+}
+
+def test-file-guards-and-exit-codes [] {
+  let pass = (observation "pass" "PASS" "fixture")
+  let skip = (observation "skip" "SKIP" "fixture")
+  let fail = (observation "fail" "FAIL" "fixture")
+  let unproven = (observation "unproven" "UNPROVEN" "fixture")
 
   assert-eq (inspect-guarded-json-record $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "guarded json absent"
   assert-eq (inspect-guarded-json-record $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "guarded json symlink unsafe"
+  assert-eq (inspect-guarded-toml-record $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "guarded toml absent"
+  assert-eq (inspect-guarded-toml-record $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "guarded toml symlink unsafe"
+
+  let bad_toml_path = ($env.PWD | path join "doctor-invalid.toml")
+  "not = [valid toml\n" | save --force $bad_toml_path
+  assert-eq (inspect-guarded-toml-record $bad_toml_path).state "invalid" "guarded toml invalid syntax"
 
   assert-eq (guarded-runtime-file-state $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "broken link unsafe"
   assert-eq (guarded-runtime-file-state $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "missing path absent"
@@ -82,8 +91,13 @@ def test-jj-and-file-guards [] {
   assert-true ($gtk_rendered.exists and $gtk_rendered.readable and $gtk_rendered.ok) "inspect-rendered-file accepts regular file"
   let gtk_symlink_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_LINK { |text| gtk-settings-valid $text })
   assert-true ($gtk_symlink_rendered.exists and (not $gtk_symlink_rendered.readable) and (not $gtk_symlink_rendered.ok)) "inspect-rendered-file rejects symlink"
+  let broken_rendered = (inspect-rendered-file $env.NIXCONF_BROKEN_RUNTIME_LINK { |text| true })
+  assert-true ($broken_rendered.exists and (not $broken_rendered.readable) and (not $broken_rendered.ok)) "inspect-rendered-file flags dangling symlink as existing/invalid"
   let missing_rendered = (inspect-rendered-file $env.NIXCONF_MISSING_RUNTIME_PATH { |text| true })
   assert-true ((not $missing_rendered.exists) and (not $missing_rendered.ok)) "inspect-rendered-file absent file"
+
+  let broken_strict_json = (strict-json-object-inspection $env.NIXCONF_BROKEN_RUNTIME_LINK)
+  assert-true ($broken_strict_json.exists and (not $broken_strict_json.ok)) "strict-json-object-inspection flags dangling symlink as existing/invalid"
 
   let gtk_store_inspection = (inspect-store-projection
     $env.NIXCONF_GTK_SETTINGS_LINK
@@ -104,7 +118,7 @@ def test-jj-and-file-guards [] {
   assert-eq (result-exit-code [$pass $fail $unproven]) 1 "exit code fail"
 }
 
-def test-service-helix-and-tailscale [] {
+def test-service-and-tailscale-contracts [] {
   assert-true (service-state-failed { active: "activating", service_result: "exit-code" }) "activating exit-code service_result is failed"
   assert-true (service-state-failed { active: "failed", service_result: "success" }) "active=failed is failed"
   assert-true (not (service-state-failed { active: "active", service_result: "success" })) "active/success is not failed"
@@ -135,6 +149,7 @@ def test-service-helix-and-tailscale [] {
   assert-true (not (t3-port-absent-from-serve $old_root)) "top-level serve with t3 port rejected"
   assert-true (not (t3-port-absent-from-serve $insecure_root)) "https+insecure serve with t3 port rejected"
   assert-true (not (t3-port-absent-from-serve { Foreground: { fixture: $old_root } })) "foreground serve with t3 port rejected"
+  assert-true (not (t3-port-absent-from-serve "bad")) "malformed scalar serve config fails closed"
   assert-true (tailscale-funnel-disabled $orion_serve) "tailscale funnel disabled"
   let top_level_funnel = ($orion_serve | upsert AllowFunnel { "orion.example.ts.net:443": true })
   assert-true (not (tailscale-funnel-disabled $top_level_funnel)) "top-level funnel rejected"
@@ -142,7 +157,7 @@ def test-service-helix-and-tailscale [] {
     "session-1": { AllowFunnel: { "orion.example.ts.net:443": true } }
   })
   assert-true (not (tailscale-funnel-disabled $foreground_funnel)) "foreground funnel rejected"
-  assert-true (not (tailscale-funnel-disabled "bad")) "malformed scalar serve config fails closed"
+  assert-true (not (tailscale-funnel-disabled "bad")) "malformed scalar funnel config fails closed"
   assert-true (not (tailscale-funnel-disabled { AllowFunnel: "bad" })) "malformed AllowFunnel fails closed"
   assert-true (not (tailscale-funnel-disabled { Foreground: { s1: "bad" } })) "malformed Foreground session fails closed"
   assert-true (not (tailscale-funnel-disabled { AllowFunnel: { "orion.example.ts.net:443": "false" } })) "non-bool AllowFunnel value fails closed"
@@ -169,17 +184,27 @@ def test-t3-connect-status [] {
       t3-connect-status-observation "T3 Connect" $t3_dir
     }
   }
+  let base_status = {
+    desired: true
+    authenticated: true
+    linked: true
+    revoked: false
+    relayUrl: "https://relay.t3.codes"
+    relayClient: { status: "available" }
+    linkMode: "managed"
+    reachability: { status: "reachable" }
+  }
 
-  let connect_reachable = (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: { status: "reachable" } } | to json) "" 0)
+  let connect_reachable = (do $run_connect ($base_status | to json) "" 0)
   assert-eq $connect_reachable.status "PASS" "connect reachable pass"
   assert-eq (open --raw $argv_log | str trim) $"connect status --base-dir ($t3_dir) --json" "connect argv"
-  assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "publish-only", reachability: null } | to json) "" 0).status "PASS" "connect publish-only pass"
-  assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: true, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json) "" 0).status "FAIL" "connect revoked fail"
-  assert-eq (do $run_connect ({ desired: false, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json) "" 0).status "FAIL" "connect undesired linked fail"
-  assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "missing" }, linkMode: "managed", reachability: { status: "reachable" } } | to json) "" 0).status "FAIL" "connect relay missing fail"
+  assert-eq (do $run_connect ($base_status | upsert linkMode "publish-only" | upsert reachability null | to json) "" 0).status "PASS" "connect publish-only pass"
+  assert-eq (do $run_connect ($base_status | upsert revoked true | upsert reachability null | to json) "" 0).status "FAIL" "connect revoked fail"
+  assert-eq (do $run_connect ($base_status | upsert desired false | upsert reachability null | to json) "" 0).status "FAIL" "connect undesired linked fail"
+  assert-eq (do $run_connect ($base_status | upsert relayClient { status: "missing" } | to json) "" 0).status "FAIL" "connect relay missing fail"
   assert-eq (do $run_connect "not-json" "" 0).status "FAIL" "connect invalid json fail"
-  assert-eq (do $run_connect ({ desired: false, authenticated: false, linked: false, revoked: false, relayUrl: null, relayClient: { status: "available" }, linkMode: "managed", reachability: null } | to json) "" 0).status "UNPROVEN" "connect unlinked unproven"
-  assert-eq (do $run_connect ({ desired: true, authenticated: true, linked: true, revoked: false, relayUrl: "https://relay.t3.codes", relayClient: { status: "available" }, linkMode: "managed", reachability: { status: "unreachable" } } | to json) "" 0).status "UNPROVEN" "connect unreachable unproven"
+  assert-eq (do $run_connect ($base_status | upsert desired false | upsert authenticated false | upsert linked false | upsert relayUrl null | upsert reachability null | to json) "" 0).status "UNPROVEN" "connect unlinked unproven"
+  assert-eq (do $run_connect ($base_status | upsert reachability { status: "unreachable" } | to json) "" 0).status "UNPROVEN" "connect unreachable unproven"
   assert-eq (do $run_connect "" "t3 error" 1).status "UNPROVEN" "connect exit nonzero unproven"
 }
 
@@ -387,8 +412,10 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-true (qtct-settings-valid ($qt6_settings | str replace "J,12," "J,12.0,") $qt6_color_path 6) "qt6ct decimal font size valid"
   assert-true (not (qtct-settings-valid ($qt6_settings | str replace "J,12," "J,10,") $qt6_color_path 6)) "qt6ct wrong font size invalid"
   assert-true (not (qtct-settings-valid ($qt6_settings | str replace "400,0,0,0,0,0,0,0,0,0,100,1" "400,0,0,0,0,0") $qt6_color_path 6)) "qt6ct truncated font tuple invalid"
+  assert-true (not (qtct-settings-valid ($qt6_settings | str replace ",400," ",50,") $qt6_color_path 6)) "qt6ct extended tuple rejects legacy weight 50"
   assert-true (not (qtct-settings-valid ($qt6_settings | str replace ",12,-1," ",12,24,") $qt6_color_path 6)) "qt6ct bad pixel size invalid"
   assert-true (not (qtct-settings-valid ($qt6_settings | str replace "100,1\"" "100,1,Bold\"") $qt6_color_path 6)) "qt6ct extra style invalid"
+  assert-true (not (qtct-settings-valid ($qt5_settings | str replace ",50," ",400,") $qt5_color_path 5)) "qt5ct rejects OpenType weight 400"
   assert-true (not (qtct-settings-valid ($qt5_settings | str replace "style=Fusion" "style=kvantum") $qt5_color_path 5)) "qt5ct wrong style invalid"
   assert-true (not (qtct-settings-valid ($qt5_settings | str replace "custom_palette=true" "custom_palette=false") $qt5_color_path 5)) "qt5ct custom_palette false invalid"
   assert-true (not (qtct-settings-valid ($qt5_settings | str replace "icon_theme=WhiteSur" "icon_theme=Adwaita") $qt5_color_path 5)) "qt5ct wrong icon_theme invalid"
@@ -411,7 +438,9 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-true (not (luciole-theme-valid ($luciole + "# {{ colors.primary.default.hex }}\n"))) "luciole unresolved rejected"
   assert-true (not (niri-theme-valid ($niri + "// {{ colors.primary.default.hex }}\n"))) "niri unresolved rejected"
   assert-true (not (qt-theme-valid ($qt + "# {{ colors.primary.default.hex }}\n"))) "qt unresolved rejected"
+}
 
+def test-gtk-appearance-observation [] {
   let quote = (char single_quote)
   let dark_theme_result = { exit_code: 0, stdout: $"($quote)adw-gtk3-dark($quote)\n", stderr: "" }
   let dark_scheme_result = { exit_code: 0, stdout: $"($quote)prefer-dark($quote)\n", stderr: "" }
@@ -423,7 +452,7 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-eq (gtk-appearance-observation "active" true "dark" $light_theme_result $dark_scheme_result).status "FAIL" "gtk mismatch fail"
   assert-eq (gtk-appearance-observation "inactive" true "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk inactive unproven"
   assert-eq (gtk-appearance-observation "unobservable" true "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk unobservable unproven"
-  assert-eq (gtk-appearance-observation "active" false "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk missing cmd unproven"
+  assert-eq (gtk-appearance-observation "active" false "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk non-current receipt unproven"
   assert-eq (gtk-appearance-observation "active" true "dark" $failed_gsettings $dark_scheme_result).status "UNPROVEN" "gtk failed cmd unproven"
 }
 
@@ -485,22 +514,22 @@ def test-t3-providers-and-workstation-desktop [] {
       claudeAgent: { driver: "claudeAgent", enabled: true, config: { binaryPath: $exec_bin } }
     }
   }
-  assert-eq (t3-providers-observation "T3 providers" $env.NIXCONF_MISSING_RUNTIME_PATH ["codex" "antigravity" "claudeAgent"]).status "UNPROVEN" "missing t3 settings unproven"
-  assert-eq (t3-providers-observation "T3 providers" $env.NIXCONF_BROKEN_RUNTIME_LINK ["codex" "antigravity" "claudeAgent"]).status "FAIL" "symlink t3 settings fails"
+  assert-eq (t3-providers-observation "T3 providers" $env.NIXCONF_MISSING_RUNTIME_PATH $t3_required_providers).status "UNPROVEN" "missing t3 settings unproven"
+  assert-eq (t3-providers-observation "T3 providers" $env.NIXCONF_BROKEN_RUNTIME_LINK $t3_required_providers).status "FAIL" "symlink t3 settings fails"
   "not-json" | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "malformed t3 settings fails"
+  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "malformed t3 settings fails"
   $valid_providers | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "PASS" "all t3 providers pass"
+  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "PASS" "all t3 providers pass"
   $valid_providers | reject providerInstances.claudeAgent | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "missing claudeAgent fails"
+  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "missing claudeAgent fails"
   $valid_providers | upsert providerInstances.antigravity.enabled false | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "disabled antigravity fails"
+  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "disabled antigravity fails"
   $valid_providers | upsert providerInstances.codex.driver "other" | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "wrong codex driver fails"
+  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "wrong codex driver fails"
   $valid_providers | upsert providerInstances.codex.config.binaryPath "/usr/bin/codex" | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "non-store codex binary fails"
+  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "non-store codex binary fails"
   $valid_providers | upsert providerInstances.claudeAgent.config.binaryPath $non_exec_store | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "non-executable store binary fails"
+  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "non-executable store binary fails"
 
   let valid_ws_desktop = {
     localEnvironmentEnabled: false
@@ -515,12 +544,14 @@ def test-t3-providers-and-workstation-desktop [] {
 
 def main [] {
   test-process-and-t3-contracts
-  test-jj-and-file-guards
-  test-service-helix-and-tailscale
+  test-jj-signing-and-agent
+  test-file-guards-and-exit-codes
+  test-service-and-tailscale-contracts
   test-t3-connect-status
   test-community-theme-formats
   test-community-cache-contract
   test-pinned-theme-and-toolkit-formats
+  test-gtk-appearance-observation
   test-receipt-bootstrap-and-live-projections
   test-t3-providers-and-workstation-desktop
 }

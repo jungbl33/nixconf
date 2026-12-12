@@ -4,6 +4,7 @@
 # cover selected runtime boundaries; they are not proof of end-to-end health.
 
 source ./doctor/common.nu
+source ./doctor/t3.nu
 source ./doctor/theme-formats.nu
 source ./doctor/theme-pipeline.nu
 source ./doctor/workstation.nu
@@ -37,19 +38,28 @@ def main [
     $host
   }
 
-  let repo = ($env.NH_FLAKE? | default "")
-  let user_id = (^id -u | complete)
-  let uid = if $user_id.exit_code == 0 { $user_id.stdout | str trim } else { "" }
-  let config_home = ($env.XDG_CONFIG_HOME? | default ($env.HOME | path join ".config"))
-  let cache_home = ($env.XDG_CACHE_HOME? | default ($env.HOME | path join ".cache"))
-  let state_home = ($env.XDG_STATE_HOME? | default ($env.HOME | path join ".local" "state"))
+  let home = $env.HOME
+  let user_id = (probe-command "id" ["-u"])
+  let env_ctx = {
+    home: $home
+    uid: (if $user_id.exit_code == 0 { $user_id.stdout | str trim } else { "" })
+    repo: ($env.NH_FLAKE? | default "")
+    config_home: ($env.XDG_CONFIG_HOME? | default ($home | path join ".config"))
+    cache_home: ($env.XDG_CACHE_HOME? | default ($home | path join ".cache"))
+    state_home: ($env.XDG_STATE_HOME? | default ($home | path join ".local" "state"))
+    ssh_connection: ($env.SSH_CONNECTION? | default "")
+    ssh_auth_sock: ($env.SSH_AUTH_SOCK? | default "")
+    starship_config: ($env.STARSHIP_CONFIG? | default "")
+    bat_theme: ($env.BAT_THEME? | default "")
+    bat_config_path: ($env.BAT_CONFIG_PATH? | default "")
+  }
 
-  let common = (common-observations $target_host $uid $repo $config_home $cache_home)
+  let common = (common-observations $target_host $env_ctx)
   let host_checks = match $target_host {
     "neumann" | "torvalds" | "turing" => (
-      workstation-observations $target_host $config_home $cache_home $state_home $common.expected_signing_key
+      workstation-observations $target_host $env_ctx $common.expected_signing_key
     )
-    "orion" => (orion-observations $uid $config_home $common.expected_signing_key)
+    "orion" => (orion-observations $env_ctx $common.expected_signing_key)
     _ => {
       error make { msg: $"unhandled host '($target_host)'" }
     }

@@ -13,15 +13,36 @@ const finger_names = [
   "right-little-finger"
 ]
 
+def graphical-session-state [] {
+  let result = (probe-command "systemctl" ["--user" "is-active" "graphical-session.target"])
+  let trimmed = ($result.stdout | str trim)
+  if ($result.exit_code == 0) and ($trimmed == "active") {
+    "active"
+  } else if $trimmed == "inactive" {
+    "inactive"
+  } else {
+    "unobservable"
+  }
+}
+
 def has-enrolled-fingerprint [detail: string] {
   let normalized = ($detail | str downcase)
   $finger_names | any { |finger| $normalized | str contains $finger }
 }
 
-def workstation-access-observations [expected_signing_key: string] {
-  let ssh_context = (($env.SSH_CONNECTION? | default "") | is-not-empty)
-  let agent_socket = ($env.SSH_AUTH_SOCK? | default "")
-  let expected_agent_socket = ($env.HOME | path join ".1password" "agent.sock")
+def ssh-option-line [lines: list<string>, key: string] {
+  let matched = ($lines | where { |line| $line | str starts-with $"($key) " })
+  if ($matched | is-empty) {
+    $"($key) <absent>"
+  } else {
+    $matched | first
+  }
+}
+
+def workstation-access-observations [env_ctx: record, expected_signing_key: string] {
+  let ssh_context = ($env_ctx.ssh_connection | is-not-empty)
+  let agent_socket = $env_ctx.ssh_auth_sock
+  let expected_agent_socket = ($env_ctx.home | path join ".1password" "agent.sock")
   let expected_agent_live = (($agent_socket == $expected_agent_socket) and (is-socket $expected_agent_socket))
   let socket_check = if ($agent_socket | is-empty) {
     observation "1Password agent socket" "UNPROVEN" "SSH_AUTH_SOCK is unset"
@@ -35,10 +56,10 @@ def workstation-access-observations [expected_signing_key: string] {
     observation "1Password agent socket" "FAIL" "~/.1password/agent.sock is not a live socket"
   }
 
-  let agent_keys = if $expected_agent_live and (command-exists "ssh-add") {
-    ^ssh-add -L | complete
+  let agent_keys = if $expected_agent_live {
+    probe-command "ssh-add" ["-L"]
   } else {
-    { exit_code: 127, stdout: "", stderr: "expected 1Password agent or ssh-add is unavailable" }
+    { exit_code: 127, stdout: "", stderr: "expected 1Password agent is unavailable" }
   }
   let key_check = if ($expected_signing_key | is-empty) {
     observation "JJ signing key in agent" "UNPROVEN" "effective JJ signing key is unavailable"
@@ -52,11 +73,7 @@ def workstation-access-observations [expected_signing_key: string] {
     observation "JJ signing key in agent" "UNPROVEN" (command-detail $agent_keys)
   }
 
-  let ssh_config = if (command-exists "ssh") {
-    ^ssh -G orion | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "ssh is absent from PATH" }
-  }
+  let ssh_config = (probe-command "ssh" ["-G" "orion"])
   let ssh_lines = ($ssh_config.stdout | lines | each { |line| $line | str downcase })
   let ssh_alias_ok = (
     ($ssh_config.exit_code == 0)
@@ -64,10 +81,17 @@ def workstation-access-observations [expected_signing_key: string] {
     and ($ssh_lines | any { |line| $line == "user jungblee" })
     and ($ssh_lines | any { |line| $line == "forwardagent yes" })
   )
-  let ssh_check = if $ssh_alias_ok {
+  let ssh_check = if $ssh_config.exit_code != 0 {
+    observation "SSH Orion contract" "UNPROVEN" (command-detail $ssh_config)
+  } else if $ssh_alias_ok {
     observation "SSH Orion contract" "PASS" "jungblee@91.200.242.43 with agent forwarding"
   } else {
-    observation "SSH Orion contract" "FAIL" (command-detail $ssh_config)
+    let observed = ([
+      (ssh-option-line $ssh_lines "hostname")
+      (ssh-option-line $ssh_lines "user")
+      (ssh-option-line $ssh_lines "forwardagent")
+    ] | str join ", ")
+    observation "SSH Orion contract" "FAIL" $"expected hostname 91.200.242.43, user jungblee, forwardagent yes; observed ($observed)"
   }
 
   [$socket_check $key_check $ssh_check]
@@ -89,11 +113,15 @@ def workstation-laptop-power-observations [target_host: string] {
     observation "Deep suspend" "FAIL" $mem_sleep
   }
 
-  let power_key = if (command-exists "busctl") {
-    ^busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandlePowerKey | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "busctl is absent from PATH" }
-  }
+  let power_key = (
+    probe-command "busctl" [
+      "get-property"
+      "org.freedesktop.login1"
+      "/org/freedesktop/login1"
+      "org.freedesktop.login1.Manager"
+      "HandlePowerKey"
+    ]
+  )
   let power_check = if $power_key.exit_code != 0 {
     observation "Power-button suspend" "UNPROVEN" (command-detail $power_key)
   } else if ($power_key.stdout | str contains '"suspend"') {
@@ -113,22 +141,21 @@ def t3-workstation-desktop-settings-valid [settings: record] {
   )
 }
 
-def workstation-t3-observations [] {
-  let t3_state = ($env.HOME | path join ".t3")
+def workstation-t3-observations [env_ctx: record] {
+  let t3_state = ($env_ctx.home | path join ".t3")
   let t3_service = (systemd-unit-state --user "t3code.service")
   let t3_service_check = (service-state-observation "T3 Code user service" $t3_service ["running"])
-  let t3_running = (unit-active-running $t3_service)
-  let t3_listener_check = (loopback-listener-observation "T3 Code loopback listener" 3773 $t3_running)
+  let t3_stage = if (unit-active-running $t3_service) { "running" } else { "not-running" }
+  let t3_listener_check = (t3-loopback-listener-observation "T3 Code loopback listener" 3773 $t3_stage)
 
   let desktop_settings = (inspect-guarded-json-record ($t3_state | path join "userdata" "desktop-settings.json"))
-  let desktop_settings_check = if $desktop_settings.state == "absent" {
-    observation "T3 desktop settings" "UNPROVEN" "desktop-settings.json is absent"
-  } else if $desktop_settings.state == "unreadable" {
-    observation "T3 desktop settings" "UNPROVEN" "desktop-settings.json is unreadable"
-  } else if $desktop_settings.state == "unsafe" {
-    observation "T3 desktop settings" "FAIL" "desktop-settings.json is not a regular non-symlink file"
-  } else if $desktop_settings.state == "invalid" {
-    observation "T3 desktop settings" "FAIL" "desktop-settings.json is invalid JSON"
+  let desktop_guard = (guarded-record-failure-observation
+    "T3 desktop settings"
+    $desktop_settings
+    "desktop-settings.json"
+    "JSON")
+  let desktop_settings_check = if $desktop_guard != null {
+    $desktop_guard
   } else if (t3-workstation-desktop-settings-valid $desktop_settings.value) {
     observation "T3 desktop settings" "PASS" "localEnvironmentEnabled=false, serverExposureMode=local-only, tailscaleServeEnabled=false"
   } else {
@@ -147,17 +174,9 @@ def workstation-t3-observations [] {
 }
 
 def workstation-noctalia-config-observations [fingerprint_required: bool] {
-  let noctalia_config = if (command-exists "noctalia") {
-    ^noctalia config export full | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "noctalia is absent from PATH" }
-  }
+  let noctalia_config = (probe-command "noctalia" ["config" "export" "full"])
   let parsed_noctalia_config = if $noctalia_config.exit_code == 0 {
-    try {
-      { ok: true, value: ($noctalia_config.stdout | from toml) }
-    } catch {
-      { ok: false, value: {} }
-    }
+    parse-toml-record $noctalia_config.stdout
   } else {
     { ok: false, value: {} }
   }
@@ -235,11 +254,7 @@ def workstation-sleep-inhibitor-observation [graphical_session: string] {
       }
     ))
   }
-  let inhibitors = if (command-exists "systemd-inhibit") {
-    ^systemd-inhibit --list --mode=delay | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "systemd-inhibit is absent from PATH" }
-  }
+  let inhibitors = (probe-command "systemd-inhibit" ["--list" "--mode=delay"])
   if $inhibitors.exit_code != 0 {
     observation "Noctalia sleep inhibitor" "UNPROVEN" (command-detail $inhibitors)
   } else if (has-noctalia-sleep-inhibitor $inhibitors.stdout) {
@@ -253,21 +268,13 @@ def workstation-fingerprint-observation [fingerprint_required: bool] {
   if not $fingerprint_required {
     return (observation "Fingerprint enrollment" "SKIP" "this host has no declared fingerprint capability")
   }
-  let fprintd_active = if (command-exists "systemctl") {
-    ^systemctl is-active --quiet fprintd.service | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "systemctl is unavailable" }
-  }
+  let fprintd_active = (probe-command "systemctl" ["is-active" "--quiet" "fprintd.service"])
   # fprintd is D-Bus activated and owns mutable state. Avoid making the
   # observation itself start the daemon or initialize its state directory.
   if $fprintd_active.exit_code != 0 {
     return (observation "Fingerprint enrollment" "UNPROVEN" "fprintd is not already active; enrollment query skipped")
   }
-  let fingerprint = if (command-exists "fprintd-list") {
-    ^fprintd-list jungblee | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "fprintd-list is unavailable" }
-  }
+  let fingerprint = (probe-command "fprintd-list" ["jungblee"])
   let fingerprint_output = ((command-detail $fingerprint) | str downcase)
   if ($fingerprint.exit_code == 0) and (has-enrolled-fingerprint $fingerprint_output) {
     observation "Fingerprint enrollment" "PASS" "at least one enrolled fingerprint is observable"
@@ -277,46 +284,37 @@ def workstation-fingerprint-observation [fingerprint_required: bool] {
 }
 
 def workstation-noctalia-mutable-settings-observation [state_home: string] {
-  let noctalia_state = ($state_home | path join "noctalia" "settings.toml")
-  let noctalia_state_guard = (guarded-runtime-file-state $noctalia_state)
-  if $noctalia_state_guard.state == "absent" {
-    observation "Noctalia mutable settings" "UNPROVEN" "settings.toml is absent"
-  } else if $noctalia_state_guard.state == "unsafe" {
-    observation "Noctalia mutable settings" "FAIL" "settings.toml is not a mutable regular non-symlink file"
+  let inspected = (inspect-guarded-toml-record ($state_home | path join "noctalia" "settings.toml"))
+  let guard_failure = (guarded-record-failure-observation
+    "Noctalia mutable settings"
+    $inspected
+    "settings.toml"
+    "TOML")
+  if $guard_failure != null {
+    $guard_failure
   } else {
-    let parsed = try { { ok: true, value: (open --raw $noctalia_state | from toml) } } catch { { ok: false, value: {} } }
-    if not $parsed.ok {
-      observation "Noctalia mutable settings" "FAIL" "settings.toml is invalid"
-    } else {
-      observation "Noctalia mutable settings" "PASS" "valid app-managed override state"
-    }
+    observation "Noctalia mutable settings" "PASS" "valid app-managed override state"
   }
-}
-
-def workstation-session-observations [target_host: string, state_home: string, graphical_session: string] {
-  let fingerprint_required = $target_host == "torvalds"
-  (
-    (workstation-noctalia-config-observations $fingerprint_required)
-    ++ [
-      (workstation-sleep-inhibitor-observation $graphical_session)
-      (workstation-fingerprint-observation $fingerprint_required)
-      (workstation-noctalia-mutable-settings-observation $state_home)
-    ]
-  )
 }
 
 def workstation-observations [
   target_host: string
-  config_home: string
-  cache_home: string
-  state_home: string
+  env_ctx: record
   expected_signing_key: string
 ] {
   let graphical_session = (graphical-session-state)
-  let access_checks = (workstation-access-observations $expected_signing_key)
-  let session_checks = (workstation-session-observations $target_host $state_home $graphical_session)
-  let theme_checks = (workstation-theme-pipeline-observations $config_home $cache_home $state_home $graphical_session)
+  let fingerprint_required = $target_host == "torvalds"
+  let access_checks = (workstation-access-observations $env_ctx $expected_signing_key)
+  let noctalia_checks = (
+    (workstation-noctalia-config-observations $fingerprint_required)
+    ++ [
+      (workstation-sleep-inhibitor-observation $graphical_session)
+      (workstation-fingerprint-observation $fingerprint_required)
+      (workstation-noctalia-mutable-settings-observation $env_ctx.state_home)
+    ]
+  )
+  let theme_checks = (workstation-theme-pipeline-observations $env_ctx $graphical_session)
   let laptop_power_checks = (workstation-laptop-power-observations $target_host)
 
-  $access_checks ++ $session_checks ++ $theme_checks ++ $laptop_power_checks ++ (workstation-t3-observations)
+  $access_checks ++ $noctalia_checks ++ $theme_checks ++ $laptop_power_checks ++ (workstation-t3-observations $env_ctx)
 }

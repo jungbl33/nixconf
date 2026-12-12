@@ -1,4 +1,13 @@
-# Noctalia theme, toolkit, receipt, and community-template format validators.
+# Pure format, palette, receipt, and community-template validators (no filesystem or process I/O).
+
+def hex-color-valid [color: any, --allow-alpha] {
+  let pattern = if $allow_alpha {
+    '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$'
+  } else {
+    '^#[0-9A-Fa-f]{6}$'
+  }
+  (($color | describe) == "string") and ($color =~ $pattern)
+}
 
 def resolved-template-text [text: string] {
   let unresolved = [
@@ -96,7 +105,7 @@ def yazi-flavor-toml-valid [text: string] {
   if not (resolved-template-text $text) {
     return false
   }
-  let parsed = try { { ok: true, value: ($text | from toml) } } catch { { ok: false, value: {} } }
+  let parsed = (parse-toml-record $text)
   if not $parsed.ok {
     return false
   }
@@ -111,9 +120,7 @@ def yazi-flavor-toml-valid [text: string] {
   } catch {
     []
   }
-  (($colors | length) == 5) and ($colors | all { |color|
-    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
-  })
+  (($colors | length) == 5) and ($colors | all { |color| hex-color-valid --allow-alpha $color })
 }
 
 def tmtheme-valid [text: string] {
@@ -153,28 +160,29 @@ def tmtheme-valid [text: string] {
   } catch { false }
 }
 
+def lazygit-theme-record-valid [value: any] {
+  if not (($value | describe) | str starts-with "record") {
+    return false
+  }
+  let colors = try {
+    [
+      ($value.gui.theme.activeBorderColor | first)
+      ($value.gui.theme.inactiveBorderColor | first)
+      ($value.gui.theme.searchingActiveBorderColor | first)
+      ($value.gui.theme.defaultFgColor | first)
+    ]
+  } catch {
+    []
+  }
+  (($colors | length) == 4) and ($colors | all { |color| hex-color-valid --allow-alpha $color })
+}
+
 def lazygit-theme-yaml-valid [text: string] {
   if not (resolved-template-text $text) {
     return false
   }
   let parsed = try { { ok: true, value: ($text | from yaml) } } catch { { ok: false, value: {} } }
-  let colors = try {
-    [
-      ($parsed.value.gui.theme.activeBorderColor | first)
-      ($parsed.value.gui.theme.inactiveBorderColor | first)
-      ($parsed.value.gui.theme.searchingActiveBorderColor | first)
-      ($parsed.value.gui.theme.defaultFgColor | first)
-    ]
-  } catch {
-    []
-  }
-  (
-    $parsed.ok
-    and (($colors | length) == 4)
-    and ($colors | all { |color|
-      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
-    })
-  )
+  $parsed.ok and (lazygit-theme-record-valid $parsed.value)
 }
 
 def zed-theme-json-valid [text: string] {
@@ -193,14 +201,14 @@ def zed-theme-json-valid [text: string] {
   let dark_ok = try { (
     (($dark | length) == 1)
     and (($dark | first).appearance == "dark")
-    and (($dark | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+    and (hex-color-valid --allow-alpha ($dark | first).style.background)
   ) } catch {
     false
   }
   let light_ok = try { (
     (($light | length) == 1)
     and (($light | first).appearance == "light")
-    and (($light | first).style.background =~ '^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$')
+    and (hex-color-valid --allow-alpha ($light | first).style.background)
   ) } catch {
     false
   }
@@ -267,9 +275,7 @@ def fastfetch-theme-record-valid [theme: record] {
   } catch {
     []
   }
-  (($colors | length) == 7) and ($colors | all { |color|
-    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
-  })
+  (($colors | length) == 7) and ($colors | all { |color| hex-color-valid $color })
 }
 
 def nudge-fastfetch-logo-color [color: string] {
@@ -407,7 +413,7 @@ def helix-theme-valid [text: string] {
   if not (resolved-template-text $text) {
     return false
   }
-  let parsed = try { { ok: true, value: ($text | from toml) } } catch { { ok: false, value: {} } }
+  let parsed = (parse-toml-record $text)
   let colors = try {
     [
       $parsed.value.palette.primary
@@ -418,16 +424,14 @@ def helix-theme-valid [text: string] {
   } catch {
     []
   }
-  $parsed.ok and (($colors | length) == 4) and ($colors | all { |color|
-    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
-  })
+  $parsed.ok and (($colors | length) == 4) and ($colors | all { |color| hex-color-valid $color })
 }
 
 def luciole-theme-valid [text: string] {
   if not (resolved-template-text $text) {
     return false
   }
-  let parsed = try { { ok: true, value: ($text | from toml) } } catch { { ok: false, value: {} } }
+  let parsed = (parse-toml-record $text)
   let colors = try {
     [
       $parsed.value.colors.primary
@@ -438,9 +442,7 @@ def luciole-theme-valid [text: string] {
   } catch {
     []
   }
-  $parsed.ok and (($colors | length) == 4) and ($colors | all { |color|
-    (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$')
-  })
+  $parsed.ok and (($colors | length) == 4) and ($colors | all { |color| hex-color-valid --allow-alpha $color })
 }
 
 def niri-theme-valid [text: string] {
@@ -527,89 +529,8 @@ def starship-theme-valid [value: any] {
   (
     (($value.palette? | default "") == "noctalia")
     and (($colors | length) == 10)
-    and ($colors | all { |color|
-      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
-    })
+    and ($colors | all { |color| hex-color-valid $color })
   )
-}
-
-def inspect-rendered-file [path: string, validator: closure] {
-  if not ($path | path exists) {
-    { exists: false, readable: false, text: "", ok: false }
-  } else if (($path | path type) != "file") {
-    { exists: true, readable: false, text: "", ok: false }
-  } else {
-    let text = try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
-    {
-      exists: true
-      readable: $text.ok
-      text: $text.value
-      ok: ($text.ok and (try { do $validator $text.value } catch { false }))
-    }
-  }
-}
-
-def inspect-store-projection [path: string, validator: closure] {
-  let exists = ($path | path exists)
-  let store_backed = (active-store-projection $path)
-  let text = if $store_backed {
-    try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
-  } else {
-    { ok: false, value: "" }
-  }
-  {
-    path: $path
-    exists: $exists
-    store_backed: $store_backed
-    ok: ($store_backed and $text.ok and (try { do $validator $text.value } catch { false }))
-  }
-}
-
-def strict-json-object-inspection [path: string] {
-  if not ($path | path exists) {
-    return { exists: false, ok: false, value: {} }
-  }
-  if (($path | path type) != "file") or not (command-exists "jq") {
-    return { exists: true, ok: false, value: {} }
-  }
-  let strict = (^jq -e 'type == "object"' $path | complete)
-  if $strict.exit_code != 0 {
-    return { exists: true, ok: false, value: {} }
-  }
-  try {
-    { exists: true, ok: true, value: (open --raw $path | from json) }
-  } catch {
-    { exists: true, ok: false, value: {} }
-  }
-}
-
-def store-backed-selector-observation [name: string, inspections: list<record>] {
-  let invalid = ($inspections | where ok == false)
-  if ($inspections | is-not-empty) and ($invalid | is-empty) {
-    observation $name "PASS" $"all ($inspections | length) selector roots are active store-backed projections"
-  } else {
-    let paths = ($invalid | get path | str join ", ")
-    observation $name "FAIL" $"missing, overridden, unreadable, or invalid selector roots: ($paths)"
-  }
-}
-
-def rendered-projection-observation [
-  name: string
-  cache_observed: bool
-  inspections: list<record>
-] {
-  let existing_count = ($inspections | where exists == true | length)
-  let invalid_count = ($inspections | where ok == false | length)
-
-  if ($inspections | is-not-empty) and ($invalid_count == 0) {
-    observation $name "PASS" $"all ($inspections | length) rendered outputs pass their format-specific representative structure checks"
-  } else if $existing_count > 0 {
-    observation $name "FAIL" "one or more rendered outputs are absent, unreadable, unresolved, or structurally invalid"
-  } else if not $cache_observed {
-    observation $name "UNPROVEN" "the selected community template cache has not been observed"
-  } else {
-    observation $name "FAIL" $"all ($inspections | length) expected rendered outputs are absent"
-  }
 }
 
 def sha256-hex-valid [value: any] {
@@ -653,9 +574,7 @@ def theme-apply-receipt-valid [value: any] {
     (($value.schema? | default 0) == 1)
     ($mode in ["dark" "light"])
     (($colors | length) == 7)
-    ($colors | all { |color|
-      (($color | describe) == "string") and ($color =~ '^#[0-9A-Fa-f]{6}$')
-    })
+    ($colors | all { |color| hex-color-valid $color })
     (theme-frontier-valid $frontier)
     (sha256-hex-valid $inspector_sha256)
   ] | all { |valid| $valid }
@@ -692,7 +611,7 @@ def live-theme-projections-match-receipt [receipt: any, vesktop_text: string, ze
   }
   let mode = ($receipt.mode | into string)
   let theme_name = if $mode == "dark" { "Noctalia Dark" } else { "Noctalia Light" }
-  let zed = try { $zed_text | from json } catch { {} }
+  let zed = (parse-json-record $zed_text).value
   let selected = try { $zed.themes | where name == $theme_name } catch { [] }
   let zed_background = if ($selected | length) == 1 {
     try { ($selected | first | get style.background | str downcase) } catch { "" }
