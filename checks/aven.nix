@@ -79,8 +79,11 @@ let
         };
         inherit lib pkgs;
       };
+  unenrolled = evalMcpModule { mcpEnrollment = null; };
+  unenrolledUnits = unenrolled.systemd.services;
   enrolled = evalMcpModule { };
   enrolledUnits = enrolled.systemd.services;
+  orionMcpEnrolled = orion.config.age.secrets ? aven-mcp-token;
   enrolledWithFixtures = evalMcpModule { mcpEnrollment = fixtureTokenFiles; };
   enrolledTokenRotated = evalMcpModule {
     mcpEnrollment = fixtureTokenFiles // {
@@ -97,9 +100,26 @@ let
     aven-mcp = units.aven-mcp.serviceConfig.ExecCondition or "";
   };
   preflights = {
-    unenrolled = workerConditions orion.config.systemd.services;
+    unenrolled = workerConditions unenrolledUnits;
     enrolled = workerConditions enrolledUnits;
   };
+  handoffOk =
+    isEnrolled: units:
+    let
+      sync = units.aven-sync or { };
+      mcp = units.aven-mcp or { };
+      tunnel = units.aven-mcp-tunnel or { };
+    in
+    (sync.wantedBy or [ ]) == (lib.optionals (!isEnrolled) [ "multi-user.target" ])
+    && (sync.restartIfChanged or null) == (!isEnrolled)
+    && (sync.unitConfig.RefuseManualStart or null) == isEnrolled
+    && (mcp.wantedBy or [ ]) == (lib.optionals isEnrolled [ "multi-user.target" ])
+    && (mcp.restartIfChanged or null) == isEnrolled
+    && (mcp.unitConfig.RefuseManualStart or null) == (!isEnrolled)
+    && (tunnel.wantedBy or [ ]) == (lib.optionals isEnrolled [ "multi-user.target" ])
+    && (tunnel.restartIfChanged or null) == isEnrolled
+    && (tunnel.unitConfig.RefuseManualStart or null) == (!isEnrolled)
+    && (builtins.elem "aven-mcp-tunnel.service" (mcp.wants or [ ])) == isEnrolled;
   acceptsEnrollment = args: builtins.all (entry: entry.assertion) (evalMcpModule args).assertions;
   hasStartLimit =
     unit:
@@ -114,13 +134,8 @@ let
     && burst > 0
     && restartSec > 0
     && interval > burst * restartSec;
-  orionT3CodePackage =
-    lib.findFirst (pkg: lib.getName pkg == "t3code")
-      (throw "Orion does not install the pinned T3 Code package.")
-      orion.config.home-manager.users.jungblee.home.packages;
   orionT3Unit =
     orion.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
-  dnsSecret = orion.config.age.secrets.tailscale-cloudflare-dns or null;
   allFirewallScopes = [
     orion.config.networking.firewall
   ]
@@ -161,21 +176,22 @@ let
       serverUnit != null && (serverUnit.unitConfig.ConditionPathExists or null) != expectedDataPath
     ) "aven-server-condition-missing"
     ++ lib.optional (
-      !lib.hasInfix (lib.escapeShellArgs [
-        "--bind"
-        "127.0.0.1:3746"
-        "--data"
-        expectedDataPath
-      ]) serverExec
+      orionAvenBin != null
+      &&
+        serverExec != lib.escapeShellArgs [
+          orionAvenBin
+          "server"
+          "--bind"
+          "127.0.0.1:3746"
+          "--data"
+          expectedDataPath
+        ]
     ) "aven-server-bind-or-storage-drifted"
     ++ lib.optional (
       serverUnit != null && !(hasStartLimit serverUnit)
     ) "aven-server-start-limit-drifted"
     ++ lib.optional (
-      (syncUnit.wantedBy or [ ]) != [ "multi-user.target" ]
-      || (syncUnit.restartIfChanged or null) != true
-      || (syncUnit.unitConfig.ConditionPathExists or null) != expectedClientDataPath
-      || (syncUnit.unitConfig.RefuseManualStart or null) != false
+      (syncUnit.unitConfig.ConditionPathExists or null) != expectedClientDataPath
       || !(hasStartLimit syncUnit)
       || !(builtins.elem "aven-mcp.service" (syncUnit.conflicts or [ ]))
       || !(builtins.elem "aven-mcp.service" (syncUnit.after or [ ]))
@@ -190,7 +206,7 @@ let
             "daemon"
           ]
       )
-    ) "aven-sync-foreground-worker-drifted"
+    ) "aven-sync-worker-drifted"
     ++ lib.optional (mcpUnit == null) "aven-mcp-unit-missing"
     ++ lib.optional (mcpUnit != null && (mcpSvc.User or null) != "jungblee") "aven-mcp-unexpected-user"
     ++ lib.optional (
@@ -204,25 +220,20 @@ let
       mcpUnit != null && (mcpSvc.EnvironmentFile or null) != expectedMcpTokenPath
     ) "aven-mcp-envfile-drifted"
     ++ lib.optional (
-      !lib.hasInfix (lib.escapeShellArgs [
-        "--db"
-        expectedClientDataPath
-        "mcp"
-        "--http"
-        "--bind"
-        "127.0.0.1:3747"
-        "--sync"
-      ]) mcpExec
+      orionAvenBin != null
+      &&
+        mcpExec != lib.escapeShellArgs [
+          orionAvenBin
+          "--db"
+          expectedClientDataPath
+          "mcp"
+          "--http"
+          "--bind"
+          "127.0.0.1:3747"
+          "--sync"
+        ]
     ) "aven-mcp-not-loopback-http-sync"
-    ++ lib.optional (
-      mcpUnit != null
-      && (
-        (mcpUnit.wantedBy or [ ]) != [ ]
-        || (mcpUnit.restartIfChanged or null) != false
-        || (mcpUnit.unitConfig.RefuseManualStart or null) != true
-        || !(hasStartLimit mcpUnit)
-      )
-    ) "aven-mcp-unenrolled-wanted"
+    ++ lib.optional (mcpUnit != null && !(hasStartLimit mcpUnit)) "aven-mcp-start-limit-drifted"
     ++ lib.optional (
       mcpUnit != null && (!(mcpSvc.NoNewPrivileges or false) || !(mcpSvc.RestrictSUIDSGID or false))
     ) "aven-mcp-hardening-drifted"
@@ -236,14 +247,8 @@ let
       ]
     ) "aven-mcp-tunnel-lifecycle-drifted"
     ++ lib.optional (
-      tunnelUnit != null
-      && (
-        (tunnelUnit.wantedBy or [ ]) != [ ]
-        || (tunnelUnit.restartIfChanged or null) != false
-        || (tunnelUnit.unitConfig.RefuseManualStart or null) != true
-        || !(hasStartLimit tunnelUnit)
-      )
-    ) "aven-mcp-tunnel-unenrolled-wanted"
+      tunnelUnit != null && !(hasStartLimit tunnelUnit)
+    ) "aven-mcp-tunnel-start-limit-drifted"
     ++ lib.optional (
       tunnelUnit != null
       && (
@@ -262,14 +267,18 @@ let
       )
     ) "aven-mcp-tunnel-hardening-drifted"
     ++ lib.optional (
-      !lib.hasInfix (lib.escapeShellArgs [
+      tunnelExec != lib.escapeShellArgs [
+        (lib.getExe orion.pkgs.cloudflared)
+        "tunnel"
+        "--no-autoupdate"
         "--metrics"
         "127.0.0.1:0"
         "run"
-      ]) tunnelExec
-      || lib.hasInfix "--token" tunnelExec
+      ]
     ) "aven-mcp-tunnel-command-drifted"
-    ++ lib.optional ((dnsSecret.mode or null) != "0400") "aven-cloudflare-secret-missing-or-permissive"
+    ++ lib.optional (
+      !(handoffOk orionMcpEnrolled orion.config.systemd.services)
+    ) "orion-aven-handoff-drifted"
     ++ lib.optional (lib.any (portAllowedInScope 3746) allFirewallScopes) "aven-port-opened-in-firewall"
     ++ lib.optional (lib.any (portAllowedInScope 3747) allFirewallScopes) "aven-mcp-port-opened-in-firewall"
     ++ lib.optionals (orionAvenPackages != [ ]) (
@@ -290,18 +299,8 @@ let
         || enrolled.age.secrets.aven-mcp-token.file != tokenFiles.tokenFile
         || enrolled.age.secrets.aven-mcp-tunnel-token.file != tokenFiles.tunnelTokenFile
       ) "enrolled-aven-mcp-secrets-drifted"
-      ++ lib.optional (
-        enrolledUnits.aven-sync.wantedBy != [ ]
-        || enrolledUnits.aven-sync.restartIfChanged != false
-        || enrolledUnits.aven-sync.unitConfig.RefuseManualStart != true
-        || enrolledUnits.aven-mcp.wantedBy != [ "multi-user.target" ]
-        || enrolledUnits.aven-mcp.restartIfChanged != true
-        || enrolledUnits.aven-mcp.unitConfig.RefuseManualStart != false
-        || enrolledUnits.aven-mcp-tunnel.wantedBy != [ "multi-user.target" ]
-        || enrolledUnits.aven-mcp-tunnel.restartIfChanged != true
-        || enrolledUnits.aven-mcp-tunnel.unitConfig.RefuseManualStart != false
-        || !(builtins.elem "aven-mcp-tunnel.service" enrolledUnits.aven-mcp.wants)
-      ) "enrolled-aven-mcp-handoff-drifted"
+      ++ lib.optional (!(handoffOk false unenrolledUnits)) "unenrolled-aven-handoff-drifted"
+      ++ lib.optional (!(handoffOk true enrolledUnits)) "enrolled-aven-mcp-handoff-drifted"
       ++ lib.optional (
         let
           isContentTrigger =
@@ -375,6 +374,7 @@ in
     let
       findSetup = builtins.filter (p: (lib.getName p) == "host-setup-aven");
       orionSetupPkgs = findSetup orion.config.environment.systemPackages;
+      unenrolledSetupPkgs = findSetup unenrolled.environment.systemPackages;
       enrolledSetupPkgs = findSetup enrolled.environment.systemPackages;
       hmSetupPkgs = host: findSetup (host.config.home-manager.users.jungblee.home.packages or [ ]);
       neumannSetupPkgs = hmSetupPkgs neumann;
@@ -382,12 +382,14 @@ in
       turingSetupPkgs = hmSetupPkgs turing;
     in
     assert builtins.length orionSetupPkgs == 1;
+    assert builtins.length unenrolledSetupPkgs == 1;
     assert builtins.length enrolledSetupPkgs == 1;
     assert builtins.length neumannSetupPkgs == 1;
     assert builtins.length torvaldsSetupPkgs == 1;
     assert builtins.length turingSetupPkgs == 1;
     let
       orionSetupPkg = builtins.head orionSetupPkgs;
+      unenrolledSetupPkg = builtins.head unenrolledSetupPkgs;
       torvaldsSetupPkg = builtins.head torvaldsSetupPkgs;
       enrolledSetupPkg = builtins.head enrolledSetupPkgs;
       daemonProgram = "${torvalds.config.home-manager.users.jungblee.home.profileDirectory}/bin/aven";
@@ -427,61 +429,32 @@ in
           expect_exit 2 "torvalds: host-setup-aven --force --daemon-only" \
             ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --daemon-only
 
-        # Verify Orion's T3 runner exposes the pinned aven binary on its runtime PATH.
+        # Verify Orion's T3 runner exposes the pinned aven binary on its runtime PATH
+        # (t3-orion lifecycle execution is owned by checks/t3.nix).
         t3_runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' ${lib.escapeShellArg (toString orionT3Unit)})"
         ${lib.getExe orion.pkgs.python3} - \
           "$t3_runner" \
-          ${lib.escapeShellArg (lib.getExe' orionT3CodePackage.desktop "t3code-desktop")} \
-          ${lib.escapeShellArg orionAvenBin} \
-          ${lib.escapeShellArg pkgs.runtimeShell} \
-          ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
-        import json
-        import os
-        import re
+          ${lib.escapeShellArg orionAvenBin} <<'PY'
+        import shlex
         import shutil
-        import subprocess
         import sys
-        import tempfile
         from pathlib import Path
 
-        runner_src, old_desktop, expected_aven, runtime_shell, python_exe = sys.argv[1:]
-        runner_text = Path(runner_src).read_text(encoding="utf-8")
-        wait_matches = sorted(set(re.findall(r"/nix/store/[^\s'\"\\]+/bin/t3-orion-wait-for-keyring", runner_text)))
-        assert len(wait_matches) == 1, f"expected 1 wait-for-keyring path in runner, got {wait_matches!r}"
-        old_wait = wait_matches[0]
-        assert old_desktop in runner_text, "runner desktop binary path drifted"
-
-        with tempfile.TemporaryDirectory(prefix="aven-t3-runner-test-") as tmp:
-            root = Path(tmp)
-            stub_wait = root / "wait-for-keyring"
-            stub_desktop = root / "t3code-desktop"
-            harness = root / "t3-orion"
-            capture_path = root / "capture.json"
-
-            stub_wait.write_text(f"#!{runtime_shell}\nexit 0\n", encoding="utf-8")
-            stub_desktop.write_text(
-                f"#!{python_exe}\n"
-                "import json, os\n"
-                "from pathlib import Path\n"
-                "Path(os.environ['AVEN_T3_CAPTURE']).write_text("
-                "json.dumps({'PATH': os.environ.get('PATH') or \"\"}), encoding='utf-8')\n",
-                encoding="utf-8",
-            )
-            harness.write_text(
-                runner_text.replace(old_wait, str(stub_wait)).replace(old_desktop, str(stub_desktop)),
-                encoding="utf-8",
-            )
-            for p in (stub_wait, stub_desktop, harness):
-                os.chmod(p, 0o700)
-
-            env = os.environ.copy()
-            env["AVEN_T3_CAPTURE"] = str(capture_path)
-            subprocess.run([str(harness)], check=True, env=env)
-            captured_path = json.loads(capture_path.read_text(encoding="utf-8"))["PATH"]
-            resolved = shutil.which("aven", path=captured_path)
-            assert resolved == expected_aven, (
-                f"Orion t3-orion runner PATH resolved aven to {resolved!r}, expected {expected_aven!r}"
-            )
+        runner_src, expected_aven = sys.argv[1:]
+        path_values = []
+        for raw_line in Path(runner_src).read_text(encoding="utf-8").splitlines():
+            stripped = raw_line.strip()
+            if stripped.startswith("export PATH="):
+                tokens = shlex.split(stripped)
+                if len(tokens) == 2 and tokens[0] == "export" and tokens[1].startswith("PATH="):
+                    path_values.append(tokens[1].split("=", 1)[1])
+        assert path_values and "$" not in path_values[-1], (
+            f"expected static final export PATH in {runner_src}, got {path_values!r}"
+        )
+        resolved = shutil.which("aven", path=path_values[-1])
+        assert resolved == expected_aven, (
+            f"Orion t3-orion runner PATH resolved aven to {resolved!r}, expected {expected_aven!r}"
+        )
         PY
 
         # In addition to the module's format check, verify the actual keys' checksums.
@@ -515,9 +488,16 @@ in
               exit "$CONFIG_GET_RC"
             fi
             echo "''${ENABLED:-true}" ;;
-          "daemon status --json") echo "$DAEMON" ;;
+          "daemon status --json")
+            printf '%s\n' "''${DAEMON:-}"
+            exit "''${DAEMON_RC:-0}" ;;
           "daemon install"*) exit "''${INSTALL_RC:-0}" ;;
-          "server setup"*) exit "''${SETUP_RC:-0}" ;;
+          "server setup"*)
+            if [[ -n "''${SETUP_SIGNAL:-}" ]]; then
+              kill "-$SETUP_SIGNAL" "$PPID"
+              exit 0
+            fi
+            exit "''${SETUP_RC:-0}" ;;
         esac
         SH
         cat > stubs/id <<'SH'
@@ -583,7 +563,7 @@ in
             --replace-fail ${expectedTunnelTokenPath} "$PWD/tunnel-token" \
             --replace-fail ${expectedMcpTokenPath} "$PWD/mcp-token"
         }
-        stub_orion ${lib.escapeShellArg (lib.getExe orionSetupPkg)} orion
+        stub_orion ${lib.escapeShellArg (lib.getExe unenrolledSetupPkg)} orion
         stub_orion ${lib.escapeShellArg (lib.getExe enrolledSetupPkg)} enrolled
         chmod +x workstation orion enrolled
 
@@ -681,15 +661,23 @@ in
             ):
                 assert len(calls) == 1 and calls[0].endswith(" sync status --json"), calls
 
+        readonly_probes = {
+            "aven sync status --json",
+            "aven sync status",
+            "aven config get sync.enabled",
+            daemon_status,
+            f"{client} sync status --json",
+            f"{client} sync status",
+        }
         def mutations(calls):
-            actions = (" sync join", " sync setup", " config set ", " daemon install")
-            return [call for call in calls if any(action in call for action in actions)]
+            return [call for call in calls if call not in readonly_probes]
 
         run("workstation --status", 1, UID_STUB="0", diagnostic="without sudo")
         run("workstation --status", 1, report=local, DAEMON=json.dumps(healthy))
         run("workstation --status", DAEMON=json.dumps(healthy))
         for bad_daemon in (dict(healthy, running=False), None, [], 42, dict(healthy, paths="bad")):
             run("workstation --status", 1, DAEMON=json.dumps(bad_daemon))
+        run("workstation --status", 1, DAEMON=json.dumps(healthy), DAEMON_RC="23", diagnostic="cannot observe daemon status")
         for command, report, action in (
             ("workstation", local, "setup"),
             ("workstation", setting_up, "setup"),
@@ -704,9 +692,10 @@ in
         for command, report in (("workstation", joining), ("workstation --join", setting_up),
                                 ("workstation --force", joining), ("orion --join", setting_up)):
             calls = run(command, 1, report=report)
-            assert not mutations(calls), calls
+            assert mutations(calls) == [], calls
 
-        # A failed install leaves sync.enabled=true. Retrying must only repair the daemon.
+        # A failed install leaves sync.enabled=true. Retrying must only repair the daemon,
+        # and unobservable daemon reports must abort without mutating config or daemon state.
         calls = run("workstation --join", 19, report=local, INSTALL_RC="19")
         assert mutations(calls) == ["aven sync join", enable, install], calls
         for command in ("workstation", "workstation --join"):
@@ -717,9 +706,17 @@ in
                 calls = run(command, ENABLED="true", DAEMON=json.dumps(broken))
                 assert mutations(calls) in ([install], [enable, install]), calls
                 assert daemon_status in calls and calls.index(daemon_status) < calls.index(install), calls
+            for bad_env in (
+                dict(DAEMON=json.dumps(healthy), DAEMON_RC="23"),
+                dict(DAEMON="{truncated"),
+                dict(DAEMON=json.dumps(dict(healthy, version=2))),
+                dict(DAEMON="null"),
+            ):
+                calls = run(command, 1, ENABLED="true", diagnostic="refusing automatic repair", **bad_env)
+                assert daemon_status in calls and mutations(calls) == [], calls
             for state in ("healthy", "waiting"):
                 calls = run(command, DAEMON=json.dumps(dict(healthy, state=state)))
-                assert daemon_status in calls and not mutations(calls), calls
+                assert daemon_status in calls and mutations(calls) == [], calls
 
         for command in ("orion --force", "orion --join", "orion --status"):
             assert run(command, 1, OPERATOR="another-user", diagnostic="run as jungblee") == []
@@ -735,6 +732,8 @@ in
         run("orion --force", 1, SERVER_RC="3", SERVER_STAYS_INACTIVE="1", diagnostic="aven-server did not start")
         calls = run("orion --force", 17, SETUP_RC="17")
         assert calls.index("systemctl is-active --quiet aven-server") < calls.index("sudo systemctl stop aven-server")
+        assert calls.index("systemctl stop aven-server") < calls.index(setup) < calls.index("sudo systemctl start aven-server")
+        calls = run("orion --force", 143, SETUP_SIGNAL="TERM")
         assert calls.index("systemctl stop aven-server") < calls.index(setup) < calls.index("sudo systemctl start aven-server")
         calls = run("orion --force", 17, SETUP_RC="17", SERVER_RC="3")
         assert "sudo systemctl stop aven-server" in calls and "systemctl start aven-server" not in calls

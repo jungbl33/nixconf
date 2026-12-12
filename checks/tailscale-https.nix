@@ -229,9 +229,13 @@ in
               [.routes[] | {match, upstreams: [upstreams]}] | sort_by(.match);
             def site_route($host):
               .routes[] | select(.match == [{host: [$host]}]);
-            def root_ok($domain):
+            def root_ok($domain; $rootUpstreams):
               (site_route($domain) | first_terminal) as $h
-              | $h != null and $h.handler == "static_response" and (($h.status_code // 200 | tonumber) == 200);
+              | if ($rootUpstreams | length) == 0 then
+                  $h != null and $h.handler == "static_response" and (($h.status_code // 200 | tonumber) == 200)
+                else
+                  $h != null and $h.handler == "reverse_proxy" and ([$h | upstreams] == $rootUpstreams)
+                end;
             def t3_ok($t3; $upstream):
               (site_route($t3) | first_terminal) as $h
               | $h != null
@@ -262,7 +266,7 @@ in
                   {match: [{host: [$domain]}], upstreams: $rootUpstreams},
                   {match: [{host: [$t3]}], upstreams: [$upstream]}
                 ] | sort_by(.match))
-                and root_ok($domain)
+                and root_ok($domain; $rootUpstreams)
                 and t3_ok($t3; $upstream)
               )
           ' caddy.json
