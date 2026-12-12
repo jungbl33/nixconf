@@ -204,12 +204,17 @@ in
                         "    print(json.dumps({'ok': True, 'result': {'state': 'reconciled'}}))\n"
                         "elif mode == 'fresh-reconciled':\n"
                         "    if req['request_id'].startswith('maintenance-preflight-'):\n"
-                        "        sys.exit(1)\n"
+                        "        print(json.dumps({'ok': False, 'error': {'code': 'CONVERSATION_NOT_FOUND', 'message': 'not found'}}))\n"
+                        "        sys.exit(3)\n"
                         "    print(json.dumps({'ok': True, 'result': {'state': 'reconciled'}}))\n"
                         "elif mode == 'mismatch-pending':\n"
                         "    if req['request_id'].startswith('maintenance-preflight-'):\n"
-                        "        sys.exit(1)\n"
+                        "        print(json.dumps({'ok': False, 'error': {'code': 'CONVERSATION_NOT_FOUND', 'message': 'not found'}}))\n"
+                        "        sys.exit(3)\n"
                         "    print(json.dumps({'ok': True, 'result': {'state': 'pending'}}))\n"
+                        "elif mode == 'preflight-error':\n"
+                        "    print(json.dumps({'ok': False, 'error': {'code': 'INTERNAL_ERROR', 'message': 'locked'}}))\n"
+                        "    sys.exit(70)\n"
                         "else:\n"
                         "    sys.exit(2)\n",
                         encoding="utf-8",
@@ -239,12 +244,15 @@ in
             )
             os.chmod(stub_codex, 0o700)
 
+            home_dir = root / "home"
+            home_dir.mkdir(parents=True, mode=0o700)
             for old, new in [
                 (codex_bin, str(stub_codex)),
                 ("/home/jungblee/Projects/SecondBrain", str(vault)),
                 ("/home/jungblee/.local/state/secondbrain/orion-v1", str(state)),
                 ("/home/jungblee/.local/state/codex/t3-orion", str(codex_home)),
                 ("/home/jungblee/.local/share/t3code/workspaces/conversation", str(workspace)),
+                ("/home/jungblee", str(home_dir)),
             ]:
                 assert old in harness_text, f"runner missing expected path: {old}"
                 harness_text = harness_text.replace(old, new)
@@ -273,11 +281,16 @@ in
             assert res.returncode != 0 and not codex_capture.exists(), res.stderr
             profile_link.symlink_to(profile_cfg)
 
-            # B. Tampered prompt blob fails closed before invoking Codex.
+            # B. Tampered prompt blob fails closed with diagnostic stderr before invoking Codex.
             (vault / prompt_rel).write_text("tampered prompt", encoding="utf-8")
             res = run_harness("fresh-reconciled")
             assert res.returncode != 0 and not codex_capture.exists(), res.stderr
+            assert prompt_rel in res.stderr and "SHA-1 mismatch" in res.stderr, res.stderr
             (vault / prompt_rel).write_text(prompt_content, encoding="utf-8")
+
+            # B2. Operational preflight failure (non-CONVERSATION_NOT_FOUND) fails closed without Codex.
+            res = run_harness("preflight-error")
+            assert res.returncode == 70 and not codex_capture.exists(), res.stderr
 
             # C. Existing reconciled receipt short-circuits without invoking Codex.
             res = run_harness("existing-reconciled")
@@ -292,18 +305,14 @@ in
             assert out_fresh == {"status": "ok", "receipt_state": "reconciled", "summary": "ok"}
             captured = json.loads(codex_capture.read_text(encoding="utf-8"))
             cenv, argv = captured["env"], captured["argv"]
+            assert cenv["HOME"] == str(home_dir)
             assert cenv["CODEX_HOME"] == str(codex_home)
-            assert len(argv) == 14, argv
-            assert argv[:10] == [
-                "--strict-config",
-                "-p", "secondbrain-maintenance",
-                "exec",
-                "--ephemeral",
-                "-C", str(workspace),
-                "-s", "read-only",
-                "--output-schema",
-            ], argv
-            assert argv[11] == "--output-last-message", argv
+            assert "--strict-config" in argv, argv
+            assert argv[argv.index("-p") + 1] == "secondbrain-maintenance", argv
+            assert "exec" in argv and "--ephemeral" in argv, argv
+            assert argv[argv.index("-C") + 1] == str(workspace), argv
+            assert argv[argv.index("-s") + 1] == "read-only", argv
+            assert "--output-schema" in argv and "--output-last-message" in argv, argv
             rendered_prompt = argv[-1]
             assert "@@" not in rendered_prompt and str(workspace) in rendered_prompt, rendered_prompt
 

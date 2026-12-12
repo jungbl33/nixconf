@@ -199,10 +199,7 @@ in
               vaultPath
             ];
             StartLimitIntervalSec = 300;
-            # A level-active inbox path may wake this bounded runner repeatedly
-            # while a durable backlog drains. Allow that modest burst without
-            # weakening the five-minute safety window.
-            StartLimitBurst = 30;
+            StartLimitBurst = 10;
           };
 
           Service = orionContract.userServiceHardening // {
@@ -219,11 +216,18 @@ in
         secondbrain-weekly-secretary = {
           Unit = {
             Description = "Synthesize human-readable weekly activity briefing and diary";
+            ConditionFileIsExecutable = secondbrainExecutable;
+            ConditionPathIsDirectory = [
+              vaultPath
+              conversationWorkspace
+            ];
             ConditionPathExists = [
               "${codexHome}/auth.json"
               "${codexHome}/config.toml"
               secretaryCodexProfilePath
             ];
+            StartLimitIntervalSec = 3600;
+            StartLimitBurst = 5;
           };
 
           Service = orionContract.userServiceHardening // {
@@ -249,7 +253,10 @@ in
       paths.secondbrain-activity-capture = {
         Unit.Description = "Notice projected T3 orchestration messages";
         Path = {
-          PathExistsGlob = "${activityInbox}/*.json";
+          # Edge-triggered directory changes wake capture on newly projected
+          # inbox files without level-retriggering in a tight loop when exit-75
+          # backpressure leaves deferred files for the 2-minute retry timer.
+          PathChanged = activityInbox;
           Unit = "secondbrain-activity-capture.service";
         };
         Install.WantedBy = [ "paths.target" ];

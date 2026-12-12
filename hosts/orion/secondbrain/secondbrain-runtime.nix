@@ -143,11 +143,13 @@ let
       }
 
       # A same-generation systemd retry must not spend another model turn just
-      # to rediscover an already verified final/reviewable daily receipt.  A
-      # missing, open, or pending receipt still enters the normal recovery
-      # workflow below.
+      # to rediscover an already verified final/reviewable daily receipt.  Only
+      # a verified CONVERSATION_NOT_FOUND (exit 3) or an open/pending receipt
+      # enters the normal workflow below; operational failures fail closed.
       existing_receipt=""
-      if existing_receipt="$(get_conversation_receipt "maintenance-preflight-$period")"; then
+      preflight_rc=0
+      existing_receipt="$(get_conversation_receipt "maintenance-preflight-$period")" || preflight_rc=$?
+      if [[ "$preflight_rc" -eq 0 ]]; then
         existing_state="$(printf '%s\n' "$existing_receipt" | jq -er '.result.state')"
         case "$existing_state" in
           no-op|reconciled)
@@ -170,6 +172,12 @@ let
             exit 0
             ;;
         esac
+      elif [[ "$preflight_rc" -eq 3 ]] \
+        && printf '%s\n' "$existing_receipt" | jq -e '.ok == false and .error.code == "CONVERSATION_NOT_FOUND"' >/dev/null 2>&1; then
+        :
+      else
+        printf 'SecondBrain maintenance preflight failed (exit %s): %s\n' "$preflight_rc" "$existing_receipt" >&2
+        exit "$preflight_rc"
       fi
 
       prompt="$(sed \

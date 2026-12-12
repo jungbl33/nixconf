@@ -55,10 +55,26 @@ if [[ "$mode" == "status" && ( "$force" == "true" || "$saw_double_dash" == "true
   exit 2
 fi
 
-if ! accounts_json="$(op account list --format=json 2>/dev/null)" \
-  || [[ -z "$accounts_json" ]] \
-  || ! printf '%s\n' "$accounts_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
+if [[ "$mode" != "status" && "$(id -u)" -eq 0 ]]; then
+  printf 'host-setup-onepassword: run as %s without sudo so 1Password CLI state stays user-owned.\n' "$USER_NAME" >&2
+  exit 1
+fi
+
+op_err_file="$(mktemp)"
+trap 'rm -f -- "$op_err_file"' EXIT
+op_rc=0
+accounts_json="$(op account list --format=json 2>"$op_err_file")" || op_rc=$?
+if [[ "$op_rc" -ne 0 ]]; then
+  op_err="$(<"$op_err_file")"
+  printf 'host-setup-onepassword: op account list failed (exit %s)%s\n' \
+    "$op_rc" "${op_err:+: $op_err}" >&2
+  exit 1
+fi
+if [[ -z "$accounts_json" ]]; then
   accounts_json='[]'
+elif ! printf '%s\n' "$accounts_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  printf 'host-setup-onepassword: unexpected JSON from op account list.\n' >&2
+  exit 1
 fi
 account_count="$(printf '%s\n' "$accounts_json" | jq 'length')"
 has_my="$(printf '%s\n' "$accounts_json" | jq -r 'any(.[]; .shorthand == "my")')"
@@ -72,11 +88,6 @@ if [[ "$mode" == "status" ]]; then
     exit 0
   fi
   printf "Run 'host-setup-onepassword' to enroll account 'my'.\n"
-  exit 1
-fi
-
-if [[ "$(id -u)" -eq 0 ]]; then
-  printf 'host-setup-onepassword: run as %s without sudo so 1Password CLI state stays user-owned.\n' "$USER_NAME" >&2
   exit 1
 fi
 

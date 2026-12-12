@@ -289,6 +289,32 @@ class WeeklySecretaryTests(unittest.TestCase):
                     runtime_parent=Path(td),
                 )
 
+            with self.assertRaisesRegex(SECRETARY.SecretaryError, "ok!=true"):
+                SECRETARY.run_secretary(
+                    audit_fn=_clean_audit_factory([]),
+                    get_activity_fn=lambda _owner, _purpose: (
+                        0,
+                        {"ok": False, "result": {"exists": True, "dirty": False, "event_count": 0, "diagnostics": []}},
+                    ),
+                    invoke_codex_fn=lambda _p, _o: self.fail("codex must not run"),
+                    prompt_template="owners=@@OWNERS_JSON@@",
+                    now_dt=now_dt,
+                    runtime_parent=Path(td),
+                )
+
+            with self.assertRaisesRegex(SECRETARY.SecretaryError, "malformed activity fields"):
+                SECRETARY.run_secretary(
+                    audit_fn=_clean_audit_factory([]),
+                    get_activity_fn=lambda _owner, _purpose: (
+                        0,
+                        {"ok": True, "result": {"exists": "yes", "dirty": True, "event_count": 1, "diagnostics": []}},
+                    ),
+                    invoke_codex_fn=lambda _p, _o: self.fail("codex must not run"),
+                    prompt_template="owners=@@OWNERS_JSON@@",
+                    now_dt=now_dt,
+                    runtime_parent=Path(td),
+                )
+
     def test_missing_profile_fails_closed_with_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

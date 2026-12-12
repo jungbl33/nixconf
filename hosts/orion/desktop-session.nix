@@ -17,6 +17,8 @@
       greeter.enable = false;
     };
   };
+  # Autologin creates the GUI. T3 owns readiness and its explicitly enrolled
+  # agenix bootstrap; unregistered hosts still require human unlock.
   services.displayManager = {
     defaultSession = "xfce";
     autoLogin = {
@@ -25,8 +27,8 @@
     };
   };
   services.speechd.enable = false;
-  # Autologin creates the GUI. T3 owns readiness and its explicitly enrolled
-  # agenix bootstrap; unregistered hosts still require human unlock.
+  # Keep GNOME Keyring's GCR SSH agent disabled so it cannot hijack SSH_AUTH_SOCK
+  # from forwarded SSH sessions.
   services.gnome.gcr-ssh-agent.enable = false;
   fonts.packages = with pkgs; [
     noto-fonts-cjk-sans

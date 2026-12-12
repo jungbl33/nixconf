@@ -129,9 +129,17 @@ in
       local relative_path="$1"
       local expected="$2"
       local absolute_path=${lib.escapeShellArg vaultPath}/"$relative_path"
-      test -f "$absolute_path"
-      test ! -L "$absolute_path"
-      test "$(git hash-object "$absolute_path")" = "$expected"
+      if [[ -L "$absolute_path" || ! -f "$absolute_path" ]]; then
+        printf 'secondbrain-preflight: missing or non-regular pinned blob: %s\n' "$relative_path" >&2
+        return 1
+      fi
+      local actual=""
+      actual="$(git hash-object "$absolute_path")"
+      if [[ "$actual" != "$expected" ]]; then
+        printf 'secondbrain-preflight: blob SHA-1 mismatch for %s (expected %s, got %s)\n' \
+          "$relative_path" "$expected" "$actual" >&2
+        return 1
+      fi
     }
   '';
 

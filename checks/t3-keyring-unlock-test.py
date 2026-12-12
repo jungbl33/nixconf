@@ -341,6 +341,30 @@ class UnlockTests(unittest.TestCase):
         self.assertEqual(code, program.EXIT_CONFIG)
         self.assertNotIn("OpenSession", bus.methods())
 
+    def test_transient_dbus_timeout_during_verify_or_unlock_exits_transient_not_config(self):
+        for fail_method, exc in (
+            ("ReadAlias", BusError("org.freedesktop.DBus.Error.NoReply", "timed out")),
+            ("UnlockWithMasterPassword", TimeoutError("deadline expired")),
+        ):
+            with self.subTest(method=fail_method, exc=type(exc).__name__):
+                class TimeoutBus(FakeBus):
+                    def call_sync(self, destination, path, interface, method, parameters, *rest):
+                        if method == fail_method:
+                            raise exc
+                        return super().call_sync(destination, path, interface, method, parameters, *rest)
+
+                bus = TimeoutBus()
+                code, _, _ = self.run_program(bus, stdin=bus.password)
+                self.assertEqual(code, program.EXIT_TRANSIENT)
+
+    def test_slow_owner_wait_does_not_starve_post_wait_verify_and_unlock(self):
+        bus = FakeBus()
+        # Claim the bus at t=119.75s (just inside the 120s wait budget).
+        bus.absent = 479
+        code, out, _ = self.run_program(bus, stdin=bus.password)
+        self.assertEqual(code, 0)
+        self.assertIn("unlocked", out)
+
 
 @contextlib.contextmanager
 def running_fixture_keyring(keyring, *, unlock_password: bytes | None):

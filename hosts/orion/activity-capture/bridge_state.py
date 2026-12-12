@@ -657,7 +657,41 @@ class BridgeState:
         return len(self.pending) + len(self.ready)
 
     def has_active_event(self, activity_event_id: str) -> bool:
-        return activity_event_id in self.source_manifest()
+        return any(
+            item.activity_event_id == activity_event_id
+            for item in self.pending.values()
+        ) or any(
+            payload.get("event_id") == activity_event_id for payload in self.ready
+        )
+
+    def peek_ready(self) -> JsonObject | None:
+        return self.ready[0] if self.ready else None
+
+    def ack_ready(self) -> None:
+        _ = self.ready.pop(0)
+
+    def try_admit_event(
+        self,
+        event: BridgeEvent,
+        *,
+        sequence: int,
+        manifest_capacity: int,
+        now: dt.datetime,
+    ) -> bool:
+        """Apply one new event atomically with duplicate, capacity, and sequence checks.
+
+        Returns False only when a new UserMessageEvent cannot fit in manifest_capacity.
+        """
+        if isinstance(event, UserMessageEvent):
+            if event.event_id in self.pending or self.has_active_event(
+                event.activity_event_id
+            ):
+                raise BridgeDataError("duplicate active event identity")
+            if self.active_event_count() >= manifest_capacity:
+                return False
+        self.apply_event(event, sequence=sequence, now=now)
+        self.last_sequence = sequence
+        return True
 
     def next_pending_deadline(self) -> dt.datetime | None:
         if not self.pending:
@@ -965,7 +999,7 @@ class BridgeState:
             ready=ready,
         )
         expected_manifest = state.source_manifest()
-        if set(disk_manifest) != set(expected_manifest):
+        if disk_manifest != expected_manifest:
             raise BridgeDataError("source manifest does not match pending capture work")
 
         # V2 steering messages may share a run with the initial user message.

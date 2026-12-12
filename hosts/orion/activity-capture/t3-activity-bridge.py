@@ -28,12 +28,8 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from bridge_state import (  # noqa: E402
-    BOUND_PENDING_TIMEOUT,
     KST,
-    MAX_EXCERPT,
     MAX_SOURCE_MANIFEST,
-    STATE_SCHEMA,
-    UNBOUND_PENDING_TIMEOUT,
     BridgeDataError,
     BridgeError,
     BridgeState,
@@ -42,7 +38,6 @@ from bridge_state import (  # noqa: E402
     JsonObject,
     PendingExchange,
     SourceManifestEntry,
-    UserMessageEvent,
     parse_inbox_event,
     require_string,
     validate_origin,
@@ -61,7 +56,6 @@ REQUEST_SCHEMA = "secondbrain.request.v1"
 
 __all__ = [
     "ActivityBridge",
-    "BOUND_PENDING_TIMEOUT",
     "BridgeDataError",
     "BridgeError",
     "BridgeState",
@@ -69,18 +63,24 @@ __all__ = [
     "INSPECTION_SCHEMA",
     "InspectionReport",
     "KST",
-    "MAX_EXCERPT",
     "MAX_SOURCE_MANIFEST",
     "PendingExchange",
+    "PreflightFailedError",
     "REQUEST_SCHEMA",
     "RunReport",
-    "STATE_SCHEMA",
     "SecondBrainCliCapture",
     "SourceManifestEntry",
-    "UNBOUND_PENDING_TIMEOUT",
     "main",
     "run_bounded_capture",
 ]
+
+
+class PreflightFailedError(BridgeError):
+    """External preflight command failed with a specific process exit code."""
+
+    def __init__(self, message: str, *, exit_code: int) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
 
 
 @dataclass(frozen=True)
@@ -220,8 +220,7 @@ class ActivityBridge:
 
     def _retry_ready(self, state_value: BridgeState) -> int:
         captured = 0
-        while state_value.ready:
-            payload = state_value.ready[0]
+        while (payload := state_value.peek_ready()) is not None:
             try:
                 result = self.capture(payload)
                 if result is False:
@@ -230,7 +229,7 @@ class ActivityBridge:
                 raise
             except (OSError, RuntimeError) as error:
                 raise CaptureDeferred(str(error)) from error
-            _ = state_value.ready.pop(0)
+            state_value.ack_ready()
             _atomic_state_write(self.state_path, state_value)
             captured += 1
         return captured
@@ -286,16 +285,14 @@ class ActivityBridge:
                     default_surface=self.surface,
                     default_provider=self.provider,
                 )
-                if isinstance(event, UserMessageEvent):
-                    if state_value.has_active_event(event.activity_event_id):
-                        raise BridgeDataError("duplicate active event identity")
-                    if state_value.active_event_count() >= self.manifest_capacity:
-                        more_input = True
-                        break
-                state_value.apply_event(
-                    event, sequence=sequence, now=self._now_aware()
-                )
-                state_value.last_sequence = sequence
+                if not state_value.try_admit_event(
+                    event,
+                    sequence=sequence,
+                    manifest_capacity=self.manifest_capacity,
+                    now=self._now_aware(),
+                ):
+                    more_input = True
+                    break
                 processed += 1
             unlink_paths.append(path)
 
@@ -415,6 +412,7 @@ class SecondBrainCliCapture:
         executable: Path,
         vault_root: Path,
         state_root: Path,
+        surface: str = "t3",
         clock: Clock = _now,
     ) -> None:
         self.command = [
@@ -425,6 +423,7 @@ class SecondBrainCliCapture:
             "--state-root",
             str(state_root),
         ]
+        self.surface = validate_origin(surface, "surface")
         self.clock = clock
 
     def _invoke(
@@ -489,7 +488,7 @@ class SecondBrainCliCapture:
             "operation": "activity.audit",
             "arguments": {
                 "audit_id": audit_id,
-                "source": "t3",
+                "source": self.surface,
                 "source_events": source_events,
                 "now": audit_now,
                 "timezone": "Asia/Seoul",
@@ -531,20 +530,41 @@ def run_bounded_capture(
             preflight_done = True
         _ = audit_fn(f"pre-capture-{batch_count}", pre_inspection.source_events)
 
-        deferred = False
+        deferred_reason: str | None = None
         captured_this = 0
         try:
             capture_report = bridge.capture_once()
             captured_this = capture_report.captured_exchanges
-        except CaptureDeferred:
-            deferred = True
+        except CaptureDeferred as error:
+            deferred_reason = str(error)
 
         post_inspection = bridge.inspect_once()
-        post_audit = audit_fn(
-            f"post-capture-{batch_count}", post_inspection.source_events
-        )
-        if deferred:
-            return 75, post_audit
+        post_audit: JsonObject | None = None
+        post_audit_error: str | None = None
+        try:
+            post_audit = audit_fn(
+                f"post-capture-{batch_count}", post_inspection.source_events
+            )
+        except BridgeError as audit_error:
+            if deferred_reason is None:
+                raise
+            # Capture already deferred transiently; preserve exit 75 and record
+            # the audit error instead of turning a transient outage into exit 65.
+            post_audit_error = str(audit_error)
+
+        if deferred_reason is not None:
+            report: JsonObject = {
+                "status": "deferred",
+                "reason": deferred_reason,
+                "batches": batch_count,
+                "captured_exchanges": captured_total,
+                "inspection": asdict(post_inspection),
+            }
+            if post_audit is not None:
+                report["audit"] = post_audit
+            if post_audit_error is not None:
+                report["audit_error"] = post_audit_error
+            return 75, report
 
         captured_total += captured_this
         batch_count += 1
@@ -554,15 +574,29 @@ def run_bounded_capture(
                 "batches": batch_count,
                 "captured_exchanges": captured_total,
                 "inspection": asdict(post_inspection),
+                "audit": post_audit,
             }
         if captured_this == 0:
             # A full batch of still-active pending exchanges cannot make room
             # for later input yet. Preserve it for the bounded retry timer.
-            return 75, post_audit
+            return 75, {
+                "status": "deferred",
+                "reason": "manifest capacity full of active pending exchanges",
+                "batches": batch_count,
+                "captured_exchanges": captured_total,
+                "inspection": asdict(post_inspection),
+                "audit": post_audit,
+            }
 
     final_inspection = bridge.inspect_once()
     if final_inspection.more_input or final_inspection.capture_actionable:
-        return 75, asdict(final_inspection)
+        return 75, {
+            "status": "deferred",
+            "reason": f"max_batches ({max_batches}) reached with remaining work",
+            "batches": batch_count,
+            "captured_exchanges": captured_total,
+            "inspection": asdict(final_inspection),
+        }
     return 0, {
         "status": "captured",
         "batches": batch_count,
@@ -576,15 +610,15 @@ class CliNamespace(argparse.Namespace):
     inbox: Path
     state: Path
     lock: Path | None
-    secondbrain_cli: Path
-    vault_root: Path
-    secondbrain_state_root: Path
+    secondbrain_cli: Path | None
+    vault_root: Path | None
+    secondbrain_state_root: Path | None
     surface: str
     provider: str
     manifest_capacity: int
     mode: str
-    audit_phase: str
-    max_batches: int
+    audit_phase: str | None
+    max_batches: int | None
     preflight_cmd: Path | None
 
     def __init__(self) -> None:
@@ -592,16 +626,19 @@ class CliNamespace(argparse.Namespace):
         self.inbox = Path()
         self.state = Path()
         self.lock = None
-        self.secondbrain_cli = Path()
-        self.vault_root = Path()
-        self.secondbrain_state_root = Path()
+        self.secondbrain_cli = None
+        self.vault_root = None
+        self.secondbrain_state_root = None
         self.surface = "t3"
         self.provider = "codex"
         self.manifest_capacity = MAX_SOURCE_MANIFEST
         self.mode = "drain"
-        self.audit_phase = "inspect"
-        self.max_batches = 4
+        self.audit_phase = None
+        self.max_batches = None
         self.preflight_cmd = None
+
+
+LOCAL_ONLY_MODES = frozenset({"has-work", "inspect", "prepare"})
 
 
 def _parse_args(argv: list[str] | None) -> CliNamespace:
@@ -611,9 +648,9 @@ def _parse_args(argv: list[str] | None) -> CliNamespace:
     _ = parser.add_argument("--inbox", required=True, type=Path)
     _ = parser.add_argument("--state", required=True, type=Path)
     _ = parser.add_argument("--lock", type=Path, default=None)
-    _ = parser.add_argument("--secondbrain-cli", required=True, type=Path)
-    _ = parser.add_argument("--vault-root", required=True, type=Path)
-    _ = parser.add_argument("--secondbrain-state-root", required=True, type=Path)
+    _ = parser.add_argument("--secondbrain-cli", type=Path, default=None)
+    _ = parser.add_argument("--vault-root", type=Path, default=None)
+    _ = parser.add_argument("--secondbrain-state-root", type=Path, default=None)
     _ = parser.add_argument("--surface", default="t3")
     _ = parser.add_argument("--provider", default="codex")
     _ = parser.add_argument(
@@ -632,25 +669,54 @@ def _parse_args(argv: list[str] | None) -> CliNamespace:
         ),
         default="drain",
     )
-    _ = parser.add_argument("--audit-phase", default="inspect")
-    _ = parser.add_argument("--max-batches", type=int, default=4)
+    _ = parser.add_argument("--audit-phase", default=None)
+    _ = parser.add_argument("--max-batches", type=int, default=None)
     _ = parser.add_argument("--preflight-cmd", type=Path, default=None)
-    return parser.parse_args(argv, namespace=CliNamespace())
+    args = parser.parse_args(argv, namespace=CliNamespace())
+    if args.mode not in LOCAL_ONLY_MODES:
+        missing = [
+            flag
+            for flag, value in (
+                ("--secondbrain-cli", args.secondbrain_cli),
+                ("--vault-root", args.vault_root),
+                ("--secondbrain-state-root", args.secondbrain_state_root),
+            )
+            if value is None
+        ]
+        if missing:
+            parser.error(
+                f"--mode {args.mode} requires: {', '.join(missing)}"
+            )
+    if args.audit_phase is not None and args.mode != "audit":
+        parser.error("--audit-phase is only valid with --mode audit")
+    if (args.max_batches is not None or args.preflight_cmd is not None) and args.mode != "run-capture":
+        parser.error("--max-batches and --preflight-cmd are only valid with --mode run-capture")
+    return args
+
+
+def _unused_capture(_payload: JsonObject) -> object:
+    raise AssertionError("local-only mode must not invoke capture")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    capture = SecondBrainCliCapture(
-        executable=args.secondbrain_cli,
-        vault_root=args.vault_root,
-        state_root=args.secondbrain_state_root,
-    )
+    capture_client: SecondBrainCliCapture | None = None
+    if args.mode not in LOCAL_ONLY_MODES:
+        assert args.secondbrain_cli is not None
+        assert args.vault_root is not None
+        assert args.secondbrain_state_root is not None
+        capture_client = SecondBrainCliCapture(
+            executable=args.secondbrain_cli,
+            vault_root=args.vault_root,
+            state_root=args.secondbrain_state_root,
+            surface=args.surface,
+        )
     try:
         bridge = ActivityBridge(
             inbox=args.inbox,
             state_path=args.state,
             lock_path=args.lock,
-            capture=capture,
+            capture=capture_client if capture_client is not None else _unused_capture,
             surface=args.surface,
             provider=args.provider,
             manifest_capacity=args.manifest_capacity,
@@ -665,9 +731,13 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             payload = asdict(inspection)
         elif args.mode == "audit":
+            assert capture_client is not None
             inspection = bridge.inspect_once()
-            payload = capture.audit(args.audit_phase, inspection.source_events)
+            payload = capture_client.audit(
+                args.audit_phase or "inspect", inspection.source_events
+            )
         elif args.mode == "run-capture":
+            assert capture_client is not None
             preflight_fn: Callable[[], None] | None = None
             if args.preflight_cmd is not None:
                 preflight_path = args.preflight_cmd
@@ -675,13 +745,16 @@ def main(argv: list[str] | None = None) -> int:
                 def _run_preflight() -> None:
                     proc = subprocess.run([str(preflight_path)], check=False)
                     if proc.returncode != 0:
-                        raise SystemExit(proc.returncode)
+                        raise PreflightFailedError(
+                            f"preflight {preflight_path} failed with exit {proc.returncode}",
+                            exit_code=proc.returncode,
+                        )
 
                 preflight_fn = _run_preflight
             exit_code, payload = run_bounded_capture(
                 bridge,
-                audit_fn=capture.audit,
-                max_batches=args.max_batches,
+                audit_fn=capture_client.audit,
+                max_batches=args.max_batches if args.max_batches is not None else 4,
                 preflight_fn=preflight_fn,
             )
             stream = sys.stdout if exit_code == 0 else sys.stderr
@@ -691,6 +764,9 @@ def main(argv: list[str] | None = None) -> int:
             return exit_code
         else:
             payload = asdict(bridge.drain_once())
+    except PreflightFailedError as error:
+        _ = sys.stderr.write(f"t3-activity-bridge: {error}\n")
+        return error.exit_code
     except CaptureDeferred as error:
         _ = sys.stderr.write(f"t3-activity-bridge: capture deferred: {error}\n")
         return 75

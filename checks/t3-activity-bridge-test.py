@@ -13,60 +13,11 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol, cast
+from typing import cast
 from zoneinfo import ZoneInfo
 
 
 JsonObject = dict[str, object]
-
-
-class RunReportLike(Protocol):
-    processed_files: int
-    captured_exchanges: int
-
-
-class InspectionReportLike(Protocol):
-    source_events: list[JsonObject]
-    source_event_count: int
-    pending_exchanges: int
-    manifest_complete: bool
-    more_input: bool
-    ready_count: int
-    capture_actionable: bool
-    raw_inbox_events: int
-    expired_finalized: int
-
-
-class ActivityBridgeLike(Protocol):
-    def drain_once(self) -> RunReportLike: ...
-
-    def prepare_once(self) -> InspectionReportLike: ...
-
-    def capture_once(self) -> RunReportLike: ...
-
-    def inspect_once(self) -> InspectionReportLike: ...
-
-
-class ActivityBridgeFactory(Protocol):
-    def __call__(
-        self,
-        *,
-        inbox: Path,
-        state_path: Path,
-        capture: Callable[[JsonObject], object],
-        surface: str = "t3",
-        provider: str = "codex",
-        manifest_capacity: int = 512,
-        clock: Callable[[], dt.datetime],
-    ) -> ActivityBridgeLike: ...
-
-
-class BridgeModule(Protocol):
-    ActivityBridge: ActivityBridgeFactory
-    CaptureDeferred: type[Exception]
-    BridgeDataError: type[Exception]
-    run_bounded_capture: Callable[..., tuple[int, JsonObject]]
-    main: Callable[[list[str] | None], int]
 
 BRIDGE_PATH = Path(
     os.environ.get(
@@ -81,10 +32,9 @@ BRIDGE_PATH = Path(
 SPEC = importlib.util.spec_from_file_location("t3_activity_bridge", BRIDGE_PATH)
 if SPEC is None or SPEC.loader is None:
     raise RuntimeError(f"cannot load bridge module from {BRIDGE_PATH}")
-BRIDGE_MODULE = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = BRIDGE_MODULE
-SPEC.loader.exec_module(BRIDGE_MODULE)
-BRIDGE = cast(BridgeModule, cast(object, BRIDGE_MODULE))
+BRIDGE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = BRIDGE
+SPEC.loader.exec_module(BRIDGE)
 
 
 KST = ZoneInfo("Asia/Seoul")
@@ -111,42 +61,6 @@ def utterances(payload: JsonObject) -> list[JsonObject]:
     return [as_object(item) for item in as_list(payload["utterances"])]
 
 
-def message_event(
-    sequence: int,
-    event_id: str,
-    *,
-    role: str,
-    text: str,
-    streaming: bool,
-    message_id: str,
-    thread_id: str = "thread-1",
-    turn_id: str | None = None,
-    attachments: list[dict[str, object]] | None = None,
-) -> dict[str, object]:
-    created_at = (
-        dt.datetime(2026, 8, 30, tzinfo=KST) + dt.timedelta(minutes=sequence)
-    ).isoformat()
-    return {
-        "sequence": sequence,
-        "eventId": event_id,
-        "aggregateKind": "thread",
-        "aggregateId": thread_id,
-        "occurredAt": created_at,
-        "type": "thread.message-sent",
-        "payload": {
-            "threadId": thread_id,
-            "messageId": message_id,
-            "role": role,
-            "text": text,
-            "turnId": turn_id,
-            "streaming": streaming,
-            "createdAt": created_at,
-            "updatedAt": created_at,
-            **({"attachments": attachments} if attachments is not None else {}),
-        },
-    }
-
-
 def _occurred_at(sequence: int) -> str:
     return (
         dt.datetime(2026, 8, 30, tzinfo=KST) + dt.timedelta(minutes=sequence)
@@ -170,6 +84,38 @@ def _thread_event(
         "type": event_type,
         "payload": payload,
     }
+
+
+def message_event(
+    sequence: int,
+    event_id: str,
+    *,
+    role: str,
+    text: str,
+    streaming: bool,
+    message_id: str,
+    thread_id: str = "thread-1",
+    turn_id: str | None = None,
+    attachments: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    created_at = _occurred_at(sequence)
+    return _thread_event(
+        sequence,
+        event_id,
+        "thread.message-sent",
+        {
+            "threadId": thread_id,
+            "messageId": message_id,
+            "role": role,
+            "text": text,
+            "turnId": turn_id,
+            "streaming": streaming,
+            "createdAt": created_at,
+            "updatedAt": created_at,
+            **({"attachments": attachments} if attachments is not None else {}),
+        },
+        thread_id=thread_id,
+    )
 
 
 def turn_start_event(
@@ -1117,9 +1063,6 @@ class ActivityBridgeTests(unittest.TestCase):
             rc = BRIDGE.main([
                 "--inbox", str(inbox),
                 "--state", str(state),
-                "--secondbrain-cli", "/bin/true",
-                "--vault-root", str(root),
-                "--secondbrain-state-root", str(root),
                 "--mode", "has-work",
             ])
             self.assertEqual(rc, 255)
@@ -1197,6 +1140,76 @@ class ActivityBridgeTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(
                 BRIDGE.BridgeDataError, "pending and ready queues share"
+            ):
+                _ = bridge.inspect_once()
+
+    def test_run_bounded_capture_preserves_deferred_reason_and_exit_75_on_audit_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            write_private_json(
+                inbox / "1.json",
+                message_event(1, "u1", role="user", text="hello", streaming=False, message_id="m1"),
+            )
+            write_private_json(
+                inbox / "2.json",
+                _thread_event(2, "s1", "thread.settled", {"threadId": "thread-1"}),
+            )
+
+            def defer_capture(_payload: JsonObject) -> object:
+                raise BRIDGE.CaptureDeferred("vault busy")
+
+            def audit_fn(phase: str, _events: list[JsonObject]) -> JsonObject:
+                if phase.startswith("post-capture-"):
+                    raise BRIDGE.BridgeError("secondbrain down")
+                return {"ok": True, "operation": "activity.audit", "result": {"status": "audited"}}
+
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=defer_capture,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            rc, report = BRIDGE.run_bounded_capture(bridge, audit_fn=audit_fn)
+            self.assertEqual(rc, 75)
+            self.assertEqual(report["status"], "deferred")
+            self.assertEqual(report["reason"], "vault busy")
+            self.assertIn("secondbrain down", str(report["audit_error"]))
+            self.assertIn("inspection", report)
+
+    def test_rejects_tampered_manifest_occurred_at(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state_dir = root / "state"
+            state_dir.mkdir(mode=0o700)
+            state = state_dir / "bridge.json"
+            occurred_at = dt.datetime(2026, 8, 30, 1, 0, tzinfo=KST).isoformat()
+            tampered_at = dt.datetime(2026, 8, 30, 2, 0, tzinfo=KST).isoformat()
+            write_private_json(
+                state,
+                {
+                    "schema": "t3.activity-bridge-state.v2",
+                    "last_sequence": 1,
+                    "pending": {},
+                    "active_turns": {},
+                    "ready": [{"event_id": "t3:event:e1", "occurred_at": occurred_at}],
+                    "source_manifest": {
+                        "t3:event:e1": {"event_id": "t3:event:e1", "occurred_at": tampered_at}
+                    },
+                },
+            )
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=lambda _payload: None,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            with self.assertRaisesRegex(
+                BRIDGE.BridgeDataError, "source manifest does not match"
             ):
                 _ = bridge.inspect_once()
 

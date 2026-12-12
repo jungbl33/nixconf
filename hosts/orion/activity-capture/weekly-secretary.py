@@ -243,6 +243,79 @@ def validate_secretary_output(
     return status, processed
 
 
+class _ActivitySummary:
+    __slots__ = ("exists", "dirty", "event_count", "diagnostics")
+
+    def __init__(
+        self,
+        *,
+        exists: bool,
+        dirty: bool,
+        event_count: int,
+        diagnostics: list[object],
+    ) -> None:
+        self.exists = exists
+        self.dirty = dirty
+        self.event_count = event_count
+        self.diagnostics = diagnostics
+
+
+def _parse_activity_get_result(
+    rc: int,
+    response: JsonObject,
+    *,
+    owner: str,
+    purpose: str,
+    allow_diagnostics_exit: bool,
+) -> _ActivitySummary:
+    if response.get("ok") is not True:
+        raise SecretaryError(
+            f"activity.get ({purpose}, {owner}) returned ok!=true (exit {rc}): "
+            + json.dumps(response, ensure_ascii=False),
+            exit_code=rc if rc != 0 else 1,
+        )
+    result = response.get("result")
+    if not isinstance(result, dict):
+        raise SecretaryError(
+            f"activity.get ({purpose}, {owner}) returned non-object result.",
+            exit_code=rc if rc != 0 else 1,
+        )
+    result_obj = cast(JsonObject, result)
+    diagnostics = result_obj.get("diagnostics")
+    if not isinstance(diagnostics, list):
+        raise SecretaryError(
+            f"activity.get ({purpose}, {owner}) returned non-list diagnostics.",
+            exit_code=rc if rc != 0 else 1,
+        )
+    if rc != 0:
+        if not (allow_diagnostics_exit and response.get("exit_code") == 6 and len(diagnostics) > 0):
+            raise SecretaryError(
+                f"activity.get ({purpose}, {owner}) failed with exit {rc}: "
+                + json.dumps(response, ensure_ascii=False),
+                exit_code=rc,
+            )
+    exists = result_obj.get("exists")
+    dirty = result_obj.get("dirty")
+    event_count = result_obj.get("event_count")
+    if (
+        not isinstance(exists, bool)
+        or not isinstance(dirty, bool)
+        or not isinstance(event_count, int)
+        or isinstance(event_count, bool)
+        or event_count < 0
+    ):
+        raise SecretaryError(
+            f"activity.get ({purpose}, {owner}) returned malformed activity fields.",
+            exit_code=rc if rc != 0 else 1,
+        )
+    return _ActivitySummary(
+        exists=exists,
+        dirty=dirty,
+        event_count=event_count,
+        diagnostics=diagnostics,
+    )
+
+
 def verify_clean_owners(
     get_activity: Callable[[str, str], tuple[int, JsonObject]],
     owners: Sequence[str],
@@ -252,20 +325,14 @@ def verify_clean_owners(
     """Confirm via typed readback that every listed owner exists, is clean, and has no diagnostics."""
     for owner in owners:
         rc, response = get_activity(owner, purpose)
-        result = response.get("result")
-        if not isinstance(result, dict):
-            raise SecretaryError(
-                f"Typed readback ({purpose}) returned non-object result for {owner}."
-            )
-        result_obj = cast(JsonObject, result)
-        diagnostics = result_obj.get("diagnostics")
-        if (
-            rc != 0
-            or result_obj.get("exists") is not True
-            or result_obj.get("dirty") is not False
-            or not isinstance(diagnostics, list)
-            or len(diagnostics) != 0
-        ):
+        summary = _parse_activity_get_result(
+            rc,
+            response,
+            owner=owner,
+            purpose=purpose,
+            allow_diagnostics_exit=False,
+        )
+        if not summary.exists or summary.dirty or len(summary.diagnostics) != 0:
             raise SecretaryError(
                 f"Typed readback ({purpose}) did not confirm clean ledger for {owner}."
             )
@@ -381,39 +448,17 @@ def run_secretary(
     dirty_owners: list[str] = []
     for owner in candidate_owners:
         rc, response = get_activity_fn(owner, "preflight")
-        result = response.get("result")
-        result_obj = cast(JsonObject, result) if isinstance(result, dict) else None
-        diagnostics = result_obj.get("diagnostics") if result_obj is not None else None
-        has_diagnostics = isinstance(diagnostics, list) and len(diagnostics) > 0
-        if rc != 0:
-            if not (
-                response.get("ok") is True
-                and response.get("exit_code") == 6
-                and result_obj is not None
-                and has_diagnostics
-            ):
-                raise SecretaryError(
-                    f"activity.get (preflight, {owner}) failed with exit {rc}: "
-                    + json.dumps(response, ensure_ascii=False),
-                    exit_code=rc,
-                )
-        elif result_obj is None:
-            raise SecretaryError(
-                f"activity.get (preflight, {owner}) returned non-object result."
-            )
-        if has_diagnostics:
+        summary = _parse_activity_get_result(
+            rc,
+            response,
+            owner=owner,
+            purpose="preflight",
+            allow_diagnostics_exit=True,
+        )
+        if summary.diagnostics:
             review_owners.append(owner)
-        else:
-            assert result_obj is not None
-            event_count = result_obj.get("event_count")
-            if (
-                result_obj.get("exists") is True
-                and result_obj.get("dirty") is True
-                and isinstance(event_count, int)
-                and not isinstance(event_count, bool)
-                and event_count > 0
-            ):
-                dirty_owners.append(owner)
+        elif summary.exists and summary.dirty and summary.event_count > 0:
+            dirty_owners.append(owner)
 
     if not dirty_owners:
         _ = audit_fn("post-synthesis")

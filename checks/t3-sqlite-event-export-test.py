@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
@@ -456,7 +457,7 @@ class V2ActivityReplayTests(unittest.TestCase):
         self.assertEqual(len(self.captured), 1)
         original_cursor = _load(self.state)
         copied = self.root / "copied-statev2.sqlite"
-        with sqlite3.connect(copied) as destination:
+        with contextlib.closing(sqlite3.connect(copied)) as destination:
             self.connection.backup(destination)
         self.connection.close()
         self.database = copied

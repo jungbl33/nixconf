@@ -24,6 +24,15 @@ BUS_NAME = "org.freedesktop.DBus"
 BUS_PATH = "/org/freedesktop/DBus"
 EXIT_TRANSIENT = 1
 EXIT_CONFIG = 78
+TRANSIENT_DBUS_ERRORS = frozenset(
+    {
+        "org.freedesktop.DBus.Error.NoReply",
+        "org.freedesktop.DBus.Error.Timeout",
+        "org.freedesktop.DBus.Error.TimedOut",
+        "org.freedesktop.DBus.Error.ServiceUnknown",
+        "org.freedesktop.DBus.Error.NameHasNoOwner",
+    }
+)
 
 
 class UnlockError(Exception):
@@ -135,8 +144,22 @@ def unlock_keyring(
 ) -> None:
     """Connect to the existing session bus, verify the login collection, and unlock it."""
     caller_uid = os.getuid()
-    deadline = monotonic() + 120
+    wait_deadline = monotonic() + 120
+    op_deadline = wait_deadline
     flags = gio.DBusCallFlags.NO_AUTO_START
+
+    def is_transient_glib_error(error: Exception) -> bool:
+        remote_name = gio.DBusError.get_remote_error(error)
+        if remote_name in TRANSIENT_DBUS_ERRORS:
+            return True
+        io_error_enum = getattr(gio, "IOErrorEnum", None)
+        if io_error_enum is not None:
+            timed_out = getattr(io_error_enum, "TIMED_OUT", None)
+            cancelled = getattr(io_error_enum, "CANCELLED", None)
+            error_code = getattr(error, "code", None)
+            if error_code is not None and error_code in (timed_out, cancelled):
+                return True
+        return False
 
     def run_stage(
         failure_message: str,
@@ -148,8 +171,15 @@ def unlock_keyring(
             return action()
         except UnlockError:
             raise
-        except (glib.Error, TimeoutError, _ProtocolError):
+        except TimeoutError:
+            # Timeouts remain retryable (exit 1) even inside permanent-error stages
+            # so slow boots never trigger systemd's RestartPreventExitStatus=78.
+            raise TransientUnlockError(failure_message) from None
+        except glib.Error as error:
             # Remote errors and credential values must never reach logs or traceback.
+            target_cls = TransientUnlockError if is_transient_glib_error(error) else error_cls
+            raise target_cls(failure_message) from None
+        except _ProtocolError:
             raise error_cls(failure_message) from None
 
     connection = run_stage(
@@ -168,8 +198,18 @@ def unlock_keyring(
         error_cls=TransientUnlockError,
     )
 
-    def call(destination, path, interface, method, parameters, *, arity: int) -> tuple[object, ...]:
-        remaining = int((deadline - monotonic()) * 1000)
+    def call(
+        destination,
+        path,
+        interface,
+        method,
+        parameters,
+        *,
+        arity: int,
+        call_deadline: float | None = None,
+    ) -> tuple[object, ...]:
+        active_deadline = op_deadline if call_deadline is None else call_deadline
+        remaining = int((active_deadline - monotonic()) * 1000)
         if remaining <= 0:
             raise TimeoutError
         result = connection.call_sync(
@@ -199,6 +239,7 @@ def unlock_keyring(
                         "GetNameOwner",
                         glib.Variant("(s)", ("org.freedesktop.secrets",)),
                         arity=1,
+                        call_deadline=wait_deadline,
                     )
                     if not isinstance(resolved_owner, str) or not resolved_owner:
                         raise _ProtocolError
@@ -209,7 +250,7 @@ def unlock_keyring(
                         != "org.freedesktop.DBus.Error.NameHasNoOwner"
                     ):
                         raise
-                    remaining = deadline - monotonic()
+                    remaining = wait_deadline - monotonic()
                     if remaining <= 0:
                         raise TimeoutError from None
                     sleep(min(0.25, remaining))
@@ -219,6 +260,9 @@ def unlock_keyring(
             wait_for_owner,
             error_cls=TransientUnlockError,
         )
+        # Grant post-wait verification and unlock calls their own bounded budget
+        # so claiming the bus near the end of wait_deadline cannot starve them.
+        op_deadline = monotonic() + 15
 
         verify_failure = "The existing login keyring could not be verified."
 
