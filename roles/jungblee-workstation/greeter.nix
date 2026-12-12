@@ -8,6 +8,9 @@
 let
   greeterUser = config.services.greetd.settings.default_session.user or null;
   greeterAccount = if greeterUser == null then { } else config.users.users.${greeterUser} or { };
+  pamGnomeKeyringModule = "${pkgs.gnome-keyring}/lib/security/pam_gnome_keyring.so";
+  pamGnomeKeyringPath = builtins.unsafeDiscardStringContext pamGnomeKeyringModule;
+  greetdPamText = builtins.unsafeDiscardStringContext config.security.pam.services.greetd.text;
 in
 {
   # The greeter is an unauthenticated process. It must never inherit the
@@ -22,6 +25,12 @@ in
         && (greeterAccount.isSystemUser or false)
         && !(greeterAccount.isNormalUser or false);
       message = "Noctalia Greeter must run as an existing, non-root system user.";
+    }
+    {
+      assertion =
+        lib.hasInfix "auth optional ${pamGnomeKeyringPath}" greetdPamText
+        && lib.hasInfix "session optional ${pamGnomeKeyringPath} auto_start" greetdPamText;
+      message = "greetd PAM must wire pam_gnome_keyring.so directly so login unlocks the GNOME Keyring without re-enabling double yescrypt on login PAM.";
     }
   ];
 
@@ -57,5 +66,28 @@ in
   # background startup jobs to finish.
   systemd.services.greetd.serviceConfig.Type = lib.mkForce "simple";
 
-  security.pam.services.greetd.enableGnomeKeyring = true;
+  # NixOS's greetd module sets `useDefaultRules = false` and delegates to
+  # `login`, which causes `security.pam.services.greetd.enableGnomeKeyring` to
+  # be silently ignored. Because `login` disables gnome-keyring to avoid double
+  # yescrypt on Noctalia's lockscreen, wire `pam_gnome_keyring.so` directly
+  # after `login` (order 10100) so initial login unlocks the login keyring.
+  security.pam.services.greetd.rules = {
+    auth.gnome_keyring = {
+      order = 10200;
+      control = "optional";
+      modulePath = pamGnomeKeyringModule;
+    };
+    password.gnome_keyring = {
+      order = 10200;
+      control = "optional";
+      modulePath = pamGnomeKeyringModule;
+      settings.use_authtok = true;
+    };
+    session.gnome_keyring = {
+      order = 10200;
+      control = "optional";
+      modulePath = pamGnomeKeyringModule;
+      settings.auto_start = true;
+    };
+  };
 }
