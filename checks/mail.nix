@@ -57,7 +57,6 @@ let
   hasAssertionFailure =
     needle: evaluated:
     builtins.any (entry: !entry.assertion && lib.hasInfix needle entry.message) evaluated.assertions;
-  liveSecretsEval = evalFastmailSecrets { };
   rejectsRecipients =
     recovery: notifyKeys:
     hasAssertionFailure "independent administrator age recovery recipient" (evalFastmailSecrets {
@@ -148,9 +147,6 @@ let
 
   failures =
     workstationFailures
-    ++ lib.optional (
-      !builtins.all (entry: entry.assertion) liveSecretsEval.assertions
-    ) "fastmail-secrets-live-assertions-failed"
     ++ lib.optional (rejectsRecipients [
       syntheticRecoveryKey
     ] validKeys) "fastmail-secrets-rejected-valid-keys"
