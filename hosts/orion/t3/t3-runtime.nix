@@ -54,38 +54,6 @@ let
     '';
   };
 
-  desktopPrepare = pkgs.writeShellApplication {
-    name = "t3-orion-desktop-prepare";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.iproute2
-      pkgs.jq
-    ];
-    text = ''
-      # Refuse a second owner before touching mutable settings.
-      listeners="$(ss -H -ltn 'sport = :${toString listenPort}')"
-      if test -n "$listeners"; then
-        echo 'The Orion backend port is occupied; do not start a second owner.' >&2
-        exit 1
-      fi
-      directory=${lib.escapeShellArg "${t3State}/userdata"}
-      install -d -m 0700 "$directory"
-      ${t3Setup.writeCheckedJsonFile}
-      write_checked_json_file "$directory/desktop-settings.json" \
-        '(. // {}) * {
-          localEnvironmentEnabled: true, linuxPasswordStore: "gnome-libsecret",
-          serverExposureMode: "local-only", tailscaleServeEnabled: false
-        }'
-    '';
-  };
-
-  waitForKeyring = pkgs.writeShellApplication {
-    name = "t3-orion-wait-for-keyring";
-    text = ''
-      exec ${lib.getExe unlockKeyring} ${lib.escapeShellArg config.age.secrets.t3-login-keyring.path}
-    '';
-  };
-
   # The cached package supplies a Nix headless shell. Retain foreign ELF
   # support for other downloaded tools without altering that package.
   # A global LD_LIBRARY_PATH would also affect Nix-packaged providers.
@@ -135,48 +103,42 @@ let
     features.tool_call_mcp_elicitation = false;
   };
 
-  # Reconcile Orion's mutable T3 settings: enforce the three pinned fleet
+  # Reconcile Orion's mutable T3 settings only after preflight verifies the
+  # backend port and private state roots: enforce the three pinned fleet
   # provider instances (dropping rogue entries and retired top-level .providers
-  # keys) while preserving unrelated user preferences.
-  t3SettingsPolicy = pkgs.writeShellApplication {
+  # keys) and Orion's desktop-settings policy while preserving unrelated prefs.
+  t3PrepareRuntime = t3Setup.mkPrepareRuntimeScript {
     name = "t3-orion-prepare-runtime";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.jq
-    ];
-    text = ''
-      settings_dir=${lib.escapeShellArg "${t3State}/userdata"}
-      settings_file="$settings_dir/settings.json"
-
-      install -d -m 0700 "$settings_dir"
-      ${t3Setup.writeCheckedJsonFile}
-
-      ${t3Setup.mkReconcileProviderSettingsCmd {
-        settingsVar = "$settings_file";
-        inherit
-          codexPackage
-          antigravityPackage
-          claudeCodePackage
-          ;
-        replaceInstances = true;
-        topLevelOverlay = {
-          textGenerationModelSelection = {
-            instanceId = "codex";
-            model = codexModel;
-            options = [
-              {
-                id = "reasoningEffort";
-                value = codexReasoningEffort;
-              }
-            ];
-          };
-        };
-        codexConfigOverlay = {
-          homePath = codexHome;
-          shadowHomePath = "";
-          launchArgs = "--strict-config";
-        };
-      }}
+    inherit
+      codexPackage
+      antigravityPackage
+      claudeCodePackage
+      ;
+    replaceInstances = true;
+    topLevelOverlay = {
+      textGenerationModelSelection = {
+        instanceId = "codex";
+        model = codexModel;
+        options = [
+          {
+            id = "reasoningEffort";
+            value = codexReasoningEffort;
+          }
+        ];
+      };
+    };
+    codexConfigOverlay = {
+      homePath = codexHome;
+      shadowHomePath = "";
+      launchArgs = "--strict-config";
+    };
+    desktopSettingsJq = ''
+      (. // {}) * {
+        localEnvironmentEnabled: true,
+        linuxPasswordStore: "gnome-libsecret",
+        serverExposureMode: "local-only",
+        tailscaleServeEnabled: false
+      }
     '';
   };
 
@@ -216,9 +178,17 @@ let
     name = "t3-orion-preflight";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.iproute2
       pkgs.jq
     ];
     text = ''
+      # Refuse a second owner and validate private state roots before any settings write.
+      listeners="$(ss -H -ltn 'sport = :${toString listenPort}')"
+      if test -n "$listeners"; then
+        echo 'The Orion backend port is occupied; do not start a second owner.' >&2
+        exit 1
+      fi
+
       for private_directory in \
         ${lib.escapeShellArg t3State} \
         ${lib.escapeShellArg codexHome}; do
@@ -257,7 +227,7 @@ let
       export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
       export T3CODE_SERVER_BROWSER_SANDBOX=1
 
-      ${lib.getExe waitForKeyring} || exit $?
+      ${lib.getExe unlockKeyring} ${lib.escapeShellArg config.age.secrets.t3-login-keyring.path} || exit $?
       export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
       export T3CODE_PORT=${toString listenPort}
       export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg t3Setup.cloudflaredPath}
@@ -361,9 +331,8 @@ in
         Service = {
           Type = "simple";
           ExecStartPre = [
-            (lib.getExe desktopPrepare)
             (lib.getExe t3Preflight)
-            (lib.getExe t3SettingsPolicy)
+            (lib.getExe t3PrepareRuntime)
           ];
           ExecStart = lib.getExe t3Runner;
           WorkingDirectory = homeDirectory;

@@ -30,35 +30,19 @@ let
       ;
   };
 
-  t3WorkstationPrepare = pkgs.writeShellApplication {
+  t3WorkstationPrepare = t3Setup.mkPrepareRuntimeScript {
     name = "t3-workstation-prepare-runtime";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.jq
-    ];
-    text = ''
-      settings_dir=${lib.escapeShellArg "${t3State}/userdata"}
-      settings_file="$settings_dir/settings.json"
-      desktop_settings_file="$settings_dir/desktop-settings.json"
-
-      install -d -m 0700 "$settings_dir"
-      ${t3Setup.writeCheckedJsonFile}
-
-      ${t3Setup.mkReconcileProviderSettingsCmd {
-        settingsVar = "$settings_file";
-        inherit
-          codexPackage
-          antigravityPackage
-          claudeCodePackage
-          ;
-      }}
-
-      write_checked_json_file "$desktop_settings_file" \
-        '. * {
-          localEnvironmentEnabled: false,
-          serverExposureMode: "local-only",
-          tailscaleServeEnabled: false
-        }'
+    inherit
+      codexPackage
+      antigravityPackage
+      claudeCodePackage
+      ;
+    desktopSettingsJq = ''
+      . * {
+        localEnvironmentEnabled: false,
+        serverExposureMode: "local-only",
+        tailscaleServeEnabled: false
+      }
     '';
   };
 in

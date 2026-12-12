@@ -78,15 +78,16 @@ let
     }
   '';
 
-  # Reconcile T3's mutable settings.json across all hosts: remove retired
-  # top-level .providers keys, disable provider update checks, and pin the three
-  # fleet provider executables while preserving unrelated user preferences.
-  mkReconcileProviderSettingsCmd =
+  # Reconcile T3's mutable settings.json and desktop-settings.json across hosts:
+  # own the userdata directory creation, checked JSON writer, retired .providers
+  # cleanup, provider executable pinning, and host-specific desktop policy in one place.
+  mkPrepareRuntimeScript =
     {
-      settingsVar,
+      name,
       codexPackage,
       antigravityPackage,
       claudeCodePackage,
+      desktopSettingsJq,
       topLevelOverlay ? { },
       codexConfigOverlay ? { },
       replaceInstances ? false,
@@ -132,12 +133,30 @@ let
         (builtins.toJSON replaceInstances)
       ];
     in
-    ''
-      # jq --arg names ($codex, $agy, $claude, etc.) are intentionally single-quoted.
-      # shellcheck disable=SC2016
-      write_checked_json_file "${settingsVar}" \
-        ${lib.concatMapStringsSep " \\\n  " lib.escapeShellArg allArgs}
-    '';
+    pkgs.writeShellApplication {
+      inherit name;
+      runtimeInputs = [
+        pkgs.coreutils
+        pkgs.jq
+      ];
+      text = ''
+        settings_dir=${lib.escapeShellArg "${t3State}/userdata"}
+        if test -L "$settings_dir"; then
+          printf 'T3 userdata directory %s must not be a symlink.\n' "$settings_dir" >&2
+          exit 1
+        fi
+        install -d -m 0700 "$settings_dir"
+        ${writeCheckedJsonFile}
+
+        # jq --arg names ($codex, $agy, $claude, etc.) are intentionally single-quoted.
+        # shellcheck disable=SC2016
+        write_checked_json_file "$settings_dir/settings.json" \
+          ${lib.concatMapStringsSep " \\\n  " lib.escapeShellArg allArgs}
+
+        write_checked_json_file "$settings_dir/desktop-settings.json" \
+          ${lib.escapeShellArg desktopSettingsJq}
+      '';
+    };
 
   hostSetupT3Link = pkgs.writeShellApplication {
     name = "host-setup-t3-link";
@@ -183,9 +202,8 @@ in
     caddyVirtualHosts
     cloudflaredPath
     mkClosedPortAssertion
-    mkReconcileProviderSettingsCmd
+    mkPrepareRuntimeScript
     shell
-    writeCheckedJsonFile
     ;
   packages = [
     hostSetupT3Link

@@ -14,7 +14,7 @@ Recovery pairing steps:
   1. From client: ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:$LISTEN_PORT:127.0.0.1:$LISTEN_PORT orion
   2. On Orion:    host-setup-t3-pair
   3. Open the returned URL in the client while the SSH forward is active.
-  (If rebooted without auto-unlock: run t3-orion-unlock-keyring over SSH first.)
+  (If rebooted without auto-unlock: pipe the login keyring password into t3-orion-unlock-keyring over SSH via stdin; see docs/t3-operations.md.)
 EOF
 }
 

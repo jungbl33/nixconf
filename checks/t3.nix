@@ -82,9 +82,13 @@ in
         assert one("Service", "WorkingDirectory") == "/home/jungblee"
         assert one("Service", "Restart") == "always"
         assert one("Service", "RestartPreventExitStatus").split() == ["78"]
-        assert int(one("Unit", "StartLimitBurst")) > 0
-        assert 0 < float(one("Unit", "StartLimitIntervalSec").removesuffix("s")) < float("inf")
-        assert 0 < float(one("Service", "RestartSec").removesuffix("s")) < float("inf")
+        burst = int(one("Unit", "StartLimitBurst"))
+        interval = float(one("Unit", "StartLimitIntervalSec").removesuffix("s"))
+        restart_sec = float(one("Service", "RestartSec").removesuffix("s"))
+        assert burst > 0
+        assert 0 < interval < float("inf")
+        assert 0 < restart_sec < float("inf")
+        assert interval > burst * restart_sec, (interval, burst, restart_sec)
         assert one("Service", "KillMode") == "mixed"
         assert 0 < float(one("Service", "TimeoutStopSec").removesuffix("s")) < float("inf")
         assert int(one("Service", "UMask"), 8) == 0o077
@@ -112,36 +116,39 @@ in
         runner_shell="$(
           ${lib.getExe orion.pkgs.python3} - \
             "$runner" \
+            ${lib.escapeShellArg (findHostT3Exe "t3-orion-unlock-keyring" orion)} \
+            ${lib.escapeShellArg orion.config.age.secrets.t3-login-keyring.path} \
             ${lib.escapeShellArg (lib.getExe' orionT3CodePackage.desktop "t3code-desktop")} \
             ${lib.escapeShellArg pkgs.runtimeShell} \
             ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
         import json
         import os
-        import re
         import shutil
         import subprocess
         import sys
         import tempfile
         from pathlib import Path
 
-        runner_src, old_desktop, runtime_shell, python_exe = sys.argv[1:]
+        runner_src, old_unlock, expected_secret, old_desktop, runtime_shell, python_exe = sys.argv[1:]
         runner_text = Path(runner_src).read_text(encoding="utf-8")
-        wait_matches = sorted(set(re.findall(r"/nix/store/[^\s'\"\\]+/bin/t3-orion-wait-for-keyring", runner_text)))
-        assert len(wait_matches) == 1, f"expected 1 wait-for-keyring path in runner, got {wait_matches!r}"
-        old_wait = wait_matches[0]
-        assert os.access(old_wait, os.X_OK), f"wait-for-keyring is not executable: {old_wait}"
+        assert old_unlock in runner_text, f"unlock-keyring path drifted: {old_unlock}"
+        assert os.access(old_unlock, os.X_OK), f"unlock-keyring is not executable: {old_unlock}"
         assert old_desktop in runner_text, "runner desktop binary path drifted"
 
         with tempfile.TemporaryDirectory(prefix="t3-runner-test-") as tmp:
             root = Path(tmp)
-            stub_wait = root / "wait-for-keyring"
+            stub_unlock = root / "unlock-keyring"
             stub_desktop = root / "t3code-desktop"
             harness = root / "t3-orion"
             capture_path = root / "capture.json"
+            unlock_args_path = root / "unlock-args.json"
 
-            stub_wait.write_text(
-                f"#!{runtime_shell}\n"
-                "exit \"''${T3_WAIT_RC:-0}\"\n",
+            stub_unlock.write_text(
+                f"#!{python_exe}\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "Path(os.environ['T3_UNLOCK_ARGS']).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+                "raise SystemExit(int(os.environ.get('T3_WAIT_RC', '0')))\n",
                 encoding="utf-8",
             )
             stub_desktop.write_text(
@@ -153,24 +160,27 @@ in
                 encoding="utf-8",
             )
             harness.write_text(
-                runner_text.replace(old_wait, str(stub_wait)).replace(old_desktop, str(stub_desktop)),
+                runner_text.replace(old_unlock, str(stub_unlock)).replace(old_desktop, str(stub_desktop)),
                 encoding="utf-8",
             )
-            for p in (stub_wait, stub_desktop, harness):
+            for p in (stub_unlock, stub_desktop, harness):
                 os.chmod(p, 0o700)
 
             env = os.environ.copy()
             env["T3_RUNNER_CAPTURE"] = str(capture_path)
+            env["T3_UNLOCK_ARGS"] = str(unlock_args_path)
             for expected_rc in (1, 78):
                 env["T3_WAIT_RC"] = str(expected_rc)
                 failed = subprocess.run([str(harness)], env=env)
                 assert failed.returncode == expected_rc, (
                     f"expected keyring exit {expected_rc} to propagate, got {failed.returncode}"
                 )
+                assert json.loads(unlock_args_path.read_text(encoding="utf-8")) == [expected_secret]
                 assert not capture_path.exists()
 
             env["T3_WAIT_RC"] = "0"
             subprocess.run([str(harness)], check=True, env=env)
+            assert json.loads(unlock_args_path.read_text(encoding="utf-8")) == [expected_secret]
             captured = json.loads(capture_path.read_text(encoding="utf-8"))
             cenv = captured["env"]
             argv = captured["argv"]
@@ -182,9 +192,11 @@ in
             assert cenv["T3CODE_SERVER_BROWSER_SANDBOX"] == "1"
             assert cenv["T3CODE_PORT"] == "39773"
             assert cenv["XDG_CONFIG_HOME"] == "/home/jungblee/.config"
-            assert Path(cenv["NIX_LD"]).exists()
+            nix_ld = Path(cenv["NIX_LD"])
+            assert nix_ld.is_absolute() and nix_ld.is_file() and os.access(nix_ld, os.X_OK), cenv["NIX_LD"]
             assert cenv.get("NIX_LD_LIBRARY_PATH")
-            assert Path(cenv["FONTCONFIG_FILE"]).exists()
+            fontconfig = Path(cenv["FONTCONFIG_FILE"])
+            assert fontconfig.is_absolute() and fontconfig.is_file() and os.access(fontconfig, os.R_OK), cenv["FONTCONFIG_FILE"]
             assert shutil.which("tailscale", path=cenv["PATH"]) is not None
             assert "--password-store=gnome-libsecret" in argv
             assert "--no-sandbox" not in argv and "--password-store=basic" not in argv
@@ -292,23 +304,26 @@ in
 
       "$PWD/prepare-test/prepare-harness"
       test "$(stat -c '%a' "$PWD/prepare-test/state/userdata/settings.json")" = "600"
-      ${lib.getExe pkgs.jq} -e '
+      ${lib.getExe pkgs.jq} -e \
+        --arg codex ${lib.escapeShellArg (findHostT3Exe "codex" orion)} \
+        --arg agy ${lib.escapeShellArg (findHostT3Exe "antigravity-cli" orion)} \
+        --arg claude ${lib.escapeShellArg (findHostT3Exe "claude-code" orion)} '
         .enableProviderUpdateChecks == false
         and (has("providers") | not)
         and .textGenerationModelSelection.instanceId == "codex"
         and ((.textGenerationModelSelection.model | type) == "string" and (.textGenerationModelSelection.model | length) > 0)
         and .providerInstances.codex.driver == "codex"
         and .providerInstances.codex.enabled == true
-        and (.providerInstances.codex.config.binaryPath | startswith("/nix/store/"))
+        and .providerInstances.codex.config.binaryPath == $codex
         and .providerInstances.codex.config.homePath == "/home/jungblee/.local/state/codex/t3-orion"
         and .providerInstances.codex.config.shadowHomePath == ""
         and .providerInstances.codex.config.launchArgs == "--strict-config"
         and .providerInstances.antigravity.driver == "antigravity"
         and .providerInstances.antigravity.enabled == true
-        and (.providerInstances.antigravity.config.binaryPath | startswith("/nix/store/"))
+        and .providerInstances.antigravity.config.binaryPath == $agy
         and .providerInstances.claudeAgent.driver == "claudeAgent"
         and .providerInstances.claudeAgent.enabled == true
-        and (.providerInstances.claudeAgent.config.binaryPath | startswith("/nix/store/"))
+        and .providerInstances.claudeAgent.config.binaryPath == $claude
       ' "$PWD/prepare-test/state/userdata/settings.json" >/dev/null
 
       cat > "$PWD/prepare-test/state/userdata/settings.json" <<'JSON'
@@ -381,55 +396,138 @@ in
       t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
     in
     pkgs.runCommand "t3-session-prepare-contract" { } ''
-        unit=${lib.escapeShellArg (toString t3CodeUnit)}
-        prepare="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$unit" \
-          | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-orion-desktop-prepare')"
-        if ! test -x "$prepare"; then
-          echo "generated T3 unit does not reference its executable desktop prepare helper" >&2
-          exit 1
-        fi
-        ${lib.getExe orion.pkgs.python3} - "$prepare" <<'PY'
+      ${lib.getExe orion.pkgs.python3} - \
+        ${lib.escapeShellArg (toString t3CodeUnit)} \
+        ${lib.escapeShellArg (findHostT3Exe "codex" orion)} \
+        ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
       import json
       import os
+      import pwd
       import socket
       import subprocess
       import sys
       import tempfile
       from pathlib import Path
 
-      source_text = Path(sys.argv[1]).read_text(encoding="utf-8")
-      old_dir = "/home/jungblee/.local/state/t3code/orion/userdata"
-      assert old_dir in source_text and "sport = :39773" in source_text
+      unit_path, codex_exe, python_exe = sys.argv[1:]
+      exec_pre = [
+          line.split("=", 1)[1].strip()
+          for line in Path(unit_path).read_text(encoding="utf-8").splitlines()
+          if line.startswith("ExecStartPre=")
+      ]
+      assert len(exec_pre) == 2, f"expected 2 ordered ExecStartPre commands, got {exec_pre!r}"
+      preflight_src, prepare_src = exec_pre
+      assert preflight_src.endswith("/bin/t3-orion-preflight") and os.access(preflight_src, os.X_OK), preflight_src
+      assert prepare_src.endswith("/bin/t3-orion-prepare-runtime") and os.access(prepare_src, os.X_OK), prepare_src
+
+      preflight_text = Path(preflight_src).read_text(encoding="utf-8")
+      prepare_text = Path(prepare_src).read_text(encoding="utf-8")
+      old_t3_state = "/home/jungblee/.local/state/t3code/orion"
+      old_codex_home = "/home/jungblee/.local/state/codex/t3-orion"
+      old_codex_auth = "/home/jungblee/.codex/auth.json"
+      old_home = "/home/jungblee"
+      assert old_t3_state in preflight_text and "sport = :39773" in preflight_text
+      assert codex_exe in preflight_text and f"{old_t3_state}/userdata" in prepare_text
+
+      current_user = pwd.getpwuid(os.getuid()).pw_name
 
       with tempfile.TemporaryDirectory(prefix="orion-session-prepare-") as directory, socket.socket() as listener:
           root = Path(directory)
-          state = root / "state"
+          fake_home = root / "home"
+          t3_state = fake_home / ".local/state/t3code/orion"
+          codex_home = fake_home / ".local/state/codex/t3-orion"
+          codex_auth = fake_home / ".codex/auth.json"
+          codex_args_path = root / "codex-args.json"
+          stub_codex = root / "stub-codex"
+          stub_codex.write_text(
+              f"#!{python_exe}\n"
+              "import json, os, sys\n"
+              "from pathlib import Path\n"
+              "Path(os.environ['T3_CODEX_CAPTURE']).write_text("
+              "json.dumps({'argv': sys.argv[1:], 'codex_home': os.environ.get('CODEX_HOME')}), encoding='utf-8')\n",
+              encoding="utf-8",
+          )
+          os.chmod(stub_codex, 0o700)
+
           listener.bind(("127.0.0.1", 0))
           listener.listen()
           port = listener.getsockname()[1]
 
-          harness = root / "t3-orion-desktop-prepare"
-          harness.write_text(
-              source_text.replace(old_dir, str(state / "userdata")).replace(
-                  "sport = :39773", f"sport = :{port}"
-              ),
+          preflight = root / "t3-orion-preflight"
+          preflight.write_text(
+              preflight_text
+              .replace("sport = :39773", f"sport = :{port}")
+              .replace(old_t3_state, str(t3_state))
+              .replace(old_codex_home, str(codex_home))
+              .replace(old_codex_auth, str(codex_auth))
+              .replace(f"HOME={old_home}", f"HOME={fake_home}")
+              .replace("jungblee:700", f"{current_user}:700")
+              .replace("jungblee:600", f"{current_user}:600")
+              .replace(codex_exe, str(stub_codex)),
               encoding="utf-8",
           )
-          os.chmod(harness, 0o700)
+          prepare = root / "t3-orion-prepare-runtime"
+          prepare.write_text(
+              prepare_text.replace(f"{old_t3_state}/userdata", str(t3_state / "userdata")),
+              encoding="utf-8",
+          )
+          os.chmod(preflight, 0o700)
+          os.chmod(prepare, 0o700)
 
-          def run() -> subprocess.CompletedProcess[str]:
-              return subprocess.run([str(harness)], capture_output=True, text=True)
+          env = {**os.environ, "T3_CODEX_CAPTURE": str(codex_args_path)}
 
-          occupied = run()
-          assert occupied.returncode != 0, f"expected occupied port failure, got 0: {occupied.stderr}"
-          assert not state.exists(), "occupied port must refuse before writing state"
+          def run_sequence() -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str] | None]:
+              p1 = subprocess.run([str(preflight)], capture_output=True, text=True, env=env)
+              if p1.returncode != 0:
+                  return p1, None
+              return p1, subprocess.run([str(prepare)], capture_output=True, text=True, env=env)
+
+          # 1. Occupied port fails in preflight before touching state.
+          p1, p2 = run_sequence()
+          assert p1.returncode != 0 and p2 is None and not t3_state.exists(), (p1, p2)
           listener.close()
 
-          settings = state / "userdata/desktop-settings.json"
+          # 2. Missing/insecure/symlinked private roots fail in preflight before any settings write.
+          codex_home.mkdir(parents=True, mode=0o700)
+          os.chmod(codex_home, 0o700)
+          codex_auth.parent.mkdir(parents=True, mode=0o700)
+          codex_auth.write_text('{"token":"ok"}\n', encoding="utf-8")
+          os.chmod(codex_auth, 0o600)
+
+          redirect = root / "redirect"
+          redirect.mkdir(mode=0o700)
+          t3_state.parent.mkdir(parents=True, exist_ok=True)
+          t3_state.symlink_to(redirect)
+          p1, p2 = run_sequence()
+          assert p1.returncode != 0 and p2 is None and not (redirect / "userdata").exists()
+          t3_state.unlink()
+
+          t3_state.mkdir(mode=0o755)
+          os.chmod(t3_state, 0o755)
+          p1, p2 = run_sequence()
+          assert p1.returncode != 0 and p2 is None and not (t3_state / "userdata").exists()
+          os.chmod(t3_state, 0o700)
+
+          # 3. Permissive or non-object codex auth fails preflight before writing settings.
+          os.chmod(codex_auth, 0o644)
+          p1, p2 = run_sequence()
+          assert p1.returncode != 0 and p2 is None
+          os.chmod(codex_auth, 0o600)
+          codex_auth.write_text('[]\n', encoding="utf-8")
+          p1, p2 = run_sequence()
+          assert p1.returncode != 0 and p2 is None
+          codex_auth.write_text('{"token":"ok"}\n', encoding="utf-8")
+
+          # 4. Valid preflight invokes strict codex check, then prepare writes both JSON files.
+          settings = t3_state / "userdata/desktop-settings.json"
           settings.parent.mkdir(parents=True, mode=0o700)
           settings.write_text('{"presentation":"keep","localEnvironmentEnabled":false}', encoding="utf-8")
-          prepared = run()
-          assert prepared.returncode == 0, f"expected prepare success, got rc={prepared.returncode}: {prepared.stderr}"
+          p1, p2 = run_sequence()
+          assert p1.returncode == 0 and p2 is not None and p2.returncode == 0, (p1, p2)
+          codex_capture = json.loads(codex_args_path.read_text(encoding="utf-8"))
+          assert codex_capture["argv"] == ["--strict-config", "app-server", "--listen", "stdio://"]
+          assert codex_capture["codex_home"] == str(codex_home)
+
           value = json.loads(settings.read_text(encoding="utf-8"))
           assert value["presentation"] == "keep" and value["localEnvironmentEnabled"] is True
           assert value["linuxPasswordStore"] == "gnome-libsecret"
@@ -439,16 +537,16 @@ in
 
           for content in ("fixture invalid JSON", "", '{}\n{"second": true}'):
               settings.write_text(content, encoding="utf-8")
-              invalid = run()
-              assert invalid.returncode != 0, f"accepted {content!r}: {invalid.stderr}"
+              _, invalid = run_sequence()
+              assert invalid is not None and invalid.returncode != 0, f"accepted {content!r}: {invalid}"
               assert settings.read_text(encoding="utf-8") == content
 
           settings.unlink()
           target = root / "unrelated.json"
           target.write_text('{"unrelated":true}', encoding="utf-8")
           settings.symlink_to(target)
-          symlinked = run()
-          assert symlinked.returncode != 0, f"expected symlink failure, got 0: {symlinked.stderr}"
+          _, symlinked = run_sequence()
+          assert symlinked is not None and symlinked.returncode != 0
           assert settings.is_symlink() and target.read_text(encoding="utf-8") == '{"unrelated":true}'
       PY
       touch "$out"
@@ -568,7 +666,10 @@ in
           > "$PWD/ws-prepare/userdata/settings.json"
         "$PWD/ws-prepare/harness"
         test "$(stat -c '%a' "$PWD/ws-prepare/userdata/settings.json")" = "600"
-        ${lib.getExe pkgs.jq} -e '
+        ${lib.getExe pkgs.jq} -e \
+          --arg codex ${lib.escapeShellArg (findHostT3Exe "codex" torvalds)} \
+          --arg agy ${lib.escapeShellArg (findHostT3Exe "antigravity-cli" torvalds)} \
+          --arg claude ${lib.escapeShellArg (findHostT3Exe "claude-code" torvalds)} '
           .keepSetting == 42
           and (has("providers") | not)
           and .enableProviderUpdateChecks == false
@@ -576,14 +677,14 @@ in
           and .providerInstances.codex.enabled == true
           and .providerInstances.codex.config.customFlag == true
           and (.providerInstances.codex.config | has("enabled") | not)
-          and (.providerInstances.codex.config.binaryPath | startswith("/nix/store/"))
+          and .providerInstances.codex.config.binaryPath == $codex
           and .providerInstances.antigravity.driver == "antigravity"
           and .providerInstances.antigravity.enabled == true
           and (.providerInstances.antigravity | has("staleField") | not)
           and (.providerInstances.antigravity.config | has("enabled") | not)
-          and (.providerInstances.antigravity.config.binaryPath | startswith("/nix/store/"))
+          and .providerInstances.antigravity.config.binaryPath == $agy
           and .providerInstances.claudeAgent.enabled == true
-          and (.providerInstances.claudeAgent.config.binaryPath | startswith("/nix/store/"))
+          and .providerInstances.claudeAgent.config.binaryPath == $claude
         ' "$PWD/ws-prepare/userdata/settings.json" >/dev/null
         test "$(stat -c '%a' "$PWD/ws-prepare/userdata/desktop-settings.json")" = "600"
         ${lib.getExe pkgs.jq} -e '

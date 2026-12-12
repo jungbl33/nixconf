@@ -233,9 +233,11 @@ class UnlockTests(unittest.TestCase):
     def test_wrong_password_is_not_retried_and_session_closes(self):
         bus = FakeBus()
         cred = self.write_credential(b"wrong-fixture-password")
-        code, _, error = self.run_program(bus, credential_path=cred)
+        code, out, error = self.run_program(bus, credential_path=cred)
         self.assertEqual(code, program.EXIT_CONFIG)
-        self.assertNotIn("wrong-fixture-password", error)
+        combined = out + error
+        self.assertNotIn("wrong-fixture-password", combined)
+        self.assertNotIn(bus.password.decode(), combined)
         self.assertTrue(bus.locked)
         self.assertEqual(bus.methods().count("UnlockWithMasterPassword"), 1)
         self.assertEqual(bus.methods().count("Close"), 1)
@@ -301,8 +303,17 @@ class UnlockTests(unittest.TestCase):
         fifo_path = self.root / "fifo"
         os.mkfifo(fifo_path, mode=0o600)
         bus = FakeBus()
-        self.assertEqual(self.run_program(bus, credential_path=fifo_path)[0], program.EXIT_CONFIG)
-        self.assertNotIn("OpenSession", bus.methods())
+        # Buffer a valid password inside the FIFO so removing the regular-file
+        # guard would actually read and unlock; verify rejection before reading.
+        fifo_fd = os.open(fifo_path, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            payload = bus.password + b"\n"
+            os.write(fifo_fd, payload)
+            self.assertEqual(self.run_program(bus, credential_path=fifo_path)[0], program.EXIT_CONFIG)
+            self.assertNotIn("OpenSession", bus.methods())
+            self.assertEqual(os.read(fifo_fd, len(payload) + 16), payload)
+        finally:
+            os.close(fifo_fd)
 
     def test_owner_default_and_locked_postconditions_are_checked(self):
         cred = self.write_credential(b"fixture-secret-only\n")
@@ -507,7 +518,6 @@ def run_existing_login_case(keyring):
 
     with running_fixture_keyring(keyring, unlock_password=password) as env:
         assert env.locked() is False, "initial fixture keyring must be unlocked"
-        env.run(fixture_root / "does-not-exist", 0)
         env.call(
             env.owner, env.service, "org.freedesktop.Secret.Service", "Lock",
             GLib.Variant("(ao)", ([env.login],)),

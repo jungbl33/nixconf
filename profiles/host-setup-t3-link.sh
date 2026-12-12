@@ -86,6 +86,7 @@ force=false
 ttl=""
 label=""
 access=""
+access_explicit=false
 from_path=""
 unlink_peer=""
 target_peers=()
@@ -125,6 +126,7 @@ while [[ $# -gt 0 ]]; do
     --access)
       require_value "--access" "$#" "${2-}"
       access="$2"
+      access_explicit=true
       if ! valid_access "$access"; then
         printf 'host-setup-t3-link: invalid --access mode. See --help for valid modes.\n' >&2
         exit 2
@@ -461,8 +463,15 @@ case "$mode" in
       fi
       if [[ -n "$entry" ]]; then
         p_status="$(jq -r '.status // "unknown"' <<<"$entry")"
+        p_access="$(jq -r '.access // "unknown"' <<<"$entry")"
         if [[ "$force" == "false" && ( "$p_status" == "reachable" || "$p_status" == "unreachable" ) ]]; then
-          printf 'Peer %s is already linked (%s; use --force to re-link).\n' "$peer" "$p_status"
+          if [[ "$access_explicit" == "true" && "$p_access" != "$access" ]]; then
+            printf 'host-setup-t3-link: peer %s is already linked with access=%s, not requested --access %s (use --force --access %s to replace).\n' \
+              "$peer" "$p_access" "$access" "$access" >&2
+            failed_any=true
+            continue
+          fi
+          printf 'Peer %s is already linked (%s, access=%s; use --force to re-link).\n' "$peer" "$p_status" "$p_access"
           continue
         fi
       fi
@@ -486,6 +495,23 @@ case "$mode" in
         if ! link_peer_with_code "$target_url" "$resolved_code"; then
           printf 'host-setup-t3-link: failed to link peer %s.\n' "$peer" >&2
           failed_any=true
+        elif [[ "$access_explicit" == "true" ]]; then
+          post_links_json=""
+          post_entry=""
+          post_access=""
+          if ! post_links_json="$(list_links_json)" \
+            || ! post_entry="$(find_peer_entry_json "$post_links_json" "$peer")" \
+            || [[ -z "$post_entry" ]]; then
+            printf 'host-setup-t3-link: failed to verify resulting access for peer %s.\n' "$peer" >&2
+            failed_any=true
+          else
+            post_access="$(jq -r '.access // "unknown"' <<<"$post_entry")"
+            if [[ "$post_access" != "$access" ]]; then
+              printf 'host-setup-t3-link: peer %s linked with access=%s instead of requested --access %s.\n' \
+                "$peer" "$post_access" "$access" >&2
+              failed_any=true
+            fi
+          fi
         fi
       fi
     done

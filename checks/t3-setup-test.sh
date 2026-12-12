@@ -73,6 +73,9 @@ if [ "$#" -ge 5 ] && [ "$3" = "environment" ] && [ "$4" = "link" ]; then
   exit 0
 fi
 if [ "$#" -ge 5 ] && [ "$3" = "auth" ] && [ "$4" = "pairing" ] && [ "$5" = "create" ]; then
+  if [ -n "${T3_STUB_CODE_LOG:-}" ]; then
+    printf '%s\n' "$*" >>"$T3_STUB_CODE_LOG"
+  fi
   printf '{"credential":"pair_stub_tok"}\n'
   exit 0
 fi
@@ -133,10 +136,6 @@ run_t3_link_tests() {
       echo "torvalds: --status succeeded with unrecognized peer status" >&2
       exit 1
     fi
-    if T3_STUB_ENV_JSON="$work/one-revoked.json" "$work/t3-link" --status --strict >/dev/null 2>&1; then
-      echo "torvalds: --status --strict succeeded with unrecognized peer status" >&2
-      exit 1
-    fi
     cp "$work/one-revoked.json" "$work/revoked-relink-state.json"
     T3_STUB_ENV_JSON="$work/revoked-relink-state.json" \
       T3_STUB_ENV_AFTER_LINK_JSON="$work/all-reachable.json" \
@@ -148,13 +147,44 @@ run_t3_link_tests() {
     test ! -s "$work/revoked-unlink.log"
     "$GREP_EXE" -Fq -- "relink_revoked_tok" "$work/revoked-link.log"
 
-    # Empty status/expiresAt fields must preserve column alignment and fail closed.
-    printf '%s\n' '[{"environmentId":"env_empty","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"","status":""}]' >"$work/empty-status.json"
+    # Empty status/expiresAt fields on one peer (with all other peers healthy) must preserve alignment and fail closed.
+    "$JQ_EXE" '.[0].status = "" | .[0].expiresAt = ""' "$work/all-reachable.json" >"$work/empty-status.json"
     if empty_status_out="$(T3_STUB_ENV_JSON="$work/empty-status.json" "$work/t3-link" --status 2>&1)"; then
       echo "torvalds: --status succeeded with empty peer status" >&2
       exit 1
     fi
     "$GREP_EXE" -Fq -- '[INVALID (unknown)] access=full-access expires=-' <<<"$empty_status_out"
+
+    # Requesting narrower --access against an existing broader link must fail with --force guidance,
+    # and --force --access must verify the resulting access level after re-linking.
+    if access_mismatch_out="$(T3_STUB_ENV_JSON="$work/all-reachable.json" \
+      T3_STUB_LINK_LOG="$work/access-mismatch-link.log" \
+      "$work/t3-link" --access read-only orion 2>&1)"; then
+      echo "torvalds: --access read-only succeeded against existing full-access link" >&2
+      exit 1
+    fi
+    test ! -s "$work/access-mismatch-link.log"
+    "$GREP_EXE" -Fq -- "--force" <<<"$access_mismatch_out"
+
+    cp "$work/all-reachable.json" "$work/access-downgrade-state.json"
+    if T3_STUB_ENV_JSON="$work/access-downgrade-state.json" \
+      T3_STUB_ENV_AFTER_LINK_JSON="$work/all-reachable.json" \
+      T3_STUB_SSH_RC=0 \
+      T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com unchanged_access_tok" \
+      "$work/t3-link" --force --access read-only orion >/dev/null 2>&1; then
+      echo "torvalds: --force --access read-only succeeded when resulting access stayed full-access" >&2
+      exit 1
+    fi
+
+    "$JQ_EXE" '.[0].access = "read-only"' "$work/all-reachable.json" >"$work/orion-readonly.json"
+    cp "$work/all-reachable.json" "$work/access-downgrade-ok.json"
+    T3_STUB_ENV_JSON="$work/access-downgrade-ok.json" \
+      T3_STUB_ENV_AFTER_LINK_JSON="$work/orion-readonly.json" \
+      T3_STUB_SSH_RC=0 \
+      T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com readonly_ok_tok" \
+      T3_STUB_LINK_LOG="$work/readonly-link.log" \
+      "$work/t3-link" --force --access read-only orion >/dev/null
+    "$GREP_EXE" -Fq -- "--access read-only" "$work/readonly-link.log"
 
     printf '[]\n' >"$work/empty.json"
     if T3_STUB_ENV_JSON="$work/empty.json" "$work/t3-link" --status >/dev/null 2>&1; then
@@ -274,8 +304,9 @@ with subprocess.Popen([sys.argv[1], "neumann"], stdin=slave, stdout=slave, stder
     assert b"does not match" in output and b"MANUAL_SENTINEL" not in output
 PY
 
-    code_line="$("$work/t3-link" --code --label testpeer)"
+    code_line="$(T3_STUB_CODE_LOG="$work/code-args.log" "$work/t3-link" --code --label testpeer)"
     test "$code_line" = "https://t3.torvalds.tailscale.jungbl33.com pair_stub_tok"
+    test "$(cat "$work/code-args.log")" = "--log-level error auth pairing create --base-dir /home/jungblee/.t3 --ttl 15m --label testpeer --json"
   )
 
   # Host wiring check of host-setup-t3-link on Orion (port 39773 and peers).
@@ -288,8 +319,9 @@ PY
     printf '%s\n' '[{"environmentId":"env_neumann","label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_torvalds","label":"torvalds","urls":["https://t3.torvalds.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_turing","label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/all-reachable.json"
     T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
 
-    code_line="$("$work/t3-link" --code --label testpeer)"
+    code_line="$(T3_STUB_CODE_LOG="$work/code-args.log" "$work/t3-link" --code --label testpeer)"
     test "$code_line" = "https://t3.orion.tailscale.jungbl33.com pair_stub_tok"
+    test "$(cat "$work/code-args.log")" = "--log-level error auth pairing create --base-dir /home/jungblee/.local/state/t3code/orion --ttl 15m --label testpeer --json"
   )
 }
 
