@@ -2,7 +2,8 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
-  flectarMailPackage,
+  aercOpenMailBasePackage,
+  fastmailJmapPluginPackage,
   grokBotPackage,
   lucioleHomeModule,
   luciolePackage,
@@ -104,7 +105,8 @@ in
     _module.args = {
       inherit
         appearance
-        flectarMailPackage
+        aercOpenMailBasePackage
+        fastmailJmapPluginPackage
         grokBotPackage
         luciolePackage
         niriFloatCtlPackage

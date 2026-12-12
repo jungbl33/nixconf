@@ -1,6 +1,7 @@
 {
+  aercOpenMailBasePackage,
   config,
-  flectarMailPackage,
+  fastmailJmapPluginPackage,
   lib,
   pkgs,
   ...
@@ -19,26 +20,13 @@ let
     ];
   });
 
-  aercOpenMail = pkgs.writeShellApplication {
-    name = "aerc-open-mail";
-    text = ''
-      if [[ -z "''${AERC_OPEN_MAIL_GHOSTTY:-}" ]]; then
-        export AERC_OPEN_MAIL_GHOSTTY=${lib.escapeShellArg (lib.getExe config.programs.ghostty.package)}
-      fi
-      if [[ -z "''${AERC_OPEN_MAIL_AERC:-}" ]]; then
-        export AERC_OPEN_MAIL_AERC=${lib.escapeShellArg (lib.getExe aercPackage)}
-      fi
-      exec ${lib.escapeShellArg (lib.getExe pkgs.python3)} ${./aerc-open-mail.py} "$@"
-    '';
+  aercOpenMail = aercOpenMailBasePackage.override {
+    ghosttyExe = lib.getExe config.programs.ghostty.package;
+    aercExe = lib.getExe aercPackage;
   };
 in
 {
   home.packages = [
-    # Official Fastmail Electron client (notifications disabled in-app so
-    # Noctalia's JMAP service remains the single notification owner).
-    pkgs.fastmail-desktop
-    # Alpha Rust native JMAP client (kept alongside Fastmail Desktop & aerc).
-    flectarMailPackage
     # Launch/focus patched aerc directly onto a clicked JMAP message UID.
     aercOpenMail
     pkgs.w3m
@@ -100,7 +88,7 @@ in
   };
 
   xdg.dataFile."noctalia/plugins/fastmail-jmap" = {
-    source = ../desktop/noctalia/plugins/fastmail-jmap;
+    source = fastmailJmapPluginPackage;
     recursive = true;
   };
 }

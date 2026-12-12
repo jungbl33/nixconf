@@ -427,6 +427,26 @@
         "type": "github"
       }
     },
+    "noctalia-fastmail-jmap": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797102544,
+        "narHash": "sha256-7uZoGwlVcVfQCGIQP+baOHzlGAyChAPnbrQHoF7Mt/Y=",
+        "owner": "jungbl33",
+        "repo": "noctalia-fastmail-jmap",
+        "rev": "728905a4594b0dec588f57d405644e305d91c5a5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jungbl33",
+        "repo": "noctalia-fastmail-jmap",
+        "type": "github"
+      }
+    },
     "noctalia-greeter": {
       "inputs": {
         "nixpkgs": [
@@ -501,6 +521,7 @@
         "nixos-hardware": "nixos-hardware",
         "nixpkgs": "nixpkgs_3",
         "noctalia": "noctalia",
+        "noctalia-fastmail-jmap": "noctalia-fastmail-jmap",
         "noctalia-greeter": "noctalia-greeter",
         "rex": "rex",
         "stylix": "stylix",
