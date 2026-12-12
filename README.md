@@ -553,9 +553,7 @@ Orion, installs the prebuilt GPUI `aven-desktop` package
 (`roles/jungblee-workstation/aven-desktop.nix`, which embeds the `aven`
 CLI/TUI/MCP and launches the GUI when opened from the desktop launcher without
 a terminal) on Torvalds, Turing, and Neumann, and declares Orion's private
-end-to-end encrypted sync server (`hosts/orion/aven.nix`). Existing
-SecondBrain/TaskNotes and T3 MCP configurations remain unchanged while Aven is
-evaluated.
+end-to-end encrypted sync server (`hosts/orion/aven.nix`).
 
 To try Aven locally without configuring sync, press **Super+A** or open
 **Aven** from the Noctalia launcher on a workstation, or run `aven demo` /
