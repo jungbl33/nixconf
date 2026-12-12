@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/un.h>
 
 typedef enum {
     CMD_FLOAT,
@@ -60,7 +61,7 @@ static bool apply_default_float_geometry(niri_conn_t *c, uint64_t win_id) {
     return niri_set_float_geometry_pct(c, win_id, DEFAULT_FLOAT_SIZE_PCT, DEFAULT_FLOAT_POS_PCT);
 }
 
-static nirius_status_t probe_nirius_scratchpad(
+static nirius_status_t reconcile_nirius_scratchpad(
     const ctl_config_t *cfg,
     const win_list_t *wins,
     id_list_t *live_sp_out
@@ -77,7 +78,11 @@ static nirius_status_t probe_nirius_scratchpad(
         uint64_t id = raw_sp.items[i];
         const win_info_t *w = win_list_find(wins, id);
         if (!is_eligible_float(w)) {
-            (void)nirius_scratchpad_remove(cfg->nirius_sock, id);
+            if (!nirius_scratchpad_remove(cfg->nirius_sock, id)) {
+                id_list_free(&raw_sp);
+                id_list_free(live_sp_out);
+                return NIRIUS_ERR;
+            }
         } else {
             (void)id_list_push(live_sp_out, id);
         }
@@ -390,8 +395,9 @@ static int cmd_float(niri_conn_t *c, const ctl_config_t *cfg) {
     }
 
     local_state_t st = {0};
+    state_load_status_t state_st = STATE_LOAD_MISSING;
     if (cfg->has_state_path) {
-        local_state_load(cfg->state_path, &st);
+        state_st = local_state_load(cfg->state_path, &st);
     }
     bool already_floated = id_list_contains(&st.floated_ids, fw.id);
 
@@ -412,18 +418,22 @@ static int cmd_float(niri_conn_t *c, const ctl_config_t *cfg) {
             .y = out.h * (DEFAULT_FLOAT_POS_PCT.y / 100.0),
         };
         win_info_t fw_after;
-        if (niri_query_focused_window(c, &fw_after) == FOCUSED_WIN_OK && fw_after.has_pos) {
+        if (niri_query_focused_window(c, &fw_after) == FOCUSED_WIN_OK &&
+            fw_after.id == fw.id &&
+            fw_after.has_pos) {
             pos = fw_after.pos;
         }
         (void)nudge_window_away_from_peers(c, fw.id, pos, out, &peers);
 
         (void)id_list_push(&st.floated_ids, fw.id);
-        if (cfg->has_state_path) {
+        if (cfg->has_state_path && state_st != STATE_LOAD_ERR) {
             (void)local_state_save(cfg->state_path, &st, &wins);
         }
     } else {
         win_info_t fw_after;
-        if (niri_query_focused_window(c, &fw_after) == FOCUSED_WIN_OK && fw_after.has_pos) {
+        if (niri_query_focused_window(c, &fw_after) == FOCUSED_WIN_OK &&
+            fw_after.id == fw.id &&
+            fw_after.has_pos) {
             (void)nudge_window_away_from_peers(c, fw.id, fw_after.pos, out, &peers);
         }
     }
@@ -472,14 +482,17 @@ static bool float_hide_via_nirius(
     return ok;
 }
 
-static void float_hide_via_state(
+static bool float_hide_via_state(
     niri_conn_t *c,
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap
 ) {
     local_state_t st = {0};
-    local_state_load(cfg->state_path, &st);
+    if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
+        return false;
+    }
 
+    bool ok = true;
     id_list_t visible_ordinary = {0};
     collect_visible_ordinary_floats(&snap->wins, &st.hidden_ids, snap->focused_ws.id, &visible_ordinary);
 
@@ -488,20 +501,29 @@ static void float_hide_via_state(
             snap->fw_status == FOCUSED_WIN_OK && id_list_contains(&visible_ordinary, snap->fw.id);
         uint64_t bottom_ws_id = 0;
         if (find_bottom_workspace(&snap->wss, &snap->focused_ws, &bottom_ws_id)) {
+            bool moved_any = false;
             for (size_t i = 0; i < visible_ordinary.len; i++) {
                 uint64_t wid = visible_ordinary.items[i];
                 if (niri_move_window_to_workspace(c, wid, bottom_ws_id, false)) {
+                    moved_any = true;
                     (void)parked_list_set(&st.parked_floats, wid, snap->focused_ws.id);
+                } else {
+                    ok = false;
                 }
             }
-            (void)local_state_save(cfg->state_path, &st, &snap->wins);
-            if (focused_was_ordinary) {
-                (void)niri_focus_tiling(c);
+            if (moved_any) {
+                if (!local_state_save(cfg->state_path, &st, &snap->wins)) {
+                    ok = false;
+                }
+                if (focused_was_ordinary) {
+                    (void)niri_focus_tiling(c);
+                }
             }
         }
     } else {
         parked_list_t live_parked = {0};
         id_list_t to_restore = {0};
+        id_list_t restored = {0};
         select_parked_floats_to_restore(
             &st.parked_floats,
             &snap->wins,
@@ -517,24 +539,31 @@ static void float_hide_via_state(
             bool focus_last = (i + 1 == to_restore.len);
             if (niri_move_window_to_workspace(c, wid, snap->focused_ws.id, focus_last)) {
                 parked_list_remove(&live_parked, wid);
+                (void)id_list_push(&restored, wid);
                 dirty = true;
+            } else {
+                ok = false;
             }
         }
         if (dirty) {
             parked_list_free(&st.parked_floats);
             st.parked_floats = live_parked;
-            (void)local_state_save(cfg->state_path, &st, &snap->wins);
+            if (!local_state_save(cfg->state_path, &st, &snap->wins)) {
+                ok = false;
+            }
         } else {
             parked_list_free(&live_parked);
         }
-        if (to_restore.len > 0) {
-            deoverlap_floating_windows(c, snap->focused_ws.id, &to_restore);
+        if (restored.len > 0) {
+            deoverlap_floating_windows(c, snap->focused_ws.id, &restored);
         }
+        id_list_free(&restored);
         id_list_free(&to_restore);
     }
 
     id_list_free(&visible_ordinary);
     local_state_free(&st);
+    return ok;
 }
 
 static int cmd_float_hide(niri_conn_t *c, const ctl_config_t *cfg) {
@@ -545,13 +574,19 @@ static int cmd_float_hide(niri_conn_t *c, const ctl_config_t *cfg) {
     int rc = 0;
     if (snap.has_focused_ws) {
         id_list_t live_sp = {0};
-        nirius_status_t st = probe_nirius_scratchpad(cfg, &snap.wins, &live_sp);
+        nirius_status_t st = reconcile_nirius_scratchpad(cfg, &snap.wins, &live_sp);
         if (st == NIRIUS_OK) {
             rc = float_hide_via_nirius(c, cfg, &snap, &live_sp) ? 0 : 1;
         } else if (st == NIRIUS_ERR) {
             rc = 1;
         } else if (cfg->has_state_path) {
-            float_hide_via_state(c, cfg, &snap);
+            rc = float_hide_via_state(c, cfg, &snap) ? 0 : 1;
+        } else {
+            fprintf(
+                stderr,
+                "niri-float-ctl: nirius is unavailable and no local state path is configured\n"
+            );
+            rc = 1;
         }
         id_list_free(&live_sp);
     }
@@ -572,15 +607,16 @@ static bool scratchpad_toggle_via_nirius(
 
     if (!snap->fw.is_floating) {
         local_state_t st = {0};
+        state_load_status_t state_st = STATE_LOAD_MISSING;
         if (cfg->has_state_path) {
-            local_state_load(cfg->state_path, &st);
+            state_st = local_state_load(cfg->state_path, &st);
         }
         float_init_t init = float_for_scratchpad(c, win_id, &st.floated_ids);
         if (init == FLOAT_INIT_ERROR) {
             local_state_free(&st);
             return false;
         }
-        if (init == FLOAT_INIT_NEW && cfg->has_state_path) {
+        if (init == FLOAT_INIT_NEW && cfg->has_state_path && state_st != STATE_LOAD_ERR) {
             (void)local_state_save(cfg->state_path, &st, &snap->wins);
         }
         local_state_free(&st);
@@ -593,27 +629,33 @@ static bool scratchpad_toggle_via_nirius(
     return true;
 }
 
-static int scratchpad_toggle_via_state(
+static bool scratchpad_toggle_via_state(
     niri_conn_t *c,
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap
 ) {
     local_state_t st = {0};
-    local_state_load(cfg->state_path, &st);
+    if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
+        return false;
+    }
 
-    int rc = 0;
+    bool ok = true;
     uint64_t win_id = snap->fw.id;
     if (id_list_contains(&st.hidden_ids, win_id)) {
         id_list_remove(&st.hidden_ids, win_id);
         parked_list_remove(&st.parked_floats, win_id);
-        (void)local_state_save(cfg->state_path, &st, &snap->wins);
+        ok = local_state_save(cfg->state_path, &st, &snap->wins);
         goto cleanup;
     }
 
-    if (!snap->fw.is_floating &&
-        float_for_scratchpad(c, win_id, &st.floated_ids) == FLOAT_INIT_ERROR) {
-        rc = 1;
-        goto cleanup;
+    bool floated_dirty = false;
+    if (!snap->fw.is_floating) {
+        float_init_t init = float_for_scratchpad(c, win_id, &st.floated_ids);
+        if (init == FLOAT_INIT_ERROR) {
+            ok = false;
+            goto cleanup;
+        }
+        floated_dirty = (init == FLOAT_INIT_NEW);
     }
 
     uint64_t bottom_ws_id = 0;
@@ -622,14 +664,21 @@ static int scratchpad_toggle_via_state(
         if (niri_move_window_to_workspace(c, win_id, bottom_ws_id, false)) {
             (void)id_list_push(&st.hidden_ids, win_id);
             parked_list_remove(&st.parked_floats, win_id);
-            (void)local_state_save(cfg->state_path, &st, &snap->wins);
+            ok = local_state_save(cfg->state_path, &st, &snap->wins);
             (void)niri_focus_tiling(c);
+        } else {
+            if (floated_dirty) {
+                (void)local_state_save(cfg->state_path, &st, &snap->wins);
+            }
+            ok = false;
         }
+    } else if (floated_dirty) {
+        ok = local_state_save(cfg->state_path, &st, &snap->wins);
     }
 
 cleanup:
     local_state_free(&st);
-    return rc;
+    return ok;
 }
 
 static int cmd_scratchpad_toggle(niri_conn_t *c, const ctl_config_t *cfg) {
@@ -648,13 +697,19 @@ static int cmd_scratchpad_toggle(niri_conn_t *c, const ctl_config_t *cfg) {
     }
 
     id_list_t live_sp = {0};
-    nirius_status_t st = probe_nirius_scratchpad(cfg, &snap.wins, &live_sp);
+    nirius_status_t st = reconcile_nirius_scratchpad(cfg, &snap.wins, &live_sp);
     if (st == NIRIUS_OK) {
         rc = scratchpad_toggle_via_nirius(c, cfg, &snap, &live_sp) ? 0 : 1;
     } else if (st == NIRIUS_ERR) {
         rc = 1;
     } else if (cfg->has_state_path) {
-        rc = scratchpad_toggle_via_state(c, cfg, &snap);
+        rc = scratchpad_toggle_via_state(c, cfg, &snap) ? 0 : 1;
+    } else {
+        fprintf(
+            stderr,
+            "niri-float-ctl: nirius is unavailable and no local state path is configured\n"
+        );
+        rc = 1;
     }
     id_list_free(&live_sp);
 
@@ -700,14 +755,17 @@ static bool scratchpad_hide_via_nirius(
     return ok;
 }
 
-static void scratchpad_hide_via_state(
+static bool scratchpad_hide_via_state(
     niri_conn_t *c,
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap
 ) {
     local_state_t st = {0};
-    local_state_load(cfg->state_path, &st);
+    if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
+        return false;
+    }
 
+    bool ok = true;
     id_list_t live_sp = {0};
     id_list_t visible_sp = {0};
     id_list_t stashed_sp = {0};
@@ -730,7 +788,9 @@ static void scratchpad_hide_via_state(
         id_list_free(&st.hidden_ids);
         st.hidden_ids = live_sp;
         live_sp = (id_list_t){0};
-        (void)local_state_save(cfg->state_path, &st, &snap->wins);
+        if (!local_state_save(cfg->state_path, &st, &snap->wins)) {
+            ok = false;
+        }
     }
 
     if (visible_sp.len > 0) {
@@ -740,6 +800,8 @@ static void scratchpad_hide_via_state(
             for (size_t i = 0; i < visible_sp.len; i++) {
                 if (niri_move_window_to_workspace(c, visible_sp.items[i], bottom_ws_id, false)) {
                     moved_any = true;
+                } else {
+                    ok = false;
                 }
             }
             if (moved_any && focused_was_sp) {
@@ -752,6 +814,8 @@ static void scratchpad_hide_via_state(
             bool focus_last = (i + 1 == stashed_sp.len);
             if (niri_move_window_to_workspace(c, stashed_sp.items[i], snap->focused_ws.id, focus_last)) {
                 (void)id_list_push(&restored, stashed_sp.items[i]);
+            } else {
+                ok = false;
             }
         }
         if (restored.len > 0) {
@@ -764,6 +828,7 @@ static void scratchpad_hide_via_state(
     id_list_free(&stashed_sp);
     id_list_free(&live_sp);
     local_state_free(&st);
+    return ok;
 }
 
 static int cmd_scratchpad_hide(niri_conn_t *c, const ctl_config_t *cfg) {
@@ -774,13 +839,19 @@ static int cmd_scratchpad_hide(niri_conn_t *c, const ctl_config_t *cfg) {
     int rc = 0;
     if (snap.has_focused_ws) {
         id_list_t live_sp = {0};
-        nirius_status_t st = probe_nirius_scratchpad(cfg, &snap.wins, &live_sp);
+        nirius_status_t st = reconcile_nirius_scratchpad(cfg, &snap.wins, &live_sp);
         if (st == NIRIUS_OK) {
             rc = scratchpad_hide_via_nirius(c, cfg, &snap, &live_sp) ? 0 : 1;
         } else if (st == NIRIUS_ERR) {
             rc = 1;
         } else if (cfg->has_state_path) {
-            scratchpad_hide_via_state(c, cfg, &snap);
+            rc = scratchpad_hide_via_state(c, cfg, &snap) ? 0 : 1;
+        } else {
+            fprintf(
+                stderr,
+                "niri-float-ctl: nirius is unavailable and no local state path is configured\n"
+            );
+            rc = 1;
         }
         id_list_free(&live_sp);
     }
@@ -830,10 +901,20 @@ static bool load_config(ctl_config_t *cfg) {
         wayland_display = "unknown";
     }
 
+    const size_t max_sun_path = sizeof(((struct sockaddr_un *)0)->sun_path);
     const char *nirius_override = getenv("NIRI_FLOAT_CTL_NIRIUS_SOCK");
     if (nirius_override && nirius_override[0] != '\0') {
-        int n_nirius = snprintf(cfg->nirius_sock, sizeof(cfg->nirius_sock), "%s", nirius_override);
-        cfg->has_nirius_sock = n_nirius > 0 && (size_t)n_nirius < sizeof(cfg->nirius_sock);
+        size_t len = strlen(nirius_override);
+        if (len >= max_sun_path || len >= sizeof(cfg->nirius_sock)) {
+            fprintf(
+                stderr,
+                "niri-float-ctl: NIRI_FLOAT_CTL_NIRIUS_SOCK exceeds UNIX socket path limit (%zu bytes)\n",
+                max_sun_path - 1
+            );
+            return false;
+        }
+        memcpy(cfg->nirius_sock, nirius_override, len + 1);
+        cfg->has_nirius_sock = true;
     } else if (has_runtime_dir) {
         int n_nirius = snprintf(
             cfg->nirius_sock,
@@ -842,13 +923,19 @@ static bool load_config(ctl_config_t *cfg) {
             runtime_dir,
             wayland_display
         );
-        cfg->has_nirius_sock = n_nirius > 0 && (size_t)n_nirius < sizeof(cfg->nirius_sock);
+        cfg->has_nirius_sock =
+            n_nirius > 0 && (size_t)n_nirius < sizeof(cfg->nirius_sock) && (size_t)n_nirius < max_sun_path;
     }
 
     const char *state_override = getenv("NIRI_FLOAT_CTL_STATE");
     if (state_override && state_override[0] != '\0') {
-        int n_state = snprintf(cfg->state_path, sizeof(cfg->state_path), "%s", state_override);
-        cfg->has_state_path = n_state > 0 && (size_t)n_state < sizeof(cfg->state_path);
+        size_t len = strlen(state_override);
+        if (len >= sizeof(cfg->state_path)) {
+            fprintf(stderr, "niri-float-ctl: NIRI_FLOAT_CTL_STATE exceeds PATH_MAX\n");
+            return false;
+        }
+        memcpy(cfg->state_path, state_override, len + 1);
+        cfg->has_state_path = true;
     } else if (has_runtime_dir) {
         int n_state = snprintf(
             cfg->state_path,

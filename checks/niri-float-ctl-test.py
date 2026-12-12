@@ -44,9 +44,15 @@ class MockDesktop:
             ],
             "windows": [],
         }
+        self.lock = threading.Lock()
+        self.thread_errors = []
         self.stop = threading.Event()
         self._niri_srv = self._bind(self.niri_sock)
-        self._nirius_srv = self._bind(self.nirius_sock)
+        try:
+            self._nirius_srv = self._bind(self.nirius_sock)
+        except Exception:
+            self._niri_srv.close()
+            raise
         self._t1 = threading.Thread(target=self._serve_niri, daemon=True)
         self._t2 = threading.Thread(target=self._serve_nirius, daemon=True)
         self._t1.start()
@@ -66,6 +72,8 @@ class MockDesktop:
         self._nirius_srv.close()
         self._t1.join(timeout=2)
         self._t2.join(timeout=2)
+        if self.thread_errors:
+            raise AssertionError(f"MockDesktop server thread failed: {self.thread_errors!r}")
 
     def reset(
         self,
@@ -331,42 +339,52 @@ class MockDesktop:
         return {"Err": f"unexpected nirius cmd: {cmd!r}"}
 
     def _serve_niri(self):
-        while not self.stop.is_set():
-            try:
-                conn, _ = self._niri_srv.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            with conn:
-                reader = conn.makefile("r", encoding="utf-8")
-                for line in reader:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    resp = self._handle_niri_req(json.loads(line))
-                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+        try:
+            while not self.stop.is_set():
+                try:
+                    conn, _ = self._niri_srv.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(2.0)
+                    with conn.makefile("r", encoding="utf-8") as reader:
+                        for line in reader:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            with self.lock:
+                                resp = self._handle_niri_req(json.loads(line))
+                            conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+        except BaseException as exc:
+            self.thread_errors.append(exc)
 
     def _serve_nirius(self):
-        while not self.stop.is_set():
-            try:
-                conn, _ = self._nirius_srv.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            with conn:
-                chunks = []
-                while True:
-                    buf = conn.recv(4096)
-                    if not buf:
-                        break
-                    chunks.append(buf)
-                raw = b"".join(chunks).decode("utf-8").strip()
-                if not raw:
+        try:
+            while not self.stop.is_set():
+                try:
+                    conn, _ = self._nirius_srv.accept()
+                except TimeoutError:
                     continue
-                resp = self._handle_nirius_cmd(json.loads(raw))
-                conn.sendall(json.dumps(resp).encode("utf-8"))
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(2.0)
+                    chunks = []
+                    while True:
+                        buf = conn.recv(4096)
+                        if not buf:
+                            break
+                        chunks.append(buf)
+                    raw = b"".join(chunks).decode("utf-8").strip()
+                    if not raw:
+                        continue
+                    with self.lock:
+                        resp = self._handle_nirius_cmd(json.loads(raw))
+                    conn.sendall(json.dumps(resp).encode("utf-8"))
+        except BaseException as exc:
+            self.thread_errors.append(exc)
 
 
 def make_win(wid, app_id="Alacritty", title="term", ws=1, focused=False, floating=False, pos=None):
@@ -773,11 +791,41 @@ class NiriFloatCtlTests(unittest.TestCase):
         env.pop("NIRI_FLOAT_CTL_NIRIUS_SOCK", None)
         env.pop("NIRI_FLOAT_CTL_STATE", None)
         tmp_state = pathlib.Path("/tmp/niri-float-ctl-state.json")
-        existed_before = tmp_state.exists()
+        if tmp_state.exists():
+            self.skipTest("/tmp/niri-float-ctl-state.json already exists before test")
         res = run_ctl(["float"], env)
         self.assertEqual(res.returncode, 0, res.stderr)
-        if not existed_before:
-            self.assertFalse(tmp_state.exists())
+        self.assertFalse(tmp_state.exists())
+
+        for cmd in (["float-hide"], ["scratchpad-hide"], ["scratchpad-toggle"]):
+            res_missing = run_ctl(cmd, env)
+            self.assertEqual(res_missing.returncode, 1, cmd)
+            self.assertIn("no local state path", res_missing.stderr, cmd)
+
+    def test_corrupt_state_file_is_not_overwritten_by_fallback_commands(self):
+        self.reset_case([
+            make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
+            make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
+        ])
+        corrupt_text = "{not-valid-json"
+        self.state_file.write_text(corrupt_text, encoding="utf-8")
+        for cmd in (["float-hide"], ["scratchpad-hide"], ["scratchpad-toggle"]):
+            res = run_ctl(cmd, self.no_nirius_env)
+            self.assertEqual(res.returncode, 1, cmd)
+            self.assertIn("corrupt state file", res.stderr, cmd)
+            self.assertEqual(self.state_file.read_text(encoding="utf-8"), corrupt_text, cmd)
+            self.assertEqual(self.desk.workspace_of(10), 1, cmd)
+
+    def test_overlong_nirius_socket_override_fails_fast_without_fallback(self):
+        self.reset_case([
+            make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
+        ])
+        env = dict(self.env, NIRI_FLOAT_CTL_NIRIUS_SOCK="/" + "a" * 200)
+        res = run_ctl(["float-hide"], env)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("UNIX socket path limit", res.stderr)
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(self.desk.workspace_of(10), 1)
 
 
 if __name__ == "__main__":

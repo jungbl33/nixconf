@@ -149,7 +149,9 @@ static int connect_unix_socket(const char *path, int timeout_sec) {
     addr.sun_family = AF_UNIX;
     strcpy(addr.sun_path, path);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        int saved_errno = errno;
         close(fd);
+        errno = saved_errno;
         return -1;
     }
     return fd;
@@ -570,7 +572,11 @@ static nirius_status_t nirius_request(const char *sock_path, const char *json_pa
     }
     int fd = connect_unix_socket(sock_path, 1);
     if (fd < 0) {
-        return NIRIUS_UNAVAILABLE;
+        if (errno == ENOENT || errno == ECONNREFUSED) {
+            return NIRIUS_UNAVAILABLE;
+        }
+        fprintf(stderr, "niri-float-ctl: failed to connect to nirius socket %s: %s\n", sock_path, strerror(errno));
+        return NIRIUS_ERR;
     }
     if (!write_all(fd, json_payload, strlen(json_payload))) {
         close(fd);

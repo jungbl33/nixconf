@@ -87,19 +87,34 @@ static void load_parked_array(json_t *obj, parked_list_t *out) {
     }
 }
 
-void local_state_load(const char *path, local_state_t *st) {
+state_load_status_t local_state_load(const char *path, local_state_t *st) {
     memset(st, 0, sizeof(*st));
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        if (errno == ENOENT) {
+            return STATE_LOAD_MISSING;
+        }
+        fprintf(stderr, "niri-float-ctl: failed to read state file %s: %s\n", path, strerror(errno));
+        return STATE_LOAD_ERR;
+    }
+
     json_error_t jerr;
-    json_t *root = json_load_file(path, 0, &jerr);
+    json_t *root = json_loadf(fp, 0, &jerr);
+    (void)fclose(fp);
     if (!root) {
-        return;
+        fprintf(stderr, "niri-float-ctl: corrupt state file %s: %s\n", path, jerr.text);
+        return STATE_LOAD_ERR;
     }
-    if (json_is_object(root)) {
-        load_id_array(root, "floated_ids", &st->floated_ids);
-        load_id_array(root, "hidden_ids", &st->hidden_ids);
-        load_parked_array(root, &st->parked_floats);
+    if (!json_is_object(root)) {
+        json_decref(root);
+        fprintf(stderr, "niri-float-ctl: invalid state file %s: expected JSON object\n", path);
+        return STATE_LOAD_ERR;
     }
+    load_id_array(root, "floated_ids", &st->floated_ids);
+    load_id_array(root, "hidden_ids", &st->hidden_ids);
+    load_parked_array(root, &st->parked_floats);
     json_decref(root);
+    return STATE_LOAD_OK;
 }
 
 static json_t *build_pruned_id_array(const id_list_t *src, const win_list_t *live_wins) {

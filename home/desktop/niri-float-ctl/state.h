@@ -20,11 +20,17 @@ typedef struct {
     parked_list_t parked_floats;
 } local_state_t;
 
+typedef enum {
+    STATE_LOAD_OK,
+    STATE_LOAD_MISSING,
+    STATE_LOAD_ERR,
+} state_load_status_t;
+
 void parked_list_free(parked_list_t *list);
 bool parked_list_set(parked_list_t *list, uint64_t id, uint64_t ws_id);
 void parked_list_remove(parked_list_t *list, uint64_t id);
 
-void local_state_load(const char *path, local_state_t *st);
+state_load_status_t local_state_load(const char *path, local_state_t *st);
 bool local_state_save(const char *path, const local_state_t *st, const win_list_t *live_wins);
 void local_state_free(local_state_t *st);
 
