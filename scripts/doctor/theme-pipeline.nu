@@ -11,12 +11,18 @@ const noctalia_community_template_ids = [
   "zen-browser"
 ]
 
-def active-store-projection [path: string] {
+# Return the resolved regular store path once so callers hash, read, or execute
+# the exact verified store file instead of re-following a mutable symlink.
+def resolve-store-projection [path: string] {
   if not ($path | path exists) or (($path | path type) != "symlink") {
-    false
+    ""
   } else {
     let resolved = try { $path | path expand --strict } catch { "" }
-    $resolved | str starts-with "/nix/store/"
+    if ($resolved | str starts-with "/nix/store/") and (try { ($resolved | path type) == "file" } catch { false }) {
+      $resolved
+    } else {
+      ""
+    }
   }
 }
 
@@ -30,8 +36,9 @@ def inspect-rendered-file [path: string, validator: closure] {
 }
 
 def inspect-store-projection [path: string, validator: closure] {
-  let text = if (active-store-projection $path) {
-    read-runtime-text --allow-symlink $path
+  let resolved = (resolve-store-projection $path)
+  let text = if ($resolved | is-not-empty) {
+    read-runtime-text $resolved
   } else {
     { state: "unsafe", text: "" }
   }
@@ -44,20 +51,20 @@ def inspect-store-projection [path: string, validator: closure] {
 def strict-json-object-inspection [path: string] {
   let raw_read = (read-runtime-text $path)
   if $raw_read.state != "ok" {
-    return { state: $raw_read.state, ok: false, value: {} }
+    return { state: $raw_read.state, ok: false, raw: "", value: {} }
   }
   if not (command-exists "jq") {
-    return { state: "jq-absent", ok: false, value: {} }
+    return { state: "jq-absent", ok: false, raw: $raw_read.text, value: {} }
   }
   let strict = ($raw_read.text | ^jq -es 'length == 1 and (.[0] | type == "object")' | complete)
   if $strict.exit_code != 0 {
-    return { state: "invalid", ok: false, value: {} }
+    return { state: "invalid", ok: false, raw: $raw_read.text, value: {} }
   }
   let parsed = (parse-json-record $raw_read.text)
   if not $parsed.ok {
-    return { state: "invalid", ok: false, value: {} }
+    return { state: "invalid", ok: false, raw: $raw_read.text, value: {} }
   }
-  { state: "ok", ok: true, value: $parsed.value }
+  { state: "ok", ok: true, raw: $raw_read.text, value: $parsed.value }
 }
 
 def store-backed-selector-observation [name: string, inspections: list<record>] {
@@ -344,7 +351,7 @@ def workstation-pinned-theme-observations [env_ctx: record] {
       --absent-status "FAIL")
     if $guard_failure != null {
       $guard_failure
-    } else if (resolved-template-text $inspected.raw) and (starship-theme-valid $inspected.value) {
+    } else if (starship-theme-valid $inspected.raw $inspected.value) {
       observation "Starship projection structure" "PASS" "Noctalia selects a representative complete hex palette"
     } else {
       observation "Starship projection structure" "FAIL" "Starship projection is unresolved, invalid, or incomplete"
@@ -366,12 +373,6 @@ def workstation-receipt-and-bootstrap-observations [
   let receipt = (inspect-guarded-json-record ($state_home | path join "noctalia" "theme-apply-receipt.json"))
   let receipt_sha256 = if $receipt.state == "ok" { $receipt.raw | hash sha256 } else { "" }
   let receipt_valid = (($receipt.state == "ok") and (theme-apply-receipt-valid $receipt.value))
-  let receipt_matches_cache = (
-    $cache_ok
-    and $receipt_valid
-    and ($receipt.value.inspector_sha256 == $helper_sha256)
-    and ($receipt.value.frontier == $current_cache_frontier)
-  )
   let receipt_guard = (guarded-record-failure-observation
     "Noctalia theme apply receipt"
     $receipt
@@ -391,6 +392,7 @@ def workstation-receipt-and-bootstrap-observations [
   } else {
     observation "Noctalia theme apply receipt" "PASS" "a terminal batch receipt sampled the active inspector and current cache frontier; request-start correlation, hook success, and live refresh remain unproven"
   }
+  let receipt_matches_cache = ($receipt_check.status == "PASS")
 
   let bootstrap = (inspect-guarded-json-record ($state_home | path join "noctalia" "theme-bootstrap-status.json"))
   let bootstrap_valid = (($bootstrap.state == "ok") and (theme-bootstrap-status-valid $bootstrap.value))
@@ -491,7 +493,7 @@ def workstation-fastfetch-observations [cache_states: list<record>, config_home:
   let parsed_fastfetch_theme = (strict-json-object-inspection $fastfetch_theme)
   let fastfetch_theme_structure_ok = (
     $parsed_fastfetch_theme.ok
-    and (fastfetch-theme-record-valid $parsed_fastfetch_theme.value)
+    and (fastfetch-theme-record-valid $parsed_fastfetch_theme.raw $parsed_fastfetch_theme.value)
   )
   let fastfetch_theme_applied_ok = (
     $parsed_fastfetch_config.ok
@@ -564,8 +566,7 @@ def workstation-lazygit-observations [cache_states: list<record>, config_home: s
   let inspected_theme = (inspect-guarded-yaml-record $lazygit_theme)
   let theme_valid = (
     ($inspected_theme.state == "ok")
-    and (resolved-template-text $inspected_theme.raw)
-    and (lazygit-theme-record-valid $inspected_theme.value)
+    and (lazygit-theme-record-valid $inspected_theme.raw $inspected_theme.value)
   )
   let lazygit_theme_leaf = {
     state: (
@@ -680,7 +681,7 @@ def workstation-zed-observations [cache_states: list<record>, config_home: strin
   let zed_selector_check = if not ($zed_root | path exists) {
     observation "Zed theme selector" "UNPROVEN" "Zed has not initialized its configuration"
   } else {
-    let inspected = (inspect-guarded-json-record $zed_settings)
+    let inspected = (inspect-guarded-json-record --permissive $zed_settings)
     let guard_failure = (guarded-record-failure-observation
       "Zed theme selector"
       $inspected
@@ -952,15 +953,15 @@ def workstation-theme-pipeline-observations [
   let pinned = (workstation-pinned-theme-observations $env_ctx)
   let community_cache_root = ($state_home | path join "noctalia" "community-templates")
   let community_cache_helper = ($config_home | path join "nixconf" "community-cache-ready.py")
-  let helper_is_active = (active-store-projection $community_cache_helper)
-  let helper_sha256 = if $helper_is_active {
-    try { open --raw $community_cache_helper | hash sha256 } catch { "" }
+  let resolved_helper = (resolve-store-projection $community_cache_helper)
+  let helper_sha256 = if ($resolved_helper | is-not-empty) {
+    try { open --raw $resolved_helper | hash sha256 } catch { "" }
   } else {
     ""
   }
-  let community_cache = if $helper_is_active {
+  let community_cache = if ($resolved_helper | is-not-empty) {
     (community-cache-inspection
-      $community_cache_helper
+      $resolved_helper
       $community_cache_root
       $noctalia_community_template_ids)
   } else {

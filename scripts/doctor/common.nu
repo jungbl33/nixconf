@@ -37,12 +37,12 @@ def command-detail [result: record] {
   | str join ", "
 }
 
-def parse-json-record [text: any, --strict] {
+def parse-json-record [text: any, --permissive] {
   if (($text | describe) != "string") or ($text | str trim | is-empty) {
     { ok: false, value: {} }
   } else {
     try {
-      let value = ($text | from json --strict=$strict)
+      let value = ($text | from json --strict=(not $permissive))
       let is_record = (($value | describe) | str starts-with "record")
       {
         ok: $is_record
@@ -340,8 +340,8 @@ def inspect-guarded-record [path: string, parser: closure] {
   }
 }
 
-def inspect-guarded-json-record [path: string] {
-  inspect-guarded-record $path { |text| parse-json-record $text }
+def inspect-guarded-json-record [path: string, --permissive] {
+  inspect-guarded-record $path { |text| parse-json-record --permissive=$permissive $text }
 }
 
 def inspect-guarded-toml-record [path: string] {

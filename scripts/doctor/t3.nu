@@ -25,7 +25,8 @@ def loopback-tcp-listener-state [port: int] {
   }
 }
 
-def t3-running-listener-observation [name: string, port: int] {
+def t3-running-listener-observation [port: int] {
+  let name = "T3 Code loopback listener"
   let listener = (loopback-tcp-listener-state $port)
   if not $listener.observable {
     observation $name "UNPROVEN" $listener.detail
@@ -52,7 +53,9 @@ def t3-provider-binary-valid [bin: any] {
   )
 }
 
-def t3-providers-observation [name: string, settings_path: string, required_providers: list<string>] {
+def t3-providers-observation [settings_path: string] {
+  let name = "T3 providers"
+  let required_providers = $t3_required_providers
   let inspected = (inspect-guarded-json-record $settings_path)
   let guard_failure = (guarded-record-failure-observation $name $inspected "T3 settings.json" "JSON")
   if $guard_failure != null {
@@ -80,7 +83,8 @@ def t3-providers-observation [name: string, settings_path: string, required_prov
   }
 }
 
-def t3-connect-status-observation [name: string, state_dir: string] {
+def t3-connect-status-observation [state_dir: string] {
+  let name = "T3 Connect"
   # The CLI initializes its base directory even for a status query.
   if not ($state_dir | path exists) {
     return (observation $name "UNPROVEN" "T3 state directory is absent")
@@ -90,7 +94,7 @@ def t3-connect-status-observation [name: string, state_dir: string] {
     return (observation $name "UNPROVEN" (command-detail $result))
   }
 
-  let parsed = (parse-json-record --strict $result.stdout)
+  let parsed = (parse-json-record $result.stdout)
   let value = $parsed.value
   let valid = (
     $parsed.ok

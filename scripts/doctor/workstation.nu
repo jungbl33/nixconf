@@ -28,8 +28,16 @@ def graphical-session-state [] {
 }
 
 def has-enrolled-fingerprint [detail: string] {
-  let normalized = ($detail | str downcase)
-  $finger_names | any { |finger| $normalized | str contains $finger }
+  $detail
+  | lines
+  | any { |line|
+    let parsed = ($line | parse --regex '^\s*-\s+(?:#\d+:\s+)?(?<finger>[A-Za-z-]+)\s*$')
+    if ($parsed | is-empty) {
+      false
+    } else {
+      (($parsed | first).finger | str downcase) in $finger_names
+    }
+  }
 }
 
 def ssh-option-line [lines: list<string>, key: string] {
@@ -152,7 +160,7 @@ def workstation-t3-observations [env_ctx: record] {
   } else if not (unit-active-running $t3_service) {
     observation "T3 Code loopback listener" "UNPROVEN" "t3code.service is not running"
   } else {
-    t3-running-listener-observation "T3 Code loopback listener" 3773
+    t3-running-listener-observation 3773
   }
 
   let desktop_settings = (inspect-guarded-json-record ($t3_state | path join "userdata" "desktop-settings.json"))
@@ -170,12 +178,9 @@ def workstation-t3-observations [env_ctx: record] {
   }
 
   let t3_providers_check = (
-    t3-providers-observation
-      "T3 providers"
-      ($t3_state | path join "userdata" "settings.json")
-      $t3_required_providers
+    t3-providers-observation ($t3_state | path join "userdata" "settings.json")
   )
-  let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
+  let t3_connect_check = (t3-connect-status-observation $t3_state)
 
   [$t3_service_check $t3_listener_check $desktop_settings_check $t3_providers_check $t3_connect_check]
 }
@@ -256,13 +261,47 @@ def workstation-noctalia-config-observations [fingerprint_required: bool] {
   [$lockscreen_check $community_policy_check]
 }
 
-def has-noctalia-sleep-inhibitor [stdout: string] {
-  $stdout
-  | lines
-  | any { |line|
-    let lower = ($line | str downcase)
-    ($lower | str contains "noctalia") and ($lower | str contains "sleep") and ($lower | str contains "lock before sleep")
+def parse-systemd-inhibitors [stdout: any] {
+  if (($stdout | describe) != "string") or ($stdout | str trim | is-empty) {
+    { ok: false, entries: [] }
+  } else {
+    try {
+      let parsed = ($stdout | from json --strict)
+      if (($parsed | describe) =~ '^(list|table)') {
+        { ok: true, entries: $parsed }
+      } else {
+        { ok: false, entries: [] }
+      }
+    } catch {
+      { ok: false, entries: [] }
+    }
   }
+}
+
+def has-noctalia-sleep-inhibitor-entries [entries: list<any>] {
+  $entries
+  | any { |entry|
+    if not (($entry | describe) | str starts-with "record") {
+      false
+    } else {
+      let who = try { $entry.who | into string | str downcase } catch { "" }
+      let comm = try { $entry.comm | into string | str downcase } catch { "" }
+      let what_ops = try { $entry.what | into string | str downcase | split row ":" } catch { [] }
+      let why = try { $entry.why | into string | str downcase } catch { "" }
+      let mode = try { $entry.mode | into string | str downcase } catch { "" }
+      (
+        (($who | str contains "noctalia") or ($comm | str contains "noctalia"))
+        and ("sleep" in $what_ops)
+        and ($why | str contains "lock before sleep")
+        and ($mode == "delay")
+      )
+    }
+  }
+}
+
+def has-noctalia-sleep-inhibitor [stdout: string] {
+  let parsed = (parse-systemd-inhibitors $stdout)
+  $parsed.ok and (has-noctalia-sleep-inhibitor-entries $parsed.entries)
 }
 
 def workstation-sleep-inhibitor-observation [graphical_session: string] {
@@ -275,13 +314,18 @@ def workstation-sleep-inhibitor-observation [graphical_session: string] {
       }
     ))
   }
-  let inhibitors = (probe-command "systemd-inhibit" ["--list" "--mode=delay"])
+  let inhibitors = (probe-command "systemd-inhibit" ["--list" "--mode=delay" "--json=short"])
   if $inhibitors.exit_code != 0 {
     observation "Noctalia sleep inhibitor" "UNPROVEN" (command-detail $inhibitors)
-  } else if (has-noctalia-sleep-inhibitor $inhibitors.stdout) {
-    observation "Noctalia sleep inhibitor" "PASS" "delay inhibitor observed"
   } else {
-    observation "Noctalia sleep inhibitor" "FAIL" "required delay inhibitor is absent"
+    let parsed = (parse-systemd-inhibitors $inhibitors.stdout)
+    if not $parsed.ok {
+      observation "Noctalia sleep inhibitor" "FAIL" "systemd-inhibit returned malformed JSON"
+    } else if (has-noctalia-sleep-inhibitor-entries $parsed.entries) {
+      observation "Noctalia sleep inhibitor" "PASS" "delay inhibitor observed"
+    } else {
+      observation "Noctalia sleep inhibitor" "FAIL" "required delay inhibitor is absent"
+    }
   }
 }
 

@@ -81,7 +81,7 @@ def ini-values [document: record, section: string, key: string] {
 }
 
 def resolved-css-variable-count [text: string, variable: string] {
-  let pattern = ('(?m)^\s*' + $variable + ':\s*#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?\s*;')
+  let pattern = ('(?:^|[\s{;])' + $variable + '\s*:\s*#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?\s*;')
   $text | parse --regex $pattern | length
 }
 
@@ -160,8 +160,8 @@ def tmtheme-valid [text: string] {
   } catch { false }
 }
 
-def lazygit-theme-record-valid [value: any] {
-  if not (($value | describe) | str starts-with "record") {
+def lazygit-theme-record-valid [raw: string, value: any] {
+  if not (resolved-template-text $raw) or not (($value | describe) | str starts-with "record") {
     return false
   }
   let colors = try {
@@ -253,7 +253,10 @@ def obsidian-css-valid [text: string] {
   )
 }
 
-def fastfetch-theme-record-valid [theme: record] {
+def fastfetch-theme-record-valid [raw: string, theme: any] {
+  if not (resolved-template-text $raw) or not (($theme | describe) | str starts-with "record") {
+    return false
+  }
   let colors = try {
     [
       $theme.logo.color."1"
@@ -505,8 +508,8 @@ def qtct-settings-valid [text: string, expected_color_path: string, qt_version: 
   )
 }
 
-def starship-theme-valid [value: any] {
-  if not (($value | describe) | str starts-with "record") {
+def starship-theme-valid [raw: string, value: any] {
+  if not (resolved-template-text $raw) or not (($value | describe) | str starts-with "record") {
     return false
   }
   let palette = try { $value.palettes.noctalia } catch { {} }
@@ -550,6 +553,10 @@ def theme-frontier-valid [frontier: any] {
   )
 }
 
+def schema-v1-valid [value: any] {
+  (($value | describe) == "int") and ($value == 1)
+}
+
 def theme-apply-receipt-valid [value: any] {
   if not (($value | describe) | str starts-with "record") {
     return false
@@ -571,7 +578,7 @@ def theme-apply-receipt-valid [value: any] {
   }
   let frontier = try { $value.frontier } catch { null }
   [
-    (($value.schema? | default 0) == 1)
+    (schema-v1-valid ($value.schema? | default null))
     ($mode in ["dark" "light"])
     (($colors | length) == 7)
     ($colors | all { |color| hex-color-valid $color })
@@ -588,7 +595,7 @@ def theme-bootstrap-status-valid [value: any] {
   let inspector_sha256 = try { $value.inspector_sha256 } catch { null }
   let receipt_sha256 = try { $value.receipt_sha256 } catch { null }
   [
-    (($value.schema? | default 0) == 1)
+    (schema-v1-valid ($value.schema? | default null))
     (sha256-hex-valid $inspector_sha256)
     (sha256-hex-valid $receipt_sha256)
     (theme-frontier-valid $frontier)
@@ -597,7 +604,7 @@ def theme-bootstrap-status-valid [value: any] {
 
 def css-variable-value [text: string, variable: string] {
   let active = (strip-css-comments $text)
-  let matches = ($active | parse --regex ('(?m)^\s*' + $variable + ':\s*(?P<color>#[0-9A-Fa-f]{6})\s*;'))
+  let matches = ($active | parse --regex ('(?:^|[\s{;])' + $variable + '\s*:\s*(?P<color>#[0-9A-Fa-f]{6})\s*;'))
   if ($matches | length) == 1 {
     ($matches | first).color | str downcase
   } else {

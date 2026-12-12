@@ -278,17 +278,14 @@ def orion-t3-observations [env_ctx: record] {
         observation "T3 Code loopback listener" "FAIL" "port 39773 is occupied while the declared service is still in its startup runner"
       }
     }
-    _ => (t3-running-listener-observation "T3 Code loopback listener" 39773)
+    _ => (t3-running-listener-observation 39773)
   }
 
   let t3_providers_check = (
-    t3-providers-observation
-      "T3 providers"
-      ($t3_state | path join "userdata" "settings.json")
-      $t3_required_providers
+    t3-providers-observation ($t3_state | path join "userdata" "settings.json")
   )
 
-  let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
+  let t3_connect_check = (t3-connect-status-observation $t3_state)
 
   [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_providers_check $t3_connect_check]
 }

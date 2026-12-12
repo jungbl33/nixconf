@@ -42,6 +42,8 @@ def test-process-and-t3-contracts [] {
   let invalid_native_processes = [
     { executable: "/tmp/electron", argv: ["/tmp/electron" "--password-store=gnome-libsecret" $desktop] }
     { executable: $electron, argv: [$electron "--password-store=basic" $desktop] }
+    { executable: $electron, argv: [$electron "--enable-features=UseOzonePlatform" $desktop] }
+    { executable: $electron, argv: ($native_argv ++ ["--password-store=basic"]) }
     { executable: $electron, argv: [$electron $desktop] }
     { executable: $electron, argv: [$electron "--password-store=gnome-libsecret" "/tmp/apps/desktop"] }
     { executable: $electron, argv: ($native_argv ++ ["--no-sandbox"]) }
@@ -68,8 +70,20 @@ def test-jj-signing-and-agent [] {
   assert-true (not (agent-exposes-signing-key "ssh-ed25519 AAAAC3NzaTestBlobExtra user@host\n" "ssh-ed25519 AAAAC3NzaTestBlob")) "agent prefix substring rejected"
   assert-true (not (agent-exposes-signing-key "ssh-ed25519 AAAAC3NzaOther ssh-ed25519 AAAAC3NzaTestBlob\n" "ssh-ed25519 AAAAC3NzaTestBlob")) "agent comment-spoofed key rejected"
 
-  assert-true (has-noctalia-sleep-inhibitor "WHO UID USER PID COMM WHAT WHY MODE\nnoctalia 1000 jungblee 1234 noctalia sleep Lock before sleep delay\n") "single-line noctalia sleep inhibitor matches"
-  assert-true (not (has-noctalia-sleep-inhibitor "noctalia 1000 jungblee 1234 noctalia idle Keep awake delay\nother 1000 jungblee 5678 app sleep Lock before sleep delay\n")) "split-line inhibitor rejected"
+  let valid_inhibitor = ([{ who: "noctalia", comm: "noctalia", what: "sleep", why: "Lock before sleep", mode: "delay" }] | to json)
+  let multi_what_inhibitor = ([{ who: "Noctalia", comm: "noctalia", what: "sleep:handle-lid-switch", why: "Lock before sleep", mode: "delay" }] | to json)
+  let idle_only_inhibitor = ([{ who: "noctalia", comm: "noctalia", what: "idle", why: "Lock before sleep", mode: "delay" }] | to json)
+  let block_mode_inhibitor = ([{ who: "noctalia", comm: "noctalia", what: "sleep", why: "Lock before sleep", mode: "block" }] | to json)
+  let split_inhibitor = ([
+    { who: "noctalia", comm: "noctalia", what: "idle", why: "Keep awake", mode: "delay" }
+    { who: "other", comm: "app", what: "sleep", why: "Lock before sleep", mode: "delay" }
+  ] | to json)
+  assert-true (has-noctalia-sleep-inhibitor $valid_inhibitor) "noctalia sleep delay inhibitor matches"
+  assert-true (has-noctalia-sleep-inhibitor $multi_what_inhibitor) "noctalia compound what inhibitor matches"
+  assert-true (not (has-noctalia-sleep-inhibitor $idle_only_inhibitor)) "idle-only inhibitor with sleep reason rejected"
+  assert-true (not (has-noctalia-sleep-inhibitor $block_mode_inhibitor)) "non-delay inhibitor rejected"
+  assert-true (not (has-noctalia-sleep-inhibitor $split_inhibitor)) "split-entry inhibitor rejected"
+  assert-true (not (has-noctalia-sleep-inhibitor "not-json")) "malformed inhibitor JSON rejected"
 }
 
 def test-file-guards-and-exit-codes [tmp: string] {
@@ -78,22 +92,23 @@ def test-file-guards-and-exit-codes [tmp: string] {
   let fail = (observation "fail" "FAIL" "fixture")
   let unproven = (observation "unproven" "UNPROVEN" "fixture")
 
-  assert-eq (inspect-guarded-json-record $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "guarded json absent"
-  assert-eq (inspect-guarded-json-record $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "guarded json symlink unsafe"
-  assert-eq (inspect-guarded-toml-record $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "guarded toml absent"
-  assert-eq (inspect-guarded-toml-record $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "guarded toml symlink unsafe"
-  assert-eq (inspect-guarded-yaml-record $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "guarded yaml absent"
-  assert-eq (inspect-guarded-yaml-record $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "guarded yaml symlink unsafe"
+  assert-eq (read-runtime-text $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "runtime text absent"
+  assert-eq (read-runtime-text $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "runtime text symlink unsafe"
 
+  # Exercise the shared binary/NUL read boundary directly and with an accepting validator.
   let binary_path = ($tmp | path join "binary")
   for bytes in [0x[ff fe 81] 0x[61 00 62]] {
     $bytes | save --raw --force $binary_path
-    assert-eq (inspect-guarded-json-record $binary_path).state "invalid" "binary JSON rejected"
-    assert-eq (inspect-guarded-toml-record $binary_path).state "invalid" "binary TOML rejected"
-    assert-eq (inspect-guarded-yaml-record $binary_path).state "invalid" "binary YAML rejected"
-    assert-eq (inspect-rendered-file $binary_path { |text| ghostty-theme-valid $text }).state "invalid" "binary theme rejected"
-    assert-eq (strict-json-object-inspection $binary_path).state "invalid" "binary strict JSON rejected"
+    assert-eq (read-runtime-text $binary_path).state "invalid" "read-runtime-text rejects invalid UTF-8 and NUL bytes"
+    assert-eq (inspect-rendered-file $binary_path { |_| true }).state "invalid" "inspect-rendered-file rejects NUL before invoking validator"
   }
+
+  # Permissive JSON (unquoted keys / trailing commas) must be rejected at strict boundaries.
+  let json5_path = ($tmp | path join "doctor-json5.json")
+  "{a: 1,}\n" | save --force $json5_path
+  assert-eq (inspect-guarded-json-record $json5_path).state "invalid" "strict guarded json rejects unquoted keys and trailing commas"
+  assert-eq (inspect-guarded-json-record --permissive $json5_path).state "ok" "permissive guarded json accepts JSONC"
+  assert-true (not (parse-tailscale-serve-config "{Web: {}, AllowFunnel: {},}").ok) "serve config rejects non-strict JSON"
 
   let bad_toml_path = ($tmp | path join "doctor-invalid.toml")
   "not = [valid toml\n" | save --force $bad_toml_path
@@ -171,7 +186,9 @@ def test-service-and-tailscale-contracts [] {
   assert-true (helix-health-confirms-tools "nixd: /bin/nixd\nnixfmt: /bin/nixfmt") "helix health confirms tools"
   assert-true (not (helix-health-confirms-tools "nixd: not found\nnixfmt: not found")) "helix health rejects missing tools"
   assert-true (not (has-enrolled-fingerprint "no fingers enrolled")) "no fingerprint"
-  assert-true (has-enrolled-fingerprint "- #0: right-index-finger") "enrolled fingerprint"
+  assert-true (not (has-enrolled-fingerprint " - unexpected")) "unknown bullet name rejected"
+  assert-true (not (has-enrolled-fingerprint "Note: right-index-finger is not enrolled")) "prose mention outside bullet row rejected"
+  assert-true (has-enrolled-fingerprint "Fingerprints for user jungblee:\n - #0: right-index-finger\n") "enrolled fingerprint"
 
   let orion_serve = {
     TCP: { "7297": { HTTPS: true } }
@@ -263,7 +280,7 @@ exit 0' | save $noctalia
 def test-t3-connect-status [tmp: string] {
   let empty_bin = $env.NIXCONF_DOCTOR_NO_T3_BIN
   let missing_t3_cli = (with-env { PATH: $empty_bin } {
-    t3-connect-status-observation "T3 Connect" $tmp
+    t3-connect-status-observation $tmp
   })
   assert-eq $missing_t3_cli.status "UNPROVEN" "missing t3 cli"
 
@@ -278,7 +295,7 @@ def test-t3-connect-status [tmp: string] {
       DOCTOR_T3_ERR: $err
       DOCTOR_T3_RC: ($rc | into string)
     } {
-      t3-connect-status-observation "T3 Connect" $t3_dir
+      t3-connect-status-observation $t3_dir
     }
   }
   let base_status = {
@@ -369,14 +386,17 @@ def test-community-theme-formats [tmp: string] {
   assert-true (not (vesktop-css-valid $commented_vesktop)) "vesktop commented invalid"
   assert-true (not (vesktop-css-valid ($vesktop | str replace "@import url" "/* unterminated\n@import url"))) "vesktop unterminated comment invalid"
   assert-true (not (vesktop-css-valid ($vesktop + "\n:root {\n  --accent-1: #000000;\n}"))) "vesktop duplicate root override invalid"
+  assert-true (not (vesktop-css-valid ($vesktop + "\n:root { --accent-1: #000000; }"))) "vesktop inline override invalid"
   assert-true (zen-chrome-css-valid $zen_chrome) "zen chrome valid"
   assert-true (not (zen-chrome-css-valid $zen_content)) "zen content rejected as chrome"
   assert-true (not (zen-chrome-css-valid ($zen_chrome + "\n:root {\n  --primary: #000000;\n}"))) "zen chrome duplicate root invalid"
+  assert-true (not (zen-chrome-css-valid ($zen_chrome + "\n:root { --primary: #000000; }"))) "zen chrome inline override invalid"
   assert-true (zen-content-css-valid $zen_content) "zen content valid"
   assert-true (not (zen-content-css-valid $zen_chrome)) "zen chrome rejected as content"
   assert-true (obsidian-css-valid $obsidian) "obsidian valid"
   assert-true (not (obsidian-css-valid "/* Obsidian theme snippet generated by noctalia */")) "obsidian stub invalid"
   assert-true (not (obsidian-css-valid ($obsidian + "\n.theme-dark {\n  --interactive-accent: #000000;\n}"))) "obsidian override invalid"
+  assert-true (not (obsidian-css-valid ($obsidian + "\n.theme-dark { --interactive-accent: #000000; }"))) "obsidian inline override invalid"
   assert-true (zed-theme-json-valid $zed) "zed valid"
   assert-true (not (zed-theme-json-valid $zed_incomplete)) "zed incomplete invalid"
   assert-true (not (zed-theme-json-valid ($zed | str replace "#112233B6" "#112233XX"))) "zed invalid hex rejected"
@@ -427,7 +447,8 @@ def test-community-theme-formats [tmp: string] {
   let fastfetch_root = (strict-json-object-inspection $fastfetch_root_path)
   let fastfetch_jsonc = (strict-json-object-inspection $fastfetch_jsonc_path)
   assert-eq $fastfetch_theme.state "ok" "fastfetch theme state ok"
-  assert-true ($fastfetch_theme.ok and (fastfetch-theme-record-valid $fastfetch_theme.value)) "fastfetch theme json valid"
+  assert-true ($fastfetch_theme.ok and (fastfetch-theme-record-valid $fastfetch_theme.raw $fastfetch_theme.value)) "fastfetch theme json valid"
+  assert-true (not (fastfetch-theme-record-valid ($fastfetch_theme.raw + " {{ colors.primary.default.hex }}") $fastfetch_theme.value)) "fastfetch unresolved template placeholder rejected"
   assert-true ($fastfetch_root.ok and (fastfetch-theme-applied $fastfetch_root.value $fastfetch_theme.value)) "fastfetch root matches theme"
   assert-true (not (fastfetch-theme-applied $fastfetch_theme.value $fastfetch_theme.value)) "fastfetch un-nudged root rejected"
   assert-eq $fastfetch_jsonc.state "invalid" "fastfetch jsonc state invalid"
@@ -610,9 +631,11 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-true (not (qtct-settings-valid $qt5_settings $qt6_color_path 5)) "qt5ct cross-version color path invalid"
   assert-true (not (qtct-settings-valid (replace-required $qt5_settings "style=Fusion\n\n[Fonts]" "style=Fusion\nstyle=Fusion\n\n[Fonts]") $qt5_color_path 5)) "qt5ct duplicate key invalid"
 
-  assert-true (starship-theme-valid $starship) "starship valid"
+  let starship_raw = ($starship | to toml)
+  assert-true (starship-theme-valid $starship_raw $starship) "starship valid"
+  assert-true (not (starship-theme-valid ($starship_raw + "# {{ colors.primary.default.hex }}\n") $starship)) "starship unresolved rejected"
   for bad_starship in [7 "x" [] null { palettes: { noctalia: 123 } }] {
-    assert-true (not (starship-theme-valid $bad_starship)) $"starship malformed value rejected: ($bad_starship | to nuon)"
+    assert-true (not (starship-theme-valid $starship_raw $bad_starship)) $"starship malformed value rejected: ($bad_starship | to nuon)"
   }
 
   assert-true (not (resolved-template-text "")) "empty template rejected"
@@ -654,6 +677,7 @@ def test-receipt-bootstrap-and-live-projections [tmp: string] {
     }
   }
   assert-true (theme-apply-receipt-valid $valid_receipt) "receipt valid"
+  assert-true (not (theme-apply-receipt-valid ($valid_receipt | upsert schema 1.0))) "receipt float schema 1.0 rejected"
   assert-true (not (theme-apply-receipt-valid ($valid_receipt | upsert palette.error "unresolved"))) "receipt unresolved color invalid"
   assert-true (not (theme-apply-receipt-valid ($valid_receipt | upsert palette "bad"))) "receipt non-record palette invalid"
   for bad_receipt in [7 "x" [] null] {
@@ -667,6 +691,7 @@ def test-receipt-bootstrap-and-live-projections [tmp: string] {
     frontier: ["bat:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
   }
   assert-true (theme-bootstrap-status-valid $valid_bootstrap_status) "bootstrap status valid"
+  assert-true (not (theme-bootstrap-status-valid ($valid_bootstrap_status | upsert schema 1.0))) "bootstrap float schema 1.0 rejected"
   assert-true (not (theme-bootstrap-status-valid ($valid_bootstrap_status | upsert receipt_sha256 "stale"))) "bootstrap stale hash invalid"
   assert-true (not (theme-bootstrap-status-valid ($valid_bootstrap_status | upsert receipt_sha256 7))) "bootstrap numeric hash invalid"
   for bad_bootstrap in [7 "x" [] null] {
@@ -679,11 +704,12 @@ def test-receipt-bootstrap-and-live-projections [tmp: string] {
     $valid_receipt
     | upsert palette.primary "#334455"
     | upsert palette.background "#112233"
-    | upsert palette.on_background "#445566"
-    | upsert palette.surface "#556677"
   )
   assert-true (live-theme-projections-match-receipt $projection_receipt $vesktop $zed) "live projections match receipt"
   assert-true (not (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed)) "live projections reject mismatched background"
+  assert-true (not (live-theme-projections-match-receipt $projection_receipt ($vesktop | str replace "--accent-1: #334455;" "--accent-1: #000000;") $zed)) "live projections reject vesktop --accent-1 mismatch"
+  assert-true (not (live-theme-projections-match-receipt $projection_receipt ($vesktop | str replace "--bg-4: #556677;" "--bg-4: #000000;") $zed)) "live projections reject vesktop --bg-4 mismatch"
+  assert-true (not (live-theme-projections-match-receipt $projection_receipt ($vesktop | str replace "--text-1: #445566;" "--text-1: #000000;") $zed)) "live projections reject vesktop --text-1 mismatch"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\""))) "live projections reject zed mismatch"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\""))) "live projections reject opaque transparency mismatch"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "[\"#112233\"]"))) "live projections reject list style.background without crashing"
@@ -737,31 +763,35 @@ def test-t3-providers-and-workstation-desktop [tmp: string] {
       claudeAgent: { driver: "claudeAgent", enabled: true, config: { binaryPath: $exec_bin } }
     }
   }
-  assert-eq (t3-providers-observation "T3 providers" $env.NIXCONF_MISSING_RUNTIME_PATH $t3_required_providers).status "UNPROVEN" "missing t3 settings unproven"
-  assert-eq (t3-providers-observation "T3 providers" $env.NIXCONF_BROKEN_RUNTIME_LINK $t3_required_providers).status "FAIL" "symlink t3 settings fails"
+  assert-eq (t3-providers-observation $env.NIXCONF_MISSING_RUNTIME_PATH).status "UNPROVEN" "missing t3 settings unproven"
+  assert-eq (t3-providers-observation $env.NIXCONF_BROKEN_RUNTIME_LINK).status "FAIL" "symlink t3 settings fails"
   "not-json" | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "malformed t3 settings fails"
+  assert-eq (t3-providers-observation $settings_path).status "FAIL" "malformed t3 settings fails"
+  "{providerInstances: {}}" | save --force $settings_path
+  assert-eq (t3-providers-observation $settings_path).status "FAIL" "non-strict JSON t3 settings fails"
   $valid_providers | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "PASS" "all t3 providers pass"
+  assert-eq (t3-providers-observation $settings_path).status "PASS" "all t3 providers pass"
   $valid_providers | reject providerInstances.claudeAgent | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "missing claudeAgent fails"
+  assert-eq (t3-providers-observation $settings_path).status "FAIL" "missing claudeAgent fails"
   $valid_providers | upsert providerInstances.antigravity.enabled false | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "disabled antigravity fails"
+  assert-eq (t3-providers-observation $settings_path).status "FAIL" "disabled antigravity fails"
   $valid_providers | upsert providerInstances.codex.driver "other" | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "wrong codex driver fails"
+  assert-eq (t3-providers-observation $settings_path).status "FAIL" "wrong codex driver fails"
   $valid_providers | upsert providerInstances.codex.config.binaryPath "/usr/bin/codex" | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "non-store codex binary fails"
+  assert-eq (t3-providers-observation $settings_path).status "FAIL" "non-store codex binary fails"
   $valid_providers | upsert providerInstances.claudeAgent.config.binaryPath $non_exec_store | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "non-executable store binary fails"
+  assert-eq (t3-providers-observation $settings_path).status "FAIL" "non-executable store binary fails"
 
   $valid_providers | update providerInstances.codex.config 7 | to json | save --force $settings_path
-  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "non-record provider config"
+  assert-eq (t3-providers-observation $settings_path).status "FAIL" "non-record provider config"
   let outside = ($tmp | path join "outside-store")
   ^cp $exec_bin $outside
   ^chmod +x $outside
-  for unsafe in [($exec_bin | path dirname) $"/nix/store/../..($outside)"] {
+  let outside_store_link = ($tmp | path join "outside-symlink-to-store")
+  ^ln -s $exec_bin $outside_store_link
+  for unsafe in [($exec_bin | path dirname) $"/nix/store/../..($outside)" $outside_store_link] {
     $valid_providers | upsert providerInstances.codex.config.binaryPath $unsafe | to json | save --force $settings_path
-    assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "directory or escaping store path"
+    assert-eq (t3-providers-observation $settings_path).status "FAIL" "directory, escaping, or outside-store symlink path"
   }
 
   let valid_ws_desktop = {
