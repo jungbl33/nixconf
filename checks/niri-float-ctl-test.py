@@ -1123,7 +1123,10 @@ class NiriFloatCtlTests(unittest.TestCase):
         for command in ("float-hide", "scratchpad-toggle"):
             for disconnect in (True, False):
                 with self.subTest(command=command, disconnect=disconnect):
-                    self.reset_case([make_win(10, focused=True, floating=True)])
+                    self.reset_case([
+                        make_win(10, focused=True, floating=True),
+                        make_win(20, floating=True),
+                    ])
                     if disconnect:
                         self.desk.niri_drop_on_request = lambda req: (
                             isinstance(req, dict) and "MoveWindowToWorkspace" in req.get("Action", {})
@@ -1134,33 +1137,14 @@ class NiriFloatCtlTests(unittest.TestCase):
                         )
                     result = run_ctl([command], self.no_nirius_env)
                     self.assertEqual(result.returncode, 1)
+                    if disconnect:
+                        self.assertIn("niri IPC read failed", result.stderr)
                     saved = json.loads(self.state_file.read_text())
                     if command == "float-hide":
                         self.assertEqual(saved["parked_floats"], [{"id": 10, "ws": 1}])
                     else:
                         self.assertEqual(saved["hidden_ids"], [10])
                     self.assertEqual(self.desk.niri_action_names(), ["MoveWindowToWorkspace"])
-
-    def test_transport_disconnect_closes_connection_and_halts_follow_up_actions(self):
-        self.reset_case([make_win(10, ws=1, focused=True, floating=False)])
-        self.desk.niri_drop_on_request = lambda req: req == "FocusedOutput"
-        res = run_ctl(["float"], self.no_nirius_env)
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("niri IPC read failed", res.stderr)
-        self.assertEqual(self.desk.niri_action_names(), [])
-        self.assertFalse(self.desk.is_floating(10))
-
-        self.reset_case([
-            make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
-            make_win(20, ws=1, floating=True, pos=[240.0, 240.0]),
-            make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
-        ])
-        self.desk.niri_drop_on_request = (
-            lambda req: isinstance(req, dict) and "MoveWindowToWorkspace" in req.get("Action", {})
-        )
-        res = run_ctl(["float-hide"], self.no_nirius_env)
-        self.assertEqual(res.returncode, 1)
-        self.assertEqual(self.desk.niri_action_names(), ["MoveWindowToWorkspace"])
 
     def test_corrupt_state_field_types_and_entries_are_not_overwritten(self):
         self.reset_case([

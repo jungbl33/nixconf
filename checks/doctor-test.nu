@@ -537,7 +537,9 @@ def test-community-theme-formats [tmp: string] {
   let regular_target = ($tmp | path join "regular-target")
   "--theme=noctalia\n" | save --force $regular_target
   run-external "ln" "-s" $regular_target ($mutable_cfg_home | path join "bat" "config")
-  run-external "ln" "-s" $regular_target ($mutable_cfg_home | path join "yazi" "theme.toml")
+  let yazi_target = ($tmp | path join "yazi-target.toml")
+  "[flavor]\ndark = \"noctalia\"\nlight = \"noctalia\"\n" | save --force $yazi_target
+  run-external "ln" "-s" $yazi_target ($mutable_cfg_home | path join "yazi" "theme.toml")
   let zed_target = ($tmp | path join "zed-target.json")
   ({ theme: { mode: "system", dark: "Noctalia Dark", light: "Noctalia Light" } } | to json) | save --force $zed_target
   run-external "ln" "-s" $zed_target ($mutable_cfg_home | path join "zed" "settings.json")

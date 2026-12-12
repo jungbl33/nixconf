@@ -148,14 +148,13 @@ run_t3_link_tests() {
     test ! -s "$work/revoked-unlink.log"
     "$GREP_EXE" -Fq -- "relink_revoked_tok" "$work/revoked-link.log"
 
-    # Empty string status must not shift environmentId into status during jq parsing.
-    printf '%s\n' '[{"environmentId":"env_empty","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"","expiresAt":"","status":""}]' >"$work/empty-status.json"
-    empty_status_out="$(T3_STUB_ENV_JSON="$work/empty-status.json" "$work/t3-link" --status 2>&1 || true)"
-    "$GREP_EXE" -Fq -- '[INVALID (unknown)]' <<<"$empty_status_out"
-    if "$GREP_EXE" -Fq -- 'env_empty' <<<"$empty_status_out"; then
-      echo "torvalds: empty status shifted environmentId into status: $empty_status_out" >&2
+    # Empty status/expiresAt fields must preserve column alignment and fail closed.
+    printf '%s\n' '[{"environmentId":"env_empty","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"","status":""}]' >"$work/empty-status.json"
+    if empty_status_out="$(T3_STUB_ENV_JSON="$work/empty-status.json" "$work/t3-link" --status 2>&1)"; then
+      echo "torvalds: --status succeeded with empty peer status" >&2
       exit 1
     fi
+    "$GREP_EXE" -Fq -- '[INVALID (unknown)] access=full-access expires=-' <<<"$empty_status_out"
 
     printf '[]\n' >"$work/empty.json"
     if T3_STUB_ENV_JSON="$work/empty.json" "$work/t3-link" --status >/dev/null 2>&1; then
