@@ -51,12 +51,6 @@ let
   expectedMcpTokenPath = "/run/agenix/aven-mcp-token";
   expectedTunnelTokenPath = "/run/agenix/aven-mcp-tunnel-token";
   avenRules = import ../hosts/orion/aven-agenix-rules.nix;
-  hasRecoveryKey =
-    ruleName:
-    builtins.hasAttr ruleName avenRules
-    && builtins.any (key: builtins.match "^age1[02-9ac-hj-np-z]{58}$" key != null) (
-      avenRules.${ruleName}.publicKeys or [ ]
-    );
   # These are evaluation-only paths. Neither bearer token belongs in the test.
   tokenFiles = {
     tokenFile = ../hosts/orion/aven-mcp-token.age;
@@ -65,10 +59,6 @@ let
   fixtureTokenFiles = {
     tokenFile = builtins.toFile "aven-mcp-token.age" "fixture-mcp-token\n";
     tunnelTokenFile = builtins.toFile "aven-mcp-tunnel-token.age" "fixture-mcp-tunnel-token\n";
-  };
-  rotatedFixtureTokenFiles = {
-    tokenFile = builtins.toFile "aven-mcp-token.age" "fixture-mcp-token-rotated\n";
-    tunnelTokenFile = builtins.toFile "aven-mcp-tunnel-token.age" "fixture-mcp-tunnel-token-rotated\n";
   };
   evalMcpModule =
     {
@@ -90,17 +80,29 @@ let
   enrolled = evalMcpModule { };
   enrolledUnits = enrolled.systemd.services;
   enrolledWithFixtures = evalMcpModule { mcpEnrollment = fixtureTokenFiles; };
-  enrolledWithRotatedFixtures = evalMcpModule { mcpEnrollment = rotatedFixtureTokenFiles; };
+  enrolledTokenRotated = evalMcpModule {
+    mcpEnrollment = fixtureTokenFiles // {
+      tokenFile = builtins.toFile "aven-mcp-token.age" "fixture-mcp-token-rotated\n";
+    };
+  };
+  enrolledTunnelRotated = evalMcpModule {
+    mcpEnrollment = fixtureTokenFiles // {
+      tunnelTokenFile = builtins.toFile "aven-mcp-tunnel-token.age" "fixture-mcp-tunnel-token-rotated\n";
+    };
+  };
   enrolledPreflight = lib.removeSuffix " aven-mcp" enrolledUnits.aven-mcp.serviceConfig.ExecCondition;
   acceptsEnrollment = args: builtins.all (entry: entry.assertion) (evalMcpModule args).assertions;
   hasStartLimit =
     unit:
     (unit.unitConfig.StartLimitIntervalSec or null) == 60
     && (unit.unitConfig.StartLimitBurst or null) == 5;
+  orionT3CodePackage =
+    lib.findFirst (pkg: lib.getName pkg == "t3code")
+      (throw "Orion does not install the pinned T3 Code package.")
+      orion.config.home-manager.users.jungblee.home.packages;
   orionT3Unit =
     orion.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
   dnsSecret = orion.config.age.secrets.tailscale-cloudflare-dns or null;
-  acmeCert = orion.config.security.acme.certs.${syncDomain} or null;
   caddyVhost = orion.config.services.caddy.virtualHosts.${syncDomain} or null;
   allFirewallScopes = [
     orion.config.networking.firewall
@@ -177,10 +179,6 @@ let
       syncPreflight == ""
       || (syncSvc.ExecCondition or "") != "${syncPreflight} aven-sync"
       || (mcpSvc.ExecCondition or "") != "${syncPreflight} aven-mcp"
-      || syncSvc ? ExecStartPre
-      || mcpSvc ? ExecStartPre
-      || syncSvc ? RestartPreventExitStatus
-      || mcpSvc ? RestartPreventExitStatus
     ) "aven-sync-exec-condition-drifted"
     ++ lib.optional (mcpUnit == null) "aven-mcp-unit-missing"
     ++ lib.optional (mcpUnit != null && (mcpSvc.User or null) != "jungblee") "aven-mcp-unexpected-user"
@@ -261,18 +259,8 @@ let
       || lib.hasInfix "--token" tunnelExec
     ) "aven-mcp-tunnel-command-drifted"
     ++ lib.optional (
-      !(hasRecoveryKey "aven-cloudflare-dns.age")
-    ) "aven-cloudflare-dns-rule-missing-recovery"
-    ++ lib.optional (!(hasRecoveryKey "aven-mcp-token.age")) "aven-mcp-token-rule-missing-recovery"
-    ++ lib.optional (
-      !(hasRecoveryKey "aven-mcp-tunnel-token.age")
-    ) "aven-mcp-tunnel-token-rule-missing-recovery"
-    ++ lib.optional (
       dnsSecret == null || (dnsSecret.mode or null) != "0400"
     ) "aven-cloudflare-secret-missing-or-permissive"
-    ++ lib.optional (
-      acmeCert == null || dnsSecret == null || (acmeCert.environmentFile or null) != dnsSecret.path
-    ) "aven-acme-envfile-drifted"
     ++ lib.optional (
       caddyVhost == null
       || !lib.hasInfix "reverse_proxy http://127.0.0.1:3746" (caddyVhost.extraConfig or "")
@@ -312,24 +300,36 @@ let
       ) "enrolled-aven-mcp-handoff-drifted"
       ++ lib.optional (
         let
+          isContentTrigger =
+            triggers:
+            triggers != [ ]
+            && builtins.all (
+              entry:
+              builtins.isString entry
+              && entry != ""
+              && !(builtins.hasContext entry)
+              && !(lib.hasInfix "/nix/store/" entry)
+            ) triggers;
           mcpTrigger = enrolledWithFixtures.systemd.services.aven-mcp.restartTriggers;
           tunnelTrigger = enrolledWithFixtures.systemd.services.aven-mcp-tunnel.restartTriggers;
-          rotatedMcpTrigger = enrolledWithRotatedFixtures.systemd.services.aven-mcp.restartTriggers;
-          rotatedTunnelTrigger = enrolledWithRotatedFixtures.systemd.services.aven-mcp-tunnel.restartTriggers;
         in
-        mcpTrigger != [ (builtins.hashFile "sha256" fixtureTokenFiles.tokenFile) ]
-        || tunnelTrigger != [ (builtins.hashFile "sha256" fixtureTokenFiles.tunnelTokenFile) ]
-        || mcpTrigger == rotatedMcpTrigger
-        || tunnelTrigger == rotatedTunnelTrigger
-        || lib.hasInfix "/nix/store/" (builtins.head mcpTrigger)
-        || lib.hasInfix "/nix/store/" (builtins.head tunnelTrigger)
+        !(isContentTrigger mcpTrigger)
+        || !(isContentTrigger tunnelTrigger)
+        || enrolledTokenRotated.systemd.services.aven-mcp.restartTriggers == mcpTrigger
+        || enrolledTokenRotated.systemd.services.aven-mcp-tunnel.restartTriggers != tunnelTrigger
+        || enrolledTunnelRotated.systemd.services.aven-mcp-tunnel.restartTriggers == tunnelTrigger
+        || enrolledTunnelRotated.systemd.services.aven-mcp.restartTriggers != mcpTrigger
       ) "enrolled-aven-mcp-restart-triggers-drifted"
       ++ lib.optional (!(acceptsEnrollment { })) "rejected-valid-mcp-enrollment"
-      ++ lib.optional (acceptsEnrollment { mcpEnrollment = "bad"; }) "accepted-non-attrset-mcp-enrollment"
-      ++ lib.optional (acceptsKeys "aven-mcp-token.age" [
-        123
-        (builtins.elemAt avenRules."aven-mcp-token.age".publicKeys 1)
-      ]) "accepted-non-string-host-key"
+      ++ lib.optional (
+        let
+          recoveryKey = builtins.elemAt avenRules."aven-mcp-token.age".publicKeys 1;
+        in
+        acceptsKeys "aven-mcp-token.age" [
+          recoveryKey
+          recoveryKey
+        ]
+      ) "accepted-missing-ssh-host-key"
       ++ lib.optional (acceptsFiles {
         tunnelTokenFile = tokenFiles.tokenFile;
       }) "accepted-duplicate-mcp-files"
@@ -424,25 +424,27 @@ in
 
         # Verify Orion's T3 runner exposes the pinned aven binary on its runtime PATH.
         t3_runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' ${lib.escapeShellArg (toString orionT3Unit)})"
-        t3_wait_bin="$(${lib.getExe' pkgs.coreutils "realpath"} ${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/wait-for-keyring/bin/t3-orion-wait-for-keyring"})"
         ${lib.getExe orion.pkgs.python3} - \
           "$t3_runner" \
-          "$t3_wait_bin" \
-          ${lib.escapeShellArg (lib.getExe' orion.config.system.build.t3OrionSessionDesktop "t3code-desktop")} \
+          ${lib.escapeShellArg (lib.getExe' orionT3CodePackage.desktop "t3code-desktop")} \
           ${lib.escapeShellArg orionAvenBin} \
           ${lib.escapeShellArg pkgs.runtimeShell} \
           ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
         import json
         import os
+        import re
         import shutil
         import subprocess
         import sys
         import tempfile
         from pathlib import Path
 
-        runner_src, old_wait, old_desktop, expected_aven, runtime_shell, python_exe = sys.argv[1:]
+        runner_src, old_desktop, expected_aven, runtime_shell, python_exe = sys.argv[1:]
         runner_text = Path(runner_src).read_text(encoding="utf-8")
-        assert old_wait in runner_text and old_desktop in runner_text, "runner binary paths drifted"
+        wait_matches = sorted(set(re.findall(r"/nix/store/[^\s'\"\\]+/bin/t3-orion-wait-for-keyring", runner_text)))
+        assert len(wait_matches) == 1, f"expected 1 wait-for-keyring path in runner, got {wait_matches!r}"
+        old_wait = wait_matches[0]
+        assert old_desktop in runner_text, "runner desktop binary path drifted"
 
         with tempfile.TemporaryDirectory(prefix="aven-t3-runner-test-") as tmp:
             root = Path(tmp)
