@@ -960,7 +960,8 @@ and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonligh
 across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail.nix):
 
 - **Noctalia JMAP notification & inbox panel plugin (`jungblee/fastmail-jmap`)**:
-  Deployed to `~/.local/share/noctalia/plugins/fastmail-jmap/` (keeping Noctalia's
+  Packaged from the external `github:jungbl33/noctalia-fastmail-jmap` flake and
+  deployed to `~/.local/share/noctalia/plugins/fastmail-jmap/` (keeping Noctalia's
   built-in `official`, `community`, and `local` plugin sources intact). Its
   `[[service]]` uses `noctalia.httpStream()` for real-time JMAP SSE push,
   `Email/changes` with `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()`
@@ -972,18 +973,13 @@ across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail
   bar widget toggles `jungblee/fastmail-jmap:inbox-panel`, an attached popup
   showing unread Inbox mail with inline JMAP text/HTML body previews and direct
   **Open in aerc** handoff.
-- **Fastmail Desktop (`pkgs.fastmail-desktop`)**: Official GUI client. Disable
-  in-app desktop notifications so Noctalia remains the single notification owner.
 - **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
   leaving `image/*` and `application/octet-stream` unset in `[filters]` with two
   focused patches: [aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch)
   for native Vaxis/Kitty Graphics Protocol image attachments and
   [aerc-view-uid.patch](home/apps/aerc-view-uid.patch) adding a global `:view-uid`
-  command invoked over IPC by [aerc-open-mail.py](home/apps/aerc-open-mail.py)
+  command invoked over IPC by `aerc-open-mail` from `noctalia-fastmail-jmap`
   (paired with `w3m` HTML preview and `xdg-open` `:open`).
-- **Flectar Mail (`roles/jungblee-workstation/flectar-mail.nix`)**: Custom
-  AppImage wrapper for the native Rust GUI (alpha caveat: upstream JMAP send
-  issue `#572`; notifications remain owned by Noctalia).
 
 API tokens are provisioned via `agenix` onto `/run/agenix/fastmail-jmap-notify`
 (read-only Mail scope for Noctalia) and `/run/agenix/fastmail-jmap-mail` (Mail +

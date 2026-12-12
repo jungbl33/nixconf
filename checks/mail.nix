@@ -13,14 +13,13 @@ let
       turing
       ;
   };
-  pluginSource = ../home/desktop/noctalia/plugins/fastmail-jmap;
+  pluginSource =
+    torvalds.config.home-manager.users.jungblee.xdg.dataFile."noctalia/plugins/fastmail-jmap".source;
 
   workstationPackages = lib.mapAttrs (
     name: host:
     let
       home = host.config.home-manager.users.jungblee;
-      flectarPkgs = builtins.filter (pkg: (pkg.pname or null) == "flectar-mail") home.home.packages;
-      fastmailPkgs = builtins.filter (pkg: (pkg.pname or null) == "fastmail-desktop") home.home.packages;
       aercOpenMailPkgs = builtins.filter (pkg: (lib.getName pkg) == "aerc-open-mail") home.home.packages;
       w3mPkgs = builtins.filter (pkg: (pkg.pname or null) == "w3m") home.home.packages;
       fastmailSetupPkgs = builtins.filter (
@@ -30,9 +29,7 @@ let
     {
       inherit
         aercOpenMailPkgs
-        fastmailPkgs
         fastmailSetupPkgs
-        flectarPkgs
         home
         w3mPkgs
         ;
@@ -106,9 +103,7 @@ let
         );
         pluginEntry = home.xdg.dataFile."noctalia/plugins/fastmail-jmap" or null;
       in
-      lib.optional (ws.fastmailPkgs == [ ]) "${name}-fastmail-desktop-missing"
-      ++ lib.optional (ws.flectarPkgs == [ ]) "${name}-flectar-mail-missing"
-      ++ lib.optional (ws.aercOpenMailPkgs == [ ]) "${name}-aerc-open-mail-missing"
+      lib.optional (ws.aercOpenMailPkgs == [ ]) "${name}-aerc-open-mail-missing"
       ++ lib.optional (ws.fastmailSetupPkgs == [ ]) "${name}-host-setup-fastmail-missing"
       ++ lib.optional (ws.w3mPkgs == [ ]) "${name}-w3m-missing"
       ++ lib.optional (!(home.programs.aerc.enable or false)) "${name}-aerc-disabled"
@@ -181,7 +176,6 @@ in
             pkgs.jq
             pkgs.nix
             pkgs.gnugrep
-            pkgs.luau
             pkgs.python3
           ];
         }
@@ -328,23 +322,9 @@ in
           assert "inbox-panel" in panels and panels["inbox-panel"]["entry"] == "panel.luau", panels
           PY
 
-          # Verify aerc-open-mail helper (CLI args + IPC routing).
+          # Verify aerc-open-mail helper is wired and executable (full behavioral
+          # tests for aerc-open-mail and the Luau plugin live in noctalia-fastmail-jmap).
           ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} --help >/dev/null
-          python3 ${./test-aerc-open-mail.py} ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} ${lib.escapeShellArg pkgs.runtimeShell}
-
-          # Exercise the protocol, service and panel together in the standalone Luau runtime.
-          tmpdir=$(mktemp -d)
-          cp -r ${pluginSource}/. "$tmpdir/"
-          cp ${./mail-jmap-json.luau} "$tmpdir/test_json.luau"
-          cp ${./mail-jmap-test.luau} "$tmpdir/test.luau"
-          # Supply the globals and entry points Noctalia normally installs per panel.
-          {
-            echo 'return function(noctalia, ui, panel)'
-            echo 'local onOpen, onClose, onRowHover, onSyncClicked, onOpenAercClicked, onBackClicked'
-            sed 's|require("./lib/protocol.luau")|require("./lib/protocol")|' "$tmpdir/panel.luau"
-            echo 'return { open = onOpen } end'
-          } > "$tmpdir/test_panel.luau"
-          (cd "$tmpdir" && luau ./test.luau) | grep -Fqx "FASTMAIL_JMAP_LUAU_TESTS_PASSED"
 
           touch "$out"
         '';

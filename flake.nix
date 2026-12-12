@@ -71,6 +71,10 @@
       url = "github:noctalia-dev/noctalia-greeter";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    noctalia-fastmail-jmap = {
+      url = "github:jungbl33/noctalia-fastmail-jmap";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     stylix = {
       url = "github:nix-community/stylix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -95,6 +99,7 @@
       noctalia,
       luciole,
       noctalia-greeter,
+      noctalia-fastmail-jmap,
       stylix,
       zen-browser,
       ...
@@ -126,7 +131,6 @@
         inherit pkgs niriPackage;
         cosmicSource = pkgs.cosmic-comp.src;
       };
-      flectarMailPackage = import ./roles/jungblee-workstation/flectar-mail.nix { inherit pkgs; };
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
@@ -134,7 +138,6 @@
         aiCliPackages
         // {
           inherit
-            flectarMailPackage
             grokBotPackage
             niriPackage
             niriWindowRules
@@ -146,6 +149,8 @@
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
           noctaliaPackage = noctalia.packages.${system}.default;
+          fastmailJmapPluginPackage = noctalia-fastmail-jmap.packages.${system}.plugin;
+          aercOpenMailBasePackage = noctalia-fastmail-jmap.packages.${system}.aerc-open-mail;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;
