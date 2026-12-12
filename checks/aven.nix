@@ -304,6 +304,40 @@ in
           expect_exit 0 "aven-mcp-preflight synced" "$PWD/preflight-test/preflight"
         AVEN_STUB_JSON='{"state":"synced","server":""}' \
           expect_exit 78 "aven-mcp-preflight empty server" "$PWD/preflight-test/preflight"
+
+        # Verify workstation host-setup-aven does not treat sync.enabled=true without a joined server as configured.
+        mkdir -p ws-aven-test
+        cat > ws-aven-test/aven-stub <<'SH'
+        #!${pkgs.runtimeShell}
+        printf '%s\n' "$*" >> "$WS_AVEN_LOG"
+        if [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "sync.enabled" ]; then
+          printf 'true\n'
+          exit 0
+        fi
+        if [ "$1" = "sync" ] && [ "$2" = "status" ] && [ "''${3:-}" = "--json" ]; then
+          printf '%s\n' "$WS_AVEN_STATUS_JSON"
+          exit 0
+        fi
+        exit 0
+        SH
+        chmod +x ws-aven-test/aven-stub
+        substitute ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} ws-aven-test/host-setup-aven \
+          --replace-fail ${lib.escapeShellArg (lib.getExe (builtins.head workstationAvenPackages.torvalds))} "$PWD/ws-aven-test/aven-stub"
+        chmod +x ws-aven-test/host-setup-aven
+
+        WS_AVEN_LOG="$PWD/ws-aven-test/status.log" \
+        WS_AVEN_STATUS_JSON='{"state":"not-set-up","server":null}' \
+          expect_exit 1 "workstation: --status fails when sync.enabled=true but not joined" \
+          "$PWD/ws-aven-test/host-setup-aven" --status
+        WS_AVEN_LOG="$PWD/ws-aven-test/join.log" \
+        WS_AVEN_STATUS_JSON='{"state":"not-set-up","server":null}' \
+          expect_exit 0 "workstation: --join runs when sync.enabled=true but not joined" \
+          "$PWD/ws-aven-test/host-setup-aven" --join
+        ${pkgs.gnugrep}/bin/grep -Fqx -- "sync join" "$PWD/ws-aven-test/join.log"
+        WS_AVEN_LOG="$PWD/ws-aven-test/joined-status.log" \
+        WS_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
+          expect_exit 0 "workstation: --status passes when sync.enabled=true and joined" \
+          "$PWD/ws-aven-test/host-setup-aven" --status
         touch "$out"
       '';
 }

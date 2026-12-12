@@ -26,12 +26,15 @@ let
     else
       config.age.secrets.aven-mcp-tunnel-token.path;
   ageRecipients = recipients: lib.unique (builtins.filter (lib.hasPrefix "age1") recipients);
+  syncJoinedJqFile = pkgs.writeText "aven-sync-joined.jq" ''
+    .state != "not-set-up" and (.server | type == "string" and length > 0)
+  '';
   avenMcpPreflight = pkgs.writeShellApplication {
     name = "aven-mcp-preflight";
     runtimeInputs = [ pkgs.jq ];
     text = ''
       status_json="$(${lib.escapeShellArg aven} sync status --json)"
-      if ! jq -e '.state != "not-set-up" and (.server | type == "string" and length > 0)' \
+      if ! jq -ef ${lib.escapeShellArg syncJoinedJqFile} \
         <<<"$status_json" >/dev/null; then
         printf 'aven-mcp: Orion client sync is not joined yet; run "host-setup-aven --join" first.\n' >&2
         exit 78
@@ -53,6 +56,7 @@ let
       MCP_ENROLLED = if mcpEnrollment != null then "true" else "false";
       MCP_TOKEN_SECRET_PATH = mcpTokenSecretPath;
       MCP_TUNNEL_SECRET_PATH = mcpTunnelSecretPath;
+      SYNC_JOINED_JQ_FILE = syncJoinedJqFile;
     };
     text = builtins.readFile ./host-setup-aven.sh;
   };
