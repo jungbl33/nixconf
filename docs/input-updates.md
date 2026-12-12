@@ -14,7 +14,7 @@ tracked source tree:
 
 ```sh
 repo=/home/jungblee/nixconf
-review_dir=$(mktemp -d "$repo/.direnv/input-review.XXXXXXXX")
+review_dir=$(mktemp -d "${TMPDIR:-/tmp}/nixconf-input-review.XXXXXXXX")
 nix flake update --flake "$repo" --output-lock-file "$review_dir/flake.lock"
 nix eval --json --reference-lock-file "$review_dir/flake.lock" \
   --no-write-lock-file "$repo#nixosConfigurations.orion.config.system.nixos.version"
@@ -40,8 +40,9 @@ warnings. Check the selected package versions, generated configuration, and
 only the existing lightweight fixtures affected by the update. Pay particular
 attention to Orion's T3 native browser, Connect build settings, declared
 provider policy, libsecret/keyring API, and activity-export schema. Check the
-workstations' Niri, Noctalia, and theme interfaces. When a selected topic
-enables out-of-tree kernel modules or manually supplied installers, check
+workstations' Niri, Noctalia, theme, and Zen Browser wrapper interfaces, along
+with fleet-wide Tailscale HTTPS and `host-setup` contracts. When a selected
+topic enables out-of-tree kernel modules or manually supplied installers, check
 kernel compatibility and manual source requirements.
 
 Query the configured binary caches for exact selected store paths with Nix.
