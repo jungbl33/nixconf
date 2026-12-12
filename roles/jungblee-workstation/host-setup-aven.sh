@@ -7,7 +7,7 @@ Enroll this workstation as an Aven sync client, join an existing sync group via
 invite, enable sync and install its user daemon, or generate a device invite.
 
 Options:
-  --status       Show sync.enabled setting and 'aven sync status'
+  --status       Check client enrollment, sync.enabled and the background daemon
   --join         Run 'aven sync join' to pair this workstation with an existing device invite
   --invite       Run 'aven sync invite' to pair another laptop or phone
   --daemon-only  Enable sync and install/refresh the background daemon without sync setup
@@ -76,83 +76,56 @@ if [[ "$mode" != "status" && "$(id -u)" -eq 0 ]]; then
   exit 1
 fi
 
-# Return 0 if joined, 1 if not joined, 2 if aven emitted malformed JSON.
-sync_join_state() {
-  local status_json="" jq_rc=0
-  if ! status_json="$("$AVEN_BIN" sync status --json 2>/dev/null)"; then
-    return 1
-  fi
-  if [[ -z "$status_json" ]]; then
-    printf 'host-setup-aven: "aven sync status --json" returned empty output.\n' >&2
-    return 2
-  fi
-  jq -ef "$SYNC_JOINED_JQ_FILE" <<<"$status_json" >/dev/null || jq_rc=$?
-  if [[ "$jq_rc" -eq 0 ]]; then
-    return 0
-  elif [[ "$jq_rc" -eq 1 ]]; then
-    return 1
-  fi
-  printf 'host-setup-aven: failed to parse "aven sync status --json" (jq exit %s).\n' "$jq_rc" >&2
-  return 2
+if [[ "$mode" == "invite" ]]; then
+  exec "$AVEN_BIN" sync invite
+fi
+
+# Desktop can host the database while a running daemon waits to take over.
+daemon_running() {
+  local report
+  report="$("$AVEN_BIN" daemon status --json)" || return 1
+  jq -es --arg program "$DAEMON_PROGRAM" '
+    length == 1 and (.[0] |
+      .version == 1 and .installed == true and .loaded == true and .running == true
+      and .paths.program == $program and .executable_matches == true
+      and (.state == "healthy" or .state == "waiting"))
+  ' <<<"$report" >/dev/null
 }
 
-case "$mode" in
-  status)
-    sync_enabled="$("$AVEN_BIN" config get sync.enabled 2>/dev/null | tr -d '[:space:]' || true)"
+if [[ "$mode" != "daemon-only" ]]; then
+  status_json="$("$AVEN_BIN" sync status --json)" || exit 1
+  state="$(jq -ersf "$SYNC_JOINED_JQ_FILE" <<<"$status_json")" || exit 1
+  sync_enabled="$("$AVEN_BIN" config get sync.enabled | tr -d '[:space:]')"
+
+  if [[ "$mode" == "status" ]]; then
     printf 'sync.enabled: %s\n' "${sync_enabled:-unset}"
-    "$AVEN_BIN" sync status || true
-    join_rc=0
-    sync_join_state || join_rc=$?
-    if [[ "$sync_enabled" == "true" && "$join_rc" -eq 0 ]]; then
-      exit 0
-    fi
-    exit 1
-    ;;
-  invite)
-    exec "$AVEN_BIN" sync invite
-    ;;
-  join)
-    sync_enabled="$("$AVEN_BIN" config get sync.enabled 2>/dev/null | tr -d '[:space:]' || true)"
-    join_rc=0
-    sync_join_state || join_rc=$?
-    if [[ "$join_rc" -eq 0 ]]; then
-      if [[ "$sync_enabled" == "true" ]]; then
-        printf "Aven client sync is already joined and enabled (use --daemon-only to refresh the daemon or --invite to add a device).\n"
-        exit 0
-      fi
-      printf "Aven client sync is already joined; enabling sync and refreshing the daemon.\n"
-    elif [[ "$join_rc" -eq 1 ]]; then
-      "$AVEN_BIN" sync join
-    else
+    "$AVEN_BIN" sync status
+    [[ "$state" == "ready" && "$sync_enabled" == "true" ]] || exit 1
+    if ! daemon_running; then
+      printf 'host-setup-aven: check "aven daemon status" or run --daemon-only to repair the service.\n' >&2
       exit 1
     fi
-    "$AVEN_BIN" config set sync.enabled true
-    "$AVEN_BIN" daemon install
-    ;;
-  daemon-only)
-    "$AVEN_BIN" config set sync.enabled true
-    exec "$AVEN_BIN" daemon install
-    ;;
-  setup)
-    sync_enabled="$("$AVEN_BIN" config get sync.enabled 2>/dev/null | tr -d '[:space:]' || true)"
-    if [[ "$force" == "false" ]]; then
-      join_rc=0
-      sync_join_state || join_rc=$?
-      if [[ "$join_rc" -eq 0 ]]; then
-        if [[ "$sync_enabled" == "true" ]]; then
-          printf "Aven client sync is already configured (use --invite to add a device or --force to re-setup).\n"
-          exit 0
-        fi
-        printf "Aven client sync is already joined; enabling sync and refreshing the daemon (use --force to re-setup).\n"
-      elif [[ "$join_rc" -eq 1 ]]; then
+    exit 0
+  fi
+
+  case "$state" in
+    ready)
+      if [[ "$force" == "true" ]]; then
         "$AVEN_BIN" sync setup
-      else
-        exit 1
+      elif [[ "$sync_enabled" == "true" ]] && daemon_running; then
+        printf 'Aven client sync is already configured and its daemon is running.\n'
+        exit 0
       fi
-    else
-      "$AVEN_BIN" sync setup
-    fi
-    "$AVEN_BIN" config set sync.enabled true
-    "$AVEN_BIN" daemon install
-    ;;
-esac
+      ;;
+    not-set-up|"$mode"-incomplete)
+      "$AVEN_BIN" sync "$mode"
+      ;;
+    *)
+      printf 'host-setup-aven: cannot %s while sync is %s. Check "aven sync status" to resume.\n' "$mode" "$state" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+"$AVEN_BIN" config set sync.enabled true
+exec "$AVEN_BIN" daemon install --program "$DAEMON_PROGRAM"

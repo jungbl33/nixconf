@@ -31,10 +31,12 @@ let
       (builtins.head workstationAvenPackages.torvalds).outPath;
   serverUnit = orion.config.systemd.services.aven-server or null;
   serverExec = if serverUnit == null then "" else serverUnit.serviceConfig.ExecStart or "";
+  syncUnit = orion.config.systemd.services.aven-sync or { };
+  syncSvc = syncUnit.serviceConfig or { };
+  syncPreflight = lib.removeSuffix " aven-sync" (syncSvc.ExecCondition or "");
   mcpUnit = orion.config.systemd.services.aven-mcp or null;
   mcpSvc = if mcpUnit == null then { } else mcpUnit.serviceConfig or { };
   mcpExec = mcpSvc.ExecStart or "";
-  mcpPreflight = mcpSvc.ExecStartPre or "";
   mcpConditions =
     if mcpUnit == null then [ ] else lib.toList (mcpUnit.unitConfig.ConditionPathExists or [ ]);
   tunnelUnit = orion.config.systemd.services.aven-mcp-tunnel or null;
@@ -50,7 +52,35 @@ let
   hasRecoveryKey =
     ruleName:
     builtins.hasAttr ruleName avenRules
-    && builtins.any (lib.hasPrefix "age1") (avenRules.${ruleName}.publicKeys or [ ]);
+    && builtins.any (key: builtins.match "^age1[02-9ac-hj-np-z]{58}$" key != null) (
+      avenRules.${ruleName}.publicKeys or [ ]
+    );
+  # These are evaluation-only paths. Neither bearer token belongs in the test.
+  tokenFiles = {
+    tokenFile = ../hosts/orion/aven-mcp-token.age;
+    tunnelTokenFile = ../hosts/orion/aven-mcp-tunnel-token.age;
+  };
+  evalMcpModule =
+    {
+      mcpEnrollment ? tokenFiles,
+      agenixRules ? avenRules,
+      tunnelPath ? expectedTunnelTokenPath,
+    }:
+    (import ../hosts/orion/aven.nix {
+      avenPackage = builtins.head orionAvenPackages;
+      inherit mcpEnrollment agenixRules;
+    })
+      {
+        config.age.secrets = {
+          aven-mcp-token.path = expectedMcpTokenPath;
+          aven-mcp-tunnel-token.path = tunnelPath;
+        };
+        inherit lib pkgs;
+      };
+  enrolled = evalMcpModule { };
+  enrolledUnits = enrolled.systemd.services;
+  enrolledPreflight = lib.removeSuffix " aven-mcp" enrolledUnits.aven-mcp.serviceConfig.ExecCondition;
+  acceptsEnrollment = args: builtins.all (entry: entry.assertion) (evalMcpModule args).assertions;
   orionT3Unit =
     orion.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
   dnsSecret = orion.config.age.secrets.tailscale-cloudflare-dns or null;
@@ -100,8 +130,33 @@ let
       !lib.hasInfix (lib.escapeShellArgs [
         "--bind"
         "127.0.0.1:3746"
+        "--data"
+        expectedDataPath
       ]) serverExec
-    ) "aven-server-not-loopback"
+    ) "aven-server-bind-or-storage-drifted"
+    ++ lib.optional (
+      (syncUnit.wantedBy or [ ]) != [ "multi-user.target" ]
+      || (syncUnit.unitConfig.ConditionPathExists or null) != expectedClientDataPath
+      || !(builtins.elem "aven-mcp.service" (syncUnit.conflicts or [ ]))
+      || !(builtins.elem "aven-mcp.service" (syncUnit.after or [ ]))
+      || (syncSvc.User or null) != "jungblee"
+      ||
+        (syncSvc.ExecStart or "") != lib.escapeShellArgs [
+          (lib.getExe (builtins.head orionAvenPackages))
+          "--db"
+          expectedClientDataPath
+          "daemon"
+        ]
+    ) "aven-sync-foreground-worker-drifted"
+    ++ lib.optional (
+      syncPreflight == ""
+      || (syncSvc.ExecCondition or "") != "${syncPreflight} aven-sync"
+      || (mcpSvc.ExecCondition or "") != "${syncPreflight} aven-mcp"
+      || syncSvc ? ExecStartPre
+      || mcpSvc ? ExecStartPre
+      || syncSvc ? RestartPreventExitStatus
+      || mcpSvc ? RestartPreventExitStatus
+    ) "aven-sync-exec-condition-drifted"
     ++ lib.optional (mcpUnit == null) "aven-mcp-unit-missing"
     ++ lib.optional (mcpUnit != null && (mcpSvc.User or null) != "jungblee") "aven-mcp-unexpected-user"
     ++ lib.optional (
@@ -116,6 +171,8 @@ let
     ) "aven-mcp-envfile-drifted"
     ++ lib.optional (
       !lib.hasInfix (lib.escapeShellArgs [
+        "--db"
+        expectedClientDataPath
         "mcp"
         "--http"
         "--bind"
@@ -123,20 +180,19 @@ let
         "--sync"
       ]) mcpExec
     ) "aven-mcp-not-loopback-http-sync"
-    ++ lib.optional (mcpUnit != null && mcpPreflight == "") "aven-mcp-preflight-missing"
     ++ lib.optional (mcpUnit != null && (mcpUnit.wantedBy or [ ]) != [ ]) "aven-mcp-unenrolled-wanted"
     ++ lib.optional (
-      mcpUnit != null
-      && (
-        !(mcpSvc.NoNewPrivileges or false)
-        || !(mcpSvc.RestrictSUIDSGID or false)
-        || (mcpSvc.RestartPreventExitStatus or [ ]) != [ 78 ]
-      )
-    ) "aven-mcp-hardening-or-exit-78-drifted"
+      mcpUnit != null && (!(mcpSvc.NoNewPrivileges or false) || !(mcpSvc.RestrictSUIDSGID or false))
+    ) "aven-mcp-hardening-drifted"
     ++ lib.optional (tunnelUnit == null) "aven-mcp-tunnel-unit-missing"
     ++ lib.optional (
-      tunnelUnit != null && !(builtins.elem "aven-mcp.service" (tunnelUnit.requires or [ ]))
-    ) "aven-mcp-tunnel-does-not-require-aven-mcp"
+      tunnelUnit != null
+      && !builtins.all (deps: builtins.elem "aven-mcp.service" deps) [
+        tunnelUnit.bindsTo
+        tunnelUnit.after
+        tunnelUnit.partOf
+      ]
+    ) "aven-mcp-tunnel-lifecycle-drifted"
     ++ lib.optional (
       tunnelUnit != null && (tunnelUnit.wantedBy or [ ]) != [ ]
     ) "aven-mcp-tunnel-unenrolled-wanted"
@@ -186,55 +242,68 @@ let
     ++ lib.optional (lib.any (portAllowedInScope 3747) allFirewallScopes) "aven-mcp-port-opened-in-firewall"
     ++ lib.optionals (orionAvenPackages != [ ]) (
       let
-        evalMcpModule =
-          mcpEnrollment:
-          (import ../hosts/orion/aven.nix {
-            avenPackage = builtins.head orionAvenPackages;
-            inherit mcpEnrollment;
-          })
-            {
-              config.age.secrets = {
-                aven-mcp-token.path = expectedMcpTokenPath;
-                aven-mcp-tunnel-token.path = expectedTunnelTokenPath;
-              };
-              inherit lib pkgs;
+        acceptsFiles = overrides: acceptsEnrollment { mcpEnrollment = tokenFiles // overrides; };
+        acceptsKeys =
+          rule: keys:
+          acceptsEnrollment {
+            agenixRules = avenRules // {
+              ${rule}.publicKeys = keys;
             };
-        enrolled = evalMcpModule {
-          tokenFile = ../hosts/orion/aven-cloudflare-dns.age;
-          tunnelTokenFile = ../hosts/orion/aven-cloudflare-dns.age;
-        };
-        invalidMcp = evalMcpModule {
-          tokenFile = ../hosts/orion/aven-cloudflare-dns.age;
-          tunnelTokenFile = ../hosts/orion/aven-cloudflare-dns.age;
-          tokenRecipients = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample" ];
-        };
+          };
+        hostKey = builtins.head avenRules."aven-mcp-token.age".publicKeys;
       in
       lib.optional (
-        (enrolled.age.secrets.aven-mcp-token.mode or null) != "0400"
-        || (enrolled.age.secrets.aven-mcp-tunnel-token.mode or null) != "0400"
-      ) "enrolled-aven-mcp-secrets-mode-drifted"
+        enrolled.age.secrets.aven-mcp-token.mode != "0400"
+        || enrolled.age.secrets.aven-mcp-tunnel-token.mode != "0400"
+        || enrolled.age.secrets.aven-mcp-token.file != tokenFiles.tokenFile
+        || enrolled.age.secrets.aven-mcp-tunnel-token.file != tokenFiles.tunnelTokenFile
+      ) "enrolled-aven-mcp-secrets-drifted"
       ++ lib.optional (
-        (enrolled.systemd.services.aven-mcp.wantedBy or [ ]) != [ "multi-user.target" ]
-        || (enrolled.systemd.services.aven-mcp-tunnel.wantedBy or [ ]) != [ "multi-user.target" ]
-      ) "enrolled-aven-mcp-wanted-by-drifted"
+        enrolledUnits.aven-sync.wantedBy != [ ]
+        || enrolledUnits.aven-mcp.wantedBy != [ "multi-user.target" ]
+        || enrolledUnits.aven-mcp-tunnel.wantedBy != [ "multi-user.target" ]
+        || !(builtins.elem "aven-mcp-tunnel.service" enrolledUnits.aven-mcp.wants)
+        || enrolledUnits.aven-sync.serviceConfig.ExecCondition != "${enrolledPreflight} aven-sync"
+      ) "enrolled-aven-mcp-handoff-drifted"
       ++ lib.optional (
-        (enrolled.systemd.services.aven-mcp.restartTriggers or [ ]) != [
-          ../hosts/orion/aven-cloudflare-dns.age
-        ]
-        ||
-          (enrolled.systemd.services.aven-mcp-tunnel.restartTriggers or [ ]) != [
-            ../hosts/orion/aven-cloudflare-dns.age
-          ]
+        enrolledUnits.aven-mcp.restartTriggers != [ tokenFiles.tokenFile ]
+        || enrolledUnits.aven-mcp-tunnel.restartTriggers != [ tokenFiles.tunnelTokenFile ]
       ) "enrolled-aven-mcp-restart-triggers-drifted"
-      ++ lib.optional (
-        !builtins.all (entry: entry.assertion) enrolled.assertions
-      ) "enrolled-aven-mcp-default-recipients-assertion-failed"
-      ++ lib.optional (
-        !builtins.any (
-          entry:
-          !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
-        ) invalidMcp.assertions
-      ) "invalid-aven-mcp-recovery-assertion-did-not-fire"
+      ++ lib.optional (!(acceptsEnrollment { })) "rejected-valid-mcp-enrollment"
+      ++ lib.optional (acceptsFiles {
+        tunnelTokenFile = tokenFiles.tokenFile;
+      }) "accepted-duplicate-mcp-files"
+      ++ lib.optional (acceptsFiles {
+        tokenFile = tokenFiles.tunnelTokenFile;
+        tunnelTokenFile = tokenFiles.tokenFile;
+      }) "accepted-swapped-mcp-files"
+      ++ lib.optional (acceptsFiles {
+        tokenFile = ../hosts/orion/aven-cloudflare-dns.age;
+      }) "accepted-dns-as-mcp"
+      ++ lib.optional (acceptsFiles {
+        tunnelTokenFile = ../hosts/orion/aven-cloudflare-dns.age;
+      }) "accepted-dns-as-tunnel"
+      ++ lib.optional (acceptsEnrollment {
+        tunnelPath = expectedMcpTokenPath;
+      }) "accepted-duplicate-runtime-secret"
+      ++
+        lib.concatMap
+          (
+            rule:
+            lib.optional (acceptsKeys rule [ hostKey ]) "${rule}-accepted-missing-recovery"
+            ++ lib.optional (acceptsKeys rule [
+              hostKey
+              "age1bad"
+            ]) "${rule}-accepted-short-recovery"
+            ++ lib.optional (acceptsKeys rule [
+              hostKey
+              ("age1" + lib.concatStrings (lib.replicate 58 "b"))
+            ]) "${rule}-accepted-invalid-alphabet"
+          )
+          [
+            "aven-mcp-token.age"
+            "aven-mcp-tunnel-token.age"
+          ]
     );
 in
 {
@@ -255,6 +324,8 @@ in
     let
       orionSetupPkg = builtins.head orionSetupPkgs;
       torvaldsSetupPkg = builtins.head torvaldsSetupPkgs;
+      enrolledSetupPkg = builtins.head enrolled.environment.systemPackages;
+      daemonProgram = "${torvalds.config.home-manager.users.jungblee.home.profileDirectory}/bin/aven";
     in
     assert orionSetupPkg != torvaldsSetupPkg;
     if failures != [ ] then
@@ -347,247 +418,248 @@ in
             )
         PY
 
-        # Exercise aven-mcp-preflight against stubbed aven sync status outputs.
-        mkdir -p preflight-test
-        cat > preflight-test/aven-stub <<'SH'
-        #!${pkgs.runtimeShell}
-        printf '%s\n' "$AVEN_STUB_JSON"
-        SH
-        chmod +x preflight-test/aven-stub
-        substitute ${lib.escapeShellArg mcpPreflight} preflight-test/preflight \
-          --replace-fail ${lib.escapeShellArg orionAvenBin} "$PWD/preflight-test/aven-stub"
-        chmod +x preflight-test/preflight
+        # In addition to the module's format check, verify the actual keys' checksums.
+        for recipient in ${
+          lib.escapeShellArgs (
+            lib.unique (lib.concatMap (rule: rule.publicKeys) (builtins.attrValues avenRules))
+          )
+        }; do
+          ${lib.getExe pkgs.age} -r "$recipient" </dev/null >/dev/null
+        done
 
-        AVEN_STUB_JSON='{"state":"not-set-up","server":null}' \
-          expect_exit 78 "aven-mcp-preflight unsynced" "$PWD/preflight-test/preflight"
-        AVEN_STUB_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 0 "aven-mcp-preflight synced" "$PWD/preflight-test/preflight"
-        AVEN_STUB_JSON='{"state":"synced","server":""}' \
-          expect_exit 78 "aven-mcp-preflight empty server" "$PWD/preflight-test/preflight"
-        AVEN_STUB_JSON='{bad' \
-          expect_exit 1 "aven-mcp-preflight malformed JSON" "$PWD/preflight-test/preflight"
-        AVEN_STUB_JSON="" \
-          expect_exit 1 "aven-mcp-preflight empty output" "$PWD/preflight-test/preflight"
-
-        # Verify workstation host-setup-aven does not treat sync.enabled=true without a joined server as configured.
-        mkdir -p ws-aven-test
-        cat > ws-aven-test/aven-stub <<'SH'
+        # Keep both wrappers and both systemd preflights intact, replacing only
+        # external programs and host-specific filesystem paths.
+        mkdir stubs
+        cat > stubs/aven <<'SH'
         #!${pkgs.runtimeShell}
-        printf '%s\n' "$*" >> "$WS_AVEN_LOG"
-        if [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "sync.enabled" ]; then
-          printf '%s\n' "''${WS_AVEN_ENABLED:-true}"
-          exit 0
+        printf 'aven %s\n' "$*" >> "$LOG"
+        if [[ "$1" == "--db" ]]; then
+          [[ "$2" == "$PWD/client.sqlite" ]] || exit 99
+          shift 2
         fi
-        if [ "$1" = "sync" ] && [ "$2" = "status" ] && [ "''${3:-}" = "--json" ]; then
-          printf '%s\n' "$WS_AVEN_STATUS_JSON"
-          exit 0
-        fi
-        exit 0
-        SH
-        chmod +x ws-aven-test/aven-stub
-        substitute ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} ws-aven-test/host-setup-aven \
-          --replace-fail ${lib.escapeShellArg (lib.getExe (builtins.head workstationAvenPackages.torvalds))} "$PWD/ws-aven-test/aven-stub"
-        chmod +x ws-aven-test/host-setup-aven
-
-        WS_AVEN_LOG="$PWD/ws-aven-test/status.log" \
-        WS_AVEN_STATUS_JSON='{"state":"not-set-up","server":null}' \
-          expect_exit 1 "workstation: --status fails when sync.enabled=true but not joined" \
-          "$PWD/ws-aven-test/host-setup-aven" --status
-        WS_AVEN_LOG="$PWD/ws-aven-test/join.log" \
-        WS_AVEN_STATUS_JSON='{"state":"not-set-up","server":null}' \
-          expect_exit 0 "workstation: --join runs when sync.enabled=true but not joined" \
-          "$PWD/ws-aven-test/host-setup-aven" --join
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "sync join" "$PWD/ws-aven-test/join.log"
-        WS_AVEN_LOG="$PWD/ws-aven-test/rejoin-disabled.log" \
-        WS_AVEN_ENABLED=false \
-        WS_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 0 "workstation: --join enables sync and installs daemon when joined with sync.enabled=false" \
-          "$PWD/ws-aven-test/host-setup-aven" --join
-        if ${pkgs.gnugrep}/bin/grep -Fqx -- "sync join" "$PWD/ws-aven-test/rejoin-disabled.log"; then
-          echo "workstation: --join unexpectedly re-ran sync join when already joined" >&2
-          exit 1
-        fi
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "config set sync.enabled true" "$PWD/ws-aven-test/rejoin-disabled.log"
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "daemon install" "$PWD/ws-aven-test/rejoin-disabled.log"
-        WS_AVEN_LOG="$PWD/ws-aven-test/joined-status.log" \
-        WS_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 0 "workstation: --status passes when sync.enabled=true and joined" \
-          "$PWD/ws-aven-test/host-setup-aven" --status
-        WS_AVEN_LOG="$PWD/ws-aven-test/setup-disabled.log" \
-        WS_AVEN_ENABLED=false \
-        WS_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 0 "workstation: setup preserves existing join when sync.enabled=false" \
-          "$PWD/ws-aven-test/host-setup-aven"
-        if ${pkgs.gnugrep}/bin/grep -Fqx -- "sync setup" "$PWD/ws-aven-test/setup-disabled.log"; then
-          echo "workstation: setup unexpectedly re-ran sync setup when already joined" >&2
-          exit 1
-        fi
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "config set sync.enabled true" "$PWD/ws-aven-test/setup-disabled.log"
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "daemon install" "$PWD/ws-aven-test/setup-disabled.log"
-        WS_AVEN_LOG="$PWD/ws-aven-test/setup-force.log" \
-        WS_AVEN_ENABLED=false \
-        WS_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 0 "workstation: --force re-runs sync setup when already joined" \
-          "$PWD/ws-aven-test/host-setup-aven" --force
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "sync setup" "$PWD/ws-aven-test/setup-force.log"
-        WS_AVEN_LOG="$PWD/ws-aven-test/malformed-status.log" \
-        WS_AVEN_STATUS_JSON='{bad' \
-          expect_exit 1 "workstation: --status fails fast on malformed JSON" \
-          "$PWD/ws-aven-test/host-setup-aven" --status
-        WS_AVEN_LOG="$PWD/ws-aven-test/malformed-setup.log" \
-        WS_AVEN_STATUS_JSON='{bad' \
-          expect_exit 1 "workstation: setup fails fast on malformed JSON" \
-          "$PWD/ws-aven-test/host-setup-aven"
-        if ${pkgs.gnugrep}/bin/grep -Fqx -- "sync setup" "$PWD/ws-aven-test/malformed-setup.log"; then
-          echo "workstation: setup unexpectedly ran sync setup after malformed JSON" >&2
-          exit 1
-        fi
-
-        # Exercise Orion host-setup-aven status, --force stop, and --join MCP restart paths.
-        orion_work="$PWD/orion-aven-test"
-        mkdir -p "$orion_work/stubs" "$orion_work/state"
-        cat > "$orion_work/stubs/aven" <<'SH'
-        #!${pkgs.runtimeShell}
-        printf 'aven %s\n' "$*" >> "$ORION_TEST_LOG"
-        if [ "$1" = "sync" ] && [ "$2" = "status" ] && [ "''${3:-}" = "--json" ]; then
-          printf '%s\n' "''${ORION_AVEN_STATUS_JSON:-}"
-          exit "''${ORION_AVEN_STATUS_RC:-0}"
-        fi
-        exit 0
-        SH
-        cat > "$orion_work/stubs/systemctl" <<'SH'
-        #!${pkgs.runtimeShell}
-        printf 'systemctl %s\n' "$*" >> "$ORION_TEST_LOG"
-        case "$1" in
-          is-active)
-            unit="''${!#}"
-            case "$unit" in
-              aven-server) exit "''${ORION_AVEN_SERVER_ACTIVE_RC:-0}" ;;
-              caddy) exit "''${ORION_CADDY_ACTIVE_RC:-0}" ;;
-              *) exit 0 ;;
-            esac
-            ;;
-          show)
-            unit="''${!#}"
-            if [ "''${ORION_SYSTEMCTL_SHOW_FAIL:-0}" = "1" ]; then
-              exit 1
-            fi
-            if [ "$unit" = "aven-mcp" ]; then
-              printf '%s\n%s\n' "''${ORION_MCP_ACTIVE:-inactive}" "''${ORION_MCP_RESULT:-success}"
-            elif [ "$unit" = "aven-mcp-tunnel" ]; then
-              printf '%s\n%s\n' "''${ORION_TUNNEL_ACTIVE:-inactive}" "''${ORION_TUNNEL_RESULT:-success}"
-            else
-              printf 'inactive\nsuccess\n'
-            fi
-            exit 0
-            ;;
-          *)
-            exit 0
-            ;;
+        case "$*" in
+          "sync status --json")
+            printf '%s\n' "$REPORT"
+            if [[ -n "$PROBE_ERROR" ]]; then
+              echo "cannot read client database" >&2
+              exit 23
+            fi ;;
+          "config get sync.enabled") echo "''${ENABLED:-true}" ;;
+          "daemon status --json") echo "$DAEMON" ;;
+          "daemon install"*) exit "''${INSTALL_RC:-0}" ;;
+          "server setup"*) exit "''${SETUP_RC:-0}" ;;
         esac
         SH
-        cat > "$orion_work/stubs/sudo" <<'SH'
+        cat > stubs/id <<'SH'
         #!${pkgs.runtimeShell}
-        printf 'sudo %s\n' "$*" >> "$ORION_TEST_LOG"
+        case "$1" in
+          -un) echo "''${OPERATOR:-jungblee}" ;;
+          -u) echo 1000 ;;
+        esac
+        SH
+        cat > stubs/sudo <<'SH'
+        #!${pkgs.runtimeShell}
+        printf 'sudo %s\n' "$*" >> "$LOG"
         exec "$@"
         SH
-        chmod +x "$orion_work/stubs/aven" "$orion_work/stubs/systemctl" "$orion_work/stubs/sudo"
+        cat > stubs/systemctl <<'SH'
+        #!${pkgs.runtimeShell}
+        printf 'systemctl %s\n' "$*" >> "$LOG"
+        unit="''${!#}"
+        case "$1" in
+          is-active)
+            case "$unit" in
+              aven-server) exit "''${SERVER_RC:-0}" ;;
+              caddy) exit "''${CADDY_RC:-0}" ;;
+              *) exit "''${WORKER_RC:-0}" ;;
+            esac ;;
+          start) exit "''${START_RC:-0}" ;;
+          show)
+            [[ -z "$SHOW_ERROR" ]] || exit 1
+            case "$unit" in
+              aven-sync) props="''${SYNC:-inactive success}" ;;
+              aven-mcp) props="''${MCP:-inactive success}" ;;
+              aven-mcp-tunnel) props="''${TUNNEL:-inactive success}" ;;
+              *) exit 1 ;;
+            esac
+            read -r active result <<<"$props"
+            printf 'Result=%s\nActiveState=%s\n' "$result" "$active" ;;
+        esac
+        SH
+        chmod +x stubs/*
+        substitute ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} workstation \
+          --replace-fail ${lib.escapeShellArg (lib.getExe (builtins.head workstationAvenPackages.torvalds))} "$PWD/stubs/aven"
+        stub_orion() {
+          substitute "$1" "$2" \
+            --replace-fail 'export PATH="' 'export PATH="'"$PWD/stubs:" \
+            --replace-fail ${lib.escapeShellArg orionAvenBin} "$PWD/stubs/aven" \
+            --replace-fail ${expectedClientDataPath} "$PWD/client.sqlite" \
+            --replace-fail ${expectedDataPath} "$PWD/server.sqlite" \
+            --replace-fail ${expectedTunnelTokenPath} "$PWD/tunnel-token" \
+            --replace-fail ${expectedMcpTokenPath} "$PWD/mcp-token"
+        }
+        stub_orion ${lib.escapeShellArg (lib.getExe orionSetupPkg)} orion
+        stub_orion ${lib.escapeShellArg (lib.getExe enrolledSetupPkg)} enrolled
+        substitute ${lib.escapeShellArg syncPreflight} sync-condition \
+          --replace-fail ${lib.escapeShellArg orionAvenBin} "$PWD/stubs/aven" \
+          --replace-fail ${expectedClientDataPath} "$PWD/client.sqlite"
+        substitute ${lib.escapeShellArg enrolledPreflight} mcp-condition \
+          --replace-fail ${lib.escapeShellArg orionAvenBin} "$PWD/stubs/aven" \
+          --replace-fail ${expectedClientDataPath} "$PWD/client.sqlite"
+        chmod +x workstation orion enrolled sync-condition mcp-condition
 
-        ${lib.getExe pkgs.python3} - \
-          ${lib.escapeShellArg (lib.getExe orionSetupPkg)} \
-          "$orion_work/stubs" \
-          "$orion_work/state" \
-          "$orion_work/host-setup-aven" <<'PY'
+        ${lib.getExe pkgs.python3} - <<'PY'
+        import json
         import os
-        import re
-        import shlex
-        import sys
         from pathlib import Path
+        import subprocess
 
-        src, stubs, state_dir, out = sys.argv[1:]
-        text = Path(src).read_text(encoding="utf-8")
-        replacements = [
-            ("AVEN_BIN", shlex.quote(f"{stubs}/aven")),
-            ("SERVER_DATA_PATH", shlex.quote(f"{state_dir}/server.sqlite")),
-            ("CLIENT_DATA_PATH", shlex.quote(f"{state_dir}/client.sqlite")),
-            ("MCP_TOKEN_SECRET_PATH", shlex.quote(f"{state_dir}/mcp-token")),
-            ("MCP_TUNNEL_SECRET_PATH", shlex.quote(f"{state_dir}/tunnel-token")),
-            ("MCP_ENROLLED", '"''${ORION_TEST_MCP_ENROLLED:-false}"'),
-        ]
-        for key, value in replacements:
-            text, count = re.subn(
-                rf"^(?:export )?{key}=.*$",
-                f"export {key}={value}",
-                text,
-                flags=re.M,
+        root = Path.cwd()
+        log = root / "commands"
+        program = "${daemonProgram}"
+        install = f"aven daemon install --program {program}"
+        client = f"aven --db {root}/client.sqlite"
+        server = "https://${syncDomain}"
+        ready = dict(version=1, state="ready", server=server)
+        local = json.loads(subprocess.check_output(
+            ["${orionAvenBin}", "--db", ":memory:", "sync", "status", "--json"],
+            env=dict(os.environ, HOME=str(root)),
+        ))
+        assert local["version"] == 1 and local["state"] == "not-set-up" and local["server"] is None
+        joining = dict(ready, state="join-incomplete")
+        setting_up = dict(local, state="setup-incomplete")
+        healthy = dict(version=1, state="healthy", installed=True, loaded=True, running=True,
+                       executable_matches=True, paths=dict(program=program))
+
+        def run(command, expected=0, *, report=ready, diagnostic=None, **env):
+            log.write_text("")
+            status = report if isinstance(report, str) else json.dumps(report)
+            result = subprocess.run(
+                ["./" + command.split()[0], *command.split()[1:]],
+                env=dict(os.environ, LOG=str(log), REPORT=status, **env),
+                capture_output=True, text=True,
             )
-            assert count == 1, f"expected 1 {key} assignment in {src}, found {count}"
-        assert 'export PATH="' in text, f"missing export PATH prefix in {src}"
-        text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
-        Path(out).write_text(text, encoding="utf-8")
-        os.chmod(out, 0o700)
+            calls = log.read_text().splitlines()
+            context = (command, status, env, result.returncode, result.stderr, calls)
+            assert result.returncode == expected, context
+            if diagnostic:
+                assert diagnostic in result.stderr, context
+            return calls
+
+        # Both modes must use the foreground worker selected by enrollment.
+        for condition in ("sync-condition aven-sync", "mcp-condition aven-mcp"):
+            assert run(condition) == [f"{client} sync status --json"]
+            for report in (local, joining, setting_up):
+                run(condition, 78, report=report)
+            run(condition, 255, report=local, PROBE_ERROR="1", diagnostic="cannot read client database")
+        assert run("sync-condition aven-mcp", 78) == []
+        assert run("mcp-condition aven-sync", 78) == []
+
+        # Single-document status is the only input allowed to authorize enrollment.
+        for report in (
+            "", "{bad", "null", [], {}, 42, dict(state="ready", server=server),
+            dict(ready, version="1"), dict(ready, version=2), dict(version=1, server=server),
+            dict(ready, state=None), dict(ready, state=1), dict(ready, state="unknown"),
+            dict(version=1, state="ready"), dict(ready, server=""), dict(ready, server="  "),
+            dict(ready, server=None), dict(ready, server=False), dict(ready, server={}),
+            dict(version=1, state="not-set-up"), dict(local, server=server),
+            dict(setting_up, server=server), dict(joining, server=None),
+            json.dumps(local) + "\n" + json.dumps(ready), json.dumps(ready) + json.dumps(local),
+        ):
+            run("sync-condition aven-sync", 255, report=report)
+        for blocked in ("key-change-pending", "access-refused", "vault-deleted"):
+            report = dict(ready, state=blocked)
+            run("mcp-condition aven-mcp", 255, report=report, diagnostic=blocked)
+            for command in ("workstation", "workstation --join", "workstation --force",
+                            "orion --join", "orion --status"):
+                calls = run(command, 1, report=report, diagnostic=blocked)
+                assert len(calls) == 1 and calls[0].endswith(" sync status --json"), calls
+
+        # A failed probe can still have written a valid-looking report to stdout.
+        for command in ("workstation", "workstation --join", "workstation --force",
+                        "workstation --status", "orion --join", "orion --status"):
+            for calls in (
+                run(command, 1, report="{bad"),
+                run(command, 1, report=local, PROBE_ERROR="1", diagnostic="cannot read client database"),
+            ):
+                assert len(calls) == 1 and calls[0].endswith(" sync status --json"), calls
+
+        run("workstation --status", 1, report=local)
+        run("workstation --status", DAEMON=json.dumps(healthy))
+        run("workstation --status", 1, DAEMON=json.dumps(dict(healthy, running=False)))
+        for command, report, action in (
+            ("workstation", local, "setup"),
+            ("workstation", setting_up, "setup"),
+            ("workstation --force", ready, "setup"),
+            ("workstation --join", local, "join"),
+            ("workstation --join", joining, "join"),
+        ):
+            calls = run(command, report=report)
+            assert calls[-3:] == [f"aven sync {action}", "aven config set sync.enabled true", install], calls
+        assert run("workstation --daemon-only") == ["aven config set sync.enabled true", install]
+        for command, report in (("workstation", joining), ("workstation --join", setting_up),
+                                ("workstation --force", joining), ("orion --join", setting_up)):
+            calls = run(command, 1, report=report)
+            assert not any("sync join" in call or "sync setup" in call for call in calls), calls
+
+        # A failed install leaves sync.enabled=true. Retrying must only repair the daemon.
+        calls = run("workstation --join", 19, report=local, INSTALL_RC="19")
+        assert calls[-3:] == ["aven sync join", "aven config set sync.enabled true", install], calls
+        for command in ("workstation", "workstation --join"):
+            calls = run(command, ENABLED="false")
+            assert calls[-2:] == ["aven config set sync.enabled true", install], calls
+            assert "aven sync join" not in calls and "aven sync setup" not in calls
+            for broken in (dict(healthy, installed=False), dict(healthy, loaded=False),
+                           dict(healthy, running=False), dict(healthy, paths=dict(program="/nix/store/old/bin/aven"))):
+                calls = run(command, ENABLED="true", DAEMON=json.dumps(broken))
+                assert calls[-1] == install and "aven daemon status --json" in calls, calls
+                assert "aven sync join" not in calls and "aven sync setup" not in calls
+            for state in ("healthy", "waiting"):
+                calls = run(command, DAEMON=json.dumps(dict(healthy, state=state)))
+                assert calls[-1] == "aven daemon status --json", calls
+                assert install not in calls and "aven sync join" not in calls and "aven sync setup" not in calls
+
+        for command in ("orion --force", "orion --join", "orion --status"):
+            assert run(command, 1, OPERATOR="another-user", diagnostic="run as jungblee") == []
+        (root / "server.sqlite").touch()
+        setup = f"aven server setup --url {server} --data {root}/server.sqlite"
+        calls = run("orion --force", SERVER_RC="3")
+        assert calls.index("sudo systemctl stop aven-server") < calls.index(setup) < calls.index("sudo systemctl start aven-server")
+        calls = run("orion --force", 17, SETUP_RC="17")
+        assert calls.index("systemctl is-active --quiet aven-server") < calls.index("sudo systemctl stop aven-server")
+        assert calls.index("systemctl stop aven-server") < calls.index(setup) < calls.index("sudo systemctl start aven-server")
+        calls = run("orion --force", 17, SETUP_RC="17", SERVER_RC="3")
+        assert "sudo systemctl stop aven-server" in calls and "systemctl start aven-server" not in calls
+        run("orion --force", 17, SETUP_RC="17", START_RC="42", diagnostic="failed to restore aven-server")
+
+        run("orion --status", report=local, SYNC="inactive exec-condition")
+        calls = run("orion --status", SYNC="active success", MCP="inactive exec-condition")
+        assert f"{client} sync status --json" in calls and f"{client} sync status" in calls
+        run("orion --status", 1, SYNC="inactive exec-condition")
+        run("orion --status", 1, SYNC="inactive success")
+        run("orion --status", 1, SYNC="active success", MCP="activating exit-code")
+        run("orion --status", 1, SYNC="active success", SHOW_ERROR="1")
+        run("enrolled --status", report=local, MCP="inactive exec-condition")
+        run("enrolled --status", MCP="active success", TUNNEL="active success")
+        run("enrolled --status", 1, MCP="active success", TUNNEL="inactive success")
+        run("enrolled --status", 1, MCP="inactive success", TUNNEL="active success")
+        run("enrolled --status", 1, SYNC="active success", MCP="active success", TUNNEL="active success")
+
+        run("enrolled --join", 1, diagnostic="missing client database")
+        (root / "client.sqlite").touch()
+        for report in (local, joining):
+            calls = run("orion --join", report=report)
+            assert f"{client} sync join" in calls and f"{client} config set sync.enabled true" in calls
+            assert "systemctl restart aven-sync" in calls and not any("aven-mcp" in call for call in calls)
+        run("orion --join", 1, WORKER_RC="3", diagnostic="aven-sync did not start")
+        run("enrolled --join", 1, diagnostic="mcp-token")
+        (root / "mcp-token").touch()
+        run("enrolled --join", 1, diagnostic="tunnel-token")
+        (root / "tunnel-token").touch()
+        calls = run("enrolled --join")
+        assert f"{client} sync join" not in calls and f"{client} config set sync.enabled true" in calls
+        assert "systemctl restart aven-mcp aven-mcp-tunnel" in calls and "systemctl restart aven-sync" not in calls
         PY
-
-        touch "$orion_work/state/server.sqlite"
-        ORION_TEST_LOG="$orion_work/status-ok.log" \
-        ORION_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 0 "orion: --status passes when healthy and unenrolled" \
-          "$orion_work/host-setup-aven" --status
-
-        ORION_TEST_LOG="$orion_work/status-crashloop.log" \
-        ORION_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-        ORION_MCP_ACTIVE=activating \
-        ORION_MCP_RESULT=exit-code \
-          expect_exit 1 "orion: --status fails on crash-looping aven-mcp" \
-          "$orion_work/host-setup-aven" --status
-
-        ORION_TEST_LOG="$orion_work/status-enrolled-stopped.log" \
-        ORION_TEST_MCP_ENROLLED=true \
-        ORION_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-        ORION_MCP_ACTIVE=inactive \
-        ORION_MCP_RESULT=success \
-          expect_exit 1 "orion: --status fails when enrolled aven-mcp is stopped" \
-          "$orion_work/host-setup-aven" --status
-
-        ORION_TEST_LOG="$orion_work/status-show-fail.log" \
-        ORION_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-        ORION_SYSTEMCTL_SHOW_FAIL=1 \
-          expect_exit 1 "orion: --status fails when systemctl show fails" \
-          "$orion_work/host-setup-aven" --status
-
-        ORION_TEST_LOG="$orion_work/status-malformed.log" \
-        ORION_AVEN_STATUS_JSON='{bad' \
-          expect_exit 1 "orion: --status fails on malformed client sync JSON" \
-          "$orion_work/host-setup-aven" --status
-
-        ORION_TEST_LOG="$orion_work/force-stop.log" \
-        ORION_AVEN_SERVER_ACTIVE_RC=3 \
-          expect_exit 0 "orion: --force stops aven-server unconditionally even when activating" \
-          "$orion_work/host-setup-aven" --force
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "sudo systemctl stop aven-server" "$orion_work/force-stop.log"
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "aven server setup --url https://orion.tailscale.jungbl33.com" "$orion_work/force-stop.log"
-
-        ORION_TEST_LOG="$orion_work/join-missing-db.log" \
-        ORION_TEST_MCP_ENROLLED=true \
-        ORION_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 1 "orion: --join fails closed when enrolled and client DB is missing" \
-          "$orion_work/host-setup-aven" --join
-
-        touch "$orion_work/state/client.sqlite"
-        ORION_TEST_LOG="$orion_work/join-missing-secret.log" \
-        ORION_TEST_MCP_ENROLLED=true \
-        ORION_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 1 "orion: --join fails closed when enrolled MCP secrets are missing" \
-          "$orion_work/host-setup-aven" --join
-
-        touch "$orion_work/state/mcp-token" "$orion_work/state/tunnel-token"
-        ORION_TEST_LOG="$orion_work/join-enrolled-ok.log" \
-        ORION_TEST_MCP_ENROLLED=true \
-        ORION_AVEN_STATUS_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-          expect_exit 0 "orion: --join restarts MCP units when enrolled and secrets exist" \
-          "$orion_work/host-setup-aven" --join
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "systemctl restart aven-mcp" "$orion_work/join-enrolled-ok.log"
-        ${pkgs.gnugrep}/bin/grep -Fqx -- "systemctl restart aven-mcp-tunnel" "$orion_work/join-enrolled-ok.log"
         touch "$out"
       '';
 }
