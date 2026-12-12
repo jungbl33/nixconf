@@ -1,11 +1,11 @@
 --!nonstrict
 
-local PANEL_ID = "jungblee/fastmail-jmap:inbox-panel"
+local protocol = require("./lib/protocol.luau")
 
 local unreadCount = noctalia.state.get("unread_count")
 local unreadEmails = noctalia.state.get("unread_emails")
 local status = noctalia.state.get("status") or "starting"
-local account = noctalia.state.get("account") or noctalia.getConfig("account") or "me@jungbl33.com"
+local account = noctalia.state.get("account") or noctalia.getConfig("account") or protocol.DEFAULT_ACCOUNT
 
 local function render()
 	local count = type(unreadCount) == "number" and unreadCount or 0
@@ -55,7 +55,7 @@ end)
 render()
 
 function onClick()
-	noctalia.togglePanel(PANEL_ID)
+	noctalia.togglePanel(protocol.PANEL_ID)
 end
 
 function onRightClick()

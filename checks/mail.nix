@@ -40,14 +40,16 @@ let
   ) workstations;
 
   rules = import ../roles/jungblee-workstation/fastmail-agenix-rules.nix;
-  enrolledHosts = builtins.attrNames (import ../roles/jungblee-workstation/fastmail-enrollment.nix)
-    .hosts;
-  notifyRuleKeys = lib.unique (
-    builtins.filter (lib.hasPrefix "age1") (rules."fastmail-jmap-notify.age".publicKeys or [ ])
-  );
-  mailRuleKeys = lib.unique (
-    builtins.filter (lib.hasPrefix "age1") (rules."fastmail-jmap-mail.age".publicKeys or [ ])
-  );
+  enrolledHostKeys = builtins.attrValues (import ../roles/jungblee-workstation/fastmail-enrollment.nix)
+  .hosts;
+  validEnrollmentRecipients =
+    recipients:
+    let
+      ageRecipients = lib.unique (builtins.filter (lib.hasPrefix "age1") recipients);
+    in
+    builtins.all (k: builtins.isString k && lib.hasPrefix "age1" k) enrolledHostKeys
+    && builtins.all (k: builtins.elem k ageRecipients) enrolledHostKeys
+    && builtins.any (k: !(builtins.elem k enrolledHostKeys)) ageRecipients;
 
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
@@ -108,10 +110,10 @@ let
   failures =
     workstationFailures
     ++ lib.optional (
-      builtins.length notifyRuleKeys <= builtins.length enrolledHosts
+      !(validEnrollmentRecipients (rules."fastmail-jmap-notify.age".publicKeys or [ ]))
     ) "fastmail-notify-rules-missing-host-or-recovery-key"
     ++ lib.optional (
-      builtins.length mailRuleKeys <= builtins.length enrolledHosts
+      !(validEnrollmentRecipients (rules."fastmail-jmap-mail.age".publicKeys or [ ]))
     ) "fastmail-mail-rules-missing-host-or-recovery-key";
 
   validatedNoctaliaConfig =

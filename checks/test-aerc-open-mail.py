@@ -51,31 +51,39 @@ def mock_ipc(
     srv.settimeout(0.05)
     reply_idx = 0
     ping_resp: object = {"error": ""} if ping_reply is None else ping_reply
+    thread_errors: list[BaseException] = []
 
     def loop() -> None:
         nonlocal reply_idx
-        while not stop_event.is_set():
-            try:
-                conn, _ = srv.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            with conn:
-                raw = conn.makefile("r", encoding="utf-8").readline()
-                if not raw:
+        try:
+            while not stop_event.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except TimeoutError:
                     continue
-                req = json.loads(raw)
-                requests.append(req.get("arguments"))
-                if req.get("arguments") == []:
-                    resp = ping_resp
-                elif reply_idx < len(replies):
-                    resp = replies[reply_idx]
-                    reply_idx += 1
-                else:
-                    resp = {"error": ""}
-                if resp is not None:
-                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(2.0)
+                    with conn.makefile("r", encoding="utf-8") as reader:
+                        raw = reader.readline()
+                    if not raw:
+                        continue
+                    req = json.loads(raw)
+                    requests.append(req.get("arguments"))
+                    if req.get("arguments") == []:
+                        resp = ping_resp
+                    elif reply_idx < len(replies):
+                        resp = replies[reply_idx]
+                        reply_idx += 1
+                    else:
+                        resp = {"error": ""}
+                    if isinstance(resp, bytes):
+                        conn.sendall(resp)
+                    elif resp is not None:
+                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+        except BaseException as exc:
+            thread_errors.append(exc)
 
     thread = threading.Thread(target=loop, daemon=True)
     thread.start()
@@ -85,6 +93,8 @@ def mock_ipc(
         stop_event.set()
         srv.close()
         thread.join(timeout=2)
+        if thread_errors:
+            raise AssertionError(f"mock_ipc server thread failed: {thread_errors[0]!r}") from thread_errors[0]
 
 
 def test_live_socket(root: pathlib.Path) -> None:
@@ -251,8 +261,34 @@ def test_no_email_id_ipc_error(root: pathlib.Path) -> None:
         assert not ghostty_log.exists(), "IPC error must not launch a duplicate aerc"
 
 
+def test_post_connect_ipc_io_error(root: pathlib.Path) -> None:
+    """Post-connect I/O or decode failure returns exit 1 without spawning a duplicate Ghostty/aerc."""
+    io_dir = root / "io-err"
+    io_dir.mkdir()
+    ghostty_log = io_dir / "ghostty.log"
+    ghostty_stub = write_stub(
+        io_dir / "ghostty",
+        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(ghostty_log))}\nexit 0',
+    )
+
+    with mock_ipc(io_dir / "aerc.sock", [b"\xff\xfe\n"]) as reqs:
+        env = dict(
+            os.environ,
+            XDG_RUNTIME_DIR=str(io_dir),
+            PATH="",
+            AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
+            AERC_OPEN_MAIL_AERC="/bin/sh",
+            AERC_OPEN_MAIL_WAIT_SECONDS="1.0",
+        )
+        res = run_cmd(["M950"], env)
+        assert res.returncode == 1, res.returncode
+        assert "IPC read/write error" in res.stderr, res.stderr
+        assert len(reqs) == 1, reqs
+        assert not ghostty_log.exists(), "post-connect I/O error must not launch a duplicate aerc"
+
+
 def test_arg_and_env_validation(root: pathlib.Path) -> None:
-    """Validation rejects whitespace/control chars, bogus flags, and invalid wait seconds with exit 2."""
+    """Validation rejects whitespace/control chars, leading dashes, bogus flags, and invalid wait seconds with exit 2."""
     val_dir = root / "validation"
     val_dir.mkdir()
     env = dict(
@@ -264,6 +300,8 @@ def test_arg_and_env_validation(root: pathlib.Path) -> None:
     )
     res_bad_id = run_cmd(["bad id"], env)
     assert res_bad_id.returncode == 2, res_bad_id.returncode
+    res_dash_id = run_cmd(["--", "-p"], env)
+    assert res_dash_id.returncode == 2, res_dash_id.returncode
     res_bad_flag = run_cmd(["--bogus-flag"], env)
     assert res_bad_flag.returncode == 2, res_bad_flag.returncode
     for bad_wait in ("not-a-number", "-1", "nan", "inf"):
@@ -279,6 +317,7 @@ def main() -> int:
         test_empty_ipc_reply(root)
         test_non_dict_ipc_reply(root)
         test_no_email_id_ipc_error(root)
+        test_post_connect_ipc_io_error(root)
         test_arg_and_env_validation(root)
     return 0
 
