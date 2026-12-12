@@ -60,6 +60,18 @@
   # Sober is distributed through Flathub; reuse the workstation's portals.
   services.flatpak.enable = true;
 
+  environment.systemPackages = [
+    (pkgs.writeShellApplication {
+      name = "host-setup-sober";
+      runtimeInputs = [
+        pkgs.coreutils
+        pkgs.flatpak
+        pkgs.gnugrep
+      ];
+      text = builtins.readFile ./host-setup-sober.sh;
+    })
+  ];
+
   time.timeZone = "Asia/Seoul";
 
   # Steam, NVIDIA, 1Password, and the workstation applications make unfree

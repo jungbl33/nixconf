@@ -29,6 +29,7 @@
 
 ## 운영 가이드와 실행 메모
 
+- [새 머신 온보딩과 복구 절차](onboarding.md) — 설치 후 `host-setup`, 수동 GUI·외부 설정, `doctor.nu` 검증 순서
 - [Orion T3 운영 절차](t3-operations.md) — T3 Connect, SSH 복구, 키링 해제와 재시작 절차
 - [Orion T3 종료와 로그인 유지](orion-desktop-lifecycle.md) — `KillMode=mixed` 정책 근거와 검증 기준
 - [Orion Grok Bot 준비 메모](orion-grok-bot.md) — Orion Grok Bot 설치 구성과 적용 후 확인 항목

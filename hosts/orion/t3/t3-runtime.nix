@@ -326,6 +326,21 @@ let
         --ttl 15m "$@"
     '';
   };
+  hostSetupT3Pair = pkgs.writeShellApplication {
+    name = "host-setup-t3-pair";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.systemd
+    ];
+    runtimeEnv = {
+      T3_PAIR_BIN = lib.getExe t3Pair;
+      T3_BIN = t3Executable;
+      T3_STATE = t3State;
+      LISTEN_PORT = toString listenPort;
+      USER_NAME = userName;
+    };
+    text = builtins.readFile ./host-setup-t3-pair.sh;
+  };
 in
 {
   imports = [ agenixNixosModule ];
@@ -396,6 +411,7 @@ in
       home.packages = [
         t3CodePackage
         t3Pair
+        hostSetupT3Pair
         desktop.unlockKeyring
       ];
 

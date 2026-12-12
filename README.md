@@ -15,6 +15,27 @@ Workstations select `pkgs.linuxPackages_latest` from the unified
 permanent 7.x pin). Kernel and matching NVIDIA module changes take effect after
 an approved deployment and reboot.
 
+## Onboarding and recovery
+
+Declarative Nix builds and switches cover packages, services, and policy; follow
+these four stages to complete non-declarative setup on a new or recovered host:
+
+1. **Install or switch**: mount filesystems and run `sudo ./install <host>` on a
+   fresh machine (`orion`, `neumann`, `torvalds`, `turing`), or `nh os switch`
+   from `~/nixconf` on an existing host (rebooting first if kernel/NVIDIA changed).
+2. **Run host-scoped CLI setup**: execute `host-setup` to list only the
+   `host-setup-*` commands enabled on this machine, run `host-setup status`
+   (`--status`) to inspect every enabled command at once (or
+   `host-setup <name> --status`), and run `host-setup <name>` (with `--help` for
+   command flags and post-CLI notes).
+3. **Complete remaining GUI/external steps**: follow the chronological checklist in
+   [docs/onboarding.md](docs/onboarding.md) (`host-setup ai`, `host-setup gh`,
+   `host-setup onepassword` / `host-setup grok-bot` / `host-setup gui-apps`,
+   T3 desktop sign-in, Tailscale exit-node approval, Torvalds BIOS/firmware,
+   Exo checkout, and any active feature module post-steps).
+4. **Verify**: run `nu scripts/doctor.nu` in a fresh session and repair any
+   remaining `FAIL` or `UNPROVEN` prerequisites.
+
 ## Architecture
 
 The repository uses explicit host manifests, one exact persona role, and
@@ -258,13 +279,16 @@ declarative defaults; inspect them if the running behavior differs.
 ### Roblox on Neumann (Sober)
 
 Neumann enables NixOS' standard Flatpak support and reuses the workstation's
-Wayland portals. After activating that configuration, install the official
-[Sober Flathub package](https://vinegarhq.org/Sober/Installation.html) once as
-`jungblee` (without `sudo`):
+Wayland portals. After activating that configuration, run `host-setup sober`
+(`host-setup-sober`) as `jungblee` without `sudo` to install the official
+[Sober Flathub package](https://vinegarhq.org/Sober/Installation.html) (pass
+`--status`, `--update`, or `--force` as needed):
 
 ```sh
-flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user flathub org.vinegarhq.Sober
+host-setup sober
+# Equivalent underlying Flatpak steps:
+# flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+# flatpak install --user flathub org.vinegarhq.Sober
 ```
 
 Launch **Sober** from Noctalia's application launcher or run
@@ -291,7 +315,8 @@ through the unlocked desktop app. Orion installs only the plain CLI; it has no
 local app integration variable, or 1Password SSH-agent socket.
 
 The app keeps its account and security preferences in proprietary mutable
-state, so complete these one-time settings after activating a workstation:
+state, so run `host-setup onepassword` (or `host-setup onepassword --status`)
+after activating a workstation and complete these one-time settings:
 
 1. Open and unlock 1Password.
 2. Under **Settings → Security**, enable **Unlock using system authentication**.
@@ -299,15 +324,17 @@ state, so complete these one-time settings after activating a workstation:
    **Use the SSH Agent**.
 4. Keep 1Password in the system tray, but leave its own **Start at login**
    disabled because the compositor owns startup.
-5. Open a new Ghostty window, run `op --version`, then run `op signin` and
-   confirm that approval is requested through the desktop app.
+5. Confirm in `host-setup onepassword --status` (or a new Ghostty window with
+   `op --version` and `op signin`) that approval is requested through the desktop app.
 
-On Orion, add the account once. `op-login` then signs in and keeps the
-session in the current Nushell. `api42` is a separate project command that
-resolves its two secret references and runs from any directory:
+On Orion, add the account once with Orion's `host-setup onepassword`
+(`host-setup-onepassword`, which runs `op account add` idempotently). `op-login`
+then signs in and keeps the session in the current Nushell. `api42` is a
+separate project command that resolves its two secret references and runs from
+any directory:
 
 ```nu
-op account add
+host-setup onepassword
 op-login
 api42
 ```
@@ -545,7 +572,9 @@ owns study progress, work time, and schedules. See
 [ADR 0014](docs/adr/0014-capture-t3-activity-before-weekly-secretary-synthesis.md)
 and [ADR 0015](docs/adr/0015-preserve-t3-cache-with-a-read-only-event-sidecar.md).
 
-Use an external SSH session for maintenance that can restart T3. Select
+Use an external SSH session for maintenance that can restart T3 (or run
+`host-setup t3-pair` / `host-setup-t3-pair` when creating a temporary local
+port-forwarded pairing token). Select
 **Supervised** before the first message of a fresh thread when approval
 boundaries matter. The service-specific Codex defaults and typed MCP do not
 override a thread's explicit Full-access request. Repository checkpoint and
@@ -724,11 +753,14 @@ for the app-owned controls.
 ### Tailscale and Orion exit node
 
 All four NixOS hosts explicitly enable the Tailscale client. After the first
-switch on each host, enroll it once into the same tailnet account already used
-by the phone:
+switch on each host, run `host-setup tailscale` (`host-setup-tailscale`, which
+runs `sudo tailscale up --qr` idempotently with host flags) to enroll it once
+into the same tailnet account already used by the phone:
 
 ```nu
-sudo tailscale up --qr
+host-setup tailscale
+# Equivalent underlying command:
+# sudo tailscale up --qr
 ```
 
 Scan the QR code with the phone and complete the same identity-provider login.
@@ -892,13 +924,17 @@ parallel with the database-provided wrappers.
 Orion does not install the desktop Obsidian package: `obsidian-cli` only controls
 an already-running GUI application. Nix instead provides Node.js and places
 `~/.local/bin` on `PATH`; it does not declaratively install Obsidian Headless.
-After the first activation, install it once as mutable operator state:
+After the first activation, run `host-setup obsidian-sync`
+(`host-setup-obsidian-sync`, with `--status`, `--upgrade`, `--vault`, or
+`--force`), or run the underlying setup steps once as mutable operator state:
 
 ```nu
-npm install --global --prefix ~/.local obsidian-headless
-ob login
-ob sync-list-remote
-ob sync-setup --vault "REMOTE_VAULT_NAME_OR_ID" --path /absolute/path/to/local-vault
+host-setup obsidian-sync
+# Equivalent underlying steps:
+# npm install --global --prefix ~/.local obsidian-headless
+# ob login
+# ob sync-list-remote
+# ob sync-setup --vault "REMOTE_VAULT_NAME_OR_ID" --path /home/jungblee/Projects/SecondBrain
 ```
 
 Replace the example vault identifier and absolute path with the intended remote
@@ -977,8 +1013,9 @@ Fingerprint authentication is intentionally limited to Noctalia's lockscreen
 and Polkit authorization. Noctalia talks to fprintd directly, while PAM
 fingerprint authentication is enabled only for `polkit-1`; greetd, login, sudo,
 su, and remote administration remain password- or key-authenticated. After the
-first rebuild, update the reader firmware and enroll one finger as mutable
-machine state:
+first rebuild, update the reader firmware if needed, then run
+`host-setup fingerprint` (`host-setup-fingerprint`) to enroll and verify one
+finger as mutable machine state:
 
 ```nu
 lsusb | find 06cb:00bd
@@ -986,9 +1023,12 @@ fwupdmgr get-devices
 sudo fwupdmgr refresh
 sudo fwupdmgr get-updates
 sudo fwupdmgr update
-fprintd-enroll -f right-index-finger jungblee
-fprintd-list jungblee
-fprintd-verify -f right-index-finger jungblee
+host-setup fingerprint
+host-setup fingerprint --verify
+# Equivalent underlying commands:
+# fprintd-enroll -f right-index-finger jungblee
+# fprintd-list jungblee
+# fprintd-verify -f right-index-finger jungblee
 ```
 
 Firmware changes may require a complete shutdown and power-on. Nix enables the
@@ -1435,7 +1475,9 @@ complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
 The doctor never applies templates, enrolls a fingerprint or Tailscale node,
 changes Serve/Funnel state, performs HTTPS consent, logs into Obsidian, starts a
 service, or restarts a process. After inspecting a failure or unproven
-prerequisite, use the narrow recovery command documented in the relevant
-section above, then rerun the doctor in a fresh real host session. Runtime
-validation must still be performed after activation; this document does not
-claim that those checks have already passed.
+prerequisite, run `host-setup status` / `host-setup` (or the feature-specific `host-setup-<name>`
+command documented in the relevant section above) and follow
+[docs/onboarding.md](docs/onboarding.md) for non-CLI steps, then rerun the
+doctor in a fresh real host session. Runtime validation must still be performed
+after activation; this document does not claim that those checks have already
+passed.

@@ -31,10 +31,18 @@ let
     icons.light = "WhiteSur";
   };
 in
-{ config, ... }:
+{ config, pkgs, ... }:
 let
   ownerAccount = config.users.users.${userName} or { };
   ownerHome = config.home-manager.users.${userName} or { };
+  hostSetupGuiApps = pkgs.writeShellApplication {
+    name = "host-setup-gui-apps";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.procps
+    ];
+    text = builtins.readFile ./host-setup-gui-apps.sh;
+  };
 in
 {
   imports = [
@@ -82,6 +90,9 @@ in
         t3CodeDesktopPackage
         ;
     };
+    home.packages = [
+      hostSetupGuiApps
+    ];
     imports = [
       niriHomeModule
       stylixHomeModule

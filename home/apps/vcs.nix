@@ -2,9 +2,22 @@
   pkgs,
   ...
 }:
+let
+  hostSetupGh = pkgs.writeShellApplication {
+    name = "host-setup-gh";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.gh
+    ];
+    text = builtins.readFile ./host-setup-gh.sh;
+  };
+in
 {
   # Jujutsu invokes the Watchman CLI for large working-copy snapshots.
-  home.packages = [ pkgs.watchman ];
+  home.packages = [
+    pkgs.watchman
+    hostSetupGh
+  ];
 
   programs = {
     gh.enable = true;

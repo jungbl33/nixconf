@@ -223,11 +223,30 @@ let
       jq -c . "$output"
     '';
   };
+  hostSetupObsidianSync = pkgs.writeShellApplication {
+    name = "host-setup-obsidian-sync";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.nodejs_22
+      pkgs.systemd
+    ];
+    runtimeEnv = {
+      HOME_DIR = homeDirectory;
+      USER_NAME = userName;
+      OB_BIN = obExecutable;
+      AUTH_TOKEN = authToken;
+      VAULT_PATH = vaultPath;
+    };
+    text = builtins.readFile ./host-setup-obsidian-sync.sh;
+  };
 in
 {
   home-manager.users.${userName} = {
-    home.file."${codexHomeRelative}/${maintenanceCodexProfileName}.config.toml".source =
-      maintenanceCodexProfile;
+    home = {
+      packages = [ hostSetupObsidianSync ];
+      file."${codexHomeRelative}/${maintenanceCodexProfileName}.config.toml".source =
+        maintenanceCodexProfile;
+    };
 
     systemd.user = {
       services = {

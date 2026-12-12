@@ -107,6 +107,15 @@
     lib = pkgs.lib;
   };
   doctor-syntax = import ./doctor.nix { inherit pkgs; };
+  host-setup-contract = import ./host-setup.nix {
+    inherit
+      pkgs
+      orion
+      neumann
+      torvalds
+      turing
+      ;
+  };
   formatting = pkgs.runCommand "nixconf-formatting" { } ''
     ${pkgs.findutils}/bin/find ${../.} -type f -name '*.nix' -exec ${pkgs.nixfmt}/bin/nixfmt --check {} +
     touch "$out"

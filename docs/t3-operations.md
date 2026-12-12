@@ -34,8 +34,9 @@ nu scripts/doctor.nu --host orion
 ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:39773:127.0.0.1:39773 orion
 ```
 
-Orion의 다른 SSH 세션에서 `t3-orion-pair --base-url http://127.0.0.1:39773`를
-실행한다. 반환된 임시 페어링 링크를 포워딩을 열어 둔 클라이언트에서 연다.
+Orion의 다른 SSH 세션에서 `t3-orion-pair --base-url http://127.0.0.1:39773`(또는
+`host-setup t3-pair`)를 실행한다. 반환된 임시 페어링 링크를 포워딩을 열어 둔
+클라이언트에서 연다.
 
 ## 키링 해제와 상태 복구
 
