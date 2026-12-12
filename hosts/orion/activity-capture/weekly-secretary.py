@@ -7,6 +7,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -82,6 +83,8 @@ def build_owner_inventory(
     attention_limit: int = ATTENTION_LIMIT,
 ) -> OwnerInventory:
     """Bound attention owners, separating capture gaps from synthesis candidates."""
+    if attention_limit < 1:
+        raise SecretaryError("attention_limit must be positive.")
     raw_attention = _require_str_list(
         audit_result.get("attention_owners"), "audit.attention_owners"
     )
@@ -89,31 +92,21 @@ def build_owner_inventory(
     selected = set(
         attention[-attention_limit:] if len(attention) > attention_limit else attention
     )
-    gaps = sorted(
-        set(
-            _require_str_list(
-                audit_result.get("capture_gap_owners"), "audit.capture_gap_owners"
-            )
+    all_gaps = set(
+        _require_str_list(
+            audit_result.get("capture_gap_owners"), "audit.capture_gap_owners"
         )
     )
-    stale = sorted(
-        set(
-            _require_str_list(
-                audit_result.get("synthesis_stale_owners"),
-                "audit.synthesis_stale_owners",
-            )
+    stale = set(
+        _require_str_list(
+            audit_result.get("synthesis_stale_owners"),
+            "audit.synthesis_stale_owners",
         )
     )
 
-    capture_gaps = [owner for owner in gaps if owner in selected]
-    capture_gap_set = set(capture_gaps)
-    owners = sorted(
-        (
-            {owner for owner in stale if owner in selected}
-            | {previous_owner, current_owner}
-        )
-        - capture_gap_set
-    )
+    pinned_owners = {previous_owner, current_owner}
+    capture_gaps = sorted((all_gaps & selected) | (all_gaps & pinned_owners))
+    owners = sorted(((stale & selected) | pinned_owners) - all_gaps)
 
     attention_count = _require_nonneg_int(
         audit_result.get("attention_owner_count"), "audit.attention_owner_count"
@@ -185,7 +178,6 @@ def render_prompt(
     attention_truncated: bool,
     omitted_attention_count: int,
 ) -> str:
-    rendered = template
     replacements = {
         "@@NOW@@": now,
         "@@OWNERS_JSON@@": json.dumps(list(dirty_owners), ensure_ascii=False),
@@ -193,9 +185,8 @@ def render_prompt(
         "@@ATTENTION_TRUNCATED@@": "true" if attention_truncated else "false",
         "@@OMITTED_ATTENTION_COUNT@@": str(omitted_attention_count),
     }
-    for token, value in replacements.items():
-        rendered = rendered.replace(token, value)
-    return rendered
+    pattern = re.compile("|".join(re.escape(token) for token in replacements))
+    return pattern.sub(lambda match: replacements[match.group(0)], template)
 
 
 def validate_secretary_output(
@@ -288,7 +279,12 @@ def _parse_activity_get_result(
             exit_code=rc if rc != 0 else 1,
         )
     if rc != 0:
-        if not (allow_diagnostics_exit and response.get("exit_code") == 6 and len(diagnostics) > 0):
+        if not (
+            allow_diagnostics_exit
+            and rc == 6
+            and response.get("exit_code") == 6
+            and len(diagnostics) > 0
+        ):
             raise SecretaryError(
                 f"activity.get ({purpose}, {owner}) failed with exit {rc}: "
                 + json.dumps(response, ensure_ascii=False),
@@ -428,6 +424,8 @@ def run_secretary(
     runtime_parent: Path,
 ) -> JsonObject:
     """Execute one bounded weekly secretary synthesis pass."""
+    if now_dt.tzinfo is None or now_dt.utcoffset() is None:
+        raise SecretaryError("now_dt must be an offset-aware datetime.")
     now_kst = now_dt.astimezone(KST)
     now = now_kst.isoformat(timespec="seconds")
     current_owner = owner_for_date(now_kst)
@@ -489,7 +487,12 @@ def run_secretary(
     output_path = Path(tmp_name)
     try:
         invoke_codex_fn(prompt, output_path)
-        decoded = cast(object, json.loads(output_path.read_text(encoding="utf-8")))
+        try:
+            decoded = cast(object, json.loads(output_path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise SecretaryError(
+                f"failed to read Codex output: {error}"
+            ) from error
     finally:
         output_path.unlink(missing_ok=True)
 
@@ -586,7 +589,12 @@ def main(argv: list[str] | None = None) -> int:
     except SecretaryError as error:
         print(f"secondbrain-weekly-secretary: {error}", file=sys.stderr)
         return error.exit_code
-    except (subprocess.CalledProcessError, OSError, json.JSONDecodeError) as error:
+    except (
+        subprocess.CalledProcessError,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ) as error:
         print(f"secondbrain-weekly-secretary: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))

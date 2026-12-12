@@ -150,7 +150,7 @@ let
       preflight_rc=0
       existing_receipt="$(get_conversation_receipt "maintenance-preflight-$period")" || preflight_rc=$?
       if [[ "$preflight_rc" -eq 0 ]]; then
-        existing_state="$(printf '%s\n' "$existing_receipt" | jq -er '.result.state')"
+        existing_state="$(printf '%s\n' "$existing_receipt" | jq -er 'select(.ok == true) | .result.state')"
         case "$existing_state" in
           no-op|reconciled)
             jq -cn \
@@ -170,6 +170,12 @@ let
                 summary: "Verified an existing same-generation daily maintenance receipt with outstanding review; no duplicate model turn was started."
               }'
             exit 0
+            ;;
+          open|pending)
+            ;;
+          *)
+            printf 'SecondBrain maintenance preflight saw unexpected receipt state: %s\n' "$existing_state" >&2
+            exit 1
             ;;
         esac
       elif [[ "$preflight_rc" -eq 3 ]] \
@@ -205,11 +211,14 @@ let
       check_provider
 
       receipt="$(get_conversation_receipt "maintenance-receipt-$period")"
-      receipt_state="$(printf '%s\n' "$receipt" | jq -er '.result.state')"
+      receipt_state="$(printf '%s\n' "$receipt" | jq -er 'select(.ok == true) | .result.state')"
       reported_state="$(jq -r '.receipt_state' "$output")"
       reported_status="$(jq -r '.status' "$output")"
 
-      test "$reported_state" = "$receipt_state"
+      if [[ "$reported_state" != "$receipt_state" ]]; then
+        printf 'SecondBrain maintenance receipt mismatch: reported %s but observed %s\n' "$reported_state" "$receipt_state" >&2
+        exit 1
+      fi
       case "$receipt_state:$reported_status" in
         no-op:ok|reconciled:ok|needs-review:needs-review) ;;
         *)

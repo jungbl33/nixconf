@@ -7,6 +7,7 @@ It never creates a collection, changes aliases, or starts a Secret Service.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 import resource
@@ -15,7 +16,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import IO
 
 SERVICE_PATH = "/org/freedesktop/secrets"
@@ -145,7 +146,6 @@ def unlock_keyring(
     """Connect to the existing session bus, verify the login collection, and unlock it."""
     caller_uid = os.getuid()
     wait_deadline = monotonic() + 120
-    op_deadline = wait_deadline
     flags = gio.DBusCallFlags.NO_AUTO_START
 
     def is_transient_glib_error(error: Exception) -> bool:
@@ -153,22 +153,26 @@ def unlock_keyring(
         if remote_name in TRANSIENT_DBUS_ERRORS:
             return True
         io_error_enum = getattr(gio, "IOErrorEnum", None)
-        if io_error_enum is not None:
-            timed_out = getattr(io_error_enum, "TIMED_OUT", None)
-            cancelled = getattr(io_error_enum, "CANCELLED", None)
-            error_code = getattr(error, "code", None)
-            if error_code is not None and error_code in (timed_out, cancelled):
-                return True
+        io_quark_fn = getattr(gio, "io_error_quark", None)
+        matches = getattr(error, "matches", None)
+        if io_error_enum is not None and callable(io_quark_fn) and callable(matches):
+            io_quark = io_quark_fn()
+            for code in (
+                getattr(io_error_enum, "TIMED_OUT", None),
+                getattr(io_error_enum, "CANCELLED", None),
+            ):
+                if code is not None and matches(io_quark, code):
+                    return True
         return False
 
-    def run_stage(
+    @contextlib.contextmanager
+    def stage(
         failure_message: str,
-        action: Callable[[], object],
         *,
         error_cls: type[UnlockError],
-    ):
+    ) -> Iterator[None]:
         try:
-            return action()
+            yield
         except UnlockError:
             raise
         except TimeoutError:
@@ -182,9 +186,11 @@ def unlock_keyring(
         except _ProtocolError:
             raise error_cls(failure_message) from None
 
-    connection = run_stage(
+    with stage(
         "Could not connect to the existing user session bus.",
-        lambda: _run_with_timeout(
+        error_cls=TransientUnlockError,
+    ):
+        connection = _run_with_timeout(
             gio,
             5,
             lambda cancellable: gio.DBusConnection.new_for_address_sync(
@@ -194,9 +200,7 @@ def unlock_keyring(
                 None,
                 cancellable,
             ),
-        ),
-        error_cls=TransientUnlockError,
-    )
+        )
 
     def call(
         destination,
@@ -206,10 +210,9 @@ def unlock_keyring(
         parameters,
         *,
         arity: int,
-        call_deadline: float | None = None,
+        deadline: float,
     ) -> tuple[object, ...]:
-        active_deadline = op_deadline if call_deadline is None else call_deadline
-        remaining = int((active_deadline - monotonic()) * 1000)
+        remaining = int((deadline - monotonic()) * 1000)
         if remaining <= 0:
             raise TimeoutError
         result = connection.call_sync(
@@ -229,7 +232,10 @@ def unlock_keyring(
         return unpacked
 
     try:
-        def wait_for_owner() -> str:
+        with stage(
+            "The existing keyring service did not become available.",
+            error_cls=TransientUnlockError,
+        ):
             while True:
                 try:
                     (resolved_owner,) = call(
@@ -239,11 +245,12 @@ def unlock_keyring(
                         "GetNameOwner",
                         glib.Variant("(s)", ("org.freedesktop.secrets",)),
                         arity=1,
-                        call_deadline=wait_deadline,
+                        deadline=wait_deadline,
                     )
                     if not isinstance(resolved_owner, str) or not resolved_owner:
                         raise _ProtocolError
-                    return resolved_owner
+                    owner = resolved_owner
+                    break
                 except glib.Error as error:
                     if (
                         gio.DBusError.get_remote_error(error)
@@ -255,18 +262,12 @@ def unlock_keyring(
                         raise TimeoutError from None
                     sleep(min(0.25, remaining))
 
-        owner = run_stage(
-            "The existing keyring service did not become available.",
-            wait_for_owner,
-            error_cls=TransientUnlockError,
-        )
         # Grant post-wait verification and unlock calls their own bounded budget
         # so claiming the bus near the end of wait_deadline cannot starve them.
         op_deadline = monotonic() + 15
 
         verify_failure = "The existing login keyring could not be verified."
-
-        def verify_collection() -> tuple[str, bool]:
+        with stage(verify_failure, error_cls=PermanentUnlockError):
             (owner_uid,) = call(
                 BUS_NAME,
                 BUS_PATH,
@@ -274,16 +275,18 @@ def unlock_keyring(
                 "GetConnectionUnixUser",
                 glib.Variant("(s)", (owner,)),
                 arity=1,
+                deadline=op_deadline,
             )
-            if owner_uid != caller_uid:
+            if type(owner_uid) is not int or owner_uid != caller_uid:
                 raise PermanentUnlockError(verify_failure)
-            (login_path,) = call(
+            (login,) = call(
                 owner,
                 SERVICE_PATH,
                 SERVICE_INTERFACE,
                 "ReadAlias",
                 glib.Variant("(s)", ("login",)),
                 arity=1,
+                deadline=op_deadline,
             )
             (default_path,) = call(
                 owner,
@@ -292,26 +295,28 @@ def unlock_keyring(
                 "ReadAlias",
                 glib.Variant("(s)", ("default",)),
                 arity=1,
+                deadline=op_deadline,
             )
             if (
-                not isinstance(login_path, str)
+                not isinstance(login, str)
                 or not isinstance(default_path, str)
-                or not login_path.startswith("/org/freedesktop/secrets/collection/")
-                or login_path == "/org/freedesktop/secrets/collection/session"
-                or login_path != default_path
+                or not login.startswith("/org/freedesktop/secrets/collection/")
+                or login == "/org/freedesktop/secrets/collection/session"
+                or login != default_path
             ):
                 raise PermanentUnlockError(verify_failure)
-            (is_locked,) = call(
+            (locked,) = call(
                 owner,
-                login_path,
+                login,
                 "org.freedesktop.DBus.Properties",
                 "Get",
                 glib.Variant("(ss)", ("org.freedesktop.Secret.Collection", "Locked")),
                 arity=1,
+                deadline=op_deadline,
             )
-            if type(is_locked) is not bool:
+            if type(locked) is not bool:
                 raise PermanentUnlockError(verify_failure)
-            if not is_locked:
+            if not locked:
                 (current_owner,) = call(
                     BUS_NAME,
                     BUS_PATH,
@@ -319,16 +324,11 @@ def unlock_keyring(
                     "GetNameOwner",
                     glib.Variant("(s)", ("org.freedesktop.secrets",)),
                     arity=1,
+                    deadline=op_deadline,
                 )
                 if current_owner != owner:
                     raise PermanentUnlockError(verify_failure)
-            return login_path, is_locked
 
-        login, locked = run_stage(
-            verify_failure,
-            verify_collection,
-            error_cls=PermanentUnlockError,
-        )
         if not locked:
             print("The existing login keyring is already unlocked.", file=stdout)
             return
@@ -341,8 +341,7 @@ def unlock_keyring(
         )
         try:
             unlock_failure = "The existing login keyring could not be unlocked."
-
-            def unlock_collection() -> None:
+            with stage(unlock_failure, error_cls=PermanentUnlockError):
                 (_, session) = call(
                     owner,
                     SERVICE_PATH,
@@ -350,6 +349,7 @@ def unlock_keyring(
                     "OpenSession",
                     glib.Variant("(sv)", ("plain", glib.Variant("s", ""))),
                     arity=2,
+                    deadline=op_deadline,
                 )
                 if not isinstance(session, str) or not session.startswith(
                     "/org/freedesktop/secrets/session/"
@@ -366,6 +366,7 @@ def unlock_keyring(
                             (login, (session, b"", bytes(password), "text/plain; charset=utf8")),
                         ),
                         arity=0,
+                        deadline=op_deadline,
                     )
                     (current_owner,) = call(
                         BUS_NAME,
@@ -374,6 +375,7 @@ def unlock_keyring(
                         "GetNameOwner",
                         glib.Variant("(s)", ("org.freedesktop.secrets",)),
                         arity=1,
+                        deadline=op_deadline,
                     )
                     (current_default,) = call(
                         owner,
@@ -382,6 +384,7 @@ def unlock_keyring(
                         "ReadAlias",
                         glib.Variant("(s)", ("default",)),
                         arity=1,
+                        deadline=op_deadline,
                     )
                     (still_locked,) = call(
                         owner,
@@ -390,6 +393,7 @@ def unlock_keyring(
                         "Get",
                         glib.Variant("(ss)", ("org.freedesktop.Secret.Collection", "Locked")),
                         arity=1,
+                        deadline=op_deadline,
                     )
                     if current_owner != owner or current_default != login or still_locked is not False:
                         raise PermanentUnlockError(unlock_failure)
@@ -409,11 +413,6 @@ def unlock_keyring(
                     except glib.Error:
                         pass
 
-            run_stage(
-                unlock_failure,
-                unlock_collection,
-                error_cls=PermanentUnlockError,
-            )
             print("The existing login keyring is unlocked.", file=stdout)
         finally:
             password[:] = b"\0" * len(password)
@@ -433,14 +432,14 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from gi.repository import Gio, GLib
+    except ImportError:
+        print("PyGObject (gi.repository) is unavailable.", file=sys.stderr)
+        return EXIT_CONFIG
 
-        address = os.environ["DBUS_SESSION_BUS_ADDRESS"]
-    except (ImportError, KeyError):
-        print("Could not connect to the existing user session bus.", file=sys.stderr)
-        return 1
+    address = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
     if not address.strip():
         print("Could not connect to the existing user session bus.", file=sys.stderr)
-        return 1
+        return EXIT_TRANSIENT
 
     credential_path = Path(args[1]) if len(args) == 2 else None
     try:

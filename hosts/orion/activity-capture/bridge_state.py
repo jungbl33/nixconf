@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TypedDict, cast
+from typing import TypedDict, assert_never, cast
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -17,6 +17,7 @@ STATE_SCHEMA = "t3.activity-bridge-state.v2"
 KST = ZoneInfo("Asia/Seoul")
 PORTABLE_ID = re.compile(r"^[A-Za-z0-9._:@/+~-]{1,180}$")
 MAX_EXCERPT = 600
+MAX_ATTACHMENT_SUMMARIES = 8
 MAX_SOURCE_MANIFEST = 512
 UNBOUND_PENDING_TIMEOUT = dt.timedelta(minutes=30)
 BOUND_PENDING_TIMEOUT = dt.timedelta(hours=12)
@@ -35,10 +36,51 @@ class BridgeDataError(BridgeError):
 class CaptureDeferred(BridgeError):
     """A capture failed after its retry payload was durably preserved."""
 
+    def __init__(self, message: str, *, captured_count: int = 0) -> None:
+        super().__init__(message)
+        self.captured_count = captured_count
+
 
 class SourceManifestEntry(TypedDict):
     event_id: str
     occurred_at: str
+
+
+@dataclass(frozen=True)
+class ReadyCapture:
+    event_id: str
+    occurred_at: str
+    payload: JsonObject
+
+
+@dataclass(frozen=True)
+class PendingRunHint:
+    thread_id: str
+    run_id: str
+    user_message_id: str
+    provider: str
+
+    def to_json(self) -> JsonObject:
+        return {
+            "thread_id": self.thread_id,
+            "run_id": self.run_id,
+            "user_message_id": self.user_message_id,
+            "provider": self.provider,
+        }
+
+    @classmethod
+    def from_json(cls, value: object) -> PendingRunHint:
+        if not isinstance(value, dict):
+            raise BridgeDataError("pending run provider hint is malformed")
+        item = cast(JsonObject, value)
+        return cls(
+            thread_id=require_string(item.get("thread_id"), "run_hint.thread_id"),
+            run_id=require_string(item.get("run_id"), "run_hint.run_id"),
+            user_message_id=require_string(
+                item.get("user_message_id"), "run_hint.user_message_id"
+            ),
+            provider=validate_origin(item.get("provider"), "provider"),
+        )
 
 
 @dataclass(frozen=True)
@@ -240,7 +282,7 @@ def _attachment_metadata(
             ),
             limit=100,
         )
-        if index < 8:
+        if index < MAX_ATTACHMENT_SUMMARIES:
             summaries.append(f"{name} [{attachment_type}; {mime_type}]")
     total_count = len(attachments)
     if count_override is not None:
@@ -266,6 +308,54 @@ def _observed_timestamp(
 def _wait_frontier(observed_at: dt.datetime, now: dt.datetime) -> dt.datetime:
     admitted = now.replace(microsecond=0)
     return admitted if admitted > observed_at else observed_at
+
+
+def decode_inbox_record(raw: str, *, entry_name: str) -> tuple[int, InboxRecord, str]:
+    """Decode one inbox JSON envelope into (sequence, InboxRecord, conflict_fingerprint)."""
+    try:
+        decoded = cast(object, json.loads(raw))
+    except json.JSONDecodeError as error:
+        raise BridgeDataError(f"cannot decode inbox entry: {entry_name}") from error
+    if not isinstance(decoded, dict):
+        raise BridgeDataError(f"inbox entry must contain one JSON object: {entry_name}")
+    value = cast(JsonObject, decoded)
+    nested = value.get("event")
+    if isinstance(nested, dict):
+        event = dict(cast(JsonObject, nested))
+        source = value.get("source")
+        source_object = cast(JsonObject, source) if isinstance(source, dict) else None
+        surface_override = value.get("surface")
+        if surface_override is None and source_object is not None:
+            surface_override = source_object.get("surface")
+        provider_override = value.get("provider")
+        if provider_override is None and source_object is not None:
+            provider_override = source_object.get("provider")
+        record = InboxRecord(
+            event=event,
+            surface_override=surface_override,
+            provider_override=provider_override,
+        )
+    else:
+        record = InboxRecord(
+            event=value,
+            surface_override=None,
+            provider_override=None,
+        )
+    sequence = record.event.get("sequence")
+    if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
+        raise BridgeDataError(f"event sequence is invalid: {entry_name}")
+    fingerprint = json.dumps(
+        {
+            "event": record.event,
+            "surface": record.surface_override,
+            "provider": record.provider_override,
+        },
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return sequence, record, fingerprint
 
 
 def parse_inbox_event(
@@ -483,6 +573,7 @@ class PendingExchange:
         if (
             not isinstance(source_sequence, int)
             or isinstance(source_sequence, bool)
+            or source_sequence < 1
             or not isinstance(message_ids, list)
             or not isinstance(attachment_count, int)
             or isinstance(attachment_count, bool)
@@ -503,8 +594,10 @@ class PendingExchange:
             if not isinstance(summary, str):
                 raise BridgeDataError("pending exchange is malformed")
             parsed_attachment_summaries.append(summary)
-        if len(parsed_attachment_summaries) > 8:
+        if len(parsed_attachment_summaries) > MAX_ATTACHMENT_SUMMARIES:
             raise BridgeDataError("pending attachment metadata exceeds its bound")
+        if attachment_count < len(parsed_attachment_summaries):
+            raise BridgeDataError("pending exchange attachment count is malformed")
         return cls(
             user_event_id=require_string(item.get("user_event_id"), "user_event_id"),
             thread_id=require_string(item.get("thread_id"), "thread_id"),
@@ -626,7 +719,8 @@ class BridgeState:
     last_sequence: int = 0
     pending: dict[str, PendingExchange] = field(default_factory=dict)
     active_turns: dict[str, str] = field(default_factory=dict)
-    ready: list[JsonObject] = field(default_factory=list)
+    ready: list[ReadyCapture] = field(default_factory=list)
+    pending_run_providers: dict[str, PendingRunHint] = field(default_factory=dict)
 
     def source_manifest(self) -> dict[str, SourceManifestEntry]:
         manifest: dict[str, SourceManifestEntry] = {}
@@ -636,14 +730,10 @@ class BridgeState:
                 "event_id": event_id,
                 "occurred_at": item.occurred_at,
             }
-        for payload in self.ready:
-            event_id = require_string(payload.get("event_id"), "ready.event_id")
-            occurred_at = require_timestamp(
-                payload.get("occurred_at"), "ready.occurred_at"
-            )
-            manifest[event_id] = {
-                "event_id": event_id,
-                "occurred_at": occurred_at,
+        for ready_item in self.ready:
+            manifest[ready_item.event_id] = {
+                "event_id": ready_item.event_id,
+                "occurred_at": ready_item.occurred_at,
             }
         return manifest
 
@@ -661,11 +751,11 @@ class BridgeState:
             item.activity_event_id == activity_event_id
             for item in self.pending.values()
         ) or any(
-            payload.get("event_id") == activity_event_id for payload in self.ready
+            ready_item.event_id == activity_event_id for ready_item in self.ready
         )
 
     def peek_ready(self) -> JsonObject | None:
-        return self.ready[0] if self.ready else None
+        return self.ready[0].payload if self.ready else None
 
     def ack_ready(self) -> None:
         _ = self.ready.pop(0)
@@ -689,7 +779,12 @@ class BridgeState:
                 raise BridgeDataError("duplicate active event identity")
             if self.active_event_count() >= manifest_capacity:
                 return False
-        self.apply_event(event, sequence=sequence, now=now)
+        self._apply_event(
+            event,
+            sequence=sequence,
+            manifest_capacity=manifest_capacity,
+            now=now,
+        )
         self.last_sequence = sequence
         return True
 
@@ -719,7 +814,14 @@ class BridgeState:
             return
         if pending.turn_id is not None:
             self._prune_active_turn(pending.thread_id, pending.turn_id)
-        self.ready.append(build_capture_payload(pending, now=now))
+        payload = build_capture_payload(pending, now=now)
+        self.ready.append(
+            ReadyCapture(
+                event_id=pending.activity_event_id,
+                occurred_at=pending.occurred_at,
+                payload=payload,
+            )
+        )
 
     def _finalize_thread(self, thread_id: str, *, now: dt.datetime) -> None:
         event_ids = [
@@ -729,6 +831,12 @@ class BridgeState:
         ]
         for event_id in event_ids:
             self._finalize(event_id, now=now)
+        for key in [
+            hint_key
+            for hint_key, hint in self.pending_run_providers.items()
+            if hint.thread_id == thread_id
+        ]:
+            _ = self.pending_run_providers.pop(key, None)
 
     def finalize_expired(self, now: dt.datetime) -> int:
         expired = [
@@ -769,133 +877,175 @@ class BridgeState:
         pending.observe(observed_at, now=now)
         self.active_turns[thread_id] = turn_id
 
-    def apply_event(
-        self, event: BridgeEvent, *, sequence: int, now: dt.datetime
+    def _find_run_provider_hint(
+        self, *, thread_id: str, message_id: str, turn_id: str | None
+    ) -> PendingRunHint | None:
+        if turn_id is not None:
+            by_run = self.pending_run_providers.get(f"{thread_id}\0{turn_id}")
+            if by_run is not None:
+                return by_run
+        for hint in self.pending_run_providers.values():
+            if hint.thread_id == thread_id and hint.user_message_id == message_id:
+                return hint
+        return None
+
+    def _apply_event(
+        self,
+        event: BridgeEvent,
+        *,
+        sequence: int,
+        manifest_capacity: int,
+        now: dt.datetime,
     ) -> None:
-        if isinstance(event, IgnoredEvent):
-            return
-        if isinstance(event, ThreadSettledEvent):
-            self._finalize_thread(event.thread_id, now=now)
-            return
-        if isinstance(event, UserMessageEvent):
-            if event.event_id in self.pending or self.has_active_event(
-                event.activity_event_id
-            ):
-                raise BridgeDataError("duplicate active event identity")
-            occurred_dt = parse_timestamp(event.occurred_at, "occurred_at")
-            self.pending[event.event_id] = PendingExchange(
-                user_event_id=event.event_id,
-                thread_id=event.thread_id,
-                user_message_id=event.message_id,
-                source_sequence=sequence,
-                occurred_at=event.occurred_at,
-                surface=event.surface,
-                provider=event.provider,
-                user_text=event.user_text,
-                assistant_text="",
-                assistant_message_ids=[],
-                attachment_count=event.attachment_count,
-                attachment_summaries=list(event.attachment_summaries),
-                turn_requested=False,
+        match event:
+            case IgnoredEvent():
+                return
+            case ThreadSettledEvent():
+                self._finalize_thread(event.thread_id, now=now)
+                return
+            case UserMessageEvent():
+                occurred_dt = parse_timestamp(event.occurred_at, "occurred_at")
+                hint = self._find_run_provider_hint(
+                    thread_id=event.thread_id,
+                    message_id=event.message_id,
+                    turn_id=event.turn_id,
+                )
+                resolved_provider = hint.provider if hint is not None else event.provider
                 # V2 may emit run.created before the initial message; queued
                 # messages are bound later by run.userMessageId instead.
-                turn_id=event.turn_id,
-                # Keep occurred_at as source evidence, but start inactivity at
-                # admission so an old backfill page can meet its following page.
-                last_observed_at=_wait_frontier(occurred_dt, now),
-            )
-            return
-        if isinstance(event, AssistantMessageEvent):
-            matches = self._pending_for_turn(event.thread_id, event.turn_id)
-            if len(matches) != 1:
-                return
-            current_pending = matches[0][1]
-            current_pending.observe(event.observed_at, now=now)
-            if event.message_id not in current_pending.assistant_message_ids:
-                current_pending.assistant_message_ids.append(event.message_id)
-            if event.streaming or event.text:
-                current_pending.assistant_text = (
-                    current_pending.assistant_text + event.text
-                )[:MAX_EXCERPT]
-            return
-        if isinstance(event, RunEvent):
-            rebound_from: set[str] = set()
-            for pending in self.pending.values():
-                if pending.thread_id != event.thread_id:
-                    continue
-                if pending.user_message_id == event.user_message_id:
-                    if pending.turn_id is not None and pending.turn_id != event.run_id:
-                        rebound_from.add(pending.turn_id)
-                    pending.turn_id = event.run_id
-                if pending.turn_id == event.run_id:
-                    if event.provider is not None:
-                        pending.provider = event.provider
-                    pending.observe(event.observed_at, now=now)
-            for previous_turn_id in rebound_from:
-                self._prune_active_turn(event.thread_id, previous_turn_id)
-            if event.status in {
-                "completed",
-                "interrupted",
-                "failed",
-                "cancelled",
-                "rolled_back",
-            }:
-                # Steering can put several human messages in one V2 run.
-                # Preserve every utterance, without guessing which ambiguous
-                # assistant response belongs to which human message.
-                for event_id, _ in self._pending_for_turn(event.thread_id, event.run_id):
-                    self._finalize(event_id, now=now)
-            return
-        if isinstance(event, TurnStartEvent):
-            matches = [
-                item
-                for item in self.pending.values()
-                if item.thread_id == event.thread_id
-                and item.user_message_id == event.message_id
-            ]
-            if len(matches) == 1:
-                matches[0].turn_requested = True
-                matches[0].observe(event.observed_at, now=now)
-            return
-        if isinstance(event, TurnInterruptEvent):
-            turn_id = (
-                event.turn_id
-                if event.turn_id is not None
-                else self.active_turns.get(event.thread_id)
-            )
-            if turn_id is not None:
-                matches = self._pending_for_turn(event.thread_id, turn_id)
-                if len(matches) == 1:
-                    self._finalize(matches[0][0], now=now)
-            return
-        if isinstance(event, SessionSetEvent):
-            if (
-                event.status in {"starting", "running"}
-                and event.active_turn_id is not None
-            ):
-                self._map_running_turn(
+                resolved_turn_id = (
+                    event.turn_id
+                    if event.turn_id is not None
+                    else (hint.run_id if hint is not None else None)
+                )
+                self.pending[event.event_id] = PendingExchange(
+                    user_event_id=event.event_id,
                     thread_id=event.thread_id,
-                    turn_id=event.active_turn_id,
-                    provider=event.provider,
-                    observed_at=event.observed_at,
-                    now=now,
+                    user_message_id=event.message_id,
+                    source_sequence=sequence,
+                    occurred_at=event.occurred_at,
+                    surface=event.surface,
+                    provider=resolved_provider,
+                    user_text=event.user_text,
+                    assistant_text="",
+                    assistant_message_ids=[],
+                    attachment_count=event.attachment_count,
+                    attachment_summaries=list(event.attachment_summaries),
+                    turn_requested=False,
+                    turn_id=resolved_turn_id,
+                    # Keep occurred_at as source evidence, but start inactivity at
+                    # admission so an old backfill page can meet its following page.
+                    last_observed_at=_wait_frontier(occurred_dt, now),
                 )
                 return
-            if event.status in {"ready", "interrupted", "stopped", "error"}:
-                terminal_turn = event.active_turn_id or self.active_turns.get(
-                    event.thread_id
-                )
-                if terminal_turn is not None:
-                    matches = self._pending_for_turn(event.thread_id, terminal_turn)
-                    if len(matches) == 1:
+            case AssistantMessageEvent():
+                matches = self._pending_for_turn(event.thread_id, event.turn_id)
+                if len(matches) != 1:
+                    return
+                current_pending = matches[0][1]
+                current_pending.observe(event.observed_at, now=now)
+                if event.message_id not in current_pending.assistant_message_ids:
+                    current_pending.assistant_message_ids.append(event.message_id)
+                if event.streaming or event.text:
+                    current_pending.assistant_text = (
+                        current_pending.assistant_text + event.text
+                    )[:MAX_EXCERPT]
+                return
+            case RunEvent():
+                rebound_from: set[str] = set()
+                for pending in self.pending.values():
+                    if pending.thread_id != event.thread_id:
+                        continue
+                    if pending.user_message_id == event.user_message_id:
+                        if pending.turn_id is not None and pending.turn_id != event.run_id:
+                            rebound_from.add(pending.turn_id)
+                        pending.turn_id = event.run_id
+                    if pending.turn_id == event.run_id:
                         if event.provider is not None:
-                            matches[0][1].provider = event.provider
-                        matches[0][1].observe(event.observed_at, now=now)
+                            pending.provider = event.provider
+                        pending.observe(event.observed_at, now=now)
+                for previous_turn_id in rebound_from:
+                    self._prune_active_turn(event.thread_id, previous_turn_id)
+                run_key = f"{event.thread_id}\0{event.run_id}"
+                if event.status in {
+                    "completed",
+                    "interrupted",
+                    "failed",
+                    "cancelled",
+                    "rolled_back",
+                }:
+                    _ = self.pending_run_providers.pop(run_key, None)
+                    # Steering can put several human messages in one V2 run.
+                    # Preserve every utterance, without guessing which ambiguous
+                    # assistant response belongs to which human message.
+                    for event_id, _ in self._pending_for_turn(
+                        event.thread_id, event.run_id
+                    ):
+                        self._finalize(event_id, now=now)
+                elif event.provider is not None:
+                    self.pending_run_providers[run_key] = PendingRunHint(
+                        thread_id=event.thread_id,
+                        run_id=event.run_id,
+                        user_message_id=event.user_message_id,
+                        provider=event.provider,
+                    )
+                    while len(self.pending_run_providers) > manifest_capacity:
+                        oldest_key = next(iter(self.pending_run_providers))
+                        _ = self.pending_run_providers.pop(oldest_key)
+                return
+            case TurnStartEvent():
+                matches = [
+                    item
+                    for item in self.pending.values()
+                    if item.thread_id == event.thread_id
+                    and item.user_message_id == event.message_id
+                ]
+                if len(matches) == 1:
+                    matches[0].turn_requested = True
+                    matches[0].observe(event.observed_at, now=now)
+                return
+            case TurnInterruptEvent():
+                turn_id = (
+                    event.turn_id
+                    if event.turn_id is not None
+                    else self.active_turns.get(event.thread_id)
+                )
+                if turn_id is not None:
+                    matches = self._pending_for_turn(event.thread_id, turn_id)
+                    if len(matches) == 1:
                         self._finalize(matches[0][0], now=now)
-                _ = self.active_turns.pop(event.thread_id, None)
+                return
+            case SessionSetEvent():
+                if (
+                    event.status in {"starting", "running"}
+                    and event.active_turn_id is not None
+                ):
+                    self._map_running_turn(
+                        thread_id=event.thread_id,
+                        turn_id=event.active_turn_id,
+                        provider=event.provider,
+                        observed_at=event.observed_at,
+                        now=now,
+                    )
+                    return
+                if event.status in {"ready", "interrupted", "stopped", "error"}:
+                    terminal_turn = event.active_turn_id or self.active_turns.get(
+                        event.thread_id
+                    )
+                    if terminal_turn is not None:
+                        matches = self._pending_for_turn(event.thread_id, terminal_turn)
+                        if len(matches) == 1:
+                            if event.provider is not None:
+                                matches[0][1].provider = event.provider
+                            matches[0][1].observe(event.observed_at, now=now)
+                            self._finalize(matches[0][0], now=now)
+                    _ = self.active_turns.pop(event.thread_id, None)
+                return
+            case _:
+                assert_never(event)
 
     def to_json(self) -> JsonObject:
-        return {
+        encoded: JsonObject = {
             "schema": STATE_SCHEMA,
             "last_sequence": self.last_sequence,
             "pending": {
@@ -903,9 +1053,15 @@ class BridgeState:
                 for user_event_id, item in self.pending.items()
             },
             "active_turns": dict(self.active_turns),
-            "ready": list(self.ready),
+            "ready": [item.payload for item in self.ready],
             "source_manifest": self.source_manifest(),
         }
+        if self.pending_run_providers:
+            encoded["pending_run_providers"] = {
+                key: hint.to_json()
+                for key, hint in self.pending_run_providers.items()
+            }
+        return encoded
 
     @classmethod
     def from_json(
@@ -925,6 +1081,7 @@ class BridgeState:
         active_turns_value = value.get("active_turns")
         ready_value = value.get("ready")
         manifest_value = value.get("source_manifest")
+        run_providers_value = value.get("pending_run_providers")
         if (
             not isinstance(last_sequence, int)
             or isinstance(last_sequence, bool)
@@ -933,6 +1090,10 @@ class BridgeState:
             or not isinstance(active_turns_value, dict)
             or not isinstance(ready_value, list)
             or not isinstance(manifest_value, dict)
+            or (
+                run_providers_value is not None
+                and not isinstance(run_providers_value, dict)
+            )
         ):
             raise BridgeDataError("malformed bridge state")
 
@@ -963,22 +1124,46 @@ class BridgeState:
                 require_string(turn_id, "active turn id")
             )
 
-        ready: list[JsonObject] = []
+        ready: list[ReadyCapture] = []
         ready_ids: set[str] = set()
         for raw_payload in cast(list[object], ready_value):
             if not isinstance(raw_payload, dict):
                 raise BridgeDataError("ready capture payload is malformed")
             payload = cast(JsonObject, raw_payload)
             event_id = require_string(payload.get("event_id"), "ready.event_id")
-            _ = require_timestamp(payload.get("occurred_at"), "ready.occurred_at")
+            occurred_at = require_timestamp(
+                payload.get("occurred_at"), "ready.occurred_at"
+            )
             ready_ids.add(event_id)
-            ready.append(payload)
+            ready.append(
+                ReadyCapture(
+                    event_id=event_id,
+                    occurred_at=occurred_at,
+                    payload=payload,
+                )
+            )
         if len(ready_ids) != len(ready):
             raise BridgeDataError("ready queue contains a duplicate event identity")
         if not pending_activity_ids.isdisjoint(ready_ids):
             raise BridgeDataError(
                 "pending and ready queues share an active event identity"
             )
+
+        pending_run_providers: dict[str, PendingRunHint] = {}
+        if run_providers_value is not None:
+            run_providers_obj = cast(dict[object, object], run_providers_value)
+            if len(run_providers_obj) > manifest_capacity:
+                raise BridgeDataError("pending run providers exceed capacity")
+            for raw_key, raw_hint in run_providers_obj.items():
+                if not isinstance(raw_key, str):
+                    raise BridgeDataError("pending run provider key is malformed")
+                hint = PendingRunHint.from_json(raw_hint)
+                expected_key = f"{hint.thread_id}\0{hint.run_id}"
+                if raw_key != expected_key:
+                    raise BridgeDataError(
+                        "pending run provider key does not match its hint"
+                    )
+                pending_run_providers[raw_key] = hint
 
         disk_manifest: dict[str, SourceManifestEntry] = {}
         manifest_object = cast(dict[object, object], manifest_value)
@@ -997,6 +1182,7 @@ class BridgeState:
             pending=pending,
             active_turns=active_turns,
             ready=ready,
+            pending_run_providers=pending_run_providers,
         )
         expected_manifest = state.source_manifest()
         if disk_manifest != expected_manifest:

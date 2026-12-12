@@ -172,6 +172,10 @@ in
                         "elif mode == 'preflight-error':\n"
                         "    print(json.dumps({'ok': False, 'error': {'code': 'INTERNAL_ERROR', 'message': 'locked'}}))\n"
                         "    sys.exit(70)\n"
+                        "elif mode == 'unexpected-state':\n"
+                        "    print(json.dumps({'ok': True, 'result': {'state': 'failed'}}))\n"
+                        "elif mode == 'ok-false-preflight':\n"
+                        "    print(json.dumps({'ok': False, 'result': {'state': 'reconciled'}}))\n"
                         "else:\n"
                         "    sys.exit(2)\n",
                         encoding="utf-8",
@@ -248,6 +252,13 @@ in
             # B2. Operational preflight failure (non-CONVERSATION_NOT_FOUND) fails closed without Codex.
             res = run_harness("preflight-error")
             assert res.returncode == 70 and not codex_capture.exists(), res.stderr
+
+            # B3. Unexpected receipt state or ok!=true in exit-0 preflight fails closed without Codex.
+            res = run_harness("unexpected-state")
+            assert res.returncode != 0 and not codex_capture.exists(), res.stderr
+            assert "unexpected receipt state" in res.stderr, res.stderr
+            res = run_harness("ok-false-preflight")
+            assert res.returncode != 0 and not codex_capture.exists(), res.stderr
 
             # C. Existing reconciled receipt short-circuits without invoking Codex.
             res = run_harness("existing-reconciled")

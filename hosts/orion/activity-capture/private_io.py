@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -79,13 +80,19 @@ def read_private_text(
     flags = os.O_RDONLY | os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
     try:
         descriptor = os.open(path, flags)
     except FileNotFoundError:
         raise
     except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EISDIR):
+            raise PrivateIoError(
+                f"{label} must be a caller-owned regular file with mode 0600"
+            ) from error
         raise PrivateIoError(
-            f"{label} must be a caller-owned regular file with mode 0600"
+            f"cannot open {label}: {error.strerror or error}"
         ) from error
     try:
         require_private_file_details(os.fstat(descriptor), label)
@@ -102,7 +109,7 @@ def read_private_text(
 
 def fsync_directory(path: Path) -> None:
     """Flush directory entry updates to durable storage."""
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         os.fsync(descriptor)
     finally:
@@ -160,8 +167,12 @@ def exclusive_lock(
     try:
         descriptor = os.open(lock_path, flags, 0o600)
     except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EISDIR):
+            raise PrivateIoError(
+                f"{label} must be a caller-owned regular file with mode 0600"
+            ) from error
         raise PrivateIoError(
-            f"{label} must be a caller-owned regular file with mode 0600"
+            f"cannot open {label}: {error.strerror or error}"
         ) from error
     try:
         require_private_file_details(os.fstat(descriptor), label)

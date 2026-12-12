@@ -45,9 +45,14 @@ class Variant:
 
 
 class BusError(Exception):
-    def __init__(self, name, message="fixture remote error"):
+    def __init__(self, name, message="fixture remote error", *, domain=None, code=None):
         super().__init__(message)
         self.remote_name = name
+        self.domain = domain
+        self.code = code
+
+    def matches(self, domain, code):
+        return self.domain == domain and self.code == code
 
 
 BUS_ADDRESS = "unix:path=/fixture-only/bus"
@@ -152,6 +157,8 @@ class FakeBus:
             ),
             DBusConnection=types.SimpleNamespace(new_for_address_sync=connect),
             DBusError=types.SimpleNamespace(get_remote_error=lambda error: error.remote_name),
+            IOErrorEnum=types.SimpleNamespace(TIMED_OUT=24, CANCELLED=19),
+            io_error_quark=lambda: "g-io-error-quark",
         )
 
     def sleep(self, seconds):
@@ -342,11 +349,13 @@ class UnlockTests(unittest.TestCase):
         self.assertNotIn("OpenSession", bus.methods())
 
     def test_transient_dbus_timeout_during_verify_or_unlock_exits_transient_not_config(self):
-        for fail_method, exc in (
-            ("ReadAlias", BusError("org.freedesktop.DBus.Error.NoReply", "timed out")),
-            ("UnlockWithMasterPassword", TimeoutError("deadline expired")),
+        for fail_method, exc, expected_code in (
+            ("ReadAlias", BusError("org.freedesktop.DBus.Error.NoReply", "timed out"), program.EXIT_TRANSIENT),
+            ("ReadAlias", BusError(None, "io timed out", domain="g-io-error-quark", code=24), program.EXIT_TRANSIENT),
+            ("ReadAlias", BusError(None, "dbus spawn config invalid", domain="g-dbus-error-quark", code=24), program.EXIT_CONFIG),
+            ("UnlockWithMasterPassword", TimeoutError("deadline expired"), program.EXIT_TRANSIENT),
         ):
-            with self.subTest(method=fail_method, exc=type(exc).__name__):
+            with self.subTest(method=fail_method, domain=getattr(exc, "domain", None), exc=type(exc).__name__):
                 class TimeoutBus(FakeBus):
                     def call_sync(self, destination, path, interface, method, parameters, *rest):
                         if method == fail_method:
@@ -355,7 +364,7 @@ class UnlockTests(unittest.TestCase):
 
                 bus = TimeoutBus()
                 code, _, _ = self.run_program(bus, stdin=bus.password)
-                self.assertEqual(code, program.EXIT_TRANSIENT)
+                self.assertEqual(code, expected_code)
 
     def test_slow_owner_wait_does_not_starve_post_wait_verify_and_unlock(self):
         bus = FakeBus()

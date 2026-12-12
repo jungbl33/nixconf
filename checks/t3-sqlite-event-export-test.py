@@ -554,6 +554,27 @@ class V2ActivityReplayTests(unittest.TestCase):
         self.assertIn("claudeAgent 제공자가 응답했다.", self.captured[1]["summary"])
         self.assertIn("claudeAgent 제공자의 응답이다.", self.captured[1]["utterances"][1]["summary"])
 
+    def test_v2_run_created_before_message_preserves_provider_across_null_completion(self):
+        self.run_event(
+            "running",
+            message_id="q-early",
+            run_id="run-early",
+            event_type="run.created",
+            provider_instance_id="antigravity",
+        )
+        self.message("q-early", run_id="run-early")
+        self.message("a-early", "assistant", run_id="run-early", text="early answer")
+        self.run_event(
+            "completed",
+            message_id="q-early",
+            run_id="run-early",
+            event_type="run.updated",
+            provider_instance_id=None,
+        )
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        self.assertEqual(self.captured[0]["provider"], "antigravity")
+
 
 if __name__ == "__main__":
     _ = unittest.main()

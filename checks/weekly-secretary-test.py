@@ -347,6 +347,85 @@ class WeeklySecretaryTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("codex profile missing", stderr.getvalue())
 
+    def test_capture_gap_pinned_owner_outside_attention_limit_is_excluded_from_writes(self) -> None:
+        audit_result = {
+            "attention_owners": [
+                "Logs/2026/W01.md",
+                "Logs/2026/W02.md",
+                "Logs/2026/W03.md",
+            ],
+            "capture_gap_owners": ["Logs/2026/W01.md"],
+            "synthesis_stale_owners": ["Logs/2026/W02.md"],
+            "attention_owner_count": 3,
+            "attention_owners_truncated": False,
+        }
+        inv = SECRETARY.build_owner_inventory(
+            audit_result,
+            current_owner="Logs/2026/W04.md",
+            previous_owner="Logs/2026/W01.md",
+            attention_limit=1,
+        )
+        self.assertIn("Logs/2026/W01.md", inv["capture_gaps"])
+        self.assertNotIn("Logs/2026/W01.md", inv["owners"])
+        with self.assertRaisesRegex(SECRETARY.SecretaryError, "attention_limit must be positive"):
+            SECRETARY.build_owner_inventory(
+                audit_result,
+                current_owner="Logs/2026/W04.md",
+                previous_owner="Logs/2026/W03.md",
+                attention_limit=0,
+            )
+
+    def test_non_6_process_exit_with_body_exit_code_6_still_fails(self) -> None:
+        now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(SECRETARY.SecretaryError) as ctx:
+                SECRETARY.run_secretary(
+                    audit_fn=_clean_audit_factory([]),
+                    get_activity_fn=lambda _owner, _purpose: (
+                        70,
+                        {
+                            "ok": True,
+                            "exit_code": 6,
+                            "result": {
+                                "exists": True,
+                                "dirty": False,
+                                "event_count": 0,
+                                "diagnostics": ["spoofed"],
+                            },
+                        },
+                    ),
+                    invoke_codex_fn=lambda _p, _o: self.fail("codex must not run"),
+                    prompt_template="owners=@@OWNERS_JSON@@",
+                    now_dt=now_dt,
+                    runtime_parent=Path(td),
+                )
+            self.assertEqual(ctx.exception.exit_code, 70)
+
+    def test_invalid_utf8_codex_output_raises_secretary_error(self) -> None:
+        now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
+        current_owner = SECRETARY.owner_for_date(now_dt)
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaisesRegex(SECRETARY.SecretaryError, "failed to read Codex output"):
+                SECRETARY.run_secretary(
+                    audit_fn=_clean_audit_factory([]),
+                    get_activity_fn=lambda owner, _purpose: (
+                        0,
+                        {
+                            "ok": True,
+                            "result": {
+                                "exists": True,
+                                "dirty": owner == current_owner,
+                                "event_count": 1 if owner == current_owner else 0,
+                                "diagnostics": [],
+                            },
+                        },
+                    ),
+                    invoke_codex_fn=lambda _p, out_path: out_path.write_bytes(b"\xff\xfe"),
+                    prompt_template="owners=@@OWNERS_JSON@@",
+                    now_dt=now_dt,
+                    runtime_parent=Path(td),
+                )
+
 
 if __name__ == "__main__":
     _ = unittest.main()

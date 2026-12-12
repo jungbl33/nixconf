@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -1212,6 +1214,75 @@ class ActivityBridgeTests(unittest.TestCase):
                 BRIDGE.BridgeDataError, "source manifest does not match"
             ):
                 _ = bridge.inspect_once()
+
+    def test_mid_batch_capture_deferred_preserves_committed_count(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            for seq, (eid, mid, tid) in enumerate(
+                [("u1", "m1", "t1"), ("u2", "m2", "t2")], start=1
+            ):
+                write_private_json(
+                    inbox / f"{seq * 2 - 1}.json",
+                    message_event(
+                        seq * 2 - 1,
+                        eid,
+                        role="user",
+                        text=f"msg {eid}",
+                        streaming=False,
+                        message_id=mid,
+                        thread_id=tid,
+                    ),
+                )
+                write_private_json(
+                    inbox / f"{seq * 2}.json",
+                    _thread_event(seq * 2, f"s-{eid}", "thread.settled", {"threadId": tid}),
+                )
+
+            calls = 0
+
+            def fail_on_second(_payload: JsonObject) -> object:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise BRIDGE.CaptureDeferred("transient second failure")
+                return {"ok": True}
+
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=fail_on_second,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            rc, report = BRIDGE.run_bounded_capture(
+                bridge,
+                audit_fn=lambda _phase, _events: {
+                    "ok": True,
+                    "operation": "activity.audit",
+                    "result": {"status": "audited"},
+                },
+            )
+            self.assertEqual(rc, 75)
+            self.assertEqual(report["captured_exchanges"], 1)
+
+    def test_invalid_surface_in_cli_capture_mode_returns_exit_65_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                rc = BRIDGE.main([
+                    "--inbox", str(root / "inbox"),
+                    "--state", str(root / "state" / "bridge.json"),
+                    "--secondbrain-cli", str(root / "sb"),
+                    "--vault-root", str(root / "vault"),
+                    "--secondbrain-state-root", str(root / "sb-state"),
+                    "--surface", "bad`surface",
+                    "--mode", "capture",
+                ])
+            self.assertEqual(rc, 65)
+            self.assertIn("reserved Markdown token", stderr.getvalue())
 
 
 if __name__ == "__main__":

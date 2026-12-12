@@ -18,7 +18,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import cast, final
@@ -38,6 +38,7 @@ from bridge_state import (  # noqa: E402
     JsonObject,
     PendingExchange,
     SourceManifestEntry,
+    decode_inbox_record,
     parse_inbox_event,
     require_string,
     validate_origin,
@@ -120,40 +121,16 @@ def _now() -> dt.datetime:
     return dt.datetime.now(tz=KST)
 
 
-def _load_json_file(path: Path) -> InboxRecord:
+def _load_inbox_entry(path: Path) -> tuple[int, InboxRecord, str]:
     try:
         raw = read_private_text(
             path,
             f"inbox entry {path.name}",
             unreadable_message=f"cannot decode inbox entry: {path.name}",
         )
-        decoded = cast(object, json.loads(raw))
-    except (FileNotFoundError, json.JSONDecodeError) as error:
+    except FileNotFoundError as error:
         raise BridgeDataError(f"cannot decode inbox entry: {path.name}") from error
-    if not isinstance(decoded, dict):
-        raise BridgeDataError(f"inbox entry must contain one JSON object: {path.name}")
-    value = cast(JsonObject, decoded)
-    nested = value.get("event")
-    if isinstance(nested, dict):
-        event = dict(cast(JsonObject, nested))
-        source = value.get("source")
-        source_object = cast(JsonObject, source) if isinstance(source, dict) else None
-        surface_override = value.get("surface")
-        if surface_override is None and source_object is not None:
-            surface_override = source_object.get("surface")
-        provider_override = value.get("provider")
-        if provider_override is None and source_object is not None:
-            provider_override = source_object.get("provider")
-        return InboxRecord(
-            event=event,
-            surface_override=surface_override,
-            provider_override=provider_override,
-        )
-    return InboxRecord(
-        event=value,
-        surface_override=None,
-        provider_override=None,
-    )
+    return decode_inbox_record(raw, entry_name=path.name)
 
 
 def _load_state(path: Path, *, manifest_capacity: int = MAX_SOURCE_MANIFEST) -> BridgeState:
@@ -176,13 +153,6 @@ def _atomic_state_write(path: Path, state_value: BridgeState) -> None:
     )
 
 
-def _event_sequence(event: Mapping[str, object], path: Path) -> int:
-    sequence = event.get("sequence")
-    if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
-        raise BridgeDataError(f"event sequence is invalid: {path.name}")
-    return sequence
-
-
 @final
 class ActivityBridge:
     """One serialized, replay-safe drain of an immutable T3 event inbox."""
@@ -192,7 +162,7 @@ class ActivityBridge:
         *,
         inbox: Path,
         state_path: Path,
-        capture: Capture,
+        capture: Capture | None = None,
         lock_path: Path | None = None,
         surface: str = "t3",
         provider: str = "codex",
@@ -219,16 +189,29 @@ class ActivityBridge:
         return now
 
     def _retry_ready(self, state_value: BridgeState) -> int:
+        if self.capture is None:
+            raise BridgeError("capture client is required for capture operations")
         captured = 0
         while (payload := state_value.peek_ready()) is not None:
             try:
                 result = self.capture(payload)
                 if result is False:
-                    raise CaptureDeferred("capture callback rejected the payload")
-            except (BridgeDataError, CaptureDeferred):
+                    raise CaptureDeferred(
+                        "capture callback rejected the payload",
+                        captured_count=captured,
+                    )
+            except BridgeDataError:
+                raise
+            except CaptureDeferred as error:
+                if captured > 0 and error.captured_count == 0:
+                    raise CaptureDeferred(
+                        str(error), captured_count=captured
+                    ) from error
                 raise
             except (OSError, RuntimeError) as error:
-                raise CaptureDeferred(str(error)) from error
+                raise CaptureDeferred(
+                    str(error), captured_count=captured
+                ) from error
             state_value.ack_ready()
             _atomic_state_write(self.state_path, state_value)
             captured += 1
@@ -255,24 +238,17 @@ class ActivityBridge:
             raise BridgeDataError(str(error)) from error
 
     def _prepare_state(self, state_value: BridgeState) -> tuple[int, int, bool]:
-        loaded: list[tuple[int, Path, InboxRecord]] = []
+        loaded: list[tuple[int, Path, InboxRecord, str]] = []
         for path in self.inbox.glob("*.json"):
-            record = _load_json_file(path)
-            loaded.append((_event_sequence(record.event, path), path, record))
+            sequence, record, fingerprint = _load_inbox_entry(path)
+            loaded.append((sequence, path, record, fingerprint))
         loaded.sort(key=lambda item: (item[0], item[1].name))
 
         processed = 0
         more_input = False
         unlink_paths: list[Path] = []
         seen_batch: dict[int, str] = {}
-        for sequence, path, record in loaded:
-            fingerprint = serialize_json(
-                {
-                    "event": record.event,
-                    "surface": record.surface_override,
-                    "provider": record.provider_override,
-                }
-            )
+        for sequence, path, record, fingerprint in loaded:
             prior = seen_batch.get(sequence)
             if prior is not None and prior != fingerprint:
                 raise BridgeDataError(
@@ -537,6 +513,7 @@ def run_bounded_capture(
             captured_this = capture_report.captured_exchanges
         except CaptureDeferred as error:
             deferred_reason = str(error)
+            captured_total += error.captured_count
 
         post_inspection = bridge.inspect_once()
         post_audit: JsonObject | None = None
@@ -694,29 +671,48 @@ def _parse_args(argv: list[str] | None) -> CliNamespace:
     return args
 
 
-def _unused_capture(_payload: JsonObject) -> object:
-    raise AssertionError("local-only mode must not invoke capture")
+def _run_preflight_cmd(preflight_path: Path) -> None:
+    try:
+        proc = subprocess.run(
+            [str(preflight_path)],
+            stdout=sys.stderr,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BridgeError(f"preflight {preflight_path} could not run: {error}") from error
+    if proc.returncode != 0:
+        exit_code = 128 + abs(proc.returncode) if proc.returncode < 0 else proc.returncode
+        raise PreflightFailedError(
+            f"preflight {preflight_path} failed with exit {exit_code}",
+            exit_code=exit_code,
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    capture_client: SecondBrainCliCapture | None = None
-    if args.mode not in LOCAL_ONLY_MODES:
-        assert args.secondbrain_cli is not None
-        assert args.vault_root is not None
-        assert args.secondbrain_state_root is not None
-        capture_client = SecondBrainCliCapture(
-            executable=args.secondbrain_cli,
-            vault_root=args.vault_root,
-            state_root=args.secondbrain_state_root,
-            surface=args.surface,
-        )
     try:
+        capture_client: SecondBrainCliCapture | None = None
+        if args.mode not in LOCAL_ONLY_MODES:
+            if (
+                args.secondbrain_cli is None
+                or args.vault_root is None
+                or args.secondbrain_state_root is None
+            ):
+                raise BridgeDataError(
+                    f"--mode {args.mode} requires SecondBrain CLI paths"
+                )
+            capture_client = SecondBrainCliCapture(
+                executable=args.secondbrain_cli,
+                vault_root=args.vault_root,
+                state_root=args.secondbrain_state_root,
+                surface=args.surface,
+            )
         bridge = ActivityBridge(
             inbox=args.inbox,
             state_path=args.state,
             lock_path=args.lock,
-            capture=capture_client if capture_client is not None else _unused_capture,
+            capture=capture_client,
             surface=args.surface,
             provider=args.provider,
             manifest_capacity=args.manifest_capacity,
@@ -731,26 +727,22 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             payload = asdict(inspection)
         elif args.mode == "audit":
-            assert capture_client is not None
+            if capture_client is None:
+                raise BridgeDataError("--mode audit requires SecondBrain CLI paths")
             inspection = bridge.inspect_once()
             payload = capture_client.audit(
                 args.audit_phase or "inspect", inspection.source_events
             )
         elif args.mode == "run-capture":
-            assert capture_client is not None
-            preflight_fn: Callable[[], None] | None = None
-            if args.preflight_cmd is not None:
-                preflight_path = args.preflight_cmd
-
-                def _run_preflight() -> None:
-                    proc = subprocess.run([str(preflight_path)], check=False)
-                    if proc.returncode != 0:
-                        raise PreflightFailedError(
-                            f"preflight {preflight_path} failed with exit {proc.returncode}",
-                            exit_code=proc.returncode,
-                        )
-
-                preflight_fn = _run_preflight
+            if capture_client is None:
+                raise BridgeDataError(
+                    "--mode run-capture requires SecondBrain CLI paths"
+                )
+            preflight_fn: Callable[[], None] | None = (
+                (lambda p=args.preflight_cmd: _run_preflight_cmd(p))
+                if args.preflight_cmd is not None
+                else None
+            )
             exit_code, payload = run_bounded_capture(
                 bridge,
                 audit_fn=capture_client.audit,
