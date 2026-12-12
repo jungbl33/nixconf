@@ -439,8 +439,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 apply_fn=apply_fn,
                 sleep_fn=clock.sleep,
                 monotonic=clock.monotonic,
-                timeout_seconds=5,
-                max_pending_apply_ticks=2,
+                timeout_seconds=20,
             )
             self.assertEqual(exit_code, 0)
             self.assertEqual(calls, 2)

@@ -537,7 +537,6 @@ def run_bootstrap(
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     timeout_seconds: float = 90,
-    max_pending_apply_ticks: int = MAX_PENDING_APPLY_TICKS,
 ) -> int:
     deadline = monotonic() + timeout_seconds
     ensure_bat_config(config_home)
@@ -574,7 +573,7 @@ def run_bootstrap(
             status_published_frontier = None
             return
         pending_apply.attempts_waited += 1
-        if pending_apply.attempts_waited >= max_pending_apply_ticks:
+        if pending_apply.attempts_waited >= MAX_PENDING_APPLY_TICKS:
             last_failure = "receipt update timed out"
             pending_apply = None
 

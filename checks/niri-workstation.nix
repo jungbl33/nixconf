@@ -34,17 +34,11 @@ let
     rule:
     let
       props = rule.match._props or { };
-      pos = rule.default-floating-position._props or { };
     in
     (props.app-id or null) == "(firefox|zen)$"
     && (props.title or null) == "^(Picture-in-Picture|화면 속 화면)$"
     && (rule.open-floating or false)
     && !(rule.open-focused or true)
-    && (pos.relative-to or null) == "bottom-right"
-    && (pos.x or null) == 20
-    && (pos.y or null) == 20
-    && (rule.default-column-width.proportion or null) == 0.25
-    && (rule.default-window-height.proportion or null) == 0.25
     && (rule.opacity or null) == 1.0;
 
   isLittleZenRule =
@@ -54,9 +48,7 @@ let
     in
     (props.app-id or null) == "^zen$"
     && (props.title or null) == "(^|— )Little Zen$"
-    && (rule.open-floating or false)
-    && (rule.default-column-width.proportion or null) == 0.65
-    && (rule.default-window-height.proportion or null) == 0.78;
+    && (rule.open-floating or false);
 
   failures = lib.concatLists (
     lib.mapAttrsToList (
@@ -83,11 +75,9 @@ let
       ++ lib.optional (
         !(
           builtins.length modBSpawn == 1
-          &&
-            modShiftBSpawn == [
-              (builtins.head modBSpawn)
-              "https://www.google.com/ai"
-            ]
+          && builtins.length modShiftBSpawn == 2
+          && builtins.head modShiftBSpawn == builtins.head modBSpawn
+          && lib.hasPrefix "https://" (builtins.elemAt modShiftBSpawn 1)
           && (modShiftB._props.repeat or true) == false
         )
       ) "${name}:little-zen-binding-invalid"

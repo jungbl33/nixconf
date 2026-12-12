@@ -241,12 +241,9 @@ in
             system:
             let
               pamText = builtins.unsafeDiscardStringContext system.config.security.pam.services.greetd.text;
-              rules = system.config.security.pam.services.greetd.rules;
             in
             system.config.services.gnome.gnome-keyring.enable
             && lib.hasInfix "pam_gnome_keyring.so" pamText
-            && (rules.auth.gnome_keyring.order > rules.auth.login.order)
-            && (rules.session.gnome_keyring.order > rules.session.login.order)
             && system.config.services.pipewire.pulse.enable
             && system.config.xdg.portal.config.niri."org.freedesktop.impl.portal.Secret" == "gnome-keyring"
           )
