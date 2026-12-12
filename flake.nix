@@ -170,7 +170,6 @@
               claudeCodePackage
               jungbleeWorkstationRole
               ;
-            avenPackage = avenDesktopPackage;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
             agenixNixosModule = agenix.nixosModules.default;
@@ -189,7 +188,6 @@
               claudeCodePackage
               jungbleeWorkstationRole
               ;
-            avenPackage = avenDesktopPackage;
             hardwareModules = [
               "${nixos-hardware}/common/gpu/nvidia/turing"
               nixos-hardware.nixosModules.common-cpu-intel
@@ -214,7 +212,6 @@
               claudeCodePackage
               jungbleeWorkstationRole
               ;
-            avenPackage = avenDesktopPackage;
             hardwareModules = [
               nixos-hardware.nixosModules.common-cpu-intel
               nixos-hardware.nixosModules.common-gpu-nvidia-nonprime

@@ -39,10 +39,13 @@ in
     ../../profiles/tailscale-client.nix
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
+      dnsSecretEnrollment = {
+        file = ./aven-cloudflare-dns.age;
+        recipients = (import ./aven-agenix-rules.nix)."aven-cloudflare-dns.age".publicKeys;
+      };
     })
     (import ../../users/jungblee {
       inherit
-        avenPackage
         codexPackage
         antigravityPackage
         claudeCodePackage

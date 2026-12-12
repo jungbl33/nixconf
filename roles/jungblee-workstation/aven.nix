@@ -8,9 +8,7 @@
   ...
 }:
 let
-  syncJoinedJqFile = pkgs.writeText "aven-sync-joined.jq" ''
-    .state != "not-set-up" and (.server | type == "string" and length > 0)
-  '';
+  syncJoinedJqFile = ../../profiles/aven-sync-joined.jq;
   hostSetupAven = pkgs.writeShellApplication {
     name = "host-setup-aven";
     runtimeInputs = [
@@ -27,7 +25,10 @@ let
 in
 {
   home-manager.users.${userName} = {
-    home.packages = [ hostSetupAven ];
+    home.packages = [
+      avenDesktopPackage
+      hostSetupAven
+    ];
     # `aven daemon install` manages ~/.config/systemd/user/aven-daemon.service;
     # override only the stop timeout via a drop-in so mid-sync shutdown cannot
     # hang ~30s after the host tears down Tailscale and NetworkManager.
