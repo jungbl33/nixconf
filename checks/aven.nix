@@ -134,8 +134,6 @@ let
     && burst > 0
     && restartSec > 0
     && interval > burst * restartSec;
-  orionT3Unit =
-    orion.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
   allFirewallScopes = [
     orion.config.networking.firewall
   ]
@@ -428,34 +426,6 @@ in
             ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --join
           expect_exit 2 "torvalds: host-setup-aven --force --daemon-only" \
             ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --daemon-only
-
-        # Verify Orion's T3 runner exposes the pinned aven binary on its runtime PATH
-        # (t3-orion lifecycle execution is owned by checks/t3.nix).
-        t3_runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' ${lib.escapeShellArg (toString orionT3Unit)})"
-        ${lib.getExe orion.pkgs.python3} - \
-          "$t3_runner" \
-          ${lib.escapeShellArg orionAvenBin} <<'PY'
-        import shlex
-        import shutil
-        import sys
-        from pathlib import Path
-
-        runner_src, expected_aven = sys.argv[1:]
-        path_values = []
-        for raw_line in Path(runner_src).read_text(encoding="utf-8").splitlines():
-            stripped = raw_line.strip()
-            if stripped.startswith("export PATH="):
-                tokens = shlex.split(stripped)
-                if len(tokens) == 2 and tokens[0] == "export" and tokens[1].startswith("PATH="):
-                    path_values.append(tokens[1].split("=", 1)[1])
-        assert path_values and "$" not in path_values[-1], (
-            f"expected static final export PATH in {runner_src}, got {path_values!r}"
-        )
-        resolved = shutil.which("aven", path=path_values[-1])
-        assert resolved == expected_aven, (
-            f"Orion t3-orion runner PATH resolved aven to {resolved!r}, expected {expected_aven!r}"
-        )
-        PY
 
         # In addition to the module's format check, verify the actual keys' checksums.
         for recipient in ${
