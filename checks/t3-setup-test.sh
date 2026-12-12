@@ -355,7 +355,7 @@ run_t3_connect_tests() {
 
     printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' >"$work/reachable.json"
     printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' >"$work/unlinked.json"
-    printf '{"desired":true,"authenticated":true,"linked":true,"revoked":true,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' >"$work/revoked.json"
+    "$JQ_EXE" '.revoked = true' "$work/reachable.json" >"$work/revoked.json"
     T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status >/dev/null
     "$JQ_EXE" '.linkMode = "publish_only" | .reachability = null' "$work/reachable.json" >"$work/publish.json"
     T3_STUB_CONNECT_JSON="$work/publish.json" "$work/t3-connect" --status >/dev/null
@@ -406,11 +406,11 @@ run_t3_connect_tests() {
     test ! -s "$work/err-links.log"
 
     # Empty string relayUrl must not shift relayClient.status into relayUrl.
-    printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' >"$work/empty-relay.json"
+    "$JQ_EXE" '.relayUrl = ""' "$work/reachable.json" >"$work/empty-relay.json"
     local empty_relay_out=""
     empty_relay_out="$(T3_STUB_CONNECT_JSON="$work/empty-relay.json" "$work/t3-connect" --status 2>&1)"
-    "$GREP_EXE" -Fq -- 'relay:     not provisioned (client=available)' <<<"$empty_relay_out"
-    "$GREP_EXE" -Fq -- 'reach:     reachable' <<<"$empty_relay_out"
+    "$GREP_EXE" -Eq '^[[:space:]]*relay:[[:space:]]+not provisioned[[:space:]]+\(client=available\)[[:space:]]*$' <<<"$empty_relay_out"
+    "$GREP_EXE" -Eq '^[[:space:]]*reach:[[:space:]]+reachable[[:space:]]*$' <<<"$empty_relay_out"
 
     # A slow post-link status must consume the wait budget, with no final re-probe.
     local started=$SECONDS

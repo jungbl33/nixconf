@@ -28,6 +28,13 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def tool_set(names: object) -> set[str]:
+    assert isinstance(names, list) and names and all(isinstance(name, str) for name in names), names
+    tools = set(names)
+    assert len(tools) == len(names), f"duplicate tool in {names!r}"
+    return tools
+
+
 def main() -> int:
     args = parse_args()
     profile = tomllib.loads(Path(args.profile_cfg).read_text(encoding="utf-8"))
@@ -43,10 +50,9 @@ def main() -> int:
     if args.expected_default_approval_mode:
         assert mcp["default_tools_approval_mode"] == args.expected_default_approval_mode, mcp
 
-    enabled_tools = mcp.get("enabled_tools")
-    assert isinstance(enabled_tools, list) and len(enabled_tools) > 0, mcp
+    enabled_tools = tool_set(mcp.get("enabled_tools"))
     if args.expected_tools_json:
-        assert enabled_tools == json.loads(args.expected_tools_json), mcp
+        assert enabled_tools == tool_set(json.loads(args.expected_tools_json)), mcp
     if args.forbidden_tools_json:
         for tool_name in json.loads(args.forbidden_tools_json):
             assert tool_name not in enabled_tools, mcp
@@ -76,7 +82,7 @@ def main() -> int:
         )
         assert layered["transport"]["command"] == mcp["command"], layered
         assert layered["transport"]["args"] == mcp["args"], layered
-        assert layered["enabled_tools"] == enabled_tools, layered
+        assert tool_set(layered["enabled_tools"]) == enabled_tools, layered
 
         # Pass a dummy API key inside the offline Nix sandbox so Codex 0.177+
         # advances past its pre-session login check into required-MCP startup.

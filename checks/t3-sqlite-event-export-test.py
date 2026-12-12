@@ -598,10 +598,9 @@ class V2ActivityReplayTests(unittest.TestCase):
             "claudeAgent",
             "codex",
         ])
-        self.assertIn("antigravity 제공자가 응답했다.", self.captured[0]["summary"])
-        self.assertIn("antigravity 제공자의 응답이다.", self.captured[0]["utterances"][1]["summary"])
-        self.assertIn("claudeAgent 제공자가 응답했다.", self.captured[1]["summary"])
-        self.assertIn("claudeAgent 제공자의 응답이다.", self.captured[1]["utterances"][1]["summary"])
+        for capture in self.captured:
+            self.assertIn(capture["provider"], capture["summary"])
+            self.assertIn(capture["provider"], capture["utterances"][1]["summary"])
 
     def test_v2_run_created_before_message_preserves_provider_across_null_completion(self):
         self.run_event(

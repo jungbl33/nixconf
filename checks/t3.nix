@@ -34,13 +34,13 @@ in
       t3PairExecutable = findHostT3Exe "t3-orion-pair" orion;
     in
     if
-      map lib.getName orionT3CodePackage.providerPackages != [
-        "codex"
+      lib.sort builtins.lessThan (map lib.getName orionT3CodePackage.providerPackages) != [
         "antigravity-cli"
         "claude-code"
+        "codex"
       ]
     then
-      throw "The Orion T3 package wrapper must include Codex, Antigravity CLI, and Claude Code."
+      throw "The Orion T3 package wrapper must include exactly one each of Codex, Antigravity CLI, and Claude Code."
     else
       pkgs.runCommand "t3code-unit-contract" { } ''
           unit=${lib.escapeShellArg (toString t3CodeUnit)}
@@ -602,8 +602,10 @@ in
           ) "${name}-t3code-cloudflared-session-var-missing"
         ) allHosts
       );
-      torvaldsT3Unit =
-        torvalds.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
+      workstationT3Units = lib.mapAttrs (
+        _: host:
+        toString host.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source
+      ) workstationHosts;
       workstationT3Failures = lib.concatLists (
         lib.mapAttrsToList (
           name: host:
@@ -615,11 +617,6 @@ in
           in
           lib.optional (!(cfg.users.users.jungblee.linger or false)) "${name}-linger-disabled"
           ++ lib.optional (t3Service == null) "${name}-workstation-t3code-unit-missing"
-          ++ lib.optional (
-            !(builtins.any (lib.hasInfix "serve --host 127.0.0.1 --port 3773 --base-dir /home/jungblee/.t3") (
-              lib.toList (svc.ExecStart or [ ])
-            ))
-          ) "${name}-workstation-t3code-execstart-drifted"
           ++ lib.optional (
             (svc.PrivateUsers or false)
             || (svc.PrivateTmp or false)
@@ -641,8 +638,31 @@ in
       throw "Workstation T3 contract failed: ${lib.concatStringsSep ", " allFailures}"
     else
       pkgs.runCommand "t3-workstation-contract" { } ''
+        ${lib.getExe pkgs.python3} - ${lib.escapeShellArg (builtins.toJSON workstationT3Units)} <<'PY'
+        import argparse
+        import json
+        import shlex
+        import sys
+        from pathlib import Path
+
+        parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+        for option in ("--host", "--port", "--base-dir"):
+            parser.add_argument(option, action="append")
+
+        for host, unit in json.loads(sys.argv[1]).items():
+            lines = Path(unit).read_text(encoding="utf-8").splitlines()
+            starts = [line.removeprefix("ExecStart=") for line in lines if line.startswith("ExecStart=")]
+            assert len(starts) == 1, (host, starts)
+            argv = shlex.split(starts[0])
+            assert argv[1:2] == ["serve"], (host, argv)
+            args, _ = parser.parse_known_args(argv[2:])
+            assert args.host == ["127.0.0.1"], (host, args)
+            assert args.port == ["3773"], (host, args)
+            assert args.base_dir == ["/home/jungblee/.t3"], (host, args)
+        PY
+
         # Exercise workstation prepare script on temporary state.
-        ws_unit=${lib.escapeShellArg (toString torvaldsT3Unit)}
+        ws_unit=${lib.escapeShellArg workstationT3Units.torvalds}
         ws_prepare="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$ws_unit" \
           | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-workstation-prepare-runtime')"
         test -x "$ws_prepare"

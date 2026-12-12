@@ -72,8 +72,8 @@ class FakeBus:
         self.uid = os.getuid()
         self.locked = True
         self.password = b"fixture-secret-only"
-        self.absent = 0
-        self.unavailable = False
+        self.owner_available_at = 0
+        self.verification_delay = 0
         self.remote_failure = None
         self.fail_after_unlock = None
         self.calls = []
@@ -92,14 +92,12 @@ class FakeBus:
                 assert args == ("org.freedesktop.secrets",)
                 if self.remote_failure:
                     raise BusError(self.remote_failure, self.password.decode())
-                if self.unavailable:
-                    raise BusError("org.freedesktop.DBus.Error.NameHasNoOwner")
-                if self.absent > 0:
-                    self.absent -= 1
+                if self.now < self.owner_available_at:
                     raise BusError("org.freedesktop.DBus.Error.NameHasNoOwner")
                 return Variant("(s)", (self.owner,))
             if method == "GetConnectionUnixUser":
                 assert args == (self.owner,)
+                self.sleep(self.verification_delay)
                 return Variant("(u)", (self.uid,))
         assert destination == self.initial_owner, "all secret calls must pin the original owner"
         if method == "ReadAlias":
@@ -184,25 +182,28 @@ class UnlockTests(unittest.TestCase):
         return path
 
     def run_program(self, bus, *, credential_path: Path | None = None, stdin: bytes = b""):
-        glib = types.SimpleNamespace(Variant=Variant, Error=BusError)
-        stdout = io.StringIO()
         with tempfile.TemporaryFile() as input_file:
             input_file.write(stdin)
             input_file.seek(0)
-            try:
-                program.unlock_keyring(
-                    credential_path,
-                    gio=bus.gio(),
-                    glib=glib,
-                    bus_address=BUS_ADDRESS,
-                    stdin=input_file,
-                    monotonic=lambda: bus.now,
-                    sleep=bus.sleep,
-                    stdout=stdout,
-                )
-                code, err = 0, ""
-            except program.UnlockError as error:
-                code, err = error.exit_code, str(error)
+            return self.run_with_input(bus, input_file, credential_path=credential_path)
+
+    def run_with_input(self, bus, input_file, *, credential_path: Path | None = None):
+        glib = types.SimpleNamespace(Variant=Variant, Error=BusError)
+        stdout = io.StringIO()
+        try:
+            program.unlock_keyring(
+                credential_path,
+                gio=bus.gio(),
+                glib=glib,
+                bus_address=BUS_ADDRESS,
+                stdin=input_file,
+                monotonic=lambda: bus.now,
+                sleep=bus.sleep,
+                stdout=stdout,
+            )
+            code, err = 0, ""
+        except program.UnlockError as error:
+            code, err = error.exit_code, str(error)
         if bus.connected:
             self.assertTrue(bus.closed, "owned bus connection must close")
         return code, stdout.getvalue(), err
@@ -213,23 +214,11 @@ class UnlockTests(unittest.TestCase):
 
     def test_interactive_input_is_rejected_before_reading(self):
         bus = FakeBus()
-        glib = types.SimpleNamespace(Variant=Variant, Error=BusError)
         with tempfile.TemporaryFile() as terminal:
-            terminal.write(b"fixture\n")
+            terminal.write(bus.password + b"\n")
             terminal.seek(0)
             with mock.patch.object(terminal, "isatty", return_value=True):
-                with self.assertRaises(program.UnlockError) as caught:
-                    program.unlock_keyring(
-                        None,
-                        gio=bus.gio(),
-                        glib=glib,
-                        bus_address=BUS_ADDRESS,
-                        stdin=terminal,
-                        monotonic=lambda: bus.now,
-                        sleep=bus.sleep,
-                        stdout=io.StringIO(),
-                    )
-            self.assertEqual(caught.exception.exit_code, program.EXIT_CONFIG)
+                self.assertEqual(self.run_with_input(bus, terminal)[0], program.EXIT_CONFIG)
             self.assertEqual(terminal.tell(), 0)
             self.assertNotIn("OpenSession", bus.methods())
 
@@ -266,14 +255,18 @@ class UnlockTests(unittest.TestCase):
     def test_wrong_uid_fails_before_reading_password(self):
         bus = FakeBus()
         bus.uid += 1
-        self.assertEqual(self.run_program(bus, credential_path=self.root / "absent")[0], program.EXIT_CONFIG)
+        with tempfile.TemporaryFile() as credential:
+            credential.write(bus.password + b"\n")
+            credential.seek(0)
+            self.assertEqual(self.run_with_input(bus, credential)[0], 78)
+            self.assertEqual(credential.tell(), 0)
         self.assertNotIn("OpenSession", bus.methods())
 
     def test_absent_owner_times_out_without_autostart(self):
         bus = FakeBus()
-        bus.unavailable = True
+        bus.owner_available_at = float("inf")
         cred = self.write_credential(bus.password + b"\n")
-        self.assertEqual(self.run_program(bus, credential_path=cred)[0], program.EXIT_TRANSIENT)
+        self.assertEqual(self.run_program(bus, credential_path=cred)[0], 1)
         self.assertGreater(bus.now, 0)
         self.assertLessEqual(bus.now, 120)
         self.assertNotIn("OpenSession", bus.methods())
@@ -384,9 +377,10 @@ class UnlockTests(unittest.TestCase):
 
     def test_slow_owner_wait_does_not_starve_post_wait_verify_and_unlock(self):
         bus = FakeBus()
-        # Claim the bus at t=119.75s (just inside the 120s wait budget).
-        bus.absent = 479
+        bus.owner_available_at = 119
+        bus.verification_delay = 2
         code, out, _ = self.run_program(bus, stdin=bus.password)
+        self.assertGreater(bus.now, 120)
         self.assertEqual(code, 0)
         self.assertIn("unlocked", out)
 

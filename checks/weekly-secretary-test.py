@@ -69,7 +69,7 @@ class WeeklySecretaryTests(unittest.TestCase):
 
     def test_final_audit_surfaces_new_gaps_staleness_and_truncation(self):
         now = dt.datetime(2026, 10, 22, tzinfo=KST)
-        current = SECRETARY.owner_for_date(now)
+        current = "Logs/2026/W43.md"
 
         def audit(phase):
             response = _clean_audit_factory([])(phase)
@@ -191,27 +191,22 @@ class WeeklySecretaryTests(unittest.TestCase):
                 self.assertNotIn("SECRET", out + err)
 
     def test_build_owner_inventory_bounds_attention_and_holds_capture_gaps(self) -> None:
+        attention = [f"Logs/2026/W{week:02d}.md" for week in range(1, 34)]
         audit_result = {
-            "attention_owners": [
-                "Logs/2026/W01.md",
-                "Logs/2026/W02.md",
-                "Logs/2026/W03.md",
-            ],
-            "capture_gap_owners": ["Logs/2026/W03.md"],
-            "synthesis_stale_owners": ["Logs/2026/W01.md", "Logs/2026/W02.md"],
-            "attention_owner_count": 3,
+            "attention_owners": attention,
+            "capture_gap_owners": ["Logs/2026/W33.md"],
+            "synthesis_stale_owners": attention[:-1],
+            "attention_owner_count": 33,
             "attention_owners_truncated": False,
         }
         inv = SECRETARY.build_owner_inventory(
             audit_result,
-            current_owner="Logs/2026/W04.md",
-            previous_owner="Logs/2026/W03.md",
-            attention_limit=2,
+            current_owner="Logs/2026/W35.md",
+            previous_owner="Logs/2026/W34.md",
         )
-        # Limit=2 selects newest two (W02, W03); W03 is a capture gap so it is
-        # held out of candidate owners and placed in capture_gaps.
-        self.assertEqual(inv["capture_gaps"], ["Logs/2026/W03.md"])
-        self.assertEqual(inv["owners"], ["Logs/2026/W02.md", "Logs/2026/W04.md"])
+        # W01 falls outside the newest 32. W33 requires capture repair.
+        self.assertEqual(inv["capture_gaps"], ["Logs/2026/W33.md"])
+        self.assertEqual(inv["owners"], attention[1:-1] + ["Logs/2026/W34.md", "Logs/2026/W35.md"])
         self.assertEqual(inv["omitted"], 1)
         self.assertTrue(inv["truncated"])
 
@@ -256,46 +251,35 @@ class WeeklySecretaryTests(unittest.TestCase):
     def test_run_secretary_noop_skips_codex_and_audits_both_phases(self) -> None:
         now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
         audit_phases: list[str] = []
+        checked = set()
+
+        def get_activity(owner, _purpose):
+            checked.add(owner)
+            return 0, {"ok": True, "result": {
+                "exists": True, "dirty": False, "event_count": 0, "diagnostics": [],
+            }}
+
         with tempfile.TemporaryDirectory() as td:
             res = SECRETARY.run_secretary(
                 audit_fn=_clean_audit_factory(audit_phases),
-                get_activity_fn=lambda _owner, _purpose: (
-                    0,
-                    {"ok": True, "result": {"exists": True, "dirty": False, "event_count": 0, "diagnostics": []}},
-                ),
+                get_activity_fn=get_activity,
                 invoke_codex_fn=lambda _p, _o: self.fail("codex must not run on no-op"),
                 prompt_template="now=@@NOW@@ owners=@@OWNERS_JSON@@",
                 now_dt=now_dt,
                 runtime_parent=Path(td),
             )
         self.assertEqual(res["status"], "no-op")
+        self.assertEqual(checked, {"Logs/2026/W42.md", "Logs/2026/W43.md"})
         self.assertEqual(audit_phases, ["pre-synthesis", "post-synthesis"])
 
     def test_run_secretary_applied_renders_prompt_and_verifies_readback(self) -> None:
         now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
-        current_owner = SECRETARY.owner_for_date(now_dt)
+        current_owner = "Logs/2026/W43.md"
         audit_phases: list[str] = []
-        state = {"dirty": True}
         captured_prompts: list[str] = []
-
-        def get_activity(owner: str, _purpose: str) -> tuple[int, dict[str, object]]:
-            is_current = owner == current_owner
-            return (
-                0,
-                {
-                    "ok": True,
-                    "result": {
-                        "exists": True,
-                        "dirty": state["dirty"] if is_current else False,
-                        "event_count": 3 if is_current else 0,
-                        "diagnostics": [],
-                    },
-                },
-            )
 
         def fake_codex(prompt: str, out_path: Path) -> None:
             captured_prompts.append(prompt)
-            state["dirty"] = False
             out_path.write_text(
                 json.dumps({
                     "status": "applied",
@@ -305,23 +289,39 @@ class WeeklySecretaryTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-        with tempfile.TemporaryDirectory() as td:
-            applied = SECRETARY.run_secretary(
-                audit_fn=_clean_audit_factory(audit_phases),
-                get_activity_fn=get_activity,
-                invoke_codex_fn=fake_codex,
-                prompt_template="now=@@NOW@@ owners=@@OWNERS_JSON@@ rev=@@REVIEW_OWNERS_JSON@@ trunc=@@ATTENTION_TRUNCATED@@ omit=@@OMITTED_ATTENTION_COUNT@@",
-                now_dt=now_dt,
-                runtime_parent=Path(td),
-            )
+        def run(*, stays_dirty: bool):
+            captured_prompts.clear()
+
+            def get_activity(owner, _purpose):
+                is_current = owner == current_owner
+                return 0, {"ok": True, "result": {
+                    "exists": True,
+                    "dirty": is_current and (not captured_prompts or stays_dirty),
+                    "event_count": 3 if is_current else 0,
+                    "diagnostics": [],
+                }}
+
+            with tempfile.TemporaryDirectory() as td:
+                return SECRETARY.run_secretary(
+                    audit_fn=_clean_audit_factory(audit_phases),
+                    get_activity_fn=get_activity,
+                    invoke_codex_fn=fake_codex,
+                    prompt_template="now=@@NOW@@ owners=@@OWNERS_JSON@@ rev=@@REVIEW_OWNERS_JSON@@ trunc=@@ATTENTION_TRUNCATED@@ omit=@@OMITTED_ATTENTION_COUNT@@",
+                    now_dt=now_dt,
+                    runtime_parent=Path(td),
+                )
+
+        applied = run(stays_dirty=False)
         self.assertEqual(applied["status"], "applied")
         self.assertEqual(len(captured_prompts), 1)
         self.assertIn(current_owner, captured_prompts[0])
         self.assertEqual(audit_phases, ["pre-synthesis", "post-synthesis"])
+        with self.assertRaisesRegex(SECRETARY.SecretaryError, "readback.*Logs/2026/W43"):
+            run(stays_dirty=True)
 
     def test_run_secretary_rejects_noop_when_dirty_owner_remains_dirty(self) -> None:
         now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
-        current_owner = SECRETARY.owner_for_date(now_dt)
+        current_owner = "Logs/2026/W43.md"
 
         def get_activity(owner: str, _purpose: str) -> tuple[int, dict[str, object]]:
             is_current = owner == current_owner
@@ -361,7 +361,7 @@ class WeeklySecretaryTests(unittest.TestCase):
 
     def test_run_secretary_routes_exit_6_diagnostics_to_needs_review(self) -> None:
         now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
-        current_owner = SECRETARY.owner_for_date(now_dt)
+        current_owner = "Logs/2026/W43.md"
 
         def get_activity(owner: str, _purpose: str) -> tuple[int, dict[str, object]]:
             if owner == current_owner:
@@ -481,32 +481,21 @@ class WeeklySecretaryTests(unittest.TestCase):
             self.assertIn("codex profile missing", stderr.getvalue())
 
     def test_capture_gap_pinned_owner_outside_attention_limit_is_excluded_from_writes(self) -> None:
+        attention = [f"Logs/2026/W{week:02d}.md" for week in range(1, 34)]
         audit_result = {
-            "attention_owners": [
-                "Logs/2026/W01.md",
-                "Logs/2026/W02.md",
-                "Logs/2026/W03.md",
-            ],
+            "attention_owners": attention,
             "capture_gap_owners": ["Logs/2026/W01.md"],
-            "synthesis_stale_owners": ["Logs/2026/W02.md"],
-            "attention_owner_count": 3,
+            "synthesis_stale_owners": attention[1:],
+            "attention_owner_count": 33,
             "attention_owners_truncated": False,
         }
         inv = SECRETARY.build_owner_inventory(
             audit_result,
-            current_owner="Logs/2026/W04.md",
+            current_owner="Logs/2026/W02.md",
             previous_owner="Logs/2026/W01.md",
-            attention_limit=1,
         )
         self.assertIn("Logs/2026/W01.md", inv["capture_gaps"])
         self.assertNotIn("Logs/2026/W01.md", inv["owners"])
-        with self.assertRaisesRegex(SECRETARY.SecretaryError, "attention_limit must be positive"):
-            SECRETARY.build_owner_inventory(
-                audit_result,
-                current_owner="Logs/2026/W04.md",
-                previous_owner="Logs/2026/W03.md",
-                attention_limit=0,
-            )
 
     def test_non_6_process_exit_with_body_exit_code_6_still_fails(self) -> None:
         now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
@@ -536,7 +525,7 @@ class WeeklySecretaryTests(unittest.TestCase):
 
     def test_invalid_utf8_codex_output_raises_secretary_error(self) -> None:
         now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
-        current_owner = SECRETARY.owner_for_date(now_dt)
+        current_owner = "Logs/2026/W43.md"
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaisesRegex(SECRETARY.SecretaryError, "failed to read Codex output"):
                 SECRETARY.run_secretary(
@@ -593,11 +582,7 @@ class WeeklySecretaryTests(unittest.TestCase):
             lambda req: json.dumps({**make_env(req), "exit_code": 70}),
             lambda req: json.dumps({**make_env(req), "error": {"code": "BAD"}}),
             lambda req: json.dumps({k: v for k, v in make_env(req).items() if k != "error"}),
-            lambda req: (
-                '{"schema":"secondbrain.response.v1","schema":"secondbrain.response.v1","request_id":"'
-                + str(req["request_id"])
-                + '","operation":"activity.get","ok":true,"exit_code":0,"error":null,"result":{}}'
-            ),
+            lambda req: '{"ok":true,' + json.dumps(make_env(req))[1:],
         ]
         for idx, mutate in enumerate(mutations):
             with self.subTest(mutation=idx):

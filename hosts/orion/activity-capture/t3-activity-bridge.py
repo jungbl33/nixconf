@@ -39,7 +39,6 @@ from bridge_state import (  # noqa: E402
     CaptureRejected,
     InboxRecord,
     JsonObject,
-    PendingExchange,
     ReadyCapture,
     SourceManifestEntry,
     decode_inbox_record,
@@ -74,7 +73,6 @@ __all__ = [
     "InspectionReport",
     "KST",
     "MAX_SOURCE_MANIFEST",
-    "PendingExchange",
     "PreflightFailedError",
     "REQUEST_SCHEMA",
     "RunReport",
@@ -100,11 +98,6 @@ class BatchChanged(BridgeError):
 @dataclass(frozen=True)
 class RunReport:
     captured_exchanges: int
-    awaiting_completion: int
-    ready_retries: int
-    quarantine_count: int
-    source_event_count: int
-    more_input: bool
 
 
 @dataclass(frozen=True)
@@ -378,16 +371,7 @@ class ActivityBridge:
             batch = state_value.due_captures(self._now_aware())
             if _batch_identity(batch) != audited_batch:
                 raise BatchChanged("ready batch changed during audit")
-            more_input = bool(inbox_files(self.inbox))
-            captured = self._retry_ready(state_value, batch)
-            return RunReport(
-                captured_exchanges=captured,
-                awaiting_completion=len(state_value.pending),
-                ready_retries=len(state_value.ready),
-                quarantine_count=len(state_value.quarantine),
-                source_event_count=state_value.active_event_count(),
-                more_input=more_input,
-            )
+            return RunReport(captured_exchanges=self._retry_ready(state_value, batch))
 
 
 def _validate_audit_response(response: JsonObject) -> JsonObject:
@@ -456,7 +440,6 @@ class SecondBrainCliCapture:
         vault_root: Path,
         state_root: Path,
         surface: str = "t3",
-        clock: Clock = _now,
     ) -> None:
         self.command = [
             str(executable),
@@ -467,7 +450,6 @@ class SecondBrainCliCapture:
             str(state_root),
         ]
         self.surface = validate_origin(surface, "surface")
-        self.clock = clock
 
     def _invoke(
         self, request: JsonObject
@@ -527,7 +509,7 @@ class SecondBrainCliCapture:
         self, phase: str, source_events: list[SourceManifestEntry]
     ) -> JsonObject:
         audit_id = f"orion-activity:{phase}:{os.getpid()}:{time.time_ns()}"
-        audit_now = self.clock().astimezone(KST).isoformat(timespec="seconds")
+        audit_now = _now().isoformat(timespec="seconds")
         request: JsonObject = {
             "schema": REQUEST_SCHEMA,
             "request_id": f"activity-audit-call-{audit_id}",

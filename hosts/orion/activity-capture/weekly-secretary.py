@@ -94,18 +94,13 @@ def build_owner_inventory(
     *,
     current_owner: str,
     previous_owner: str,
-    attention_limit: int = ATTENTION_LIMIT,
 ) -> OwnerInventory:
     """Bound attention owners, separating capture gaps from synthesis candidates."""
-    if attention_limit < 1:
-        raise SecretaryError("attention_limit must be positive.")
     raw_attention = _require_owners(
         audit_result.get("attention_owners"), "audit.attention_owners"
     )
     attention = sorted(set(raw_attention))
-    selected = set(
-        attention[-attention_limit:] if len(attention) > attention_limit else attention
-    )
+    selected = set(attention[-ATTENTION_LIMIT:])
     all_gaps = set(
         _require_owners(
             audit_result.get("capture_gap_owners"), "audit.capture_gap_owners"
@@ -129,7 +124,7 @@ def build_owner_inventory(
     truncated = _require_bool(
         audit_result.get("attention_owners_truncated"),
         "audit.attention_owners_truncated",
-    ) or omitted > 0 or len(attention) > attention_limit
+    ) or omitted > 0 or len(attention) > ATTENTION_LIMIT
     return {
         "owners": owners,
         "capture_gaps": capture_gaps,
@@ -144,7 +139,6 @@ def build_no_dirty_summary(
     review_owners: Sequence[str],
     omitted: int,
     truncated: bool,
-    limit: int = ATTENTION_LIMIT,
 ) -> JsonObject:
     """Build deterministic output when no bounded weekly ledger needs synthesis."""
     if not review_owners and not truncated:
@@ -157,7 +151,7 @@ def build_no_dirty_summary(
     joined = ", ".join(review_owners)
     if review_owners and omitted > 0:
         summary = (
-            f"Weekly diagnostics require review for {joined}; the {limit}-owner "
+            f"Weekly diagnostics require review for {joined}; the {ATTENTION_LIMIT}-owner "
             f"attention bound also omitted {omitted} older attention owner(s)."
         )
     elif review_owners and truncated:
@@ -169,7 +163,7 @@ def build_no_dirty_summary(
         summary = f"Weekly diagnostics require review for {joined}."
     elif omitted > 0:
         summary = (
-            f"The weekly scan is clean, but the {limit}-owner attention bound "
+            f"The weekly scan is clean, but the {ATTENTION_LIMIT}-owner attention bound "
             f"omitted {omitted} older attention owner(s)."
         )
     else:

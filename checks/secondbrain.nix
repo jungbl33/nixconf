@@ -4,6 +4,7 @@
   pkgs,
 }:
 let
+  orionContract = import ../hosts/orion/secondbrain/contract.nix { inherit lib; };
   orionHome = orion.config.home-manager.users.jungblee;
   orionCodexPackage = lib.findFirst (
     p: (lib.getName p) == "codex"
@@ -115,7 +116,8 @@ in
           ${lib.escapeShellArg (toString maintenanceCodexProfile)} \
           ${lib.escapeShellArg orionCodexBin} \
           ${lib.escapeShellArg (lib.getExe pkgs.git)} \
-          ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
+          ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} \
+          ${lib.escapeShellArg (builtins.toJSON orionContract.maintenanceBlobs)} <<'PY'
         import json
         import os
         import re
@@ -124,15 +126,10 @@ in
         import tempfile
         from pathlib import Path
 
-        runner_path, profile_cfg, codex_bin, git_bin, python_exe = sys.argv[1:]
+        runner_path, profile_cfg, codex_bin, git_bin, python_exe, blobs_json = sys.argv[1:]
 
         # Exercise the generated maintenance runner behaviorally against stubs.
         runner_text = Path(runner_path).read_text(encoding="utf-8")
-        pinned_blobs = re.findall(r"check_blob\s+'?([^\s']+)'?\s+'?([0-9a-f]{40})'?", runner_text)
-        assert any(rel == "Extras/SecondBrain/maintenance-prompt.md" for rel, _ in pinned_blobs), (
-            "maintenance prompt must be pinned with a 40-hex SHA-1 blob check"
-        )
-        assert codex_bin in runner_text, "runner must invoke the pinned Codex binary"
 
         with tempfile.TemporaryDirectory(prefix="secondbrain-runner-test-") as tmp:
             root = Path(tmp)
@@ -150,7 +147,9 @@ in
                 "now=@@NOW@@ since=@@SINCE@@"
             )
             harness_text = runner_text
-            for rel, old_sha in pinned_blobs:
+            for blob in json.loads(blobs_json):
+                rel, old_sha = blob["path"], blob["sha1"]
+                assert re.fullmatch(r"[0-9a-f]{40}", old_sha), rel
                 target = vault / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if rel == "secondbrain":
@@ -165,12 +164,13 @@ in
                         "body = dict(schema='secondbrain.response.v1', operation=req['operation'],\n"
                         "            request_id=req['request_id'], ok=True, exit_code=0, error=None,\n"
                         "            result=dict(state='reconciled', conversation_id=cid, summary='SECRET'))\n"
-                        "if preflight and (mode in ('fresh-reconciled', 'mismatch-pending') or mode.startswith('post-') or mode.startswith('missing-')):\n"
+                        "if preflight and (mode == 'fresh-reconciled' or mode.startswith(('post-', 'missing-'))):\n"
                         "    body.update(ok=False, exit_code=3, result=None, error=dict(code='CONVERSATION_NOT_FOUND',\n"
                         "                message='conversation receipt does not exist: ' + cid))\n"
                         "    if mode == 'missing-wrong-conversation': body['error']['message'] += 'SECRET'\n"
                         "    if mode == 'missing-multi': print(json.dumps(body))\n"
-                        "elif mode == 'mismatch-pending': body['result']['state'] = 'pending'\n"
+                        "elif mode in ('post-no-op', 'post-mismatch'): body['result']['state'] = 'no-op'\n"
+                        "elif mode == 'post-pending': body['result']['state'] = 'pending'\n"
                         "elif mode == 'preflight-error':\n"
                         "    body.update(ok=False, exit_code=70, result=None, error=dict(code='INTERNAL_ERROR', message='SECRET'))\n"
                         "elif mode == 'unexpected-state': body['result']['state'] = 'SECRET'\n"
@@ -205,8 +205,9 @@ in
                 "Path(os.environ['CODEX_CAPTURE']).write_text("
                 "json.dumps({'env': dict(os.environ), 'argv': argv}), encoding='utf-8')\n"
                 "out_idx = argv.index('--output-last-message') + 1\n"
+                "state = {'post-no-op': 'no-op', 'post-pending': 'pending'}.get(os.environ['SB_MODE'], 'reconciled')\n"
                 "Path(argv[out_idx]).write_text("
-                "json.dumps({'status': 'ok', 'receipt_state': 'reconciled', 'summary': 'ok'}), encoding='utf-8')\n",
+                "json.dumps({'status': 'ok', 'receipt_state': state, 'summary': 'ok'}), encoding='utf-8')\n",
                 encoding="utf-8",
             )
             os.chmod(stub_codex, 0o700)
@@ -298,13 +299,19 @@ in
             assert "exec" in argv and "--ephemeral" in argv, argv
             assert argv[argv.index("-C") + 1] == str(workspace), argv
             assert argv[argv.index("-s") + 1] == "read-only", argv
-            assert "--output-schema" in argv and "--output-last-message" in argv, argv
+            assert "--output-schema" in argv, argv
             rendered_prompt = argv[-1]
             assert "@@" not in rendered_prompt and str(workspace) in rendered_prompt, rendered_prompt
 
-            # E. Mismatched post-run receipt state fails closed.
-            res = run_harness("mismatch-pending")
-            assert res.returncode != 0, "mismatched receipt state must fail"
+            # E. Both final states are valid, but the model and receipt must agree.
+            res = run_harness("post-no-op")
+            assert res.returncode == 0 and json.loads(res.stdout)["receipt_state"] == "no-op", res.stderr
+            res = run_harness("post-mismatch")
+            assert res.returncode != 0 and codex_capture.exists(), "reconciled claim with no-op receipt"
+
+            # Even matching pending states cannot establish a final receipt.
+            res = run_harness("post-pending")
+            assert res.returncode != 0 and codex_capture.exists(), "accepted pending receipt"
         PY
 
         touch "$out"

@@ -15,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 from unittest import mock
@@ -43,6 +42,7 @@ SPEC.loader.exec_module(BRIDGE)
 
 
 KST = ZoneInfo("Asia/Seoul")
+PARSER_MARKER = r"(?i)<!--\s*secondbrain:"
 
 
 def write_private_json(path: Path, value: object) -> None:
@@ -640,7 +640,7 @@ class ActivityBridgeTests(unittest.TestCase):
                     message_id="attachment-message",
                     attachments=[
                         {
-                            "type": "image <!--\tsecondbrain:marker",
+                            "type": "image-type <!--\tsecondbrain:marker",
                             "id": "image-1",
                             "name": attachment_name,
                             "mimeType": "image/png <!--   SecondBrain:marker",
@@ -670,12 +670,13 @@ class ActivityBridgeTests(unittest.TestCase):
 
             _ = bridge.capture_once(audited_batch=prepared.ready_batch)
             self.assertEqual(len(captured), 1)
-            self.assertNotIn("<!-- secondbrain:", str(captured[0]["topic"]))
             excerpt = str(utterances(captured[0])[0]["excerpt"])
-            self.assertNotIn("<!-- secondbrain:", excerpt)
+            for value in (captured[0]["topic"], captured[0]["summary"], excerpt):
+                self.assertNotRegex(str(value), PARSER_MARKER)
+            self.assertLessEqual(len(excerpt), 600)
             self.assertIn("plot", excerpt)
+            self.assertIn("image-type", excerpt)
             self.assertIn("image/png", excerpt)
-            self.assertEqual(excerpt.count("<!-- second-brain:"), 3)
             self.assertEqual(bridge.inspect_once().source_events, [])
 
     def test_prepare_rejects_unsafe_origin_metadata(self) -> None:
@@ -1010,73 +1011,6 @@ class ActivityBridgeTests(unittest.TestCase):
             with self.assertRaises(TypeError):
                 _ = drain_once(bridge)
 
-    def test_run_bounded_capture_loops_audits_and_respects_batch_bound(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            inbox = root / "inbox"
-            inbox.mkdir(mode=0o700)
-            state = root / "state" / "bridge.json"
-            captured: list[JsonObject] = []
-            audits: list[tuple[str, int]] = []
-            preflight_calls = 0
-
-            def fake_audit(phase: str, source_events: list[JsonObject]) -> JsonObject:
-                audits.append((phase, len(source_events)))
-                return {"ok": True, "operation": "activity.audit", "result": {"status": "audited"}}
-
-            def fake_preflight() -> None:
-                nonlocal preflight_calls
-                preflight_calls += 1
-
-            bridge = BRIDGE.ActivityBridge(
-                inbox=inbox,
-                state_path=state,
-                capture=captured.append,
-                manifest_capacity=1,
-                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
-            )
-            for idx in (1, 2):
-                write_private_json(
-                    inbox / f"{idx * 2 - 1}.json",
-                    message_event(
-                        idx * 2 - 1,
-                        f"u{idx}",
-                        role="user",
-                        text=f"msg {idx}",
-                        streaming=False,
-                        message_id=f"m{idx}",
-                    ),
-                )
-                write_private_json(
-                    inbox / f"{idx * 2}.json",
-                    _thread_event(
-                        idx * 2,
-                        f"s{idx}",
-                        "thread.settled",
-                        {"threadId": "thread-1"},
-                    ),
-                )
-
-            rc, report = BRIDGE.run_bounded_capture(
-                bridge,
-                audit_fn=fake_audit,
-                max_batches=4,
-                preflight_fn=fake_preflight,
-            )
-            self.assertEqual(rc, 0)
-            self.assertEqual(preflight_calls, 1)
-            self.assertEqual(report["batches"], 2)
-            self.assertEqual(report["captured_exchanges"], 2)
-            self.assertEqual(
-                audits,
-                [
-                    ("pre-capture-0", 1),
-                    ("post-capture-0", 0),
-                    ("pre-capture-1", 1),
-                    ("post-capture-1", 0),
-                ],
-            )
-
     def test_audit_exits_65_when_secondbrain_cli_is_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1136,7 +1070,7 @@ class ActivityBridgeTests(unittest.TestCase):
                 raise BRIDGE.CaptureDeferred("vault busy")
 
             def audit_fn(phase: str, _events: list[JsonObject]) -> JsonObject:
-                if phase.startswith("post-capture-"):
+                if phase.startswith("post-capture"):
                     raise BRIDGE.BridgeError("secondbrain down")
                 return {"ok": True, "operation": "activity.audit", "result": {"status": "audited"}}
 
@@ -1255,6 +1189,7 @@ class DurableCaptureTests(unittest.TestCase):
         self.state = self.root / "state.json"
         self.now = dt.datetime(2026, 8, 30, 1, tzinfo=KST)
         self.sent = []
+        self.audits = []
         self.client = BRIDGE.SecondBrainCliCapture(
             executable=self.root / "sb", vault_root=self.root, state_root=self.root,
         )
@@ -1274,14 +1209,17 @@ class DurableCaptureTests(unittest.TestCase):
         write_private_json(self.inbox / f"{sequence + 1}.json",
                            thread_settled_event(sequence + 1, "settled"))
 
-    def test_escape_after_whitespace_normalization_and_before_truncation(self):
-        self.exchange(text="<!--\n  secondbrain:activity-event:start -->" + "a" * 600)
+    def test_long_message_keeps_bounded_marker_safe_evidence(self):
+        self.exchange(text="note <!--\n  secondbrain:activity-event:start -->" + "a" * 600)
         drain_once(self.bridge())
         payload = self.sent[0]
-        self.assertNotIn("<!-- secondbrain:", json.dumps(payload))
-        self.assertTrue(payload["topic"].startswith("<!-- second-brain:"))
-        self.assertEqual(len(payload["topic"]), 150)
-        self.assertLessEqual(len(payload["utterances"][0]["excerpt"]), 600)
+        excerpt = payload["utterances"][0]["excerpt"]
+        for value in (payload["topic"], payload["summary"], excerpt):
+            self.assertNotRegex(value, PARSER_MARKER)
+        self.assertIn("note", payload["topic"])
+        self.assertIn("note", excerpt)
+        self.assertLessEqual(len(payload["topic"]), 150)
+        self.assertLessEqual(len(excerpt), 600)
 
     def test_guest_is_ignored_even_in_direct_inbox(self):
         guest = message_event(1, "guest", role="user", text="guest", streaming=False, message_id="g")
@@ -1373,42 +1311,81 @@ class DurableCaptureTests(unittest.TestCase):
         self.assertEqual(raised.exception.errno, errno.EBADF)
         self.assertEqual(list(self.root.iterdir()), [self.inbox])
 
+    def audit(self, phase, manifest):
+        # Record which exchanges were visible and how many had been sent at each audit.
+        self.audits.append((phase.partition("-")[0], [item["event_id"] for item in manifest], len(self.sent)))
+        return {"ok": True}
+
+    def fail_post_audit(self, phase, manifest):
+        response = self.audit(phase, manifest)
+        if phase.startswith("post-capture"):
+            raise BRIDGE.BridgeError("post-audit down")
+        return response
+
+    def test_run_bounded_capture_loops_audits_and_respects_batch_bound(self):
+        for sequence in (1, 3, 5):
+            self.exchange(sequence)
+        preflight = mock.Mock()
+        rc, report = BRIDGE.run_bounded_capture(
+            self.bridge(manifest_capacity=1), audit_fn=self.audit,
+            max_batches=2, preflight_fn=preflight,
+        )
+        self.assertEqual(rc, 75)
+        self.assertEqual(report["status"], "deferred")
+        self.assertEqual(report["batches"], 2)
+        self.assertEqual(report["captured_exchanges"], 2)
+        preflight.assert_called_once()
+        self.assertEqual([item["event_id"] for item in self.sent], ["t3:event:e1", "t3:event:e3"])
+        self.assertEqual(self.audits, [
+            ("pre", ["t3:event:e1"], 0), ("post", [], 1),
+            ("pre", ["t3:event:e3"], 1), ("post", [], 2),
+        ])
+
+        resumed = self.bridge(manifest_capacity=1)
+        self.assertTrue(resumed.inspect_once().has_work)
+        self.audits.clear()
+        rc, report = BRIDGE.run_bounded_capture(resumed, audit_fn=self.audit, max_batches=2)
+        self.assertEqual(rc, 0)
+        self.assertEqual(report["status"], "captured")
+        self.assertEqual(report["captured_exchanges"], 1)
+        self.assertEqual([item["event_id"] for item in self.sent], [
+            "t3:event:e1", "t3:event:e3", "t3:event:e5",
+        ])
+        self.assertEqual(self.audits, [("pre", ["t3:event:e5"], 2), ("post", [], 3)])
+        self.assertFalse(resumed.inspect_once().has_work)
+
     def test_pre_audit_race_rechecks_payloads_before_sending(self):
         self.exchange()
-        phases = []
 
         def audit(phase, manifest):
-            phases.append((phase, len(manifest)))
-            if phase == "pre-capture-0":
+            response = self.audit(phase, manifest)
+            if phase.startswith("pre-capture") and len(manifest) == 1:
                 self.exchange(3)
                 self.bridge().prepare_once()
-            if phase == "pre-capture-1":
-                self.assertEqual(self.sent, [])
-            return {"ok": True}
+            return response
 
         rc, report = BRIDGE.run_bounded_capture(self.bridge(), audit_fn=audit)
         self.assertEqual(rc, 0)
-        self.assertEqual(phases, [("pre-capture-0", 1), ("pre-capture-1", 2), ("post-capture-1", 0)])
+        self.assertEqual(self.audits, [
+            ("pre", ["t3:event:e1"], 0),
+            ("pre", ["t3:event:e1", "t3:event:e3"], 0),
+            ("post", [], 2),
+        ])
         self.assertEqual(report["captured_exchanges"], 2)
+        self.assertEqual([item["event_id"] for item in self.sent], ["t3:event:e1", "t3:event:e3"])
 
     def test_post_audit_failure_survives_restart_without_resending(self):
         self.exchange()
-        phases = []
-
-        def audit(phase, manifest):
-            phases.append(phase)
-            if phase.startswith("post") and len(phases) == 2:
-                raise BRIDGE.BridgeError("unavailable")
-            return {"ok": True}
-
         with self.assertRaises(BRIDGE.BridgeError):
-            BRIDGE.run_bounded_capture(self.bridge(), audit_fn=audit)
+            BRIDGE.run_bounded_capture(self.bridge(), audit_fn=self.fail_post_audit)
         self.assertEqual(BRIDGE.main(self.args + ["--mode", "has-work"]), 0)
         self.assertEqual(self.bridge().inspect_once().ready_count, 0)
-        rc, _ = BRIDGE.run_bounded_capture(self.bridge(), audit_fn=audit)
+        rc, _ = BRIDGE.run_bounded_capture(self.bridge(), audit_fn=self.audit)
         self.assertEqual(rc, 0)
-        self.assertEqual(phases, ["pre-capture-0", "post-capture-0", "post-capture-0"])
-        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.audits, [
+            ("pre", ["t3:event:e1"], 0), ("post", [], 1), ("post", [], 1),
+        ])
+        self.assertEqual([item["event_id"] for item in self.sent], ["t3:event:e1"])
         self.assertEqual(BRIDGE.main(self.args + ["--mode", "has-work"]), 1)
 
     def test_old_post_audit_cannot_clear_newer_ack(self):
@@ -1434,8 +1411,8 @@ class DurableCaptureTests(unittest.TestCase):
             self.assertFalse(self.bridge().inspect_once().capture_actionable)
             drain_once(self.bridge(timeout))
         self.now += dt.timedelta(minutes=16)
-        report = drain_once(self.bridge(timeout))
-        self.assertEqual(report.quarantine_count, 1)
+        drain_once(self.bridge(timeout))
+        self.assertEqual(self.bridge().inspect_once().quarantine_count, 1)
         self.now += dt.timedelta(days=1)
         drain_once(self.bridge(timeout))
         self.assertEqual(len(self.sent), 5)
@@ -1579,42 +1556,28 @@ class DurableCaptureTests(unittest.TestCase):
     def test_post_audit_only_recovery_skips_pre_capture_and_reports_audited(self):
         self.exchange(sequence=1, text="first")
         self.exchange(sequence=3, text="second")
-        calls = 0
 
         def fail_second(payload):
-            nonlocal calls
-            calls += 1
-            if calls == 2:
+            if payload["event_id"] == "t3:event:e3":
                 raise BRIDGE.CaptureDeferred("transient outage")
             self.sent.append(payload)
 
         # Acknowledge first exchange, defer second into backoff, and fail post-audit.
-        audit_calls = 0
-
-        def fail_post_audit(phase, _manifest):
-            nonlocal audit_calls
-            audit_calls += 1
-            if phase.startswith("post-capture-"):
-                raise BRIDGE.BridgeError("post-audit down")
-            return {"ok": True}
-
         rc1, _ = BRIDGE.run_bounded_capture(
-            self.bridge(fail_second),
-            audit_fn=fail_post_audit,
+            self.bridge(fail_second), audit_fn=self.fail_post_audit,
         )
         self.assertEqual(rc1, 75)
-        # Immediately retry while second exchange is still backed off: only post-audit runs.
-        phases = []
-
-        def ok_audit(phase, _manifest):
-            phases.append(phase)
-            return {"ok": True}
-
-        rc2, report2 = BRIDGE.run_bounded_capture(self.bridge(), audit_fn=ok_audit)
+        # Immediately retry while second exchange is still backed off. Only post-audit runs.
+        rc2, report2 = BRIDGE.run_bounded_capture(self.bridge(), audit_fn=self.audit)
         self.assertEqual(rc2, 0)
         self.assertEqual(report2["status"], "audited")
         self.assertEqual(report2["captured_exchanges"], 0)
-        self.assertEqual(phases, ["post-capture-0"])
+        self.assertEqual(self.audits, [
+            ("pre", ["t3:event:e1", "t3:event:e3"], 0),
+            ("post", ["t3:event:e3"], 1),
+            ("post", ["t3:event:e3"], 1),
+        ])
+        self.assertEqual([item["event_id"] for item in self.sent], ["t3:event:e1"])
 
 
 if __name__ == "__main__":
