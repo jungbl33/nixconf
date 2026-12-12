@@ -60,6 +60,19 @@ def parse-toml-record [text: string] {
   }
 }
 
+def parse-yaml-record [text: string] {
+  try {
+    let value = ($text | from yaml)
+    let is_record = (($value | describe) | str starts-with "record")
+    {
+      ok: $is_record
+      value: (if $is_record { $value } else { {} })
+    }
+  } catch {
+    { ok: false, value: {} }
+  }
+}
+
 def systemd-unit-state [unit: string, --user] {
   if not (command-exists "systemctl") {
     {
@@ -152,6 +165,18 @@ def agent-exposes-signing-key [agent_stdout: string, expected_signing_key: strin
     $agent_stdout
     | lines
     | any { |line| (ssh-key-identity $line) == $expected_id }
+  }
+}
+
+def probe-ssh-agent-keys [] {
+  if (command-exists "ssh-add") {
+    if (command-exists "timeout") {
+      probe-command "timeout" ["3" "ssh-add" "-L"]
+    } else {
+      probe-command "ssh-add" ["-L"]
+    }
+  } else {
+    { exit_code: 127, stdout: "", stderr: "ssh-add is absent from PATH" }
   }
 }
 
@@ -289,6 +314,10 @@ def inspect-guarded-json-record [path: string] {
 
 def inspect-guarded-toml-record [path: string] {
   inspect-guarded-record $path { |text| parse-toml-record $text }
+}
+
+def inspect-guarded-yaml-record [path: string] {
+  inspect-guarded-record $path { |text| parse-yaml-record $text }
 }
 
 def guarded-record-failure-observation [

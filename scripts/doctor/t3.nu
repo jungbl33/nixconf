@@ -25,19 +25,10 @@ def loopback-tcp-listener-state [port: int] {
   }
 }
 
-def t3-loopback-listener-observation [name: string, port: int, stage: string] {
-  if $stage == "not-running" {
-    return (observation $name "UNPROVEN" "t3code.service is not running")
-  }
+def t3-running-listener-observation [name: string, port: int] {
   let listener = (loopback-tcp-listener-state $port)
   if not $listener.observable {
     observation $name "UNPROVEN" $listener.detail
-  } else if $stage == "waiting-runner" {
-    if $listener.listener_count == 0 {
-      observation $name "UNPROVEN" $"the runner has not reached Electron and port ($port) is not ready"
-    } else {
-      observation $name "FAIL" $"port ($port) is occupied while the declared service is still in its startup runner"
-    }
   } else if $listener.loopback_only {
     observation $name "PASS" $"port ($port) listens only on 127.0.0.1"
   } else {

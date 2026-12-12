@@ -55,18 +55,25 @@ def inspect-store-projection [path: string, validator: closure] {
 
 def strict-json-object-inspection [path: string] {
   let guard = (guarded-runtime-file-state $path)
-  if $guard.state == "absent" {
-    return { exists: false, ok: false, value: {} }
+  if $guard.state != "file" {
+    return { state: $guard.state, exists: ($guard.state != "absent"), ok: false, value: {} }
   }
-  if ($guard.state != "file") or not (command-exists "jq") {
-    return { exists: true, ok: false, value: {} }
+  let raw_read = try { { ok: true, text: (open --raw $path) } } catch { { ok: false, text: "" } }
+  if not $raw_read.ok {
+    return { state: "unreadable", exists: true, ok: false, value: {} }
+  }
+  if not (command-exists "jq") {
+    return { state: "jq-absent", exists: true, ok: false, value: {} }
   }
   let strict = (probe-command "jq" ["-e" 'type == "object"' $path])
   if $strict.exit_code != 0 {
-    return { exists: true, ok: false, value: {} }
+    return { state: "invalid", exists: true, ok: false, value: {} }
   }
-  let parsed = try { parse-json-record (open --raw $path) } catch { { ok: false, value: {} } }
-  { exists: true, ok: $parsed.ok, value: $parsed.value }
+  let parsed = (parse-json-record $raw_read.text)
+  if not $parsed.ok {
+    return { state: "invalid", exists: true, ok: false, value: {} }
+  }
+  { state: "ok", exists: true, ok: true, value: $parsed.value }
 }
 
 def store-backed-selector-observation [name: string, inspections: list<record>] {
@@ -462,14 +469,17 @@ def workstation-bat-observations [cache_states: list<record>, env_ctx: record] {
     ($env_ctx.bat_theme in ["" "noctalia"])
     and ($env_ctx.bat_config_path in ["" $bat_config])
   )
+  let bat_config_guard = (guarded-runtime-file-state $bat_config)
   let bat_selector_check = if not $bat_environment_ok {
     observation "Bat theme selector" "FAIL" "BAT_THEME or BAT_CONFIG_PATH competes with the contracted selector"
-  } else if not ($bat_config | path exists) {
+  } else if $bat_config_guard.state == "absent" {
     if $bat_cache_observed {
       observation "Bat theme selector" "FAIL" "cache artifacts exist but Bat's theme selector is absent"
     } else {
       observation "Bat theme selector" "UNPROVEN" "the community cache has not initialized Bat's selector"
     }
+  } else if $bat_config_guard.state != "file" {
+    observation "Bat theme selector" "FAIL" "Bat's configuration is not a regular non-symlink file"
   } else {
     let config_text = try { { ok: true, value: (open --raw $bat_config) } } catch { { ok: false, value: "" } }
     if not $config_text.ok {
@@ -494,7 +504,6 @@ def workstation-fastfetch-observations [cache_states: list<record>, config_home:
   let fastfetch_root = ($config_home | path join "fastfetch")
   let fastfetch_config = ($fastfetch_root | path join "config.jsonc")
   let fastfetch_theme = ($fastfetch_root | path join "themes" "noctalia.jsonc")
-  let jq_available = (command-exists "jq")
   let parsed_fastfetch_config = (strict-json-object-inspection $fastfetch_config)
   let parsed_fastfetch_theme = (strict-json-object-inspection $fastfetch_theme)
   let fastfetch_theme_structure_ok = (
@@ -506,39 +515,54 @@ def workstation-fastfetch-observations [cache_states: list<record>, config_home:
     and $fastfetch_theme_structure_ok
     and (fastfetch-theme-applied $parsed_fastfetch_config.value $parsed_fastfetch_theme.value)
   )
-  let fastfetch_selector_check = if not $parsed_fastfetch_config.exists {
-    if $fastfetch_cache_observed {
-      observation "Fastfetch theme root" "FAIL" "cache artifacts exist but Fastfetch's strict JSON root is absent"
-    } else {
-      observation "Fastfetch theme root" "UNPROVEN" "Fastfetch's strict JSON root has not been initialized"
-    }
-  } else if not $jq_available {
-    observation "Fastfetch theme root" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified"
-  } else if not $parsed_fastfetch_config.ok {
-    observation "Fastfetch theme root" "FAIL" "Fastfetch's root is not a strict JSON object"
-  } else if not $parsed_fastfetch_theme.exists {
-    if $fastfetch_cache_observed {
-      observation "Fastfetch theme root" "FAIL" "the rendered theme needed to verify Fastfetch's root is absent"
-    } else {
-      observation "Fastfetch theme root" "UNPROVEN" "the community cache has not initialized Fastfetch's theme"
-    }
-  } else if not $fastfetch_theme_structure_ok {
-    observation "Fastfetch theme root" "FAIL" "the rendered Fastfetch theme is not a complete strict JSON theme object"
-  } else if $fastfetch_theme_applied_ok {
-    observation "Fastfetch theme root" "PASS" "root logo and display exactly match the rendered theme after the upstream logo nudge"
-  } else {
-    observation "Fastfetch theme root" "FAIL" "the strict JSON root does not contain the rendered theme structure"
+  let fastfetch_selector_check = match $parsed_fastfetch_config.state {
+    "absent" => (
+      if $fastfetch_cache_observed {
+        observation "Fastfetch theme root" "FAIL" "cache artifacts exist but Fastfetch's strict JSON root is absent"
+      } else {
+        observation "Fastfetch theme root" "UNPROVEN" "Fastfetch's strict JSON root has not been initialized"
+      }
+    )
+    "unsafe" => (observation "Fastfetch theme root" "FAIL" "Fastfetch's root is not a regular non-symlink file")
+    "unreadable" => (observation "Fastfetch theme root" "UNPROVEN" "Fastfetch's root is unreadable")
+    "jq-absent" => (observation "Fastfetch theme root" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified")
+    "invalid" => (observation "Fastfetch theme root" "FAIL" "Fastfetch's root is not a strict JSON object")
+    _ => (
+      match $parsed_fastfetch_theme.state {
+        "absent" => (
+          if $fastfetch_cache_observed {
+            observation "Fastfetch theme root" "FAIL" "the rendered theme needed to verify Fastfetch's root is absent"
+          } else {
+            observation "Fastfetch theme root" "UNPROVEN" "the community cache has not initialized Fastfetch's theme"
+          }
+        )
+        "unsafe" => (observation "Fastfetch theme root" "FAIL" "the rendered Fastfetch theme is not a regular non-symlink file")
+        "unreadable" => (observation "Fastfetch theme root" "UNPROVEN" "the rendered Fastfetch theme is unreadable")
+        "jq-absent" => (observation "Fastfetch theme root" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified")
+        _ => (
+          if not $fastfetch_theme_structure_ok {
+            observation "Fastfetch theme root" "FAIL" "the rendered Fastfetch theme is not a complete strict JSON theme object"
+          } else if $fastfetch_theme_applied_ok {
+            observation "Fastfetch theme root" "PASS" "root logo and display exactly match the rendered theme after the upstream logo nudge"
+          } else {
+            observation "Fastfetch theme root" "FAIL" "the strict JSON root does not contain the rendered theme structure"
+          }
+        )
+      }
+    )
   }
-  let fastfetch_projection_check = if $parsed_fastfetch_theme.exists and (not $jq_available) {
-    observation "Fastfetch theme projection" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified"
-  } else {
-    (rendered-projection-observation
-      "Fastfetch theme projection"
-      $fastfetch_cache_observed
-      [{
-        exists: $parsed_fastfetch_theme.exists
-        ok: $fastfetch_theme_structure_ok
-      }])
+  let fastfetch_projection_check = match $parsed_fastfetch_theme.state {
+    "jq-absent" => (observation "Fastfetch theme projection" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified")
+    "unreadable" => (observation "Fastfetch theme projection" "UNPROVEN" "the rendered Fastfetch theme is unreadable")
+    _ => (
+      rendered-projection-observation
+        "Fastfetch theme projection"
+        $fastfetch_cache_observed
+        [{
+          exists: $parsed_fastfetch_theme.exists
+          ok: $fastfetch_theme_structure_ok
+        }]
+    )
   }
   [$fastfetch_selector_check $fastfetch_projection_check]
 }
@@ -548,69 +572,57 @@ def workstation-lazygit-observations [cache_states: list<record>, config_home: s
   let lazygit_root = ($config_home | path join "lazygit")
   let lazygit_config = ($lazygit_root | path join "config.yml")
   let lazygit_theme = ($lazygit_root | path join "themes" "noctalia.yml")
-  let theme_guard = (guarded-runtime-file-state $lazygit_theme)
-  let theme_read = if $theme_guard.state == "file" {
-    try { { ok: true, value: (open --raw $lazygit_theme) } } catch { { ok: false, value: "" } }
-  } else {
-    { ok: false, value: "" }
-  }
-  let parsed_theme = if $theme_read.ok {
-    try { { ok: true, value: ($theme_read.value | from yaml) } } catch { { ok: false, value: {} } }
-  } else {
-    { ok: false, value: {} }
-  }
+  let inspected_theme = (inspect-guarded-yaml-record $lazygit_theme)
   let theme_valid = (
-    $theme_read.ok
-    and $parsed_theme.ok
-    and (resolved-template-text $theme_read.value)
-    and (lazygit-theme-record-valid $parsed_theme.value)
+    ($inspected_theme.state == "ok")
+    and (resolved-template-text $inspected_theme.raw)
+    and (lazygit-theme-record-valid $inspected_theme.value)
   )
   let lazygit_theme_leaf = {
-    exists: ($theme_guard.state != "absent")
-    readable: $theme_read.ok
-    text: $theme_read.value
+    exists: ($inspected_theme.state != "absent")
+    readable: ($inspected_theme.state in ["ok" "invalid"])
+    text: $inspected_theme.raw
     ok: $theme_valid
   }
 
-  let config_guard = (guarded-runtime-file-state $lazygit_config)
-  let lazygit_selector_check = if $config_guard.state == "absent" {
-    if $lazygit_cache_observed {
-      observation "Lazygit theme root" "FAIL" "cache artifacts exist but Lazygit's configuration is absent"
-    } else {
-      observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's theme block"
-    }
-  } else if $config_guard.state != "file" {
-    observation "Lazygit theme root" "FAIL" "Lazygit's configuration is not a regular non-symlink file"
-  } else {
-    let raw_config = try { { ok: true, text: (open --raw $lazygit_config) } } catch { { ok: false, text: "" } }
-    if not $raw_config.ok {
-      observation "Lazygit theme root" "UNPROVEN" "Lazygit's configuration is unreadable"
-    } else {
-      let parsed_config = try {
-        { ok: true, value: ($raw_config.text | from yaml) }
-      } catch {
-        { ok: false, value: {} }
+  let inspected_config = (inspect-guarded-yaml-record $lazygit_config)
+  let config_failure = (guarded-record-failure-observation
+    "Lazygit theme root"
+    $inspected_config
+    "Lazygit's configuration"
+    "YAML"
+    --absent-status (if $lazygit_cache_observed { "FAIL" } else { "UNPROVEN" })
+    --absent-detail (
+      if $lazygit_cache_observed {
+        "cache artifacts exist but Lazygit's configuration is absent"
+      } else {
+        "the community cache has not initialized Lazygit's theme block"
       }
-      let config_theme = try { $parsed_config.value.gui.theme } catch { {} }
-      let rendered_theme = try { $parsed_theme.value.gui.theme } catch { {} }
-      let theme_matches = (
-        $parsed_config.ok
-        and $parsed_theme.ok
-        and (($rendered_theme | describe) | str starts-with "record")
-        and (not ($rendered_theme | columns | is-empty))
-        and ($config_theme == $rendered_theme)
-      )
-      if not $parsed_config.ok {
-        observation "Lazygit theme root" "FAIL" "Lazygit's configuration is invalid YAML"
-      } else if not $lazygit_theme_leaf.exists {
+    ))
+  let lazygit_selector_check = if $config_failure != null {
+    $config_failure
+  } else {
+    let theme_failure = (guarded-record-failure-observation
+      "Lazygit theme root"
+      $inspected_theme
+      "the rendered Lazygit theme"
+      "YAML"
+      --absent-status (if $lazygit_cache_observed { "FAIL" } else { "UNPROVEN" })
+      --absent-detail (
         if $lazygit_cache_observed {
-          observation "Lazygit theme root" "FAIL" "the rendered theme needed to verify Lazygit's root is absent"
+          "the rendered theme needed to verify Lazygit's root is absent"
         } else {
-          observation "Lazygit theme root" "UNPROVEN" "the community cache has not initialized Lazygit's rendered theme"
+          "the community cache has not initialized Lazygit's rendered theme"
         }
-      } else if not $parsed_theme.ok {
-        observation "Lazygit theme root" "FAIL" "the rendered Lazygit theme is invalid YAML"
-      } else if $theme_matches {
+      ))
+    if $theme_failure != null {
+      $theme_failure
+    } else if not $theme_valid {
+      observation "Lazygit theme root" "FAIL" "the rendered Lazygit theme is unresolved or structurally invalid"
+    } else {
+      let config_theme = try { $inspected_config.value.gui.theme } catch { {} }
+      let rendered_theme = try { $inspected_theme.value.gui.theme } catch { {} }
+      if $config_theme == $rendered_theme {
         observation "Lazygit theme root" "PASS" "the effective gui.theme exactly matches the rendered theme block"
       } else if $lazygit_cache_observed {
         observation "Lazygit theme root" "FAIL" "the effective gui.theme differs from the rendered theme block"
@@ -635,18 +647,23 @@ def workstation-vesktop-observations [cache_states: list<record>, config_home: s
   } else if not ($vesktop_settings | path exists) {
     observation "Vesktop theme selector" "FAIL" "the Vencord settings document is absent"
   } else {
-    let parsed = try { parse-json-record (open --raw $vesktop_settings) } catch { { ok: false, value: {} } }
-    let enabled_themes = try {
-      $parsed.value.enabledThemes | each { |theme| $theme | into string }
-    } catch {
-      []
-    }
-    if not $parsed.ok {
-      observation "Vesktop theme selector" "FAIL" "the Vencord settings document is invalid"
-    } else if $enabled_themes == ["noctalia.theme.css"] {
-      observation "Vesktop theme selector" "PASS" "only the Noctalia color theme is enabled"
+    let raw_settings = try { { ok: true, text: (open --raw $vesktop_settings) } } catch { { ok: false, text: "" } }
+    if not $raw_settings.ok {
+      observation "Vesktop theme selector" "UNPROVEN" "the Vencord settings document is unreadable"
     } else {
-      observation "Vesktop theme selector" "FAIL" "enabledThemes differs from the single-theme contract"
+      let parsed = (parse-json-record $raw_settings.text)
+      let enabled_themes = try {
+        $parsed.value.enabledThemes | each { |theme| $theme | into string }
+      } catch {
+        []
+      }
+      if not $parsed.ok {
+        observation "Vesktop theme selector" "FAIL" "the Vencord settings document is invalid"
+      } else if $enabled_themes == ["noctalia.theme.css"] {
+        observation "Vesktop theme selector" "PASS" "only the Noctalia color theme is enabled"
+      } else {
+        observation "Vesktop theme selector" "FAIL" "enabledThemes differs from the single-theme contract"
+      }
     }
   }
   let vesktop_theme_leaf = (
@@ -671,20 +688,25 @@ def workstation-zed-observations [cache_states: list<record>, config_home: strin
   } else if not ($zed_settings | path exists) {
     observation "Zed theme selector" "FAIL" "the Zed settings document is absent"
   } else {
-    let parsed = try { parse-json-record (open --raw $zed_settings) } catch { { ok: false, value: {} } }
-    let selector_ok = try {
-      ($parsed.value.theme.mode == "system")
-      and ($parsed.value.theme.dark == "Noctalia Dark")
-      and ($parsed.value.theme.light == "Noctalia Light")
-    } catch {
-      false
-    }
-    if not $parsed.ok {
-      observation "Zed theme selector" "FAIL" "the Zed settings document is invalid"
-    } else if $selector_ok {
-      observation "Zed theme selector" "PASS" "system mode selects standard Noctalia Dark and Light"
+    let raw_settings = try { { ok: true, text: (open --raw $zed_settings) } } catch { { ok: false, text: "" } }
+    if not $raw_settings.ok {
+      observation "Zed theme selector" "UNPROVEN" "the Zed settings document is unreadable"
     } else {
-      observation "Zed theme selector" "FAIL" "mode, dark, or light theme selection differs from policy"
+      let parsed = (parse-json-record $raw_settings.text)
+      let selector_ok = try {
+        ($parsed.value.theme.mode == "system")
+        and ($parsed.value.theme.dark == "Noctalia Dark")
+        and ($parsed.value.theme.light == "Noctalia Light")
+      } catch {
+        false
+      }
+      if not $parsed.ok {
+        observation "Zed theme selector" "FAIL" "the Zed settings document is invalid"
+      } else if $selector_ok {
+        observation "Zed theme selector" "PASS" "system mode selects standard Noctalia Dark and Light"
+      } else {
+        observation "Zed theme selector" "FAIL" "mode, dark, or light theme selection differs from policy"
+      }
     }
   }
   let zed_theme_leaf = (
@@ -706,22 +728,28 @@ def workstation-yazi-observations [cache_states: list<record>, config_home: stri
   let yazi_settings = ($yazi_root | path join "theme.toml")
   let yazi_selector_check = if not ($yazi_root | path exists) {
     observation "Yazi flavor selector" "UNPROVEN" "Yazi has not initialized its configuration"
-  } else if not ($yazi_settings | path exists) {
-    observation "Yazi flavor selector" "FAIL" "the Yazi theme document is absent"
   } else {
-    let parsed = try { parse-toml-record (open --raw $yazi_settings) } catch { { ok: false, value: {} } }
-    let selector_ok = try {
-      ($parsed.value.flavor.dark == "noctalia")
-      and ($parsed.value.flavor.light == "noctalia")
-    } catch {
-      false
-    }
-    if not $parsed.ok {
-      observation "Yazi flavor selector" "FAIL" "the Yazi theme document is invalid"
-    } else if $selector_ok {
-      observation "Yazi flavor selector" "PASS" "the noctalia flavor is selected for both modes"
+    let inspected = (inspect-guarded-toml-record $yazi_settings)
+    let guard_failure = (guarded-record-failure-observation
+      "Yazi flavor selector"
+      $inspected
+      "the Yazi theme document"
+      "TOML"
+      --absent-status "FAIL")
+    if $guard_failure != null {
+      $guard_failure
     } else {
-      observation "Yazi flavor selector" "FAIL" "dark or light flavor selection differs from policy"
+      let selector_ok = try {
+        ($inspected.value.flavor.dark == "noctalia")
+        and ($inspected.value.flavor.light == "noctalia")
+      } catch {
+        false
+      }
+      if $selector_ok {
+        observation "Yazi flavor selector" "PASS" "the noctalia flavor is selected for both modes"
+      } else {
+        observation "Yazi flavor selector" "FAIL" "dark or light flavor selection differs from policy"
+      }
     }
   }
   let yazi_flavor_root = ($yazi_root | path join "flavors" "noctalia.yazi")

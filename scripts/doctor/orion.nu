@@ -1,9 +1,9 @@
 # Orion host observations (forwarded SSH agent, Obsidian Sync, T3 Code, Tailscale exposure).
 
-def t3-port-absent-from-serve [config: any] {
+def t3-port-absent-from-serve [config: any, max_depth: int = 8] {
   # Inspect destinations rather than reserving a hostname, path or HTTPS port:
   # other applications may continue to own Serve, including port 443 and Rex.
-  if not (($config | describe) | str starts-with "record") {
+  if ($max_depth <= 0) or not (($config | describe) | str starts-with "record") {
     return false
   }
   let web = ($config.Web? | default {})
@@ -41,12 +41,12 @@ def t3-port-absent-from-serve [config: any] {
     }
   })
   $tcp_ok and $web_ok and ($foreground | transpose session config | all { |entry|
-    t3-port-absent-from-serve $entry.config
+    t3-port-absent-from-serve $entry.config ($max_depth - 1)
   })
 }
 
-def tailscale-funnel-disabled [config: any] {
-  if not (($config | describe) | str starts-with "record") {
+def tailscale-funnel-disabled [config: any, max_depth: int = 8] {
+  if ($max_depth <= 0) or not (($config | describe) | str starts-with "record") {
     return false
   }
   let allow_funnel = ($config.AllowFunnel? | default {})
@@ -60,7 +60,7 @@ def tailscale-funnel-disabled [config: any] {
     (($entry.enabled | describe) == "bool") and (not $entry.enabled)
   })
   $funnel_ok and ($foreground | transpose session config | all { |entry|
-    tailscale-funnel-disabled $entry.config
+    tailscale-funnel-disabled $entry.config ($max_depth - 1)
   })
 }
 
@@ -99,7 +99,7 @@ def orion-tailscale-exposure-observations [] {
   } else if (tailscale-funnel-disabled $parsed_serve.value) {
     observation "Tailscale Funnel absence" "PASS" "no enabled AllowFunnel entry is present"
   } else {
-    observation "Tailscale Funnel absence" "FAIL" "one or more AllowFunnel entries are enabled"
+    observation "Tailscale Funnel absence" "FAIL" "one or more AllowFunnel entries are enabled or its shape is unreadable"
   }
   [$targets_check $funnel_check]
 }
@@ -189,6 +189,24 @@ def t3-runner-process-valid [executable: string, argv: list<string>] {
   )
 }
 
+def argv-is-ob-continuous-sync [argv: list<string>] {
+  let invokes_ob = (
+    $argv
+    | any { |argument|
+      (
+        ($argument == "ob")
+        or ($argument | str ends-with "/ob")
+        or ($argument | str ends-with "/cli.js")
+      )
+    }
+  )
+  (
+    ($argv | any { |argument| $argument == "sync" })
+    and ($argv | any { |argument| $argument == "--continuous" })
+    and $invokes_ob
+  )
+}
+
 def orion-obsidian-sync-service-observation [
   env_ctx: record
   ob_available: bool
@@ -229,6 +247,13 @@ def orion-obsidian-sync-service-observation [
   if (not $main_argv.ok) or ($main_cwd.exit_code != 0) {
     return (observation "Obsidian sync service" "UNPROVEN" "the service process /proc metadata is unreadable")
   }
+  let main_sync_path = (explicit-sync-path $main_argv.argv)
+  let main_matches_contract = (
+    (argv-is-ob-continuous-sync $main_argv.argv)
+    and ($main_sync_path | str starts-with "/")
+    and (try { ($main_sync_path | path expand) == $expected_vault_path } catch { false })
+    and (($main_cwd.stdout | str trim) == $expected_vault_path)
+  )
 
   let process_table = if ($env_ctx.uid | is-not-empty) {
     probe-command "ps" ["-u" $env_ctx.uid "-o" "pid=,ppid=,args="]
@@ -240,51 +265,22 @@ def orion-obsidian-sync-service-observation [
   }
 
   let processes = ($process_table.stdout | lines | each { |line| parse-process-row $line } | compact)
-  let continuous_syncs = (
+  let continuous_sync_pids = (
     $processes
-    | each { |process|
-        let argv = (read-proc-argv $process.pid).argv
-        let invokes_ob = (
-          $argv
-          | any { |argument|
-            (
-              ($argument == "ob")
-              or ($argument | str ends-with "/ob")
-              or ($argument | str ends-with "/cli.js")
-            )
-          }
-        )
-        let is_sync = (
-          ($argv | any { |argument| $argument == "sync" })
-          and ($argv | any { |argument| $argument == "--continuous" })
-          and $invokes_ob
-        )
-        if $is_sync {
-          let cwd_result = (probe-command "readlink" ["-f" $"/proc/($process.pid)/cwd"])
-          $process | merge {
-            sync_path: (explicit-sync-path $argv)
-            cwd: (if $cwd_result.exit_code == 0 { $cwd_result.stdout | str trim } else { "" })
-          }
-        } else {
-          null
-        }
-      }
-    | compact
-  )
-  let exact_service_processes = (
-    $continuous_syncs
     | where { |process|
-        (
-          ($process.pid == $main_pid)
-          and ($process.sync_path | str starts-with "/")
-          and (try { ($process.sync_path | path expand) == $expected_vault_path } catch { false })
-          and ($process.cwd == $expected_vault_path)
-        )
+        let argv = if $process.pid == $main_pid {
+          $main_argv.argv
+        } else {
+          (read-proc-argv $process.pid).argv
+        }
+        argv-is-ob-continuous-sync $argv
       }
+    | get pid
+    | uniq
   )
-  if ($continuous_syncs | length) != 1 {
-    observation "Obsidian sync service" "FAIL" $"expected one continuous-sync process but observed (($continuous_syncs | length))"
-  } else if ($exact_service_processes | length) == 1 {
+  if ($continuous_sync_pids | length) != 1 {
+    observation "Obsidian sync service" "FAIL" $"expected one continuous-sync process but observed (($continuous_sync_pids | length))"
+  } else if (($continuous_sync_pids | first) == $main_pid) and $main_matches_contract {
     observation "Obsidian sync service" "PASS" "one active user service owns the explicit SecondBrain continuous-sync process"
   } else {
     observation "Obsidian sync service" "FAIL" "the service process, explicit vault path, or working directory differs from the contract"
@@ -329,7 +325,13 @@ def orion-obsidian-observations [env_ctx: record] {
     { exit_code: 127, stdout: "", stderr: "ob is unavailable" }
   }
   let local_vaults_parse = if $local_vaults_result.exit_code == 0 {
-    try { { ok: true, vaults: ($local_vaults_result.stdout | from json | get -o vaults | default []) } } catch { { ok: false, vaults: [] } }
+    let parsed = (parse-json-record $local_vaults_result.stdout)
+    let vaults = ($parsed.value.vaults? | default [])
+    if $parsed.ok and (($vaults | describe) =~ '^(list|table)') {
+      { ok: true, vaults: $vaults }
+    } else {
+      { ok: false, vaults: [] }
+    }
   } else {
     { ok: false, vaults: [] }
   }
@@ -495,8 +497,20 @@ def orion-t3-observations [env_ctx: record] {
     { role: "conversation workspace", path: $t3_workspace }
   ])
 
-  let listener_stage = if $t3_stage in ["not-running" "waiting-runner"] { $t3_stage } else { "running" }
-  let t3_listener_check = (t3-loopback-listener-observation "T3 Code loopback listener" 39773 $listener_stage)
+  let t3_listener_check = match $t3_stage {
+    "not-running" => (observation "T3 Code loopback listener" "UNPROVEN" "t3code.service is not running")
+    "waiting-runner" => {
+      let listener = (loopback-tcp-listener-state 39773)
+      if not $listener.observable {
+        observation "T3 Code loopback listener" "UNPROVEN" $listener.detail
+      } else if $listener.listener_count == 0 {
+        observation "T3 Code loopback listener" "UNPROVEN" "the runner has not reached Electron and port 39773 is not ready"
+      } else {
+        observation "T3 Code loopback listener" "FAIL" "port 39773 is occupied while the declared service is still in its startup runner"
+      }
+    }
+    _ => (t3-running-listener-observation "T3 Code loopback listener" 39773)
+  }
 
   let t3_providers_check = (
     t3-providers-observation
@@ -546,15 +560,7 @@ def orion-observations [
   } else if ($agent_socket | is-empty) or not (is-socket $agent_socket) {
     observation "Forwarded SSH agent" "FAIL" "SSH connection has no live agent socket"
   } else {
-    let keys = if (command-exists "ssh-add") {
-      if (command-exists "timeout") {
-        probe-command "timeout" ["3" "ssh-add" "-L"]
-      } else {
-        probe-command "ssh-add" ["-L"]
-      }
-    } else {
-      { exit_code: 127, stdout: "", stderr: "ssh-add is absent from PATH" }
-    }
+    let keys = (probe-ssh-agent-keys)
     if ($expected_signing_key | is-empty) {
       observation "Forwarded SSH agent" "UNPROVEN" "effective JJ signing key is unavailable"
     } else if ($keys.exit_code == 0) and (agent-exposes-signing-key $keys.stdout $expected_signing_key) {

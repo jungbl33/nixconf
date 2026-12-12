@@ -6,6 +6,7 @@ let
   qt5ctFixture = torvaldsHome.xdg.configFile."qt5ct/qt5ct.conf".source;
   qt6ctFixture = torvaldsHome.xdg.configFile."qt6ct/qt6ct.conf".source;
   expectedJjSignOnPush = torvaldsHome.programs.jujutsu.settings.revsets."git-sign-on-push";
+  expectedOrionSshHost = torvaldsHome.programs.ssh.settings.orion.data.HostName;
 in
 pkgs.runCommand "nixconf-doctor-syntax"
   {
@@ -19,6 +20,7 @@ pkgs.runCommand "nixconf-doctor-syntax"
     NIXCONF_QT5CT_FIXTURE = qt5ctFixture;
     NIXCONF_QT6CT_FIXTURE = qt6ctFixture;
     NIXCONF_EXPECTED_JJ_SIGN_ON_PUSH = expectedJjSignOnPush;
+    NIXCONF_EXPECTED_ORION_SSH_HOST = expectedOrionSshHost;
     NIXCONF_JQ_EXE = pkgs.lib.getExe pkgs.jq;
     NIXCONF_COMMUNITY_CACHE_INSPECTOR = ../home/desktop/theme/community-cache-ready.py;
     NIXCONF_COMMUNITY_INVENTORY = builtins.toJSON (
@@ -42,6 +44,8 @@ pkgs.runCommand "nixconf-doctor-syntax"
     export NIXCONF_BROKEN_RUNTIME_LINK="$PWD/broken-runtime-link"
     export NIXCONF_GTK_SETTINGS_LINK="$PWD/gtk-settings-link"
     export NIXCONF_MISSING_RUNTIME_PATH="$PWD/missing-runtime-path"
+    export NIXCONF_DOCTOR_NO_T3_BIN="$PWD/doctor-no-t3-bin"
+    export NIXCONF_DOCTOR_T3_STUB_BIN="$PWD/doctor-t3-stub-bin"
     ${pkgs.nushell}/bin/nu --no-config-file ${../scripts}/doctor.nu --help >/dev/null
     ${pkgs.nushell}/bin/nu --no-config-file -I ${../scripts} ${./doctor-test.nu}
     if ${pkgs.nushell}/bin/nu --no-config-file ${../scripts}/doctor.nu --host invalid > invalid-host.log 2>&1; then

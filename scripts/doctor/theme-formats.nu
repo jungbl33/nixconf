@@ -181,7 +181,7 @@ def lazygit-theme-yaml-valid [text: string] {
   if not (resolved-template-text $text) {
     return false
   }
-  let parsed = try { { ok: true, value: ($text | from yaml) } } catch { { ok: false, value: {} } }
+  let parsed = (parse-yaml-record $text)
   $parsed.ok and (lazygit-theme-record-valid $parsed.value)
 }
 

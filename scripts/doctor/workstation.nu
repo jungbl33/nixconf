@@ -1,5 +1,7 @@
 # Graphical workstation observations (Neumann, Torvalds, Turing).
 
+const orion_ssh_host = "91.200.242.43"
+
 const finger_names = [
   "left-thumb"
   "left-index-finger"
@@ -50,14 +52,14 @@ def workstation-access-observations [env_ctx: record, expected_signing_key: stri
     observation "1Password agent socket" "UNPROVEN" "running inside an SSH session; local 1Password SSH_AUTH_SOCK is not active"
   } else if $agent_socket != $expected_agent_socket {
     observation "1Password agent socket" "FAIL" "SSH_AUTH_SOCK does not select ~/.1password/agent.sock"
-  } else if (is-socket $agent_socket) {
+  } else if $expected_agent_live {
     observation "1Password agent socket" "PASS" "~/.1password/agent.sock is selected and live"
   } else {
     observation "1Password agent socket" "FAIL" "~/.1password/agent.sock is not a live socket"
   }
 
   let agent_keys = if $expected_agent_live {
-    probe-command "ssh-add" ["-L"]
+    probe-ssh-agent-keys
   } else {
     { exit_code: 127, stdout: "", stderr: "expected 1Password agent is unavailable" }
   }
@@ -69,6 +71,8 @@ def workstation-access-observations [env_ctx: record, expected_signing_key: stri
     observation "JJ signing key in agent" "PASS" "expected public key is exposed"
   } else if $agent_keys.exit_code == 0 {
     observation "JJ signing key in agent" "FAIL" "expected public key is not exposed"
+  } else if $agent_keys.exit_code == 124 {
+    observation "JJ signing key in agent" "UNPROVEN" "1Password agent did not respond within 3s"
   } else {
     observation "JJ signing key in agent" "UNPROVEN" (command-detail $agent_keys)
   }
@@ -77,21 +81,21 @@ def workstation-access-observations [env_ctx: record, expected_signing_key: stri
   let ssh_lines = ($ssh_config.stdout | lines | each { |line| $line | str downcase })
   let ssh_alias_ok = (
     ($ssh_config.exit_code == 0)
-    and ($ssh_lines | any { |line| $line == "hostname 91.200.242.43" })
+    and ($ssh_lines | any { |line| $line == $"hostname ($orion_ssh_host)" })
     and ($ssh_lines | any { |line| $line == "user jungblee" })
     and ($ssh_lines | any { |line| $line == "forwardagent yes" })
   )
   let ssh_check = if $ssh_config.exit_code != 0 {
     observation "SSH Orion contract" "UNPROVEN" (command-detail $ssh_config)
   } else if $ssh_alias_ok {
-    observation "SSH Orion contract" "PASS" "jungblee@91.200.242.43 with agent forwarding"
+    observation "SSH Orion contract" "PASS" $"jungblee@($orion_ssh_host) with agent forwarding"
   } else {
     let observed = ([
       (ssh-option-line $ssh_lines "hostname")
       (ssh-option-line $ssh_lines "user")
       (ssh-option-line $ssh_lines "forwardagent")
     ] | str join ", ")
-    observation "SSH Orion contract" "FAIL" $"expected hostname 91.200.242.43, user jungblee, forwardagent yes; observed ($observed)"
+    observation "SSH Orion contract" "FAIL" $"expected hostname ($orion_ssh_host), user jungblee, forwardagent yes; observed ($observed)"
   }
 
   [$socket_check $key_check $ssh_check]
@@ -145,8 +149,13 @@ def workstation-t3-observations [env_ctx: record] {
   let t3_state = ($env_ctx.home | path join ".t3")
   let t3_service = (systemd-unit-state --user "t3code.service")
   let t3_service_check = (service-state-observation "T3 Code user service" $t3_service ["running"])
-  let t3_stage = if (unit-active-running $t3_service) { "running" } else { "not-running" }
-  let t3_listener_check = (t3-loopback-listener-observation "T3 Code loopback listener" 3773 $t3_stage)
+  let t3_listener_check = if not $t3_service.observable {
+    observation "T3 Code loopback listener" "UNPROVEN" "T3 Code user service state is unobservable"
+  } else if not (unit-active-running $t3_service) {
+    observation "T3 Code loopback listener" "UNPROVEN" "t3code.service is not running"
+  } else {
+    t3-running-listener-observation "T3 Code loopback listener" 3773
+  }
 
   let desktop_settings = (inspect-guarded-json-record ($t3_state | path join "userdata" "desktop-settings.json"))
   let desktop_guard = (guarded-record-failure-observation
