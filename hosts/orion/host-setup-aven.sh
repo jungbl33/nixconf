@@ -62,6 +62,26 @@ if [[ "$force" == "true" && "$mode" != "setup" ]]; then
   exit 2
 fi
 
+# Return 0 if joined, 1 if not joined, 2 if aven emitted malformed JSON.
+client_sync_join_state() {
+  local status_json="" jq_rc=0
+  if ! status_json="$("$AVEN_BIN" sync status --json 2>/dev/null)"; then
+    return 1
+  fi
+  if [[ -z "$status_json" ]]; then
+    printf 'host-setup-aven: "aven sync status --json" returned empty output.\n' >&2
+    return 2
+  fi
+  jq -ef "$SYNC_JOINED_JQ_FILE" <<<"$status_json" >/dev/null || jq_rc=$?
+  if [[ "$jq_rc" -eq 0 ]]; then
+    return 0
+  elif [[ "$jq_rc" -eq 1 ]]; then
+    return 1
+  fi
+  printf 'host-setup-aven: failed to parse "aven sync status --json" (jq exit %s).\n' "$jq_rc" >&2
+  return 2
+}
+
 if [[ "$mode" == "status" ]]; then
   rc=0
   if [[ -f "$SERVER_DATA_PATH" ]]; then
@@ -76,8 +96,28 @@ if [[ "$mode" == "status" ]]; then
   if ! systemctl is-active --quiet caddy; then
     rc=1
   fi
+  client_joined=false
+  join_rc=0
+  client_sync_join_state || join_rc=$?
+  if [[ "$join_rc" -eq 0 ]]; then
+    client_joined=true
+  elif [[ "$join_rc" -eq 2 ]]; then
+    rc=1
+  fi
   for unit in aven-mcp aven-mcp-tunnel; do
-    if [[ "$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)" == "failed" ]]; then
+    unit_props=""
+    if ! unit_props="$(systemctl show -p ActiveState -p Result --value "$unit")"; then
+      printf 'host-setup-aven: failed to inspect %s via systemctl show.\n' "$unit" >&2
+      rc=1
+      continue
+    fi
+    {
+      IFS= read -r unit_active || true
+      IFS= read -r unit_result || true
+    } <<<"$unit_props"
+    if [[ "$unit_active" == "failed" ]] || [[ -n "$unit_result" && "$unit_result" != "success" ]]; then
+      rc=1
+    elif [[ "$MCP_ENROLLED" == "true" && "$client_joined" == "true" && "$unit_active" != "active" ]]; then
       rc=1
     fi
   done
@@ -94,37 +134,51 @@ if [[ "$(id -u)" -eq 0 ]]; then
 fi
 
 if [[ "$mode" == "join" ]]; then
-  status_json="$("$AVEN_BIN" sync status --json 2>/dev/null || true)"
-  if [[ -n "$status_json" ]] && jq -ef "$SYNC_JOINED_JQ_FILE" <<<"$status_json" >/dev/null 2>&1; then
+  join_rc=0
+  client_sync_join_state || join_rc=$?
+  if [[ "$join_rc" -eq 0 ]]; then
     printf 'Orion Aven client sync is already configured.\n'
     "$AVEN_BIN" sync status || true
-  else
+  elif [[ "$join_rc" -eq 1 ]]; then
     "$AVEN_BIN" sync join
+  else
+    exit 1
   fi
   "$AVEN_BIN" config set sync.enabled true
   # Re-evaluate the actual condition paths rather than systemd's cached
   # ConditionResult (which stays "no" from boot before CLIENT_DATA_PATH existed).
-  if [[ "$MCP_ENROLLED" == "true" && -f "$CLIENT_DATA_PATH" ]]; then
+  if [[ "$MCP_ENROLLED" == "true" ]]; then
+    if [[ ! -f "$CLIENT_DATA_PATH" ]]; then
+      printf 'host-setup-aven: expected client database at %s after join, but it is missing.\n' "$CLIENT_DATA_PATH" >&2
+      exit 1
+    fi
+    systemctl_bin="$(command -v systemctl)"
     # shellcheck disable=SC2016
     sudo "$BASH" -euo pipefail -c '
-      mcp_token="$1"
-      tunnel_token="$2"
-      if [[ -f "$mcp_token" ]]; then
-        systemctl reset-failed aven-mcp 2>/dev/null || true
-        systemctl restart aven-mcp
-        if [[ -f "$tunnel_token" ]]; then
-          systemctl reset-failed aven-mcp-tunnel 2>/dev/null || true
-          systemctl restart aven-mcp-tunnel
-        fi
+      systemctl_bin="$1"
+      mcp_token="$2"
+      tunnel_token="$3"
+      if [[ ! -f "$mcp_token" ]]; then
+        printf "host-setup-aven: enrolled MCP token secret is missing: %s\n" "$mcp_token" >&2
+        exit 1
       fi
-    ' _ "$MCP_TOKEN_SECRET_PATH" "$MCP_TUNNEL_SECRET_PATH"
+      if [[ ! -f "$tunnel_token" ]]; then
+        printf "host-setup-aven: enrolled MCP tunnel token secret is missing: %s\n" "$tunnel_token" >&2
+        exit 1
+      fi
+      "$systemctl_bin" reset-failed aven-mcp 2>/dev/null || true
+      "$systemctl_bin" restart aven-mcp
+      "$systemctl_bin" reset-failed aven-mcp-tunnel 2>/dev/null || true
+      "$systemctl_bin" restart aven-mcp-tunnel
+    ' _ "$systemctl_bin" "$MCP_TOKEN_SECRET_PATH" "$MCP_TUNNEL_SECRET_PATH"
   fi
   systemctl status aven-mcp aven-mcp-tunnel --no-pager || true
   exit 0
 fi
 
 if [[ ! -f "$SERVER_DATA_PATH" || "$force" == "true" ]]; then
-  if [[ "$force" == "true" ]] && systemctl is-active --quiet aven-server; then
+  if [[ "$force" == "true" ]]; then
+    # Stop unconditionally so pending auto-restart timers cannot race SQLite setup.
     sudo systemctl stop aven-server
   fi
   "$AVEN_BIN" server setup --url "https://$SYNC_DOMAIN"

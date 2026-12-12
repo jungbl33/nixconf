@@ -1,5 +1,4 @@
 {
-  avenPackage,
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
@@ -23,7 +22,6 @@
     })
     (import ../../users/jungblee {
       inherit
-        avenPackage
         codexPackage
         antigravityPackage
         claudeCodePackage
