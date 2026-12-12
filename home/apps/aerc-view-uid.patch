@@ -29,7 +29,7 @@
  	return &Response{}
 --- /dev/null
 +++ b/lib/ipc/receive_ui_test.go
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,48 @@
 +package ipc
 +
 +import (
@@ -69,8 +69,13 @@
 +	case <-time.After(time.Second):
 +		t.Fatal("no UI callback")
 +	}
-+	if got := (<-reply).Error; got != "message store not ready" {
-+		t.Fatalf("unexpected IPC response %q", got)
++	select {
++	case resp := <-reply:
++		if resp.Error != "message store not ready" {
++			t.Fatalf("unexpected IPC response %q", resp.Error)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("timed out waiting for IPC response")
 +	}
 +}
 --- a/commands/account/view.go

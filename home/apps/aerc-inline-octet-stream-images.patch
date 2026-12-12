@@ -98,15 +98,11 @@
 +}
 --- /dev/null
 +++ b/app/msgviewer_inline_test.go
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,75 @@
 +package app
 +
 +import (
 +	"bytes"
-+	"image"
-+	"image/color"
-+	"image/gif"
-+	"image/png"
 +	"testing"
 +	"time"
 +
@@ -114,17 +110,32 @@
 +	"git.sr.ht/~rjarry/aerc/models"
 +)
 +
++// Pre-encoded 1x1 fixtures avoid importing image/png or image/gif here,
++// which would self-register decoders and mask production blank-import
++// regressions in msgviewer.go.
++var (
++	testPNG1x1 = []byte{
++		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
++		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
++		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
++		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
++		0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
++		0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
++		0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92,
++		0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
++		0x44, 0xae, 0x42, 0x60, 0x82,
++	}
++	testGIF1x1 = []byte{
++		0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00,
++		0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
++		0xff, 0xff, 0xff, 0x2c, 0x00, 0x00, 0x00, 0x00,
++		0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44,
++		0x01, 0x00, 0x3b,
++	}
++)
++
 +func TestImagePublishedByUI(t *testing.T) {
-+	var pngData bytes.Buffer
-+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
-+		t.Fatal(err)
-+	}
-+	var gifData bytes.Buffer
-+	pal := color.Palette{color.Black, color.White}
-+	if err := gif.Encode(&gifData, image.NewPaletted(image.Rect(0, 0, 1, 1), pal), nil); err != nil {
-+		t.Fatal(err)
-+	}
-+	for _, data := range [][]byte{pngData.Bytes(), gifData.Bytes(), nil} {
++	for _, data := range [][]byte{testPNG1x1, testGIF1x1, nil} {
 +		pv := PartViewer{source: bytes.NewReader(data)}
 +		pv.decodeImage()
 +		select {
@@ -154,7 +165,7 @@
 +		{"octet-webp", &models.BodyStructure{MIMEType: "application", MIMESubType: "octet-stream", Params: map[string]string{"name": "clip.webp"}}, true},
 +		{"octet-no-ext", &models.BodyStructure{MIMEType: "application", MIMESubType: "octet-stream", DispositionParams: map[string]string{"filename": "inline-blob"}}, true},
 +		{"octet-pdf", &models.BodyStructure{MIMEType: "application", MIMESubType: "octet-stream", DispositionParams: map[string]string{"filename": "invoice.pdf"}}, false},
-+		{"octet-zip", &models.BodyStructure{MIMEType: "application", MIMESubType: "octet-stream", DispositionParams: map[string]string{"filename": "archive.zip"}}, false},
++		{"octet-zip", &models.BodyStructure{MIMEType: "application", MIMESubType: "octet-stream", Params: map[string]string{"name": "archive.zip"}}, false},
 +		{"text-png", &models.BodyStructure{MIMEType: "text", MIMESubType: "plain", DispositionParams: map[string]string{"filename": "notes.png"}}, false},
 +	}
 +	for _, tc := range cases {
