@@ -142,49 +142,36 @@ let
       install -d -m 0700 "$settings_dir"
       ${t3Setup.writeCheckedJsonFile}
 
-      # $codex, $codex_home, $codex_model, $codex_reasoning_effort, $agy, and $claude are jq --arg variables.
-      # shellcheck disable=SC2016
-      write_checked_json_file "$settings_file" \
-        --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
-        --arg codex_home ${lib.escapeShellArg codexHome} \
-        --arg codex_model ${lib.escapeShellArg codexModel} \
-        --arg codex_reasoning_effort ${lib.escapeShellArg codexReasoningEffort} \
-        --arg agy ${lib.escapeShellArg (lib.getExe antigravityPackage)} \
-        --arg claude ${lib.escapeShellArg (lib.getExe claudeCodePackage)} \
-        '((. // {}) | del(.providers)) * {
-          enableProviderUpdateChecks: false,
-          textGenerationModelSelection: {
-            instanceId: "codex",
-            model: $codex_model,
-            options: [{ id: "reasoningEffort", value: $codex_reasoning_effort }]
+      ${t3Setup.mkReconcileProviderSettingsCmd {
+        settingsVar = "$settings_file";
+        inherit
+          codexPackage
+          antigravityPackage
+          claudeCodePackage
+          ;
+        replaceInstances = true;
+        extraJqArgs = [
+          "--arg"
+          "codex_home"
+          codexHome
+          "--arg"
+          "codex_model"
+          codexModel
+          "--arg"
+          "codex_reasoning_effort"
+          codexReasoningEffort
+        ];
+        topLevelOverlay = ''
+          {
+            textGenerationModelSelection: {
+              instanceId: "codex",
+              model: $codex_model,
+              options: [{ id: "reasoningEffort", value: $codex_reasoning_effort }]
+            }
           }
-        } | .providerInstances = {
-          codex: (
-            ((.providerInstances.codex | select(.driver == "codex")) // {})
-            | .driver = "codex"
-            | .enabled = true
-            | .config |= (
-                (. // {})
-                | del(.enabled)
-                | .binaryPath = $codex
-                | .homePath = $codex_home
-                | .shadowHomePath = ""
-                | .launchArgs = "--strict-config"
-              )
-          ),
-          antigravity: (
-            ((.providerInstances.antigravity | select(.driver == "antigravity")) // {})
-            | .driver = "antigravity"
-            | .enabled = true
-            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $agy)
-          ),
-          claudeAgent: (
-            ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
-            | .driver = "claudeAgent"
-            | .enabled = true
-            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
-          )
-        }'
+        '';
+        codexConfigOverlay = ''.homePath = $codex_home | .shadowHomePath = "" | .launchArgs = "--strict-config"'';
+      }}
 
       # The pinned CLI has no project-list command. Its exact already-exists
       # result is the only idempotent success alternative to a new Project.
@@ -304,7 +291,7 @@ let
     export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
     export T3CODE_SERVER_BROWSER_SANDBOX=1
 
-    ${lib.getExe desktop.waitForKeyring} || exit 78
+    ${lib.getExe desktop.waitForKeyring} || exit $?
     export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
     export T3CODE_PORT=${toString listenPort}
     export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg t3Setup.cloudflaredPath}

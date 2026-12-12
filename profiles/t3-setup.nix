@@ -65,6 +65,74 @@ let
     }
   '';
 
+  # Reconcile T3's mutable settings.json across all hosts: remove retired
+  # top-level .providers keys, disable provider update checks, and pin the three
+  # fleet provider executables while preserving unrelated user preferences.
+  mkReconcileProviderSettingsCmd =
+    {
+      settingsVar,
+      codexPackage,
+      antigravityPackage,
+      claudeCodePackage,
+      extraJqArgs ? [ ],
+      topLevelOverlay ? "",
+      codexConfigOverlay ? "",
+      replaceInstances ? false,
+    }:
+    let
+      topLevelSuffix = if topLevelOverlay == "" then "" else " * ${topLevelOverlay}";
+      codexSuffix = if codexConfigOverlay == "" then "" else " | ${codexConfigOverlay}";
+      instancesExpr =
+        if replaceInstances then
+          "{ $instancesBody }"
+        else
+          "((.providerInstances // {}) * { $instancesBody })";
+      instancesBody = ''
+        codex: (
+          ((.providerInstances.codex | select(.driver == "codex")) // {})
+          | .driver = "codex"
+          | .enabled = true
+          | .config |= ((. // {}) | del(.enabled) | .binaryPath = $codex${codexSuffix})
+        ),
+        antigravity: (
+          ((.providerInstances.antigravity | select(.driver == "antigravity")) // {})
+          | .driver = "antigravity"
+          | .enabled = true
+          | .config |= ((. // {}) | del(.enabled) | .binaryPath = $agy)
+        ),
+        claudeAgent: (
+          ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
+          | .driver = "claudeAgent"
+          | .enabled = true
+          | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
+        )'';
+      jqProgram = ''
+        ((. // {}) | del(.providers)) * {
+          enableProviderUpdateChecks: false
+        }${topLevelSuffix} | .providerInstances = ${
+          builtins.replaceStrings [ "$instancesBody" ] [ instancesBody ] instancesExpr
+        }'';
+      allArgs = [
+        "--arg"
+        "codex"
+        (lib.getExe codexPackage)
+        "--arg"
+        "agy"
+        (lib.getExe antigravityPackage)
+        "--arg"
+        "claude"
+        (lib.getExe claudeCodePackage)
+      ]
+      ++ extraJqArgs
+      ++ [ jqProgram ];
+    in
+    ''
+      # jq --arg names ($codex, $agy, $claude, etc.) are intentionally single-quoted.
+      # shellcheck disable=SC2016
+      write_checked_json_file "${settingsVar}" \
+        ${lib.concatMapStringsSep " \\\n  " lib.escapeShellArg allArgs}
+    '';
+
   hostSetupT3Link = pkgs.writeShellApplication {
     name = "host-setup-t3-link";
     runtimeInputs = [
@@ -109,6 +177,7 @@ in
   inherit
     cloudflaredPath
     mkClosedPortAssertion
+    mkReconcileProviderSettingsCmd
     shell
     writeCheckedJsonFile
     ;

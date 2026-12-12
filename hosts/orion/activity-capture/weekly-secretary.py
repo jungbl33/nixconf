@@ -384,34 +384,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def build_codex_command(
-    *,
-    codex_bin: Path,
-    codex_profile: str,
-    workspace: Path,
-    output_schema: Path,
-    output_path: Path,
-    prompt: str,
-) -> list[str]:
-    return [
-        str(codex_bin),
-        "--strict-config",
-        "-p",
-        codex_profile,
-        "exec",
-        "--ephemeral",
-        "-C",
-        str(workspace),
-        "-s",
-        "read-only",
-        "--output-schema",
-        str(output_schema),
-        "--output-last-message",
-        str(output_path),
-        prompt,
-    ]
-
-
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if not (args.secondbrain_cli.is_file() and os.access(args.secondbrain_cli, os.X_OK)):
@@ -439,14 +411,23 @@ def main(argv: list[str] | None = None) -> int:
     now_iso = now_dt.isoformat(timespec="seconds")
 
     def invoke_codex(prompt: str, output_path: Path) -> None:
-        cmd = build_codex_command(
-            codex_bin=args.codex_bin,
-            codex_profile=args.codex_profile,
-            workspace=args.workspace,
-            output_schema=args.output_schema,
-            output_path=output_path,
-            prompt=prompt,
-        )
+        cmd = [
+            str(args.codex_bin),
+            "--strict-config",
+            "-p",
+            args.codex_profile,
+            "exec",
+            "--ephemeral",
+            "-C",
+            str(args.workspace),
+            "-s",
+            "read-only",
+            "--output-schema",
+            str(args.output_schema),
+            "--output-last-message",
+            str(output_path),
+            prompt,
+        ]
         subprocess.run(cmd, check=True)
 
     try:

@@ -3,14 +3,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import importlib.util
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
@@ -198,33 +201,7 @@ class WeeklySecretaryTests(unittest.TestCase):
                     runtime_parent=Path(td),
                 )
 
-    def test_codex_profile_command_and_missing_profile_fail_closed(self) -> None:
-        cmd = SECRETARY.build_codex_command(
-            codex_bin=Path("/nix/store/codex/bin/codex"),
-            codex_profile="weekly-secretary",
-            workspace=Path("/tmp/ws"),
-            output_schema=Path("/tmp/schema.json"),
-            output_path=Path("/tmp/out.json"),
-            prompt="hello",
-        )
-        self.assertNotIn("-c", cmd)
-        self.assertNotIn("--config", cmd)
-        self.assertEqual(
-            cmd[:10],
-            [
-                "/nix/store/codex/bin/codex",
-                "--strict-config",
-                "-p",
-                "weekly-secretary",
-                "exec",
-                "--ephemeral",
-                "-C",
-                "/tmp/ws",
-                "-s",
-                "read-only",
-            ],
-        )
-
+    def test_missing_profile_fails_closed_with_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             fake_sb = root / "secondbrain"
@@ -234,11 +211,14 @@ class WeeklySecretaryTests(unittest.TestCase):
             prompt_file.write_text("prompt", encoding="utf-8")
             codex_home = root / "codex-home"
             codex_home.mkdir()
-            prev_codex_home = os.environ.get("CODEX_HOME")
-            prev_xdg = os.environ.get("XDG_RUNTIME_DIR")
-            try:
-                os.environ["CODEX_HOME"] = str(codex_home)
-                os.environ["XDG_RUNTIME_DIR"] = str(root)
+            stderr = io.StringIO()
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"CODEX_HOME": str(codex_home), "XDG_RUNTIME_DIR": str(root)},
+                ),
+                contextlib.redirect_stderr(stderr),
+            ):
                 rc = SECRETARY.main([
                     "--bridge-cli", str(root / "bridge"),
                     "--secondbrain-cli", str(fake_sb),
@@ -250,16 +230,8 @@ class WeeklySecretaryTests(unittest.TestCase):
                     "--workspace", str(root),
                     "--output-schema", str(root / "schema.json"),
                 ])
-                self.assertEqual(rc, 1)
-            finally:
-                if prev_codex_home is None:
-                    os.environ.pop("CODEX_HOME", None)
-                else:
-                    os.environ["CODEX_HOME"] = prev_codex_home
-                if prev_xdg is None:
-                    os.environ.pop("XDG_RUNTIME_DIR", None)
-                else:
-                    os.environ["XDG_RUNTIME_DIR"] = prev_xdg
+            self.assertEqual(rc, 1)
+            self.assertIn("codex profile missing", stderr.getvalue())
 
 
 if __name__ == "__main__":

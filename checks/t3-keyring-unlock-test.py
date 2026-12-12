@@ -16,7 +16,6 @@ import tempfile
 import time
 import types
 import unittest
-from unittest import mock
 
 
 source = (
@@ -52,6 +51,7 @@ class BusError(Exception):
 
 
 BUS_ADDRESS = "unix:path=/fixture-only/bus"
+NO_AUTO_START = 1
 
 
 class FakeBus:
@@ -77,7 +77,7 @@ class FakeBus:
 
     def call_sync(self, destination, path, interface, method, parameters,
                   reply_type, flags, timeout, cancellable):
-        assert flags == 1
+        assert flags == NO_AUTO_START
         self.calls.append((destination, path, interface, method, parameters))
         args = parameters.unpack() if parameters is not None else ()
         if destination == "org.freedesktop.DBus":
@@ -194,7 +194,7 @@ class UnlockTests(unittest.TestCase):
                 )
                 code, err = 0, ""
             except program.UnlockError as error:
-                code, err = 1, str(error)
+                code, err = error.exit_code, str(error)
         if bus.connected:
             self.assertTrue(bus.closed, "owned bus connection must close")
         return code, stdout.getvalue(), err
@@ -215,7 +215,7 @@ class UnlockTests(unittest.TestCase):
         bus = FakeBus()
         cred = self.write_credential(b"wrong-fixture-password")
         code, _, error = self.run_program(bus, credential_path=cred)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, program.EXIT_CONFIG)
         self.assertNotIn("wrong-fixture-password", error)
         self.assertTrue(bus.locked)
         self.assertEqual(bus.methods().count("UnlockWithMasterPassword"), 1)
@@ -227,16 +227,16 @@ class UnlockTests(unittest.TestCase):
             with self.subTest(default=default):
                 bus = FakeBus()
                 bus.default = default
-                self.assertEqual(self.run_program(bus, credential_path=cred)[0], 1)
+                self.assertEqual(self.run_program(bus, credential_path=cred)[0], program.EXIT_CONFIG)
                 self.assertNotIn("OpenSession", bus.methods())
         bus = FakeBus()
         bus.login = bus.default = "/org/freedesktop/secrets/collection/session"
-        self.assertEqual(self.run_program(bus, credential_path=cred)[0], 1)
+        self.assertEqual(self.run_program(bus, credential_path=cred)[0], program.EXIT_CONFIG)
 
     def test_wrong_uid_fails_before_reading_password(self):
         bus = FakeBus()
         bus.uid += 1
-        self.assertEqual(self.run_program(bus, credential_path=self.root / "absent")[0], 1)
+        self.assertEqual(self.run_program(bus, credential_path=self.root / "absent")[0], program.EXIT_CONFIG)
         self.assertNotIn("OpenSession", bus.methods())
 
     def test_waits_only_for_an_absent_owner(self):
@@ -250,7 +250,7 @@ class UnlockTests(unittest.TestCase):
         bus = FakeBus()
         bus.unavailable = True
         cred = self.write_credential(bus.password + b"\n")
-        self.assertEqual(self.run_program(bus, credential_path=cred)[0], 1)
+        self.assertEqual(self.run_program(bus, credential_path=cred)[0], program.EXIT_TRANSIENT)
         self.assertGreater(bus.now, 0)
         self.assertLessEqual(bus.now, 120)
         self.assertNotIn("OpenSession", bus.methods())
@@ -261,7 +261,7 @@ class UnlockTests(unittest.TestCase):
         bus.remote_failure = "org.freedesktop.DBus.Error.AccessDenied"
         cred = self.write_credential(bus.password + b"\n")
         code, out, err = self.run_program(bus, credential_path=cred)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, program.EXIT_TRANSIENT)
         self.assertEqual(bus.now, 0)
         self.assertNotIn("leaked-fixture-secret", out + err)
 
@@ -270,22 +270,22 @@ class UnlockTests(unittest.TestCase):
             with self.subTest(size=len(value)):
                 bus = FakeBus()
                 cred = self.write_credential(value, name=f"bad-{index}")
-                self.assertEqual(self.run_program(bus, credential_path=cred)[0], 1)
+                self.assertEqual(self.run_program(bus, credential_path=cred)[0], program.EXIT_CONFIG)
                 self.assertNotIn("OpenSession", bus.methods())
 
     def test_permissions_symlinks_and_non_regular_files_are_rejected(self):
         permissive = self.write_credential(b"fixture-secret-only\n", mode=0o640, name="permissive")
-        self.assertEqual(self.run_program(FakeBus(), credential_path=permissive)[0], 1)
+        self.assertEqual(self.run_program(FakeBus(), credential_path=permissive)[0], program.EXIT_CONFIG)
 
         target = self.write_credential(b"fixture-secret-only", name="other")
         symlink_path = self.root / "symlink"
         symlink_path.symlink_to(target)
-        self.assertEqual(self.run_program(FakeBus(), credential_path=symlink_path)[0], 1)
+        self.assertEqual(self.run_program(FakeBus(), credential_path=symlink_path)[0], program.EXIT_CONFIG)
 
         fifo_path = self.root / "fifo"
         os.mkfifo(fifo_path, mode=0o600)
         bus = FakeBus()
-        self.assertEqual(self.run_program(bus, credential_path=fifo_path)[0], 1)
+        self.assertEqual(self.run_program(bus, credential_path=fifo_path)[0], program.EXIT_CONFIG)
         self.assertNotIn("OpenSession", bus.methods())
 
     def test_owner_default_and_locked_postconditions_are_checked(self):
@@ -294,7 +294,7 @@ class UnlockTests(unittest.TestCase):
             with self.subTest(change=change):
                 bus = FakeBus()
                 bus.fail_after_unlock = change
-                self.assertEqual(self.run_program(bus, credential_path=cred)[0], 1)
+                self.assertEqual(self.run_program(bus, credential_path=cred)[0], program.EXIT_CONFIG)
                 self.assertEqual(bus.methods().count("UnlockWithMasterPassword"), 1)
                 self.assertEqual(bus.methods().count("Close"), 1)
 
@@ -303,20 +303,21 @@ class UnlockTests(unittest.TestCase):
         bus.session = "/invalid/session/path"
         cred = self.write_credential(bus.password + b"\n")
         code, _, _ = self.run_program(bus, credential_path=cred)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, program.EXIT_CONFIG)
         self.assertIn("OpenSession", bus.methods())
         self.assertNotIn("Close", bus.methods())
 
     def test_extra_cli_arguments_fail_before_connecting_bus(self):
         cred = self.write_credential(b"fixture-secret-only\n")
-        stderr = io.StringIO()
-        with (
-            mock.patch.object(program.resource, "setrlimit"),
-            contextlib.redirect_stderr(stderr),
-        ):
-            code = program.main(["unlock-keyring.py", str(cred), "--extra"])
-        self.assertEqual(code, 1)
-        self.assertIn("Usage:", stderr.getvalue())
+        result = subprocess.run(
+            [sys.executable, str(source), str(cred), "--extra"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Usage:", result.stderr)
 
 
 @contextlib.contextmanager
@@ -422,7 +423,7 @@ def run_missing_login_case(keyring):
     credential.chmod(0o400)
     with running_fixture_keyring(keyring, unlock_password=None) as env:
         assert env.login == "/", "missing-collection fixture unexpectedly has a login"
-        env.run(credential, 1, forbidden=(b"private-bus-fixture-only-password",))
+        env.run(credential, program.EXIT_CONFIG, forbidden=(b"private-bus-fixture-only-password",))
         assert not (Path(os.environ["XDG_DATA_HOME"]) / "keyrings/login.keyring").exists()
         print("PASS: private bus rejects missing login without creating a keyring")
 
@@ -447,7 +448,7 @@ def run_existing_login_case(keyring):
             GLib.Variant("(ao)", ([env.login],)),
         )
         assert env.locked() is True, "fixture keyring must lock before testing"
-        env.run(wrong, 1, forbidden=(b"wrong-private-fixture",))
+        env.run(wrong, program.EXIT_CONFIG, forbidden=(b"wrong-private-fixture",))
         assert env.locked() is True, "wrong password unlocked the collection"
         env.run(credential, 0)
         assert env.locked() is False, "correct password did not unlock the collection"

@@ -249,6 +249,15 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             self.assertTrue((symlink_home / "bat" / "config").is_symlink())
             self.assertTrue((symlink_home / "fastfetch" / "config.jsonc").is_symlink())
 
+            invalid_utf8_home = Path(tmp) / "invalid-utf8-config"
+            (invalid_utf8_home / "bat").mkdir(parents=True)
+            (invalid_utf8_home / "bat" / "config").write_bytes(b"\xff\xfe")
+            self.runtime.ensure_bat_config(invalid_utf8_home)
+            self.assertEqual(
+                (invalid_utf8_home / "bat" / "config").read_bytes(),
+                b"\xff\xfe",
+            )
+
     def test_bootstrap_advances_receipt_tolerates_single_miss_and_prunes_after_two(
         self,
     ) -> None:

@@ -44,34 +44,14 @@ let
       install -d -m 0700 "$settings_dir"
       ${t3Setup.writeCheckedJsonFile}
 
-      # $codex, $agy, and $claude are jq --arg variables, not shell expansions.
-      # shellcheck disable=SC2016
-      write_checked_json_file "$settings_file" \
-        --arg codex ${lib.escapeShellArg (lib.getExe codexPackage)} \
-        --arg agy ${lib.escapeShellArg (lib.getExe antigravityPackage)} \
-        --arg claude ${lib.escapeShellArg (lib.getExe claudeCodePackage)} \
-        '((. // {}) | del(.providers)) * {
-          enableProviderUpdateChecks: false
-        } | .providerInstances = ((.providerInstances // {}) * {
-          codex: (
-            ((.providerInstances.codex | select(.driver == "codex")) // {})
-            | .driver = "codex"
-            | .enabled = true
-            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $codex)
-          ),
-          antigravity: (
-            ((.providerInstances.antigravity | select(.driver == "antigravity")) // {})
-            | .driver = "antigravity"
-            | .enabled = true
-            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $agy)
-          ),
-          claudeAgent: (
-            ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
-            | .driver = "claudeAgent"
-            | .enabled = true
-            | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
-          )
-        })'
+      ${t3Setup.mkReconcileProviderSettingsCmd {
+        settingsVar = "$settings_file";
+        inherit
+          codexPackage
+          antigravityPackage
+          claudeCodePackage
+          ;
+      }}
 
       write_checked_json_file "$desktop_settings_file" \
         '(. // {}) * {
@@ -108,7 +88,6 @@ in
     systemd.user.services.t3code = {
       Unit = {
         Description = "T3 Code loopback backend on workstation";
-        After = [ "network-online.target" ];
       };
 
       Service = {

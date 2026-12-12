@@ -96,15 +96,21 @@ def read_regular_file(path: Path) -> tuple[bytes, str] | None:
         descriptor = os.open(path, flags)
     except OSError:
         return None
+    stream = None
     try:
         file_stat = os.fstat(descriptor)
         if not stat.S_ISREG(file_stat.st_mode):
-            os.close(descriptor)
             return None
-        with os.fdopen(descriptor, "rb") as stream:
-            raw = stream.read()
+        stream = os.fdopen(descriptor, "rb")
+        descriptor = -1
+        raw = stream.read()
     except OSError:
         return None
+    finally:
+        if stream is not None:
+            stream.close()
+        elif descriptor >= 0:
+            os.close(descriptor)
     identity = f"{file_stat.st_dev}:{file_stat.st_ino}:{file_stat.st_mtime_ns}:{file_stat.st_size}"
     return raw, identity
 
@@ -252,30 +258,65 @@ def publish_receipt(
 def ensure_bat_config(config_home: Path) -> None:
     bat_config = config_home / "bat" / "config"
     bat_mapping = f"--map-syntax={config_home / 'ghostty' / 'config'}:Ghostty Config"
-    if bat_config.is_symlink() or (bat_config.exists() and not bat_config.is_file()):
+    bat_config.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(
+            bat_config,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+            0o600,
+        )
+        os.close(descriptor)
+    except FileExistsError:
+        pass
+    except OSError:
         print(
-            "Bat config is not a mutable regular file; its community hook may be degraded",
+            "Bat config could not be initialized; its community hook may be degraded",
             file=sys.stderr,
         )
         return
-    if not bat_config.exists():
-        bat_config.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            descriptor = os.open(
-                bat_config,
-                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                0o600,
-            )
-            os.close(descriptor)
-        except FileExistsError:
-            pass
-    existing = bat_config.read_text(encoding="utf-8")
+
+    loaded = read_regular_file(bat_config)
+    if loaded is None:
+        print(
+            "Bat config is not a readable mutable regular file; its community hook may be degraded",
+            file=sys.stderr,
+        )
+        return
+    raw, _ = loaded
+    try:
+        existing = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        print(
+            "Bat config is not valid UTF-8; preserving it untouched",
+            file=sys.stderr,
+        )
+        return
     if bat_mapping not in existing.splitlines():
         prefix = "\n" if existing and not existing.endswith("\n") else ""
         flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(bat_config, flags)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        descriptor = -1
+        stream = None
+        try:
+            descriptor = os.open(bat_config, flags)
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                print(
+                    "Bat config is not a mutable regular file; its community hook may be degraded",
+                    file=sys.stderr,
+                )
+                return
+            stream = os.fdopen(descriptor, "w", encoding="utf-8")
+            descriptor = -1
             stream.write(f"{prefix}{bat_mapping}\n")
+        except OSError:
+            print(
+                "Bat config could not be updated; its community hook may be degraded",
+                file=sys.stderr,
+            )
+        finally:
+            if stream is not None:
+                stream.close()
+            elif descriptor >= 0:
+                os.close(descriptor)
 
 
 def ensure_fastfetch_config(config_home: Path) -> None:

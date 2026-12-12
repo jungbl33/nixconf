@@ -22,10 +22,26 @@ SERVICE_PATH = "/org/freedesktop/secrets"
 SERVICE_INTERFACE = "org.freedesktop.Secret.Service"
 BUS_NAME = "org.freedesktop.DBus"
 BUS_PATH = "/org/freedesktop/DBus"
+EXIT_TRANSIENT = 1
+EXIT_CONFIG = 78
 
 
 class UnlockError(Exception):
     """Safe, redacted operator-facing failure from one unlock phase."""
+
+    exit_code: int = EXIT_TRANSIENT
+
+
+class TransientUnlockError(UnlockError):
+    """Retryable failure while waiting for the session bus or keyring service."""
+
+    exit_code: int = EXIT_TRANSIENT
+
+
+class PermanentUnlockError(UnlockError):
+    """Non-retryable credential, collection, or policy failure requiring repair."""
+
+    exit_code: int = EXIT_CONFIG
 
 
 def _run_with_timeout(gio, seconds: float, action: Callable[[object], object]):
@@ -88,7 +104,7 @@ def _read_credential(
         return password
     except Exception:
         password[:] = b"\0" * len(password)
-        raise UnlockError("The keyring credential is unavailable or invalid.") from None
+        raise PermanentUnlockError("The keyring credential is unavailable or invalid.") from None
 
 
 def unlock_keyring(
@@ -100,11 +116,10 @@ def unlock_keyring(
     stdin: IO[bytes],
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-    uid: int | None = None,
     stdout: IO[str] = sys.stdout,
 ) -> None:
     """Connect to the existing session bus, verify the login collection, and unlock it."""
-    caller_uid = os.getuid() if uid is None else uid
+    caller_uid = os.getuid()
     connection = None
     session = None
     owner = None
@@ -129,14 +144,19 @@ def unlock_keyring(
         )
         return result.unpack()
 
-    def run_stage(failure_message: str, action: Callable[[], object]):
+    def run_stage(
+        failure_message: str,
+        action: Callable[[], object],
+        *,
+        error_cls: type[UnlockError],
+    ):
         try:
             return action()
         except UnlockError:
             raise
         except Exception:
             # Remote errors and credential values must never reach logs or traceback.
-            raise UnlockError(failure_message) from None
+            raise error_cls(failure_message) from None
 
     try:
         connection = run_stage(
@@ -152,6 +172,7 @@ def unlock_keyring(
                     cancellable,
                 ),
             ),
+            error_cls=TransientUnlockError,
         )
 
         def wait_for_owner() -> str:
@@ -179,6 +200,7 @@ def unlock_keyring(
         owner = run_stage(
             "The existing keyring service did not become available.",
             wait_for_owner,
+            error_cls=TransientUnlockError,
         )
 
         def verify_collection() -> tuple[str, bool]:
@@ -235,6 +257,7 @@ def unlock_keyring(
         login, locked = run_stage(
             "The existing login keyring could not be verified.",
             verify_collection,
+            error_cls=PermanentUnlockError,
         )
         if not locked:
             print("The existing login keyring is already unlocked.", file=stdout)
@@ -298,6 +321,7 @@ def unlock_keyring(
         run_stage(
             "The existing login keyring could not be unlocked.",
             unlock_collection,
+            error_cls=PermanentUnlockError,
         )
         print("The existing login keyring is unlocked.", file=stdout)
     finally:
@@ -352,10 +376,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except UnlockError as error:
         print(str(error), file=sys.stderr)
-        return 1
+        return error.exit_code
     except Exception:
         print("The existing login keyring could not be unlocked.", file=sys.stderr)
-        return 1
+        return EXIT_TRANSIENT
 
 
 if __name__ == "__main__":

@@ -167,10 +167,13 @@ in
 
           env = os.environ.copy()
           env["T3_RUNNER_CAPTURE"] = str(capture_path)
-          env["T3_WAIT_RC"] = "1"
-          failed = subprocess.run([str(harness)], env=env)
-          assert failed.returncode == 78, f"expected keyring failure exit 78, got {failed.returncode}"
-          assert not capture_path.exists()
+          for expected_rc in (1, 78):
+              env["T3_WAIT_RC"] = str(expected_rc)
+              failed = subprocess.run([str(harness)], env=env)
+              assert failed.returncode == expected_rc, (
+                  f"expected keyring exit {expected_rc} to propagate, got {failed.returncode}"
+              )
+              assert not capture_path.exists()
 
           env["T3_WAIT_RC"] = "0"
           subprocess.run([str(harness)], check=True, env=env)
