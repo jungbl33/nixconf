@@ -20,7 +20,7 @@ host-setup <name>          # 멱등 실행 또는 대화형 안내·검증
 host-setup <name> --help   # 옵션 및 CLI 이후 수동 후속 단계 확인
 ```
 
-공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, 설치 시 `agy`), `host-setup gh`, `host-setup grok-bot`이 제공되며, 워크스테이션에는 `host-setup age-key`와 `host-setup gui-apps`가 추가된다. 활성화된 선택 기능이나 `exp/*` 토픽의 `host-setup-*` 커맨드도 같은 목록에 포함된다.
+공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, `agy`), `host-setup gh`, `host-setup grok-bot`, `host-setup t3-connect`, `host-setup t3-link`가 제공되며, 워크스테이션에는 `host-setup age-key`와 `host-setup gui-apps`가 추가된다. 활성화된 실험 토픽(`exp/*`, 예: `host-setup aven`, `host-setup fastmail`)의 `host-setup-*` 커맨드도 같은 목록에 포함된다.
 
 ## 3. 워크스테이션 공통 설정 (`neumann`, `torvalds`, `turing`)
 
@@ -32,11 +32,11 @@ GUI 상태와 외부 계정 연결은 각 `host-setup-*` 래퍼가 앱 실행·�
   3. **Settings → Developer**에서 **Integrate with 1Password CLI**와 **Use the SSH Agent**를 켠다.
   4. 앱 자체의 **Start at login**은 끈 상태로 둔다(Niri가 시작 소유).
   5. 엔터를 누르면 `~/.1password/agent.sock`, JJ 서명 키, `/run/wrappers/bin/op` 연동을 한 번에 검증한다.
-- **AI CLI & GitHub CLI**: `host-setup ai`(Codex · Claude Code, 설치 시 Antigravity CLI)와 `host-setup gh`로 로그인 상태를 확인하고 빠진 CLI 로그인을 마친다.
+- **AI CLI & GitHub CLI**: `host-setup ai`(Codex · Claude Code · Antigravity CLI)와 `host-setup gh`로 로그인 상태를 확인하고 빠진 CLI 로그인을 마친다.
 - **Grok Bot** (`host-setup grok-bot`, [README](../README.md#grok-bot-on-workstations-and-orion)): `host-setup grok-bot`을 실행해 브라우저 인증을 마치고 `egressTunnelEnabled=false` 정책을 검증한다. 워크스테이션 앱에서는 트래픽 라우팅을 끈 상태로 유지한다.
 - **나머지 GUI 앱 초기화 및 로그인** (`host-setup gui-apps`): `host-setup gui-apps --status`로 핵심 앱(`t3`, `zen`, `obsidian`, 설치 시 `fastmail`) 및 선택 앱 초기화 여부와 로그인 체크리스트를 확인하고 `host-setup gui-apps --launch`(또는 `<app>`)로 실행해 로그인한다.
-  - **T3 Code 데스크톱** ([README](../README.md#workstation-desktop-clients-for-orion)): Orion 클라이언트 용도로는 앱의 **Settings → Environments → Local environment**를 끄고 Orion과 동일한 **T3 Connect** 계정으로 로그인해 **Orion**을 선택한다.
-- **활성화된 실험 토픽(`exp/*`)**: 토픽이 조합에 포함되어 있으면 해당 `host-setup-*` CLI 커맨드가 `host-setup` 목록에 자동으로 나타난다. CLI 이후 필요한 앱 내·외부 콘솔 단계는 `host-setup <name> --help`, [t3-operations.md](t3-operations.md), [README](../README.md)의 해당 섹션을 따른다.
+  - **T3 Code 데스크톱** ([README](../README.md#workstation-desktop-clients-for-orion)): `t3code.service`의 `t3-workstation-prepare-runtime`이 `~/.t3/userdata/desktop-settings.json`에 `localEnvironmentEnabled: false`를 자동 기록하므로 Orion과 동일한 **T3 Connect** 계정으로 로그인해 **Orion** 등 연결된 호스트를 선택하고, 이 워크스테이션을 T3 Connect에 노출하려면 `host-setup t3-connect`를, Tailscale HTTPS peer 연동을 구성하려면 `host-setup t3-link`를 실행한다(T3 내부 Antigravity 인증은 T3 UI **Settings → Providers → Antigravity → Sign in**에서 별도 완료).
+- **활성화된 실험 토픽(`exp/*`)**: 토픽이 조합에 포함되어 있으면 해당 `host-setup-*` CLI 커맨드(`host-setup aven`, `host-setup fastmail` 등)가 `host-setup` 목록에 자동으로 나타난다. CLI 이후 필요한 앱 내·외부 콘솔 단계는 `host-setup <name> --help`, [t3-operations.md](t3-operations.md), [README](../README.md)의 해당 섹션을 따른다.
 
 ## 4. 워크스테이션 호스트별 추가 항목
 

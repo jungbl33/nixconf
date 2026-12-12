@@ -1,5 +1,6 @@
 {
   codexPackage,
+  antigravityPackage,
   claudeCodePackage,
   hardwareModules,
   homeManagerModule,
@@ -18,9 +19,15 @@
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
       hostIdentityPath = "/etc/age/host.key";
+      t3ProxyPort = 3773;
     })
     (import ../../users/jungblee {
-      inherit codexPackage claudeCodePackage homeManagerModule;
+      inherit
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        homeManagerModule
+        ;
       homeStateVersion = "26.05";
     })
     jungbleeWorkstationRole

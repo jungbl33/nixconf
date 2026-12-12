@@ -1,5 +1,6 @@
 {
   codexPackage,
+  antigravityPackage,
   claudeCodePackage,
   hardwareModule,
   homeManagerModule,
@@ -18,13 +19,19 @@
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
       hostIdentityPath = "/etc/age/host.key";
+      t3ProxyPort = 3773;
       dnsSecretEnrollment = {
         file = ./tailscale-cloudflare-dns.age;
         recipients = (import ./tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;
       };
     })
     (import ../../users/jungblee {
-      inherit codexPackage claudeCodePackage homeManagerModule;
+      inherit
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        homeManagerModule
+        ;
       homeStateVersion = "26.05";
     })
     jungbleeWorkstationRole

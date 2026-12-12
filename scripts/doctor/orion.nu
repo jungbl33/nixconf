@@ -523,9 +523,16 @@ def orion-t3-observations [] {
     observation "T3 Code loopback listener" "FAIL" "port 39773 is absent or has a non-loopback/additional listener"
   }
 
+  let t3_providers_check = (
+    t3-providers-observation
+      "T3 providers"
+      ($t3_state | path join "userdata" "settings.json")
+      $t3_required_providers
+  )
+
   let t3_connect_check = (t3-connect-status-observation "T3 Connect" $t3_state)
 
-  [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_connect_check]
+  [$t3_service_check $t3_process_check $t3_state_roots_check $t3_listener_check $t3_providers_check $t3_connect_check]
 }
 
 def orion-secondbrain-triggers-observation [] {

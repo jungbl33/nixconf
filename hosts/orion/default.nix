@@ -1,5 +1,6 @@
 {
   codexPackage,
+  antigravityPackage,
   claudeCodePackage,
   grokBotPackage,
   bbPackage,
@@ -18,7 +19,13 @@
     (import ./secondbrain/secondbrain-runtime.nix { inherit codexPackage; })
     (import ./activity-capture/activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3/t3-runtime.nix {
-      inherit codexPackage t3CodePackage agenixNixosModule;
+      inherit
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        t3CodePackage
+        agenixNixosModule
+        ;
       keyringEnrollment = {
         file = ./t3/login-keyring.age;
         recipients = (import ./t3/agenix-rules.nix)."login-keyring.age".publicKeys;
@@ -33,11 +40,15 @@
       t3ProxyPort = 39773;
     })
     (import ../../users/jungblee {
-      inherit codexPackage claudeCodePackage homeManagerModule;
+      inherit
+        codexPackage
+        antigravityPackage
+        claudeCodePackage
+        homeManagerModule
+        ;
       homeStateVersion = "26.05";
     })
-    # BB and Herdr remain package-only evaluation capabilities. T3's active
-    # lifecycle is owned separately by the host-local t3-runtime capsule.
+    # BB and Herdr remain Orion-only evaluation packages.
     ({ ... }: {
       home-manager.users.jungblee.home.packages = [
         bbPackage

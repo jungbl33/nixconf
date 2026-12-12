@@ -64,7 +64,7 @@ T3와 독립된 외부 SSH를 확보한 뒤 수행한다.
 
 [exporter]: ../hosts/orion/activity-capture/activity-capture-runtime.nix
 
-## Orion의 키링 등록
+## Orion의 키링 등록과 Antigravity
 
 Orion의 호스트 선언은 기존 영속 키링을 열기 위해 `login-keyring.age`를 선택한다.
 복구 키는 운영 호스트와 독립적으로 보관한다. 호스트 키가 바뀌면
@@ -77,3 +77,26 @@ RULES=./agenix-rules.nix nix run ../../..#agenix -- --rekey -i /path/to/recovery
 
 이 키는 기존 키링 암호문의 복구 권한을 가지며 저장소에 두지 않는다. 등록을 복구한
 뒤의 재시작은 독립된 SSH 세션에서 수행한다.
+
+T3의 **Settings → Providers → Antigravity → Sign in**에서 이 인스턴스의
+Google 인증을 마친다(또는 `host-setup ai --status`로 독립 `agy` CLI와 T3 내부
+Antigravity 토큰 상태를 함께 점검한다). Orion과 워크스테이션 3대 모두 Codex,
+Antigravity CLI(`agy`), Claude Code를 T3 프로바이더로 활성화한다.
+
+## 4대 호스트 T3 Link 상호연동
+
+Orion(`127.0.0.1:39773`)과 워크스테이션(`neumann`, `torvalds`, `turing`:
+`t3code.service`가 `127.0.0.1:3773`에서 상시 실행)은 모두 Tailscale 전용 HTTPS
+프록시 `https://t3.<host>.tailscale.jungbl33.com`을 노출한다.
+
+- 워크스테이션에서는 `t3code.service`의 `ExecStartPre`(`t3-workstation-prepare-runtime`)가
+  `~/.t3/userdata/desktop-settings.json`에 `localEnvironmentEnabled: false`를 기록해
+  GUI 앱(`t3code-desktop`)이 `~/.t3` 락이나 포트 `3773`을 두고 충돌하지 않게 유지한다.
+- 데스크톱 앱과 모바일에서 각 호스트를 여는 경로는 [ADR 0021](adr/0021-use-connect-and-ssh-for-orion-t3.md)대로
+  **T3 Connect**를 사용한다. 각 호스트에서 `host-setup t3-connect`를 실행하면
+  `T3CODE_CLOUDFLARED_PATH`를 사용해 `t3 connect link` 등록 후 `t3code.service`를
+  재시작하고 터널 도달 가능 상태(`host-setup t3-connect --status`)를 검증한다.
+- 각 호스트에서 `host-setup t3-link --status`로 리스너와 3개 peer 링크 상태를
+  점검하고, `host-setup t3-link`로 상호 페어링한다(워크스테이션에서 Orion 링크는
+  SSH를 통해 자동 페어링 코드를 발급해 연결한다; 각 호스트의 HTTPS 인증서는
+  `host-setup age-key`와 `tailscale-cloudflare-dns.age` 등록 후 발급된다).

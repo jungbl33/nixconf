@@ -4,6 +4,7 @@
   t3CodePackage,
   t3State,
   listenPort,
+  writeCheckedJsonFile,
   keyringPasswordFile ? null,
 }:
 let
@@ -23,9 +24,6 @@ in
   inherit unlockKeyring;
   libraryPath = "${secret.out}/lib";
 
-  # Upstream measures native CSS viewports and publishes resize events.
-  # Use its cached desktop wrapper, including its own Electron and provider PATH.
-  package = t3CodePackage.desktop;
   prepare = pkgs.writeShellApplication {
     name = "t3-orion-desktop-prepare";
     runtimeInputs = [
@@ -42,24 +40,12 @@ in
       fi
       directory=${lib.escapeShellArg "${t3State}/userdata"}
       install -d -m 0700 "$directory"
-      settings="$directory/desktop-settings.json"
-      input=(--null-input)
-      if test -e "$settings" || test -L "$settings"; then
-        if ! test -f "$settings" || test -L "$settings" || ! test -O "$settings"; then
-          echo 'Desktop settings must be an owned regular file, never a symlink.' >&2
-          exit 1
-        fi
-        jq -e 'type == "object"' "$settings" >/dev/null
-        input=("$settings")
-      fi
-      temporary="$(mktemp "$directory/.desktop-settings.XXXXXX")"
-      trap 'rm -f "$temporary"' EXIT
-      jq '(. // {}) * {
-        localEnvironmentEnabled: true, linuxPasswordStore: "gnome-libsecret",
-        serverExposureMode: "local-only", tailscaleServeEnabled: false
-      }' "''${input[@]}" >"$temporary"
-      chmod 0600 "$temporary"
-      mv -f "$temporary" "$settings"
+      ${writeCheckedJsonFile}
+      write_checked_json_file "$directory/desktop-settings.json" \
+        '(. // {}) * {
+          localEnvironmentEnabled: true, linuxPasswordStore: "gnome-libsecret",
+          serverExposureMode: "local-only", tailscaleServeEnabled: false
+        }'
     '';
   };
   waitForKeyring = pkgs.writeShellApplication {

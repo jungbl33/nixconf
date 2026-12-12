@@ -32,7 +32,7 @@ let
       renewUnit = cfg.systemd.services."acme-order-renew-${domain}" or null;
       caddy = cfg.services.caddy;
       caddyVhost = caddy.virtualHosts.${domain} or null;
-      expectedT3Port = if name == "orion" then 39773 else null;
+      expectedT3Port = if name == "orion" then 39773 else 3773;
       caddyT3Vhost = caddy.virtualHosts."t3.${domain}" or null;
       firewallInterfaces = cfg.networking.firewall.interfaces;
       tailscaleFirewall = firewallInterfaces.${tailscaleInterface} or { };
@@ -96,10 +96,7 @@ let
           caddyVhost == null || (caddyVhost.useACMEHost or null) != domain
         ) "${name}-caddy-vhost-drifted"
         ++ lib.optional (
-          if expectedT3Port != null then
-            caddyT3Vhost == null || (caddyT3Vhost.useACMEHost or null) != domain
-          else
-            caddyT3Vhost != null
+          caddyT3Vhost == null || (caddyT3Vhost.useACMEHost or null) != domain
         ) "${name}-caddy-t3-vhost-drifted"
         ++ lib.optional (
           !(portAllowedInScope 443 tailscaleFirewall)
@@ -189,11 +186,7 @@ in
         ${lib.escapeShellArg entry.name} \
         ${lib.escapeShellArg "${entry.caddy.configFile}"} \
         ${lib.escapeShellArg entry.domain} \
-        ${
-          lib.escapeShellArg (
-            if entry.expectedT3Port == null then "" else "http://127.0.0.1:${toString entry.expectedT3Port}"
-          )
-        } <<'PY'
+        ${lib.escapeShellArg "http://127.0.0.1:${toString entry.expectedT3Port}"} <<'PY'
       import sys
       from pathlib import Path
 
@@ -247,16 +240,13 @@ in
           f"{host_name}: site block {domain} missing ACME TLS directive: {expected_tls}"
       )
 
-      if expected_upstream:
-          assert t3_host in blocks, f"{host_name}: missing Caddy site block for {t3_host}"
-          assert expected_tls in blocks[t3_host], (
-              f"{host_name}: site block {t3_host} missing ACME TLS directive: {expected_tls}"
-          )
-          assert expected_proxy in blocks[t3_host], (
-              f"{host_name}: site block {t3_host} missing T3 proxy directive: {expected_proxy}"
-          )
-      else:
-          assert t3_host not in blocks, f"{host_name}: unexpected Caddy site block for {t3_host}"
+      assert t3_host in blocks, f"{host_name}: missing Caddy site block for {t3_host}"
+      assert expected_tls in blocks[t3_host], (
+          f"{host_name}: site block {t3_host} missing ACME TLS directive: {expected_tls}"
+      )
+      assert expected_proxy in blocks[t3_host], (
+          f"{host_name}: site block {t3_host} missing T3 proxy directive: {expected_proxy}"
+      )
       PY
     '') hostChecks}
     ${

@@ -31,8 +31,9 @@ these four stages to complete non-declarative setup on a new or recovered host:
 3. **Complete remaining GUI/external steps**: follow the chronological checklist in
    [docs/onboarding.md](docs/onboarding.md) (`host-setup ai`, `host-setup gh`,
    `host-setup onepassword` / `host-setup grok-bot` / `host-setup gui-apps`,
-   T3 desktop sign-in, Tailscale exit-node approval, Torvalds BIOS/firmware,
-   Exo checkout, and any active feature module post-steps).
+   T3 desktop sign-in + `host-setup t3-connect` / `host-setup t3-link`, Tailscale
+   exit-node approval, Torvalds BIOS/firmware, Exo checkout, and any active
+   feature module post-steps).
 4. **Verify**: run `nu scripts/doctor.nu` in a fresh session and repair any
    remaining `FAIL` or `UNPROVEN` prerequisites.
 
@@ -46,7 +47,7 @@ concrete host capabilities:
 - `hosts/<name>/default.nix` is an auditable bill of materials. Hardware facts,
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
-  shared Home Manager environment across all hosts. Codex
+  shared Home Manager environment across all hosts. Codex, Antigravity CLI,
   and Claude Code are installed here for every host from Numtide's pinned agent
   package set. BB and Herdr are Orion-only evaluation capabilities. Orion's
   host-local T3 capsule separately owns its persistent user service.
@@ -377,7 +378,7 @@ sudo chown -R $"($env.USER):users" .jj .git
 
 ## Applications and command-line tools
 
-Codex and Claude Code are user capabilities on every host. Their packages,
+Codex, Antigravity CLI, and Claude Code are user capabilities on every host. Their packages,
 along with Orion's T3 Code, BB, and Herdr packages, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
@@ -534,16 +535,16 @@ there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
 Orion's T3 desktop owns the backend and native browser in its LightDM/Xfce
 session. It uses the persistent Default profile, encrypted login keyring, and
-the Codex provider. Use T3 Connect for normal access and SSH for administration
+the Codex, Antigravity, and Claude Code providers. Use T3 Connect for normal access and SSH for administration
 and recovery. See the [Orion T3 runbook](docs/t3-operations.md) for setup and
 recovery.
 
 The T3 service uses the exact Nix Codex executable and a separate
 `~/.local/state/codex/t3-orion` home. It references the existing mutable Codex
-authentication out of store, disables other T3 providers and provider updates,
-and projects the canonical SecondBrain stdio MCP through its current mutable
-checkout. Foreground TaskNotes lookup, typed mutation/receipt boundaries, and
-dependency rules are defined in
+authentication out of store, exposes Codex, Antigravity, and Claude Code while disabling
+provider updates, and projects the canonical SecondBrain
+stdio MCP through its current mutable checkout. Foreground TaskNotes lookup,
+typed mutation/receipt boundaries, and dependency rules are defined in
 [hosts/orion/t3/t3-conversation-adapter.md](hosts/orion/t3/t3-conversation-adapter.md);
 T3 SQLite and Codex history are runtime presentation while TaskNotes-backed
 SecondBrain Markdown remains semantic authority.
@@ -590,20 +591,23 @@ Use the app as a client when doing work on Orion.
 1. Open **T3 Code (Beta)** from the desktop launcher, or run
    `t3code-desktop` in a terminal. Nix owns app updates; use the pinned package
    rather than the app's updater or a separate installer.
-2. For use as an Orion client, open **Settings → Environments** and switch off
-   **Local environment**. Upstream defaults this switch to **on**, so the first
-   app launch can start a local backend before you change it. Switching it off
-   restarts the app without a local server, agents or terminals; saved
-   connections and local history are retained. Nix leaves this mutable app
-   preference to the user. Enable it again only when local workstation work is
-   wanted; it is not needed for Orion work.
+2. Workstations run a persistent loopback `t3code.service` (`127.0.0.1:3773`)
+   whose `t3-workstation-prepare-runtime` pre-start step automatically writes
+   `localEnvironmentEnabled: false`, `serverExposureMode: "local-only"`, and
+   `tailscaleServeEnabled: false` to `~/.t3/userdata/desktop-settings.json` and
+   enables the pinned `codex`, `antigravity`, and `claudeAgent` providers in
+   `~/.t3/userdata/settings.json`. Leave **Local environment** off when using
+   the desktop app with Orion so it does not compete with `t3code.service` on
+   `~/.t3`.
 3. Sign in to the same **T3 Connect** account already linked to Orion and
-   choose the existing **Orion** environment in Environments. Do not run a new
-   `t3 connect` host setup on the workstation for this purpose. Open the existing
-   Orion project/thread: providers, Codex authentication, workspaces and active
-   agents remain on Orion. No Orion credential files need to be copied to
-   the workstation, and T3 Connect sign-in is separate from provider
-   authentication.
+   choose **Orion** (or another linked host) in Environments. To expose the
+   workstation's own `t3code.service` in T3 Connect, run `host-setup t3-connect`
+   (which uses `T3CODE_CLOUDFLARED_PATH`); for Tailscale HTTPS peer links, use
+   `host-setup t3-link` ([docs/t3-operations.md](docs/t3-operations.md)).
+   Opening an existing Orion project/thread keeps providers, Codex
+   authentication, workspaces, and active agents on Orion; no Orion credential
+   files need to be copied to the workstation, and T3 Connect sign-in is
+   separate from provider authentication.
 4. Open that thread's browser panel and select its existing **server** tab.
    Remote server tabs stream from Orion. If a new tab opened on the local
    desktop instead, use **Open in Orion's browser** when that runtime switch
@@ -810,7 +814,7 @@ HTTPS on each NixOS host (`<host>.tailscale.jungbl33.com` and wildcard
 - `services.caddy` terminates TLS on TCP `443` with `auto_https disable_redirects`,
   serves a `200` readiness response on `<host>.tailscale.jungbl33.com`, and
   when `t3ProxyPort` is set, proxies `t3.<host>.tailscale.jungbl33.com` to
-  `http://127.0.0.1:<t3ProxyPort>` (`39773` on `orion`).
+  `http://127.0.0.1:<t3ProxyPort>` (`39773` on `orion`, `3773` on workstations).
 - The firewall opens TCP `443` only on `tailscale0`, keeping ports `80` and
   `443` closed on public and LAN interfaces.
 
@@ -841,7 +845,8 @@ To expose another local service behind `<host>.tailscale.jungbl33.com`, override
 host or feature module (for example `reverse_proxy http://127.0.0.1:<port>`). To
 split additional services by subdomain, add virtual hosts for
 `<service>.<host>.tailscale.jungbl33.com` reusing
-`useACMEHost = "<host>.tailscale.jungbl33.com"`.
+`useACMEHost = "<host>.tailscale.jungbl33.com"` (for example, `t3ProxyPort`
+exposes `t3.<host>.tailscale.jungbl33.com` across all four hosts).
 
 For Windows host `ritchie` (`ritchie.tailscale.jungbl33.com`), build or download
 Caddy with the `caddy-dns/cloudflare` plugin, supply
@@ -1515,14 +1520,16 @@ Common observations cover Python, Helix Nix tooling, `NH_FLAKE`, repository
 ownership, Jujutsu policy, failed user units, and the Tailscale daemon,
 `BackendState`, and self hostname. An unenrolled node or one awaiting external
 machine approval is `UNPROVEN`, not a successful connection. Torvalds adds its
-1Password, SSH, suspend, fingerprint, and Noctalia effective-state and theme observations.
+1Password, SSH, suspend, fingerprint, and Noctalia effective-state and theme
+observations, and workstation `t3code.service` (port 3773), desktop settings,
+T3 providers, and T3 Connect status.
 Turing adds the same workstation checks but skips fingerprint enrollment
 because GX701GX has no declared fingerprint capability. Neumann applies the
 same graphical checks and skips fingerprint and laptop power checks. Orion adds the
 forwarded agent, mutable Obsidian provider and setup, exact SecondBrain mapping,
 user-manager linger, the user service and its sole explicit continuous-sync
 process. It also distinguishes the native T3 owner from its waiting runner,
-checks T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
+checks T3 providers and T3 Connect tunnel status, verifies active SecondBrain scheduled triggers,
 and ensures no Tailscale Serve target forwards to loopback port 39773 and
 Tailscale Funnel remains disabled. Missing external Tailscale enrollment
 remains `UNPROVEN`; runtime drift after those prerequisites is a failure.

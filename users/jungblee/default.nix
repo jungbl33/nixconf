@@ -1,5 +1,6 @@
 {
   codexPackage,
+  antigravityPackage,
   claudeCodePackage,
   homeManagerModule,
   homeStateVersion,
@@ -56,6 +57,7 @@ in
       stateVersion = homeStateVersion;
       packages = [
         codexPackage
+        antigravityPackage
         claudeCodePackage
         hostSetupAi
       ];

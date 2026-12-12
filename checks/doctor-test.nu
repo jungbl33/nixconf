@@ -465,6 +465,45 @@ def test-receipt-bootstrap-and-live-projections [] {
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\""))) "live projections reject opaque transparency mismatch"
 }
 
+def test-t3-providers-and-workstation-desktop [] {
+  let settings_path = ($env.PWD | path join "doctor-t3-settings.json")
+  let exec_bin = $env.NIXCONF_JQ_EXE
+  let non_exec_store = $env.NIXCONF_GTK_SETTINGS_FIXTURE
+  let valid_providers = {
+    providerInstances: {
+      codex: { driver: "codex", enabled: true, config: { binaryPath: $exec_bin } }
+      antigravity: { driver: "antigravity", enabled: true, config: { binaryPath: $exec_bin } }
+      claudeAgent: { driver: "claudeAgent", enabled: true, config: { binaryPath: $exec_bin } }
+    }
+  }
+  assert-eq (t3-providers-observation "T3 providers" $env.NIXCONF_MISSING_RUNTIME_PATH ["codex" "antigravity" "claudeAgent"]).status "UNPROVEN" "missing t3 settings unproven"
+  assert-eq (t3-providers-observation "T3 providers" $env.NIXCONF_BROKEN_RUNTIME_LINK ["codex" "antigravity" "claudeAgent"]).status "FAIL" "symlink t3 settings fails"
+  "not-json" | save --force $settings_path
+  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "malformed t3 settings fails"
+  $valid_providers | to json | save --force $settings_path
+  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "PASS" "all t3 providers pass"
+  $valid_providers | reject providerInstances.claudeAgent | to json | save --force $settings_path
+  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "missing claudeAgent fails"
+  $valid_providers | upsert providerInstances.antigravity.enabled false | to json | save --force $settings_path
+  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "disabled antigravity fails"
+  $valid_providers | upsert providerInstances.codex.driver "other" | to json | save --force $settings_path
+  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "wrong codex driver fails"
+  $valid_providers | upsert providerInstances.codex.config.binaryPath "/usr/bin/codex" | to json | save --force $settings_path
+  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "non-store codex binary fails"
+  $valid_providers | upsert providerInstances.claudeAgent.config.binaryPath $non_exec_store | to json | save --force $settings_path
+  assert-eq (t3-providers-observation "T3 providers" $settings_path ["codex" "antigravity" "claudeAgent"]).status "FAIL" "non-executable store binary fails"
+
+  let valid_ws_desktop = {
+    localEnvironmentEnabled: false
+    serverExposureMode: "local-only"
+    tailscaleServeEnabled: false
+  }
+  assert-true (t3-workstation-desktop-settings-valid $valid_ws_desktop) "workstation desktop settings valid"
+  assert-true (not (t3-workstation-desktop-settings-valid ($valid_ws_desktop | upsert localEnvironmentEnabled true))) "workstation localEnvironmentEnabled rejected"
+  assert-true (not (t3-workstation-desktop-settings-valid ($valid_ws_desktop | upsert serverExposureMode "tailscale-serve"))) "workstation tailscale-serve exposure rejected"
+  assert-true (not (t3-workstation-desktop-settings-valid ($valid_ws_desktop | upsert tailscaleServeEnabled true))) "workstation tailscaleServeEnabled rejected"
+}
+
 def main [] {
   test-process-and-t3-contracts
   test-jj-and-file-guards
@@ -474,4 +513,5 @@ def main [] {
   test-community-cache-contract
   test-pinned-theme-and-toolkit-formats
   test-receipt-bootstrap-and-live-projections
+  test-t3-providers-and-workstation-desktop
 }

@@ -92,14 +92,19 @@
       pkgs = nixpkgs.legacyPackages.${system};
       llmAgentsPackages = llm-agents.packages.${system};
       codexPackage = llmAgentsPackages.codex;
+      antigravityPackage = llmAgentsPackages.antigravity-cli;
       claudeCodePackage = llmAgentsPackages.claude-code;
       grokBotPackage = llmAgentsPackages.grok-bot;
       bbPackage = llmAgentsPackages.bb-app;
       herdrPackage = llmAgentsPackages.herdr;
-      # Orion runs T3 with Codex; workstations use its desktop output to connect.
+      # Keep all three AI agent CLIs wrapped into every host's T3 runtime.
       # Reuse upstream's Connect-enabled build and cached implementation.
       t3CodePackage = llmAgentsPackages.t3code.override {
-        providerPackages = [ codexPackage ];
+        providerPackages = [
+          codexPackage
+          antigravityPackage
+          claudeCodePackage
+        ];
       };
 
       niriPackage = niri-nix.packages.${system}.niri-unstable;
@@ -113,7 +118,15 @@
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
       jungbleeWorkstationRole = import ./roles/jungblee-workstation {
-        inherit grokBotPackage niriPackage niriWindowRules;
+        inherit
+          codexPackage
+          antigravityPackage
+          claudeCodePackage
+          grokBotPackage
+          niriPackage
+          niriWindowRules
+          t3CodePackage
+          ;
         t3CodeDesktopPackage = t3CodePackage.desktop;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
@@ -131,6 +144,7 @@
           (import ./hosts/orion {
             inherit
               codexPackage
+              antigravityPackage
               claudeCodePackage
               grokBotPackage
               bbPackage
@@ -149,6 +163,7 @@
           (import ./hosts/torvalds {
             inherit
               codexPackage
+              antigravityPackage
               claudeCodePackage
               jungbleeWorkstationRole
               ;
@@ -164,7 +179,12 @@
         inherit system;
         modules = [
           (import ./hosts/turing {
-            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            inherit
+              codexPackage
+              antigravityPackage
+              claudeCodePackage
+              jungbleeWorkstationRole
+              ;
             hardwareModules = [
               "${nixos-hardware}/common/gpu/nvidia/turing"
               nixos-hardware.nixosModules.common-cpu-intel
@@ -183,7 +203,12 @@
         inherit system;
         modules = [
           (import ./hosts/neumann {
-            inherit codexPackage claudeCodePackage jungbleeWorkstationRole;
+            inherit
+              codexPackage
+              antigravityPackage
+              claudeCodePackage
+              jungbleeWorkstationRole
+              ;
             hardwareModules = [
               nixos-hardware.nixosModules.common-cpu-intel
               nixos-hardware.nixosModules.common-gpu-nvidia-nonprime

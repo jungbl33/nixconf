@@ -1,6 +1,7 @@
 # Shared doctor observation primitives and fleet-wide checks.
 
 const known_hosts = ["neumann" "orion" "torvalds" "turing"]
+const t3_required_providers = ["codex" "antigravity" "claudeAgent"]
 
 def observation [name: string, status: string, detail: string] {
   {
@@ -361,7 +362,46 @@ def jj-signing-observations [repo: string, config_home: string] {
     expected_signing_key: $expected_signing_key
   }
 }
-
+def t3-providers-observation [name: string, settings_path: string, required_providers: list<string>] {
+  let guard = (guarded-runtime-file-state $settings_path)
+  if $guard.state == "absent" {
+    observation $name "UNPROVEN" "T3 settings.json is absent"
+  } else if $guard.state == "unsafe" {
+    observation $name "FAIL" "T3 settings.json is not a regular non-symlink file"
+  } else {
+    let parsed = (parse-json-record (try { open --raw $settings_path } catch { "" }))
+    if not $parsed.ok {
+      observation $name "FAIL" "T3 settings.json is invalid JSON"
+    } else {
+      let instances = (try { $parsed.value.providerInstances? | default {} } catch { {} })
+      let invalid = if not (($instances | describe) | str starts-with "record") {
+        $required_providers
+      } else {
+        $required_providers | where { |provider|
+          let entry = ($instances | get -o $provider)
+          if ($entry == null) or not (($entry | describe) | str starts-with "record") {
+            true
+          } else {
+            let driver = (try { $entry.driver? | default "" | into string } catch { "" })
+            let enabled = (try { ($entry.enabled? | default false) == true } catch { false })
+            let bin = (try { $entry.config?.binaryPath? | default "" | into string } catch { "" })
+            let exe_ok = if ($bin | str starts-with "/nix/store/") {
+              (^test -x $bin | complete).exit_code == 0
+            } else {
+              false
+            }
+            not (($driver == $provider) and $enabled and $exe_ok)
+          }
+        }
+      }
+      if ($invalid | is-empty) {
+        observation $name "PASS" $"($required_providers | str join ', ') enabled with executable Nix store binaries"
+      } else {
+        observation $name "FAIL" $"invalid or disabled providers: ($invalid | str join ', ')"
+      }
+    }
+  }
+}
 def common-observations [
   target_host: string
   repo: string
