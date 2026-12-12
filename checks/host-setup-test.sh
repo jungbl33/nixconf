@@ -156,6 +156,16 @@ test_ai_and_gh() {
     host-setup-ai --agy --status
   HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/agy" \
     host-setup-ai --agy --status >/dev/null
+
+  local missing_agy_out="" missing_agy_rc=0
+  missing_agy_out="$(HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/nonexistent-agy" \
+    host-setup-ai --agy 2>&1)" || missing_agy_rc=$?
+  test "$missing_agy_rc" -eq 1
+  grep -Fq -- "not executable" <<<"$missing_agy_out"
+  if grep -Fq -- "Launching agy" <<<"$missing_agy_out"; then
+    echo "host-setup-ai attempted to launch non-executable ANTIGRAVITY_BIN" >&2
+    exit 1
+  fi
   rm -rf "$agy_home"
 
   expect_exit 1 "host-setup-gh --status (empty HOME)" \

@@ -78,12 +78,20 @@ def test-jj-signing-and-agent [] {
     { who: "noctalia", comm: "noctalia", what: "idle", why: "Keep awake", mode: "delay" }
     { who: "other", comm: "app", what: "sleep", why: "Lock before sleep", mode: "delay" }
   ] | to json)
-  assert-true (has-noctalia-sleep-inhibitor $valid_inhibitor) "noctalia sleep delay inhibitor matches"
-  assert-true (has-noctalia-sleep-inhibitor $multi_what_inhibitor) "noctalia compound what inhibitor matches"
-  assert-true (not (has-noctalia-sleep-inhibitor $idle_only_inhibitor)) "idle-only inhibitor with sleep reason rejected"
-  assert-true (not (has-noctalia-sleep-inhibitor $block_mode_inhibitor)) "non-delay inhibitor rejected"
-  assert-true (not (has-noctalia-sleep-inhibitor $split_inhibitor)) "split-entry inhibitor rejected"
-  assert-true (not (has-noctalia-sleep-inhibitor "not-json")) "malformed inhibitor JSON rejected"
+  let valid_parsed = (parse-systemd-inhibitors $valid_inhibitor)
+  assert-true ($valid_parsed.ok and (has-noctalia-sleep-inhibitor-entries $valid_parsed.entries)) "noctalia sleep delay inhibitor matches"
+  let multi_parsed = (parse-systemd-inhibitors $multi_what_inhibitor)
+  assert-true ($multi_parsed.ok and (has-noctalia-sleep-inhibitor-entries $multi_parsed.entries)) "noctalia compound what inhibitor matches"
+  let idle_parsed = (parse-systemd-inhibitors $idle_only_inhibitor)
+  assert-true ($idle_parsed.ok and not (has-noctalia-sleep-inhibitor-entries $idle_parsed.entries)) "idle-only inhibitor with sleep reason rejected"
+  let block_parsed = (parse-systemd-inhibitors $block_mode_inhibitor)
+  assert-true ($block_parsed.ok and not (has-noctalia-sleep-inhibitor-entries $block_parsed.entries)) "non-delay inhibitor rejected"
+  let split_parsed = (parse-systemd-inhibitors $split_inhibitor)
+  assert-true ($split_parsed.ok and not (has-noctalia-sleep-inhibitor-entries $split_parsed.entries)) "split-entry inhibitor rejected"
+  let empty_parsed = (parse-systemd-inhibitors "[]")
+  assert-true ($empty_parsed.ok and not (has-noctalia-sleep-inhibitor-entries $empty_parsed.entries)) "empty inhibitor list is valid JSON without entry"
+  assert-true (not (parse-systemd-inhibitors "not-json").ok) "malformed inhibitor JSON rejected"
+  assert-true (not (parse-systemd-inhibitors "{}").ok) "non-list inhibitor JSON rejected"
 }
 
 def test-file-guards-and-exit-codes [tmp: string] {
@@ -512,7 +520,7 @@ def test-community-theme-formats [tmp: string] {
   assert-true ($zed_root.detail | str contains "regular non-symlink") "zed symlink reports non-regular file"
 }
 
-def test-community-cache-contract [] {
+def test-community-cache-contract [tmp: string] {
   let cache_unobserved = (community-cache-observation {
     ok: true, reason: "", catalog_observed: false, catalog_valid: false,
     states: [{ id: "bat", observed: false, current: false }]
@@ -560,6 +568,39 @@ def test-community-cache-contract [] {
   assert-true $helper_report.ok "community cache helper ok"
   assert-true (not $helper_report.catalog_observed) "missing dir reports unobserved catalog"
   assert-eq ($helper_report.states | length) ($noctalia_community_template_ids | length) "community cache helper state count"
+
+  # Drifted inspector output omitting required top-level keys or using float version must fail closed.
+  let fake_inspector = ($tmp | path join "fake-cache-inspector.py")
+  "import os; print(os.environ['FAKE_CACHE_JSON'])\n" | save --force $fake_inspector
+  for bad_json in [
+    '{"version": 1, "selected_ids": [], "ids": []}'
+    '{"version": 1, "catalog_observed": false, "catalog_valid": false, "ids": []}'
+    '{"version": 1.0, "selected_ids": [], "catalog_observed": false, "catalog_valid": false, "ids": []}'
+  ] {
+    let bad_report = (with-env { FAKE_CACHE_JSON: $bad_json } {
+      community-cache-inspection $fake_inspector $tmp []
+    })
+    assert-true (not $bad_report.ok) $"drifted cache inspector contract rejected: ($bad_json)"
+  }
+
+  # Fingerprint observation must parse stdout only (stderr warnings must neither break nor spoof matches).
+  let fp_bin = ($tmp | path join "fp-bin")
+  mkdir $fp_bin
+  "#!/bin/sh\nexit 0\n" | save --force ($fp_bin | path join "systemctl")
+  "#!/bin/sh\nprintf '%s\\n' \"$FP_STDOUT\"\nprintf '%s\\n' \"$FP_STDERR\" >&2\nexit 0\n" | save --force ($fp_bin | path join "fprintd-list")
+  ^chmod +x ($fp_bin | path join "systemctl") ($fp_bin | path join "fprintd-list")
+  let fp_with_warn = (with-env {
+    PATH: $"($fp_bin):($env.PATH)"
+    FP_STDOUT: "Fingerprints for user jungblee:\n - #0: right-index-finger"
+    FP_STDERR: "GLib-WARNING: harmless diagnostic"
+  } { workstation-fingerprint-observation true })
+  assert-eq $fp_with_warn.status "PASS" "fingerprint observation ignores stderr warnings on stdout match"
+  let fp_stderr_only = (with-env {
+    PATH: $"($fp_bin):($env.PATH)"
+    FP_STDOUT: "No fingers enrolled"
+    FP_STDERR: " - #0: right-index-finger"
+  } { workstation-fingerprint-observation true })
+  assert-eq $fp_stderr_only.status "UNPROVEN" "fingerprint observation does not parse stderr as enrolled slot"
 }
 
 def test-pinned-theme-and-toolkit-formats [] {
@@ -815,7 +856,7 @@ def main [] {
     test-command-observations $tmp
     test-t3-connect-status $tmp
     test-community-theme-formats $tmp
-    test-community-cache-contract
+    test-community-cache-contract $tmp
     test-pinned-theme-and-toolkit-formats
     test-gtk-appearance-observation
     test-receipt-bootstrap-and-live-projections $tmp

@@ -440,6 +440,25 @@ in
             fi
             test "$(stat -c '%a' "$age_work/redirect")" = 755
             test "$(stat -c '%a' "$age_work/redirect/host.key")" = 644
+
+            # Non-EEXIST ln failure must surface the real ln error rather than blaming target type.
+            rm -f "$age_work/etc-age"
+            mkdir -m 0700 "$age_work/etc-age"
+            cat > "$age_work/stubs/ln" <<'SH'
+            #!${pkgs.runtimeShell}
+            echo "ln: failed to create hard link: Operation not supported" >&2
+            exit 1
+            SH
+            chmod +x "$age_work/stubs/ln"
+            if "$age_work/host-setup-age-key" > "$age_work/ln-fail.log" 2>&1; then
+              echo "host-setup-age-key succeeded despite ln failure" >&2
+              exit 1
+            fi
+            ${pkgs.gnugrep}/bin/grep -Fq "Operation not supported" "$age_work/ln-fail.log"
+            if ${pkgs.gnugrep}/bin/grep -Fq "not a regular file" "$age_work/ln-fail.log"; then
+              echo "host-setup-age-key misreported non-EEXIST ln failure as non-regular target" >&2
+              exit 1
+            fi
           ''
         }
         touch "$out"

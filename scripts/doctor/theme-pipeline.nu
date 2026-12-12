@@ -168,13 +168,13 @@ def community-cache-inspection [
   if not $parsed.ok or not $reported_is_list {
     return (invalid-cache-inspection "the cache inspector returned an invalid contract")
   }
-  let selected_ids = try { $parsed.value.selected_ids } catch { [] }
-  let catalog_observed = try { $parsed.value.catalog_observed } catch { false }
-  let catalog_valid = try { $parsed.value.catalog_valid } catch { false }
+  let selected_ids = ($parsed.value.selected_ids? | default null)
+  let catalog_observed = ($parsed.value.catalog_observed? | default null)
+  let catalog_valid = ($parsed.value.catalog_valid? | default null)
   let states = ($reported_raw | each { |state| parse-community-cache-state $state })
   let state_ids = ($states | each { |state| $state.id })
   let shape_ok = (
-    (($parsed.value.version? | default 0) == 1)
+    (schema-v1-valid ($parsed.value.version? | default null))
     and ($selected_ids == $ids)
     and ($state_ids == $ids)
     and (($states | where id == "") | is-empty)

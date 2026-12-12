@@ -299,11 +299,6 @@ def has-noctalia-sleep-inhibitor-entries [entries: list<any>] {
   }
 }
 
-def has-noctalia-sleep-inhibitor [stdout: string] {
-  let parsed = (parse-systemd-inhibitors $stdout)
-  $parsed.ok and (has-noctalia-sleep-inhibitor-entries $parsed.entries)
-}
-
 def workstation-sleep-inhibitor-observation [graphical_session: string] {
   if $graphical_session != "active" {
     return (observation "Noctalia sleep inhibitor" "UNPROVEN" (
@@ -340,8 +335,8 @@ def workstation-fingerprint-observation [fingerprint_required: bool] {
     return (observation "Fingerprint enrollment" "UNPROVEN" "fprintd is not already active; enrollment query skipped")
   }
   let fingerprint = (probe-command "fprintd-list" ["jungblee"])
-  let fingerprint_output = ((command-detail $fingerprint) | str downcase)
-  if ($fingerprint.exit_code == 0) and (has-enrolled-fingerprint $fingerprint_output) {
+  let fingerprint_stdout = if ($fingerprint.stdout | describe) == "string" { $fingerprint.stdout } else { "" }
+  if ($fingerprint.exit_code == 0) and (has-enrolled-fingerprint $fingerprint_stdout) {
     observation "Fingerprint enrollment" "PASS" "at least one enrolled fingerprint is observable"
   } else {
     observation "Fingerprint enrollment" "UNPROVEN" "operator enrollment or fprintd observation is unavailable"

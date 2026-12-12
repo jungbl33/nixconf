@@ -61,9 +61,7 @@ agy_bin="${ANTIGRAVITY_BIN:-$DEFAULT_ANTIGRAVITY_BIN}"
 if [[ "$want_codex" == "false" && "$want_claude" == "false" && "$want_agy" == "false" ]]; then
   want_codex=true
   want_claude=true
-  if [[ -n "$agy_bin" ]]; then
-    want_agy=true
-  fi
+  want_agy=true
 fi
 
 if [[ "$mode" == "status" && "$force" == "true" ]]; then
@@ -80,7 +78,7 @@ claude_auth_method() {
 }
 
 agy_cli_ok() {
-  [[ -n "$agy_bin" ]] && "$agy_bin" usage </dev/null >/dev/null 2>&1
+  "$agy_bin" usage </dev/null >/dev/null 2>&1
 }
 
 agy_t3_token_path() {
@@ -121,8 +119,8 @@ report_status() {
     fi
   fi
   if [[ "$want_agy" == "true" ]]; then
-    if [[ -z "$agy_bin" || ! -x "$agy_bin" ]]; then
-      printf 'agy CLI:   missing from PATH\n'
+    if [[ ! -x "$agy_bin" ]]; then
+      printf 'agy CLI:   not executable (%s)\n' "$agy_bin"
       ok=1
     elif agy_cli_ok; then
       printf 'agy CLI:   logged in\n'
@@ -162,8 +160,8 @@ if [[ "$want_claude" == "true" ]] && { [[ "$force" == "true" ]] || ! claude_auth
 fi
 
 if [[ "$want_agy" == "true" ]]; then
-  if [[ -z "$agy_bin" ]]; then
-    printf 'host-setup-ai: agy binary not found on PATH.\n' >&2
+  if [[ ! -x "$agy_bin" ]]; then
+    printf 'host-setup-ai: agy binary is not executable: %s\n' "$agy_bin" >&2
   elif [[ "$force" == "true" ]] || ! agy_cli_ok; then
     printf 'Launching agy for Google sign-in (press Ctrl-D twice after signing in to return)...\n'
     "$agy_bin" || true

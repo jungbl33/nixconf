@@ -254,13 +254,18 @@ case "$mode" in
         if [[ -f "$key_path" && ! -s "$key_path" ]]; then
           rm -f -- "$key_path"
         fi
-        if ln -T -- "$tmp_key" "$key_path" 2>/dev/null; then
+        ln_err=""
+        if ln_err="$(ln -T -- "$tmp_key" "$key_path" 2>&1)"; then
           rm -f -- "$tmp_key"
           tmp_key=""
           install_state="created"
         else
           rm -f -- "$tmp_key"
           tmp_key=""
+          if [[ ! -e "$key_path" && ! -L "$key_path" ]]; then
+            printf "host-setup-age-key: failed to install %s: %s\n" "$key_path" "${ln_err:-ln failed}" >&2
+            exit 1
+          fi
           if [[ -L "$key_path" || ! -f "$key_path" ]]; then
             printf "host-setup-age-key: refusing to touch %s (target is not a regular file).\n" "$key_path" >&2
             exit 1
