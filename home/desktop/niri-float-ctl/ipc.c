@@ -660,9 +660,6 @@ static nirius_status_t nirius_request(const char *sock_path, const char *json_pa
     int fd = connect_unix_socket(sock_path, 1);
     if (fd < 0) {
         if (errno == ENOENT || errno == ECONNREFUSED) {
-            if (!ok_text_out) {
-                fprintf(stderr, "niri-float-ctl: nirius disappeared during command; cannot recover daemon-owned windows\n");
-            }
             return NIRIUS_UNAVAILABLE;
         }
         fprintf(stderr, "niri-float-ctl: failed to connect to nirius socket %s: %s\n", sock_path, strerror(errno));
@@ -714,6 +711,14 @@ static nirius_status_t nirius_request(const char *sock_path, const char *json_pa
     return NIRIUS_OK;
 }
 
+static bool nirius_action(const char *sock_path, const char *json_payload) {
+    nirius_status_t st = nirius_request(sock_path, json_payload, NULL);
+    if (st == NIRIUS_UNAVAILABLE) {
+        fprintf(stderr, "niri-float-ctl: nirius socket %s became unavailable during command\n", sock_path);
+    }
+    return st == NIRIUS_OK;
+}
+
 bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move) {
     char payload[512];
     int n = snprintf(
@@ -727,7 +732,7 @@ bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move) {
     if (n <= 0 || (size_t)n >= sizeof(payload)) {
         return false;
     }
-    return nirius_request(sock_path, payload, NULL) == NIRIUS_OK;
+    return nirius_action(sock_path, payload);
 }
 
 bool nirius_scratchpad_remove(const char *sock_path, uint64_t id) {
@@ -741,7 +746,7 @@ bool nirius_scratchpad_remove(const char *sock_path, uint64_t id) {
     if (n <= 0 || (size_t)n >= sizeof(payload)) {
         return false;
     }
-    return nirius_request(sock_path, payload, NULL) == NIRIUS_OK;
+    return nirius_action(sock_path, payload);
 }
 
 static bool read_id(const char **cursor, uint64_t *id) {
@@ -835,11 +840,11 @@ invalid:
 }
 
 bool nirius_scratchpad_hide_all(const char *sock_path) {
-    return nirius_request(sock_path, "\"ScratchpadHideAll\"", NULL) == NIRIUS_OK;
+    return nirius_action(sock_path, "\"ScratchpadHideAll\"");
 }
 
 bool nirius_scratchpad_show_all(const char *sock_path) {
-    return nirius_request(sock_path, "\"ScratchpadShowAll\"", NULL) == NIRIUS_OK;
+    return nirius_action(sock_path, "\"ScratchpadShowAll\"");
 }
 
 bool nirius_float_park(const char *sock_path, uint64_t home_ws_id, const id_list_t *ids) {
@@ -884,7 +889,7 @@ bool nirius_float_park(const char *sock_path, uint64_t home_ws_id, const id_list
     if (!payload) {
         return false;
     }
-    bool ok = nirius_request(sock_path, payload, NULL) == NIRIUS_OK;
+    bool ok = nirius_action(sock_path, payload);
     free(payload);
     return ok;
 }
@@ -900,5 +905,5 @@ bool nirius_float_restore(const char *sock_path, uint64_t ws_id) {
     if (n <= 0 || (size_t)n >= sizeof(payload)) {
         return false;
     }
-    return nirius_request(sock_path, payload, NULL) == NIRIUS_OK;
+    return nirius_action(sock_path, payload);
 }
