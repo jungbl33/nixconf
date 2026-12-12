@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import errno
 import hashlib
 import importlib.util
 import json
@@ -16,6 +17,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, cast
+from unittest import mock
 
 
 JsonObject = dict[str, object]
@@ -296,16 +298,17 @@ class V2ActivityReplayTests(unittest.TestCase):
         self.lock = self.root / "bridge-state.json.lock"
         self.sequence = 0
         self.captured = []
+        self.now = dt.datetime(2026, 10, 22, tzinfo=UTC)
 
-    def insert(self, event_type, payload, *, event_id=None):
+    def insert(self, event_type, payload, *, event_id=None, command_id=None):
         self.sequence += 1
         self.connection.execute(
             "INSERT INTO orchestration_events "
             "(event_id, aggregate_kind, stream_id, stream_version, event_type, "
-            "occurred_at, actor_kind, payload_json, metadata_json) "
-            "VALUES (?, 'thread', 'thread-1', ?, ?, ?, 'server', ?, '{}')",
+            "occurred_at, actor_kind, payload_json, metadata_json, command_id) "
+            "VALUES (?, 'thread', 'thread-1', ?, ?, ?, 'server', ?, '{}', ?)",
             (event_id or f"event-{self.sequence}", self.sequence, event_type,
-             _timestamp(self.sequence), json.dumps(payload)),
+             _timestamp(self.sequence), json.dumps(payload), command_id),
         )
         self.connection.commit()
 
@@ -330,6 +333,7 @@ class V2ActivityReplayTests(unittest.TestCase):
         run_id="run-1",
         event_type="run.updated",
         provider_instance_id="codex-default",
+        command_id=None,
     ):
         payload = {
             "id": run_id,
@@ -340,7 +344,7 @@ class V2ActivityReplayTests(unittest.TestCase):
         }
         if provider_instance_id is not None:
             payload["providerInstanceId"] = provider_instance_id
-        self.insert(event_type, payload)
+        self.insert(event_type, payload, command_id=command_id)
 
     def export(self, limit=1):
         return EXPORTER.export_events(
@@ -352,7 +356,7 @@ class V2ActivityReplayTests(unittest.TestCase):
         return BRIDGE.ActivityBridge(
             inbox=self.inbox, state_path=self.bridge_state,
             capture=capture or self.captured.append,
-            clock=lambda: dt.datetime(2026, 10, 22, tzinfo=UTC),
+            clock=lambda: self.now,
         )
 
     def drain(self):
@@ -404,6 +408,7 @@ class V2ActivityReplayTests(unittest.TestCase):
             {"createdBy": "agent"}, {"createdBy": "system"},
             {"scheduledTaskId": "schedule-1"}, {"senderThreadId": "agent-thread"},
             {"notification": {"type": "wake"}}, {"workflowScript": {}},
+            {"context": {"guest": {"id": "guest"}}}, {"context": {"guest": False}},
         ):
             self.message(f"automatic-{self.sequence}", **extras)
         imported = {
@@ -412,13 +417,56 @@ class V2ActivityReplayTests(unittest.TestCase):
             "text": "already captured", "streaming": False,
             "createdAt": _timestamp(1), "updatedAt": _timestamp(1),
         }
-        self.insert("message.updated", imported, event_id="migration:v1:message:old-message")
-        self.insert("message.updated", imported)
-        self.message("real human message")
+        for namespace in ("migration:v1", "agent-session-import:v2", "thread-import:v1"):
+            old = {**imported, "id": f"{namespace}-old"}
+            self.insert("message.updated", old, event_id=f"{namespace}:message:old")
+            self.insert("message.updated", old)
+        guest = self.message("guest", context={"guest": {}})
+        self.insert("message.updated", {**guest, "context": {}})
+        self.message("real human message", context={"guest": None})
         self.insert("thread.settled", {"id": "thread-1", "settledAt": _timestamp(20)})
         self.drain()
         self.assertEqual(len(self.captured), 1)
         self.assertEqual(self.captured[0]["utterances"][0]["excerpt"], "real human message")
+
+    def test_promotion_rebinds_original_across_single_event_pages(self):
+        self.run_event("running", "other", "target", provider_instance_id="target-provider")
+        self.run_event("queued", "q", "queue", event_type="run.created")
+        original = self.message("q", run_id="queue", text="original")
+        self.run_event("cancelled", "q", "queue", command_id="promote")
+        self.insert("node.updated", {}, command_id="promote")
+        self.insert("message.updated", {**original, "runId": "target", "text": "copy"},
+                    command_id="promote")
+        self.message("answer", "assistant", run_id="target")
+        self.drain()
+        self.assertEqual(self.captured, [])
+        pending = _load(self.bridge_state)["pending"]
+        self.assertEqual(list(pending), ["event-3"])
+        self.assertEqual(pending["event-3"]["turn_id"], "target")
+        self.run_event("completed", "other", "target", provider_instance_id=None)
+        self.drain()
+        self.assertEqual(len(self.captured), 1)
+        capture = self.captured[0]
+        self.assertEqual(capture["event_id"], "t3:event:event-3")
+        self.assertEqual(capture["source_sequence"], 3)
+        self.assertEqual(capture["provider"], "target-provider")
+        self.assertEqual([x["excerpt"] for x in capture["utterances"]], ["original", "answer"])
+
+    def test_plain_cancellation_ignores_unrelated_reuse(self):
+        self.run_event("queued", "q", "queue")
+        original = self.message("q", run_id="queue")
+        self.run_event("cancelled", "q", "queue", command_id="cancel")
+        self.insert("message.updated", {**original, "runId": "target"}, command_id="other")
+        self.drain()
+        self.assertEqual([x["event_id"] for x in self.captured], ["t3:event:event-2"])
+
+    def test_inbox_enumeration_failure_cannot_advance_cursor(self):
+        self.message("question")
+        with mock.patch("os.scandir", side_effect=OSError(errno.EIO, "scan failed")):
+            with self.assertRaises(OSError):
+                self.export()
+        self.assertFalse(self.state.exists())
+        self.assertEqual(list(self.inbox.iterdir()), [])
 
     def test_terminal_run_keeps_all_steering_messages(self):
         self.message("question", run_id="run-1")
@@ -442,6 +490,7 @@ class V2ActivityReplayTests(unittest.TestCase):
         bridge = self.bridge(capture=fail_after_write)
         with self.assertRaises(BRIDGE.CaptureDeferred):
             bridge.drain_once()
+        self.now += dt.timedelta(minutes=2)
         self.drain()
         self.assertEqual(len(self.captured), 1)
         self.assertEqual(attempted[0]["event_id"], self.captured[0]["event_id"])

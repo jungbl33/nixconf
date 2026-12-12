@@ -240,6 +240,9 @@ in
               "${pkgs.systemd}/bin/systemctl --user start --wait t3-activity-export.service secondbrain-activity-capture.service"
             ];
             ExecStart = lib.getExe secretaryRunner;
+            # The structured result may contain private synthesis prose.
+            StandardOutput = "null";
+            StandardError = "journal";
             WorkingDirectory = conversationWorkspace;
             Restart = "on-failure";
             RestartSec = 300;

@@ -23,10 +23,13 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from private_io import (  # noqa: E402
+    MAX_INBOX_EVENTS,
+    MAX_RECORD_BYTES,
     PrivateIoError,
     atomic_write_text,
     exclusive_lock,
     fsync_directory,
+    inbox_files,
     read_private_text,
     require_private_directory,
     require_private_file_details,
@@ -36,7 +39,7 @@ from private_io import (  # noqa: E402
 
 
 STATE_SCHEMA = "t3.sqlite-event-export-state.v1"
-MAX_PAGE_SIZE = 512
+MAX_PAGE_SIZE = MAX_INBOX_EVENTS
 MAX_TEXT_CHARS = 600
 MAX_PROJECTED_ATTACHMENTS = 8
 SELECTED_EVENT_TYPES = (
@@ -126,7 +129,7 @@ def _load_state(path: Path) -> CursorAnchor | None:
         return None
     try:
         decoded = cast(object, json.loads(raw))
-    except json.JSONDecodeError as error:
+    except (ValueError, RecursionError) as error:
         raise ExportError("export cursor is unreadable") from error
     if not isinstance(decoded, dict):
         raise ExportError("export cursor must be one JSON object")
@@ -302,13 +305,44 @@ def _read_snapshot(database: Path, anchor: CursorAnchor | None, limit: int) -> S
                 )
 
         placeholders = ",".join("?" for _ in SELECTED_EVENT_TYPES)
+        # Promotion cancels a queued run and reuses its message in the same
+        # committed command. Look past LIMIT inside this snapshot, projecting
+        # only the target ID. The duplicate check still sees *all* history.
         page_query = f"""
+            WITH live AS NOT MATERIALIZED (
+              SELECT * FROM orchestration_events
+              WHERE event_id NOT LIKE 'migration:v1:%'
+                AND event_id NOT LIKE 'agent-session-import:v2:%'
+                AND event_id NOT LIKE 'thread-import:v1:%'
+                AND (event_type NOT IN ('message.updated', 'thread.message-sent')
+                     OR json_extract(payload_json, '$.context.guest') IS NULL)
+            )
             SELECT current.sequence, current.event_id, current.event_type,
-                   current.occurred_at, current.payload_json
-            FROM orchestration_events AS current
+                   current.occurred_at, current.payload_json,
+                   CASE WHEN current.event_type = 'run.updated'
+                         AND current.command_id IS NOT NULL AND current.command_id != ''
+                         AND json_extract(current.payload_json, '$.status') = 'cancelled'
+                   THEN (
+                     SELECT json_extract(steer.payload_json, '$.runId')
+                     FROM live AS steer
+                     WHERE steer.aggregate_kind = current.aggregate_kind
+                       AND steer.stream_id = current.stream_id
+                       AND steer.sequence > current.sequence
+                       AND steer.command_id = current.command_id
+                       AND steer.event_type = 'message.updated'
+                       AND json_extract(steer.payload_json, '$.role') = 'user'
+                       AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+                       AND json_extract(steer.payload_json, '$.threadId')
+                           = json_extract(current.payload_json, '$.threadId')
+                       AND json_extract(steer.payload_json, '$.id')
+                           = json_extract(current.payload_json, '$.userMessageId')
+                       AND json_extract(steer.payload_json, '$.runId')
+                           != json_extract(current.payload_json, '$.id')
+                     ORDER BY steer.sequence LIMIT 1
+                   ) END AS promoted_to
+            FROM live AS current
             WHERE current.sequence > ? AND current.sequence <= ?
               AND current.event_type IN ({placeholders})
-              AND current.event_id NOT LIKE 'migration:v1:%'
               AND (
                 current.event_type != 'message.updated'
                 OR (
@@ -382,7 +416,7 @@ def _project_event(row: SqlRow) -> JsonObject:
         raise ExportError("payload_json must be text")
     try:
         raw_payload = cast(object, json.loads(payload_json))
-    except json.JSONDecodeError as error:
+    except (ValueError, RecursionError) as error:
         raise ExportError("payload_json is invalid") from error
     payload = _object(raw_payload, "payload_json")
     if event_type == "message.updated":
@@ -397,12 +431,15 @@ def _project_event(row: SqlRow) -> JsonObject:
         event_type = "thread.message-sent"
     elif event_type == "thread.settled" and "threadId" not in payload:
         payload = {**payload, "threadId": payload.get("id")}
+    projected = _project_payload(event_type, payload)
+    if row.get("promoted_to") is not None:
+        projected["promotedToRunId"] = _text(row["promoted_to"], "promotedToRunId")
     return {
         "sequence": _positive_sequence(row.get("sequence"), "event sequence"),
         "eventId": _text(row.get("event_id"), "event_id"),
         "occurredAt": _text(row.get("occurred_at"), "occurred_at"),
         "type": event_type,
-        "payload": _project_payload(event_type, payload),
+        "payload": projected,
     }
 
 
@@ -428,7 +465,7 @@ def export_events(
 
         with exclusive_lock(lock_path, label="transport lock"):
             anchor = _load_state(state_path)
-            if next(inbox.glob("*.json"), None) is not None:
+            if inbox_files(inbox):
                 raise ExportDeferredError(
                     "activity inbox still has an undrained page"
                 )
@@ -438,9 +475,10 @@ def export_events(
             for row in snapshot.rows:
                 event = _project_event(row)
                 sequence = cast(int, event["sequence"])
-                projected.append(
-                    (sequence, serialize_json({"contractVersion": 1, "event": event}))
-                )
+                contents = serialize_json({"contractVersion": 1, "event": event})
+                if len(contents.encode("utf-8")) > MAX_RECORD_BYTES:
+                    raise ExportError("projected event exceeds the file size bound")
+                projected.append((sequence, contents))
             for sequence, payload in projected:
                 _install_event(inbox / f"{sequence:020d}.json", payload)
             if projected:
@@ -517,8 +555,8 @@ def main(argv: list[str] | None = None) -> int:
     except ExportDeferredError as error:
         print(f"T3 activity export deferred: {error}", file=sys.stderr)
         return 75
-    except (ExportError, OSError, sqlite3.Error) as error:
-        print(f"T3 activity export failed: {error}", file=sys.stderr)
+    except (ExportError, OSError, sqlite3.Error, ValueError, RecursionError) as error:
+        print(f"T3 activity export failed ({type(error).__name__})", file=sys.stderr)
         return 2
     if report.exported_events or report.more_events:
         print(serialize_json(asdict(report)), end="")

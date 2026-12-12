@@ -19,6 +19,16 @@ PORTABLE_ID = re.compile(r"^[A-Za-z0-9._:@/+~-]{1,180}$")
 MAX_EXCERPT = 600
 MAX_ATTACHMENT_SUMMARIES = 8
 MAX_SOURCE_MANIFEST = 512
+MAX_CAPTURE_ATTEMPTS = 5
+PERMANENT_CAPTURE_ERRORS = {
+    "INVALID_ARGUMENT": 2,
+    "INVALID_TIMESTAMP": 2,
+    "INVALID_TIMEZONE": 2,
+    "INVALID_ACTIVITY_ID": 2,
+    "INVALID_ACTIVITY_ADMISSION": 2,
+    "INVALID_ACTIVITY_EVIDENCE": 2,
+    "ACTIVITY_EVENT_ID_CONFLICT": 4,
+}
 UNBOUND_PENDING_TIMEOUT = dt.timedelta(minutes=30)
 BOUND_PENDING_TIMEOUT = dt.timedelta(hours=12)
 
@@ -41,6 +51,14 @@ class CaptureDeferred(BridgeError):
         self.captured_count = captured_count
 
 
+class CaptureRejected(BridgeError):
+    """A correlated, permanent rejection of this specific payload."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__("capture requires repair")
+        self.code = code
+
+
 class SourceManifestEntry(TypedDict):
     event_id: str
     occurred_at: str
@@ -54,11 +72,25 @@ class ReadyCapture:
 
 
 @dataclass(frozen=True)
+class Retry:
+    attempts: int
+    retry_at: dt.datetime
+
+
+@dataclass(frozen=True)
+class QuarantinedCapture:
+    capture: ReadyCapture
+    attempts: int
+    reason: str
+
+
+@dataclass(frozen=True)
 class PendingRunHint:
     thread_id: str
     run_id: str
     user_message_id: str
     provider: str
+    observed_sequence: int
 
     def to_json(self) -> JsonObject:
         return {
@@ -66,13 +98,18 @@ class PendingRunHint:
             "run_id": self.run_id,
             "user_message_id": self.user_message_id,
             "provider": self.provider,
+            "observed_sequence": self.observed_sequence,
         }
 
     @classmethod
-    def from_json(cls, value: object) -> PendingRunHint:
+    def from_json(cls, value: object, last_sequence: int) -> PendingRunHint:
         if not isinstance(value, dict):
             raise BridgeDataError("pending run provider hint is malformed")
         item = cast(JsonObject, value)
+        # Older v2 hints have no observation order. Evict those first.
+        observed = item.get("observed_sequence", 0)
+        if type(observed) is not int or not 0 <= observed <= last_sequence:
+            raise BridgeDataError("invalid provider observation sequence")
         return cls(
             thread_id=require_string(item.get("thread_id"), "run_hint.thread_id"),
             run_id=require_string(item.get("run_id"), "run_hint.run_id"),
@@ -80,6 +117,7 @@ class PendingRunHint:
                 item.get("user_message_id"), "run_hint.user_message_id"
             ),
             provider=validate_origin(item.get("provider"), "provider"),
+            observed_sequence=observed,
         )
 
 
@@ -122,6 +160,7 @@ class RunEvent:
     user_message_id: str
     status: str
     provider: str | None
+    promoted_to: str | None
     observed_at: dt.datetime
 
 
@@ -171,17 +210,17 @@ BridgeEvent = (
 
 def _single_line(value: str, *, limit: int) -> str:
     collapsed = " ".join(value.split())
-    return collapsed[:limit].strip()
+    return _marker_safe(collapsed)[:limit].rstrip()
 
 
 def _marker_safe(value: str) -> str:
-    return value.replace("<!-- secondbrain:", "<!-- second-brain:")
+    return re.sub(r"<!-- secondbrain:", "<!-- second-brain:", value, flags=re.I)
 
 
 def _safe_excerpt(value: str) -> str:
     # Activity markers are parser-owned; conversational text cannot introduce
     # one even inside a bounded excerpt.
-    return _marker_safe(value.strip())[:MAX_EXCERPT]
+    return _single_line(value, limit=MAX_EXCERPT)
 
 
 def _portable_fragment(value: str) -> str:
@@ -269,17 +308,15 @@ def _attachment_metadata(
             raise BridgeDataError(f"attachment {index} must be an object")
         attachment = cast(JsonObject, raw_attachment)
         attachment_type = _single_line(
-            _marker_safe(require_string(attachment.get("type"), "attachment.type")),
+            require_string(attachment.get("type"), "attachment.type"),
             limit=50,
         )
         name = _single_line(
-            _marker_safe(require_string(attachment.get("name"), "attachment.name")),
+            require_string(attachment.get("name"), "attachment.name"),
             limit=120,
         )
         mime_type = _single_line(
-            _marker_safe(
-                require_string(attachment.get("mimeType"), "attachment.mimeType")
-            ),
+            require_string(attachment.get("mimeType"), "attachment.mimeType"),
             limit=100,
         )
         if index < MAX_ATTACHMENT_SUMMARIES:
@@ -314,7 +351,7 @@ def decode_inbox_record(raw: str, *, entry_name: str) -> tuple[int, InboxRecord,
     """Decode one inbox JSON envelope into (sequence, InboxRecord, conflict_fingerprint)."""
     try:
         decoded = cast(object, json.loads(raw))
-    except json.JSONDecodeError as error:
+    except (ValueError, RecursionError) as error:
         raise BridgeDataError(f"cannot decode inbox entry: {entry_name}") from error
     if not isinstance(decoded, dict):
         raise BridgeDataError(f"inbox entry must contain one JSON object: {entry_name}")
@@ -367,6 +404,8 @@ def parse_inbox_event(
     """Validate and parse one raw inbox record into a closed domain event union."""
     event = record.event
     event_type = event.get("type")
+    if not isinstance(event_type, str):
+        raise BridgeDataError("event type must be a string")
     payload_value = event.get("payload")
     if not isinstance(payload_value, dict):
         raise BridgeDataError("event payload must be an object")
@@ -378,6 +417,15 @@ def parse_inbox_event(
         )
 
     if event_type in {"run.created", "run.updated"}:
+        promoted_to = payload.get("promotedToRunId")
+        if promoted_to is not None:
+            promoted_to = require_string(promoted_to, "payload.promotedToRunId")
+            if (
+                event_type != "run.updated"
+                or payload.get("status") != "cancelled"
+                or promoted_to == payload.get("id")
+            ):
+                raise BridgeDataError("invalid steering promotion")
         provider_value = payload.get("providerInstanceId")
         provider = (
             validate_origin(provider_value, "provider")
@@ -392,6 +440,7 @@ def parse_inbox_event(
             ),
             status=require_string(payload.get("status"), "payload.status"),
             provider=provider,
+            promoted_to=promoted_to,
             observed_at=_observed_timestamp(event, payload),
         )
 
@@ -441,6 +490,9 @@ def parse_inbox_event(
         )
 
     if event_type == "thread.message-sent":
+        context = payload.get("context")
+        if isinstance(context, dict) and context.get("guest") is not None:
+            return IgnoredEvent()
         role = payload.get("role")
         if role == "user":
             event_id = require_string(event.get("eventId"), "eventId")
@@ -514,7 +566,6 @@ class PendingExchange:
     provider: str
     user_text: str
     assistant_text: str
-    assistant_message_ids: list[str]
     attachment_count: int
     attachment_summaries: list[str]
     turn_requested: bool
@@ -549,7 +600,6 @@ class PendingExchange:
             "provider": self.provider,
             "user_text": self.user_text,
             "assistant_text": self.assistant_text,
-            "assistant_message_ids": list(self.assistant_message_ids),
             "attachment_count": self.attachment_count,
             "attachment_summaries": list(self.attachment_summaries),
             "turn_requested": self.turn_requested,
@@ -563,7 +613,6 @@ class PendingExchange:
             raise BridgeDataError("pending exchange is malformed")
         item = cast(JsonObject, value)
         source_sequence = item.get("source_sequence")
-        message_ids = item.get("assistant_message_ids")
         attachment_count = item.get("attachment_count")
         attachment_summaries = item.get("attachment_summaries")
         user_text = item.get("user_text")
@@ -574,7 +623,6 @@ class PendingExchange:
             not isinstance(source_sequence, int)
             or isinstance(source_sequence, bool)
             or source_sequence < 1
-            or not isinstance(message_ids, list)
             or not isinstance(attachment_count, int)
             or isinstance(attachment_count, bool)
             or attachment_count < 0
@@ -584,11 +632,6 @@ class PendingExchange:
             or not isinstance(turn_requested, bool)
         ):
             raise BridgeDataError("pending exchange is malformed")
-        parsed_message_ids: list[str] = []
-        for message_id in cast(list[object], message_ids):
-            if not isinstance(message_id, str):
-                raise BridgeDataError("pending exchange is malformed")
-            parsed_message_ids.append(message_id)
         parsed_attachment_summaries: list[str] = []
         for summary in cast(list[object], attachment_summaries):
             if not isinstance(summary, str):
@@ -610,7 +653,6 @@ class PendingExchange:
             provider=validate_origin(item.get("provider"), "provider"),
             user_text=user_text,
             assistant_text=assistant_text,
-            assistant_message_ids=parsed_message_ids,
             attachment_count=attachment_count,
             attachment_summaries=parsed_attachment_summaries,
             turn_requested=turn_requested,
@@ -640,10 +682,10 @@ def build_capture_payload(pending: PendingExchange, *, now: dt.datetime) -> Json
         )
     assistant_excerpt = _safe_excerpt(pending.assistant_text)
     obvious_question = "?" in pending.user_text or "？" in pending.user_text
-    headline = _single_line(_marker_safe(pending.user_text), limit=150)
+    headline = _single_line(pending.user_text, limit=150)
     if not headline and pending.attachment_count:
         headline = _single_line(
-            _marker_safe(f"첨부 {pending.attachment_count}개: {attachment_text}"),
+            f"첨부 {pending.attachment_count}개: {attachment_text}",
             limit=150,
         )
     headline = headline or "내용 없는 사용자 발화"
@@ -698,6 +740,75 @@ def build_capture_payload(pending: PendingExchange, *, now: dt.datetime) -> Json
     }
 
 
+def _ready_capture(value: object, last_sequence: int) -> ReadyCapture:
+    """Validate the bridge's restricted evidence schema before a durable replay."""
+    if not isinstance(value, dict) or set(value) != {
+        "event_id", "exchange_id", "occurred_at", "now", "timezone", "surface",
+        "provider", "source_ref", "source_sequence", "admission", "exclusion_reason",
+        "topic", "summary", "utterances", "related_owners", "correction_of",
+    }:
+        raise BridgeDataError("ready capture payload is malformed")
+    payload = cast(JsonObject, value)
+    sequence = payload["source_sequence"]
+    if (
+        type(sequence) is not int or not 1 <= sequence <= last_sequence
+        or payload["timezone"] != "Asia/Seoul"
+        or payload["admission"] != "ambiguous"
+        or payload["exclusion_reason"] is not None
+        or payload["related_owners"] != []
+        or payload["correction_of"] is not None
+    ):
+        raise BridgeDataError("ready capture violates the bridge admission contract")
+    occurred_at = require_timestamp(payload["occurred_at"], "ready.occurred_at")
+    _ = parse_timestamp(payload["now"], "ready.now")
+    surface = validate_origin(payload["surface"], "surface")
+    _ = validate_origin(payload["provider"], "provider")
+    namespace = _portable_fragment(surface)
+    event_id = require_string(payload["event_id"], "ready.event_id")
+    fragment = event_id.removeprefix(f"{namespace}:event:")
+    if (
+        not PORTABLE_ID.fullmatch(fragment)
+        or event_id != activity_identity(surface, "event", fragment)
+        or payload["exchange_id"] != activity_identity(surface, "exchange", fragment)
+    ):
+        raise BridgeDataError("ready capture has an invalid identity")
+
+    def evidence_text(raw: object, limit: int, *, multiline: bool = False) -> str:
+        text = require_string(raw, "ready evidence")
+        if (
+            not text.strip() or len(text) > limit
+            or "<!-- secondbrain:" in text.casefold()
+            or (not multiline and ("\n" in text or "\r" in text))
+        ):
+            raise BridgeDataError("ready capture contains unsafe evidence")
+        return text
+
+    source = evidence_text(payload["source_ref"], 500)
+    token = r"[A-Za-z0-9._:@+~%\-]{1,120}"
+    if not re.fullmatch(
+        rf"{re.escape(namespace)}:thread:{token}/message:{token}/event:{token}", source
+    ):
+        raise BridgeDataError("ready capture has an invalid source reference")
+    _ = evidence_text(payload["topic"], 150)
+    _ = evidence_text(payload["summary"], 1000)
+    utterances = payload["utterances"]
+    if not isinstance(utterances, list) or not 1 <= len(utterances) <= 2:
+        raise BridgeDataError("ready capture requires attributed utterances")
+    for index, raw in enumerate(cast(list[object], utterances)):
+        if not isinstance(raw, dict) or set(raw) - {"role", "act", "summary", "excerpt"}:
+            raise BridgeDataError("invalid ready utterance")
+        item = cast(JsonObject, raw)
+        if index == 0:
+            if item.get("role") != "user" or item.get("act") not in ("question", "utterance"):
+                raise BridgeDataError("invalid ready user attribution")
+        elif item.get("role") != "assistant" or item.get("act") != "utterance":
+            raise BridgeDataError("invalid ready assistant attribution")
+        _ = evidence_text(item.get("summary"), 1000)
+        if "excerpt" in item or index == 1:
+            _ = evidence_text(item.get("excerpt"), MAX_EXCERPT, multiline=True)
+    return ReadyCapture(event_id, occurred_at, payload)
+
+
 def _manifest_entry_from_json(value: object) -> SourceManifestEntry:
     if not isinstance(value, dict):
         raise BridgeDataError("source manifest entry is malformed")
@@ -714,12 +825,16 @@ def _manifest_entry_from_json(value: object) -> SourceManifestEntry:
 
 @dataclass
 class BridgeState:
-    """In-memory bridge queue state; ``source_manifest`` is derived from pending ∪ ready."""
+    """Unacknowledged evidence, including repair work, shares one audit bound."""
 
     last_sequence: int = 0
     pending: dict[str, PendingExchange] = field(default_factory=dict)
     active_turns: dict[str, str] = field(default_factory=dict)
     ready: list[ReadyCapture] = field(default_factory=list)
+    retries: dict[str, Retry] = field(default_factory=dict)
+    quarantine: list[QuarantinedCapture] = field(default_factory=list)
+    capture_generation: int = 0
+    audited_generation: int = 0
     pending_run_providers: dict[str, PendingRunHint] = field(default_factory=dict)
 
     def source_manifest(self) -> dict[str, SourceManifestEntry]:
@@ -730,7 +845,7 @@ class BridgeState:
                 "event_id": event_id,
                 "occurred_at": item.occurred_at,
             }
-        for ready_item in self.ready:
+        for ready_item in [*self.ready, *(item.capture for item in self.quarantine)]:
             manifest[ready_item.event_id] = {
                 "event_id": ready_item.event_id,
                 "occurred_at": ready_item.occurred_at,
@@ -744,21 +859,36 @@ class BridgeState:
         )
 
     def active_event_count(self) -> int:
-        return len(self.pending) + len(self.ready)
+        return len(self.pending) + len(self.ready) + len(self.quarantine)
 
-    def has_active_event(self, activity_event_id: str) -> bool:
-        return any(
-            item.activity_event_id == activity_event_id
-            for item in self.pending.values()
-        ) or any(
-            ready_item.event_id == activity_event_id for ready_item in self.ready
-        )
+    def due_captures(self, now: dt.datetime) -> list[ReadyCapture]:
+        return [
+            item for item in self.ready
+            if item.event_id not in self.retries or self.retries[item.event_id].retry_at <= now
+        ]
 
-    def peek_ready(self) -> JsonObject | None:
-        return self.ready[0].payload if self.ready else None
+    def ack_ready(self, item: ReadyCapture) -> None:
+        self.ready.remove(item)
+        self.retries.pop(item.event_id, None)
+        self.capture_generation += 1
 
-    def ack_ready(self) -> None:
-        _ = self.ready.pop(0)
+    def record_failure(
+        self, item: ReadyCapture, *, now: dt.datetime, rejection: str | None = None
+    ) -> Retry | None:
+        """Return the scheduled retry, or move the evidence to manual repair."""
+        previous = self.retries.pop(item.event_id, None)
+        attempts = 1 if previous is None else previous.attempts + 1
+        self.capture_generation += 1
+        if rejection is not None or attempts >= MAX_CAPTURE_ATTEMPTS:
+            self.ready.remove(item)
+            self.quarantine.append(
+                QuarantinedCapture(item, attempts, rejection or "RETRIES_EXHAUSTED")
+            )
+            return None
+        # The poll interval is two minutes. Back off for 2, 4, 8, then 16.
+        retry = Retry(attempts, now + dt.timedelta(minutes=2**attempts))
+        self.retries[item.event_id] = retry
+        return retry
 
     def try_admit_event(
         self,
@@ -773,9 +903,7 @@ class BridgeState:
         Returns False only when a new UserMessageEvent cannot fit in manifest_capacity.
         """
         if isinstance(event, UserMessageEvent):
-            if event.event_id in self.pending or self.has_active_event(
-                event.activity_event_id
-            ):
+            if event.event_id in self.pending or event.activity_event_id in self.source_manifest():
                 raise BridgeDataError("duplicate active event identity")
             if self.active_event_count() >= manifest_capacity:
                 return False
@@ -815,13 +943,7 @@ class BridgeState:
         if pending.turn_id is not None:
             self._prune_active_turn(pending.thread_id, pending.turn_id)
         payload = build_capture_payload(pending, now=now)
-        self.ready.append(
-            ReadyCapture(
-                event_id=pending.activity_event_id,
-                occurred_at=pending.occurred_at,
-                payload=payload,
-            )
-        )
+        self.ready.append(_ready_capture(payload, self.last_sequence))
 
     def _finalize_thread(self, thread_id: str, *, now: dt.datetime) -> None:
         event_ids = [
@@ -928,7 +1050,6 @@ class BridgeState:
                     provider=resolved_provider,
                     user_text=event.user_text,
                     assistant_text="",
-                    assistant_message_ids=[],
                     attachment_count=event.attachment_count,
                     attachment_summaries=list(event.attachment_summaries),
                     turn_requested=False,
@@ -944,8 +1065,6 @@ class BridgeState:
                     return
                 current_pending = matches[0][1]
                 current_pending.observe(event.observed_at, now=now)
-                if event.message_id not in current_pending.assistant_message_ids:
-                    current_pending.assistant_message_ids.append(event.message_id)
                 if event.streaming or event.text:
                     current_pending.assistant_text = (
                         current_pending.assistant_text + event.text
@@ -957,6 +1076,17 @@ class BridgeState:
                     if pending.thread_id != event.thread_id:
                         continue
                     if pending.user_message_id == event.user_message_id:
+                        if event.promoted_to is not None:
+                            if pending.turn_id in (None, event.run_id):
+                                pending.turn_id = event.promoted_to
+                                target = self.pending_run_providers.get(
+                                    f"{event.thread_id}\0{event.promoted_to}"
+                                )
+                                if target is not None:
+                                    pending.provider = target.provider
+                                pending.observe(event.observed_at, now=now)
+                                rebound_from.add(event.run_id)
+                            continue
                         if pending.turn_id is not None and pending.turn_id != event.run_id:
                             rebound_from.add(pending.turn_id)
                         pending.turn_id = event.run_id
@@ -988,9 +1118,13 @@ class BridgeState:
                         run_id=event.run_id,
                         user_message_id=event.user_message_id,
                         provider=event.provider,
+                        observed_sequence=sequence,
                     )
                     while len(self.pending_run_providers) > manifest_capacity:
-                        oldest_key = next(iter(self.pending_run_providers))
+                        oldest_key = min(
+                            self.pending_run_providers,
+                            key=lambda key: self.pending_run_providers[key].observed_sequence,
+                        )
                         _ = self.pending_run_providers.pop(oldest_key)
                 return
             case TurnStartEvent():
@@ -1054,6 +1188,16 @@ class BridgeState:
             },
             "active_turns": dict(self.active_turns),
             "ready": [item.payload for item in self.ready],
+            "retries": {
+                key: {"attempts": retry.attempts, "retry_at": retry.retry_at.isoformat()}
+                for key, retry in self.retries.items()
+            },
+            "quarantine": [
+                {"payload": item.capture.payload, "attempts": item.attempts, "reason": item.reason}
+                for item in self.quarantine
+            ],
+            "capture_generation": self.capture_generation,
+            "audited_generation": self.audited_generation,
             "source_manifest": self.source_manifest(),
         }
         if self.pending_run_providers:
@@ -1069,7 +1213,7 @@ class BridgeState:
     ) -> BridgeState:
         try:
             decoded = cast(object, json.loads(raw))
-        except json.JSONDecodeError as error:
+        except (ValueError, RecursionError) as error:
             raise BridgeDataError("cannot decode bridge state") from error
         if not isinstance(decoded, dict):
             raise BridgeDataError("unsupported bridge state schema")
@@ -1080,6 +1224,10 @@ class BridgeState:
         pending_value = value.get("pending")
         active_turns_value = value.get("active_turns")
         ready_value = value.get("ready")
+        retries_value = value.get("retries", {})
+        quarantine_value = value.get("quarantine", [])
+        generation = value.get("capture_generation", 0)
+        audited = value.get("audited_generation", 0)
         manifest_value = value.get("source_manifest")
         run_providers_value = value.get("pending_run_providers")
         if (
@@ -1089,6 +1237,11 @@ class BridgeState:
             or not isinstance(pending_value, dict)
             or not isinstance(active_turns_value, dict)
             or not isinstance(ready_value, list)
+            or not isinstance(retries_value, dict)
+            or not isinstance(quarantine_value, list)
+            or type(generation) is not int or type(audited) is not int
+            or not 0 <= audited <= generation
+            or len(pending_value) + len(ready_value) + len(quarantine_value) > manifest_capacity
             or not isinstance(manifest_value, dict)
             or (
                 run_providers_value is not None
@@ -1105,6 +1258,8 @@ class BridgeState:
             if not isinstance(user_event_id, str):
                 raise BridgeDataError("pending exchange key is malformed")
             parsed_pending = PendingExchange.from_json(raw_pending)
+            if parsed_pending.source_sequence > last_sequence:
+                raise BridgeDataError("pending sequence exceeds bridge cursor")
             if parsed_pending.user_event_id != user_event_id:
                 raise BridgeDataError(
                     "pending exchange key does not match its user event"
@@ -1124,30 +1279,39 @@ class BridgeState:
                 require_string(turn_id, "active turn id")
             )
 
-        ready: list[ReadyCapture] = []
-        ready_ids: set[str] = set()
-        for raw_payload in cast(list[object], ready_value):
-            if not isinstance(raw_payload, dict):
-                raise BridgeDataError("ready capture payload is malformed")
-            payload = cast(JsonObject, raw_payload)
-            event_id = require_string(payload.get("event_id"), "ready.event_id")
-            occurred_at = require_timestamp(
-                payload.get("occurred_at"), "ready.occurred_at"
-            )
-            ready_ids.add(event_id)
-            ready.append(
-                ReadyCapture(
-                    event_id=event_id,
-                    occurred_at=occurred_at,
-                    payload=payload,
-                )
-            )
+        ready = [_ready_capture(raw, last_sequence) for raw in cast(list[object], ready_value)]
+        ready_ids = {item.event_id for item in ready}
         if len(ready_ids) != len(ready):
             raise BridgeDataError("ready queue contains a duplicate event identity")
         if not pending_activity_ids.isdisjoint(ready_ids):
             raise BridgeDataError(
                 "pending and ready queues share an active event identity"
             )
+
+        retries: dict[str, Retry] = {}
+        for key, retry in cast(JsonObject, retries_value).items():
+            if key not in ready_ids or not isinstance(retry, dict):
+                raise BridgeDataError("unknown ready capture retry")
+            attempts = retry.get("attempts")
+            if type(attempts) is not int or not 1 <= attempts < MAX_CAPTURE_ATTEMPTS:
+                raise BridgeDataError("invalid capture attempt count")
+            retries[key] = Retry(attempts, parse_timestamp(retry.get("retry_at"), "retry_at"))
+
+        quarantine: list[QuarantinedCapture] = []
+        for repair in cast(list[object], quarantine_value):
+            if not isinstance(repair, dict):
+                raise BridgeDataError("invalid quarantine entry")
+            capture = _ready_capture(repair.get("payload"), last_sequence)
+            attempts = repair.get("attempts")
+            reason = require_string(repair.get("reason"), "quarantine.reason")
+            if (
+                type(attempts) is not int or not 1 <= attempts <= MAX_CAPTURE_ATTEMPTS
+                or (reason not in PERMANENT_CAPTURE_ERRORS and reason != "RETRIES_EXHAUSTED")
+                or capture.event_id in ready_ids or capture.event_id in pending_activity_ids
+            ):
+                raise BridgeDataError("invalid quarantined capture")
+            ready_ids.add(capture.event_id)
+            quarantine.append(QuarantinedCapture(capture, attempts, reason))
 
         pending_run_providers: dict[str, PendingRunHint] = {}
         if run_providers_value is not None:
@@ -1157,7 +1321,7 @@ class BridgeState:
             for raw_key, raw_hint in run_providers_obj.items():
                 if not isinstance(raw_key, str):
                     raise BridgeDataError("pending run provider key is malformed")
-                hint = PendingRunHint.from_json(raw_hint)
+                hint = PendingRunHint.from_json(raw_hint, last_sequence)
                 expected_key = f"{hint.thread_id}\0{hint.run_id}"
                 if raw_key != expected_key:
                     raise BridgeDataError(
@@ -1182,6 +1346,10 @@ class BridgeState:
             pending=pending,
             active_turns=active_turns,
             ready=ready,
+            retries=retries,
+            quarantine=quarantine,
+            capture_generation=generation,
+            audited_generation=audited,
             pending_run_providers=pending_run_providers,
         )
         expected_manifest = state.source_manifest()

@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -57,6 +58,71 @@ def _clean_audit_factory(phases: list[str]):
 
 
 class WeeklySecretaryTests(unittest.TestCase):
+    def test_noop_cannot_hide_review_or_truncation(self):
+        for owners, truncated in ((["Logs/2026/W04.md"], False), ([], True)):
+            with self.subTest(owners=owners, truncated=truncated):
+                with self.assertRaisesRegex(SECRETARY.SecretaryError, "bounded review"):
+                    SECRETARY.validate_secretary_output(
+                        {"status": "no-op", "processed_owners": [], "summary": "Clean."},
+                        dirty_owners=[], review_owners=owners, attention_truncated=truncated,
+                    )
+
+    def test_final_audit_surfaces_new_gaps_staleness_and_truncation(self):
+        now = dt.datetime(2026, 10, 22, tzinfo=KST)
+        current = SECRETARY.owner_for_date(now)
+
+        def audit(phase):
+            response = _clean_audit_factory([])(phase)
+            if phase == "post-synthesis":
+                response["result"].update(
+                    attention_owners=["Logs/2026/W12.md", "Logs/2026/W13.md"],
+                    capture_gap_owners=["Logs/2026/W12.md"],
+                    synthesis_stale_owners=["Logs/2026/W13.md"],
+                    attention_owner_count=5, attention_owners_truncated=True,
+                )
+            return response
+
+        def apply(_prompt, path):
+            path.write_text(json.dumps({
+                "status": "applied", "processed_owners": [current], "summary": "Updated current week.",
+            }))
+
+        for dirty in (False, True):
+            with self.subTest(dirty=dirty), tempfile.TemporaryDirectory() as td:
+                result = SECRETARY.run_secretary(
+                    audit_fn=audit, invoke_codex_fn=apply, prompt_template="owners=@@OWNERS_JSON@@",
+                    now_dt=now, runtime_parent=Path(td),
+                    get_activity_fn=lambda owner, purpose: (0, {"ok": True, "result": {
+                        "exists": True, "dirty": dirty and owner == current and purpose == "preflight",
+                        "event_count": 1, "diagnostics": [],
+                    }}),
+                )
+                self.assertEqual(result["status"], "needs-review")
+                self.assertEqual(result["processed_owners"], [current] if dirty else [])
+                self.assertIn("Capture gaps in Logs/2026/W12.md", result["summary"])
+                self.assertIn("Stale synthesis in Logs/2026/W13.md", result["summary"])
+                self.assertIn("truncated", result["summary"])
+
+    def test_failed_children_and_activity_responses_are_redacted(self):
+        for body in ({"ok": False, "error": {"message": "SECRET"}},
+                     {"ok": True, "result": {"diagnostics": [], "events": ["SECRET"]}}):
+            with self.assertRaises(SECRETARY.SecretaryError) as caught:
+                SECRETARY._parse_activity_get_result(
+                    70, body, owner="Logs/2026/W01.md", purpose="preflight", allow_diagnostics_exit=True,
+                )
+            self.assertNotIn("SECRET", str(caught.exception))
+        child = subprocess.CompletedProcess(["sb"], 70, "SECRET stdout", "SECRET stderr")
+        with mock.patch("subprocess.run", return_value=child):
+            with self.assertRaises(SECRETARY.SecretaryError) as caught:
+                SECRETARY._call_bridge_audit(Path("bridge"), "post-synthesis")
+            self.assertNotIn("SECRET", str(caught.exception))
+            with self.assertRaises(SECRETARY.SecretaryError) as caught:
+                SECRETARY._call_get_activity(
+                    secondbrain_cli=Path("sb"), vault_root=Path("."), state_root=Path("."),
+                    owner="Logs/2026/W01.md", purpose="readback", now="2026-01-01T12:00:00+09:00",
+                )
+            self.assertNotIn("SECRET", str(caught.exception))
+
     def test_build_owner_inventory_bounds_attention_and_holds_capture_gaps(self) -> None:
         audit_result = {
             "attention_owners": [

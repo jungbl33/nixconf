@@ -13,6 +13,12 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
+MAX_INBOX_EVENTS = 512
+# Leave room for temporary siblings left behind by interrupted page installs.
+MAX_INBOX_ENTRIES = 2 * MAX_INBOX_EVENTS
+MAX_RECORD_BYTES = 64 * 1024
+MAX_STATE_BYTES = 16 * 1024 * 1024
+
 
 class PrivateIoError(RuntimeError):
     """A private transport directory, file, or lock violated ownership/mode rules."""
@@ -70,11 +76,26 @@ def require_private_file_details(details: os.stat_result, label: str) -> None:
         )
 
 
+def inbox_files(inbox: Path) -> list[Path]:
+    """Enumerate a whole bounded page under the transport lock or fail closed."""
+    paths: list[Path] = []
+    with os.scandir(inbox) as entries:
+        for count, entry in enumerate(entries, start=1):
+            if count > MAX_INBOX_ENTRIES:
+                raise PrivateIoError("activity inbox exceeds the entry bound")
+            if entry.name.endswith(".json"):
+                if len(paths) >= MAX_INBOX_EVENTS:
+                    raise PrivateIoError("activity inbox exceeds the JSON entry bound")
+                paths.append(inbox / entry.name)
+    return paths
+
+
 def read_private_text(
     path: Path,
     label: str,
     *,
     unreadable_message: str,
+    max_bytes: int = MAX_RECORD_BYTES,
 ) -> str:
     """Read a caller-owned 0600 non-symlink UTF-8 text file; propagates FileNotFoundError."""
     flags = os.O_RDONLY | os.O_CLOEXEC
@@ -95,14 +116,20 @@ def read_private_text(
             f"cannot open {label}: {error.strerror or error}"
         ) from error
     try:
-        require_private_file_details(os.fstat(descriptor), label)
-        stream = os.fdopen(descriptor, "r", encoding="utf-8")
+        details = os.fstat(descriptor)
+        require_private_file_details(details, label)
+        if details.st_size > max_bytes:
+            raise PrivateIoError(f"{label} exceeds the file size bound")
+        stream = os.fdopen(descriptor, "rb")
     except BaseException:
         os.close(descriptor)
         raise
     try:
         with stream:
-            return stream.read()
+            data = stream.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise PrivateIoError(f"{label} exceeds the file size bound")
+            return data.decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise PrivateIoError(unreadable_message) from error
 
@@ -125,7 +152,12 @@ def staged_private_file(path: Path, contents: str) -> Iterator[Path]:
     )
     temporary = Path(temporary_name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+        try:
+            stream = os.fdopen(descriptor, "w", encoding="utf-8")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with stream as output:
             os.fchmod(output.fileno(), 0o600)
             _ = output.write(contents)
             output.flush()

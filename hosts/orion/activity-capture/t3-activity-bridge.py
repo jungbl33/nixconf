@@ -15,6 +15,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -30,23 +31,29 @@ if _SCRIPT_DIR not in sys.path:
 from bridge_state import (  # noqa: E402
     KST,
     MAX_SOURCE_MANIFEST,
+    PERMANENT_CAPTURE_ERRORS,
     BridgeDataError,
     BridgeError,
     BridgeState,
     CaptureDeferred,
+    CaptureRejected,
     InboxRecord,
     JsonObject,
     PendingExchange,
+    ReadyCapture,
     SourceManifestEntry,
     decode_inbox_record,
     parse_inbox_event,
+    parse_timestamp,
     require_string,
     validate_origin,
 )
 from private_io import (  # noqa: E402
+    MAX_STATE_BYTES,
     PrivateIoError,
     atomic_write_text,
     exclusive_lock,
+    inbox_files,
     read_private_text,
     require_private_directory,
     serialize_json,
@@ -57,10 +64,12 @@ REQUEST_SCHEMA = "secondbrain.request.v1"
 
 __all__ = [
     "ActivityBridge",
+    "BatchChanged",
     "BridgeDataError",
     "BridgeError",
     "BridgeState",
     "CaptureDeferred",
+    "CaptureRejected",
     "INSPECTION_SCHEMA",
     "InspectionReport",
     "KST",
@@ -84,12 +93,17 @@ class PreflightFailedError(BridgeError):
         self.exit_code = exit_code
 
 
+class BatchChanged(BridgeError):
+    """The current ready payloads differ from those covered by the pre-audit."""
+
+
 @dataclass(frozen=True)
 class RunReport:
     processed_files: int
     captured_exchanges: int
     awaiting_completion: int
     ready_retries: int
+    quarantine_count: int
     source_event_count: int
     more_input: bool
 
@@ -105,6 +119,9 @@ class InspectionReport:
     more_input: bool
     pending_exchanges: int
     ready_count: int
+    ready_batch: str | None
+    post_audit_generation: int | None
+    quarantine_count: int
     capture_actionable: bool
     raw_inbox_events: int
     admitted_files: int
@@ -125,12 +142,12 @@ def _load_inbox_entry(path: Path) -> tuple[int, InboxRecord, str]:
     try:
         raw = read_private_text(
             path,
-            f"inbox entry {path.name}",
-            unreadable_message=f"cannot decode inbox entry: {path.name}",
+            "inbox entry",
+            unreadable_message="cannot decode inbox entry",
         )
     except FileNotFoundError as error:
-        raise BridgeDataError(f"cannot decode inbox entry: {path.name}") from error
-    return decode_inbox_record(raw, entry_name=path.name)
+        raise BridgeDataError("cannot decode inbox entry") from error
+    return decode_inbox_record(raw, entry_name="private event")
 
 
 def _load_state(path: Path, *, manifest_capacity: int = MAX_SOURCE_MANIFEST) -> BridgeState:
@@ -139,6 +156,7 @@ def _load_state(path: Path, *, manifest_capacity: int = MAX_SOURCE_MANIFEST) -> 
             path,
             "bridge state",
             unreadable_message="cannot decode bridge state",
+            max_bytes=MAX_STATE_BYTES,
         )
     except FileNotFoundError:
         return BridgeState()
@@ -146,11 +164,21 @@ def _load_state(path: Path, *, manifest_capacity: int = MAX_SOURCE_MANIFEST) -> 
 
 
 def _atomic_state_write(path: Path, state_value: BridgeState) -> None:
+    contents = serialize_json(state_value.to_json())
+    if len(contents.encode("utf-8")) > MAX_STATE_BYTES:
+        raise BridgeDataError("bridge state exceeds the file size bound")
     atomic_write_text(
         path,
-        serialize_json(state_value.to_json()),
+        contents,
         parent_label="bridge state parent",
     )
+
+
+def _batch_identity(batch: list[ReadyCapture]) -> str | None:
+    if not batch:
+        return None
+    contents = serialize_json([item.payload for item in batch])
+    return hashlib.sha256(contents.encode("utf-8")).hexdigest()
 
 
 @final
@@ -169,8 +197,8 @@ class ActivityBridge:
         manifest_capacity: int = MAX_SOURCE_MANIFEST,
         clock: Clock = _now,
     ) -> None:
-        if manifest_capacity < 1:
-            raise BridgeDataError("manifest capacity must be positive")
+        if not 1 <= manifest_capacity <= MAX_SOURCE_MANIFEST:
+            raise BridgeDataError("manifest capacity outside the audit bound")
         self.inbox = inbox
         self.state_path = state_path
         self.lock_path = lock_path or state_path.with_name(state_path.name + ".lock")
@@ -188,13 +216,15 @@ class ActivityBridge:
             )
         return now
 
-    def _retry_ready(self, state_value: BridgeState) -> int:
+    def _retry_ready(
+        self, state_value: BridgeState, batch: list[ReadyCapture]
+    ) -> int:
         if self.capture is None:
             raise BridgeError("capture client is required for capture operations")
         captured = 0
-        while (payload := state_value.peek_ready()) is not None:
+        for item in batch:
             try:
-                result = self.capture(payload)
+                result = self.capture(item.payload)
                 if result is False:
                     raise CaptureDeferred(
                         "capture callback rejected the payload",
@@ -202,19 +232,20 @@ class ActivityBridge:
                     )
             except BridgeDataError:
                 raise
-            except CaptureDeferred as error:
-                if captured > 0 and error.captured_count == 0:
-                    raise CaptureDeferred(
-                        str(error), captured_count=captured
-                    ) from error
-                raise
+            except CaptureRejected as error:
+                _ = state_value.record_failure(item, now=self._now_aware(), rejection=error.code)
             except (OSError, RuntimeError) as error:
-                raise CaptureDeferred(
-                    str(error), captured_count=captured
-                ) from error
-            state_value.ack_ready()
+                retry = state_value.record_failure(item, now=self._now_aware())
+                if retry is not None:
+                    _atomic_state_write(self.state_path, state_value)
+                    raise CaptureDeferred(
+                        str(error) if isinstance(error, CaptureDeferred) else "capture unavailable",
+                        captured_count=captured,
+                    ) from error
+            else:
+                state_value.ack_ready(item)
+                captured += 1
             _atomic_state_write(self.state_path, state_value)
-            captured += 1
         return captured
 
     @contextlib.contextmanager
@@ -239,7 +270,7 @@ class ActivityBridge:
 
     def _prepare_state(self, state_value: BridgeState) -> tuple[int, int, bool]:
         loaded: list[tuple[int, Path, InboxRecord, str]] = []
-        for path in self.inbox.glob("*.json"):
+        for path in inbox_files(self.inbox):
             sequence, record, fingerprint = _load_inbox_entry(path)
             loaded.append((sequence, path, record, fingerprint))
         loaded.sort(key=lambda item: (item[0], item[1].name))
@@ -295,9 +326,15 @@ class ActivityBridge:
         next_deadline = next_deadline_dt.isoformat() if next_deadline_dt else None
         pending_count = len(state_value.pending)
         ready_count = len(state_value.ready)
+        batch = _batch_identity(state_value.due_captures(self._now_aware()))
+        outstanding = (
+            state_value.capture_generation
+            if state_value.audited_generation != state_value.capture_generation
+            else None
+        )
         return InspectionReport(
             schema=INSPECTION_SCHEMA,
-            has_work=bool(raw_inbox_events or pending_count or ready_count or manifest),
+            has_work=bool(raw_inbox_events or pending_count or batch or outstanding),
             source_events=[
                 {"event_id": item["event_id"], "occurred_at": item["occurred_at"]}
                 for item in manifest
@@ -308,7 +345,10 @@ class ActivityBridge:
             more_input=more_input or raw_inbox_events > 0,
             pending_exchanges=pending_count,
             ready_count=ready_count,
-            capture_actionable=ready_count > 0,
+            ready_batch=batch,
+            quarantine_count=len(state_value.quarantine),
+            post_audit_generation=outstanding,
+            capture_actionable=batch is not None,
             raw_inbox_events=raw_inbox_events,
             admitted_files=admitted_files,
             expired_finalized=expired_finalized,
@@ -318,7 +358,7 @@ class ActivityBridge:
     def prepare_once(self) -> InspectionReport:
         with self._locked_state() as state_value:
             admitted, expired, more_input = self._prepare_state(state_value)
-            raw_count = sum(1 for _ in self.inbox.glob("*.json"))
+            raw_count = len(inbox_files(self.inbox))
             return self._inspection(
                 state_value,
                 raw_inbox_events=raw_count,
@@ -329,30 +369,43 @@ class ActivityBridge:
 
     def inspect_once(self) -> InspectionReport:
         with self._locked_state() as state_value:
-            raw_count = sum(1 for _ in self.inbox.glob("*.json"))
+            raw_count = len(inbox_files(self.inbox))
             return self._inspection(state_value, raw_inbox_events=raw_count)
 
-    def capture_once(self) -> RunReport:
+    def complete_post_audit(self, generation: int) -> InspectionReport:
         with self._locked_state() as state_value:
-            captured = self._retry_ready(state_value)
+            if generation == state_value.capture_generation and generation > state_value.audited_generation:
+                state_value.audited_generation = generation
+                _atomic_state_write(self.state_path, state_value)
+            return self._inspection(state_value, raw_inbox_events=len(inbox_files(self.inbox)))
+
+    def capture_once(self, *, audited_batch: str | None) -> RunReport:
+        with self._locked_state() as state_value:
+            batch = state_value.due_captures(self._now_aware())
+            if _batch_identity(batch) != audited_batch:
+                raise BatchChanged("ready batch changed during audit")
+            more_input = bool(inbox_files(self.inbox))
+            captured = self._retry_ready(state_value, batch)
             return RunReport(
                 processed_files=0,
                 captured_exchanges=captured,
                 awaiting_completion=len(state_value.pending),
                 ready_retries=len(state_value.ready),
+                quarantine_count=len(state_value.quarantine),
                 source_event_count=state_value.active_event_count(),
-                more_input=sum(1 for _ in self.inbox.glob("*.json")) > 0,
+                more_input=more_input,
             )
 
     def drain_once(self) -> RunReport:
         with self._locked_state() as state_value:
             processed, _expired, more_input = self._prepare_state(state_value)
-            captured = self._retry_ready(state_value)
+            captured = self._retry_ready(state_value, state_value.due_captures(self._now_aware()))
             return RunReport(
                 processed_files=processed,
                 captured_exchanges=captured,
                 awaiting_completion=len(state_value.pending),
                 ready_retries=len(state_value.ready),
+                quarantine_count=len(state_value.quarantine),
                 source_event_count=state_value.active_event_count(),
                 more_input=more_input,
             )
@@ -376,6 +429,41 @@ def _validate_audit_response(response: JsonObject) -> JsonObject:
     ):
         raise BridgeError("SecondBrain activity.audit response violated contract")
     return response
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> JsonObject:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate response field")
+    return obj
+
+
+def _validate_capture_result(result: object, arguments: JsonObject) -> None:
+    if not isinstance(result, dict):
+        raise CaptureDeferred("missing capture acknowledgment")
+    receipt = cast(JsonObject, result)
+    try:
+        _ = parse_timestamp(receipt.get("captured_at"), "captured_at")
+        occurred = parse_timestamp(arguments.get("occurred_at"), "occurred_at")
+        week = occurred.astimezone(KST).isocalendar()
+    except (BridgeDataError, OverflowError) as error:
+        raise CaptureDeferred("invalid capture timestamps") from error
+    index = receipt.get("weekly_index")
+    if (
+        receipt.get("status") != "captured"
+        or receipt.get("event_id") != arguments["event_id"]
+        or receipt.get("admission") != "ambiguous"
+        or receipt.get("canonical_applied") is not True
+        or type(receipt.get("idempotent_replay")) is not bool
+        or receipt.get("weekly_owner") != f"Logs/{week.year}/W{week.week:02d}.md"
+        or type(index) is not int or index < 1
+        or any(
+            not isinstance(digest := receipt.get(key), str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+            for key in ("owner_revision", "payload_digest", "content_digest")
+        )
+    ):
+        raise CaptureDeferred("invalid capture acknowledgment")
 
 
 @final
@@ -404,23 +492,34 @@ class SecondBrainCliCapture:
 
     def _invoke(
         self, request: JsonObject
-    ) -> tuple[subprocess.CompletedProcess[str], JsonObject | None]:
+    ) -> JsonObject:
         try:
             process = subprocess.run(
                 self.command,
                 input=json.dumps(request, ensure_ascii=False, allow_nan=False) + "\n",
                 text=True,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 timeout=60,
                 check=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
             raise BridgeError("SecondBrain CLI is unavailable") from error
         try:
-            decoded = cast(object, json.loads(process.stdout))
-        except json.JSONDecodeError:
-            return process, None
-        return process, cast(JsonObject, decoded) if isinstance(decoded, dict) else None
+            decoded = cast(object, json.loads(process.stdout, object_pairs_hook=_unique_fields))
+        except (ValueError, RecursionError) as error:
+            raise BridgeError("invalid SecondBrain CLI response") from error
+        if (
+            not isinstance(decoded, dict)
+            or decoded.get("schema") != "secondbrain.response.v1"
+            or decoded.get("operation") != request["operation"]
+            or decoded.get("request_id") != request["request_id"]
+            or type(decoded.get("exit_code")) is not int
+            or decoded["exit_code"] != process.returncode
+            or "result" not in decoded or "error" not in decoded
+        ):
+            raise BridgeError("uncorrelated SecondBrain CLI response")
+        return cast(JsonObject, decoded)
 
     def __call__(self, arguments: JsonObject) -> JsonObject:
         event_id = require_string(arguments.get("event_id"), "event_id")
@@ -432,25 +531,17 @@ class SecondBrainCliCapture:
             "arguments": arguments,
         }
         try:
-            process, response = self._invoke(request)
+            response = self._invoke(request)
         except BridgeError as error:
             raise CaptureDeferred(str(error)) from error
-        if response is None:
-            raise CaptureDeferred("SecondBrain CLI returned malformed JSON")
-        if (
-            process.returncode != 0
-            or response.get("ok") is not True
-            or response.get("operation") != "activity.capture"
-        ):
-            detail = process.stderr.strip()
-            if not detail:
-                error_value = response.get("error")
-                if isinstance(error_value, dict):
-                    error_object = cast(JsonObject, error_value)
-                    code = error_object.get("code")
-                    if isinstance(code, str):
-                        detail = code
-            raise CaptureDeferred(detail or "capture rejected")
+        failure = response["error"]
+        if response.get("ok") is False and response["result"] is None and isinstance(failure, dict):
+            code = failure.get("code")
+            if isinstance(code, str) and PERMANENT_CAPTURE_ERRORS.get(code) == response["exit_code"]:
+                raise CaptureRejected(code)
+        if response["exit_code"] != 0 or response.get("ok") is not True or failure is not None:
+            raise CaptureDeferred("capture was not acknowledged")
+        _validate_capture_result(response["result"], arguments)
         return response
 
     def audit(
@@ -470,10 +561,9 @@ class SecondBrainCliCapture:
                 "timezone": "Asia/Seoul",
             },
         }
-        process, response = self._invoke(request)
-        if process.returncode != 0 or response is None:
-            detail = process.stderr.strip() or f"exit {process.returncode}"
-            raise BridgeError(f"SecondBrain activity.audit failed ({detail})")
+        response = self._invoke(request)
+        if response["exit_code"] != 0 or response["error"] is not None:
+            raise BridgeError("SecondBrain activity.audit failed")
         return _validate_audit_response(response)
 
 
@@ -493,9 +583,10 @@ def run_bounded_capture(
 
     while batch_count < max_batches:
         pre_inspection = bridge.prepare_once()
-        if not pre_inspection.capture_actionable and not pre_inspection.more_input:
+        capture_needed = pre_inspection.capture_actionable or pre_inspection.more_input
+        if not capture_needed and pre_inspection.post_audit_generation is None:
             return 0, {
-                "status": "captured" if captured_total > 0 else "prepared",
+                "status": "needs-repair" if pre_inspection.quarantine_count else "prepared",
                 "batches": batch_count,
                 "captured_exchanges": captured_total,
                 "inspection": asdict(pre_inspection),
@@ -504,16 +595,19 @@ def run_bounded_capture(
         if not preflight_done and preflight_fn is not None:
             preflight_fn()
             preflight_done = True
-        _ = audit_fn(f"pre-capture-{batch_count}", pre_inspection.source_events)
-
         deferred_reason: str | None = None
         captured_this = 0
-        try:
-            capture_report = bridge.capture_once()
-            captured_this = capture_report.captured_exchanges
-        except CaptureDeferred as error:
-            deferred_reason = str(error)
-            captured_total += error.captured_count
+        if capture_needed:
+            _ = audit_fn(f"pre-capture-{batch_count}", pre_inspection.source_events)
+            try:
+                capture_report = bridge.capture_once(audited_batch=pre_inspection.ready_batch)
+                captured_this = capture_report.captured_exchanges
+            except BatchChanged:
+                batch_count += 1
+                continue
+            except CaptureDeferred as error:
+                deferred_reason = str(error)
+                captured_total += error.captured_count
 
         post_inspection = bridge.inspect_once()
         post_audit: JsonObject | None = None
@@ -522,6 +616,8 @@ def run_bounded_capture(
             post_audit = audit_fn(
                 f"post-capture-{batch_count}", post_inspection.source_events
             )
+            if post_inspection.post_audit_generation is not None:
+                post_inspection = bridge.complete_post_audit(post_inspection.post_audit_generation)
         except BridgeError as audit_error:
             if deferred_reason is None:
                 raise
@@ -545,20 +641,23 @@ def run_bounded_capture(
 
         captured_total += captured_this
         batch_count += 1
+        if post_inspection.post_audit_generation is not None:
+            continue
         if not post_inspection.more_input and not post_inspection.capture_actionable:
             return 0, {
-                "status": "captured",
+                "status": "needs-repair" if post_inspection.quarantine_count else "captured",
                 "batches": batch_count,
                 "captured_exchanges": captured_total,
                 "inspection": asdict(post_inspection),
                 "audit": post_audit,
             }
-        if captured_this == 0:
-            # A full batch of still-active pending exchanges cannot make room
-            # for later input yet. Preserve it for the bounded retry timer.
+        if (
+            captured_this == 0 and not post_inspection.capture_actionable
+            and post_inspection.source_event_count >= post_inspection.manifest_capacity
+        ):
             return 75, {
                 "status": "deferred",
-                "reason": "manifest capacity full of active pending exchanges",
+                "reason": "manifest capacity full of unacknowledged exchanges",
                 "batches": batch_count,
                 "captured_exchanges": captured_total,
                 "inspection": asdict(post_inspection),
@@ -566,7 +665,10 @@ def run_bounded_capture(
             }
 
     final_inspection = bridge.inspect_once()
-    if final_inspection.more_input or final_inspection.capture_actionable:
+    if (
+        final_inspection.more_input or final_inspection.capture_actionable
+        or final_inspection.post_audit_generation is not None
+    ):
         return 75, {
             "status": "deferred",
             "reason": f"max_batches ({max_batches}) reached with remaining work",
@@ -575,7 +677,7 @@ def run_bounded_capture(
             "inspection": asdict(final_inspection),
         }
     return 0, {
-        "status": "captured",
+        "status": "needs-repair" if final_inspection.quarantine_count else "captured",
         "batches": batch_count,
         "captured_exchanges": captured_total,
         "inspection": asdict(final_inspection),
@@ -675,12 +777,13 @@ def _run_preflight_cmd(preflight_path: Path) -> None:
     try:
         proc = subprocess.run(
             [str(preflight_path)],
-            stdout=sys.stderr,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=60,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise BridgeError(f"preflight {preflight_path} could not run: {error}") from error
+        raise BridgeError("capture preflight could not run") from error
     if proc.returncode != 0:
         exit_code = 128 + abs(proc.returncode) if proc.returncode < 0 else proc.returncode
         raise PreflightFailedError(
@@ -720,11 +823,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "prepare":
             payload: JsonObject = asdict(bridge.prepare_once())
         elif args.mode == "capture":
-            payload = asdict(bridge.capture_once())
+            inspection = bridge.inspect_once()
+            if capture_client is None:
+                raise BridgeDataError("capture client is required")
+            _ = capture_client.audit("pre-capture", inspection.source_events)
+            payload = asdict(bridge.capture_once(audited_batch=inspection.ready_batch))
         elif args.mode in {"inspect", "has-work"}:
             inspection = bridge.inspect_once()
-            if args.mode == "has-work" and not inspection.has_work:
-                return 1
+            if args.mode == "has-work":
+                return 0 if inspection.has_work else 1
             payload = asdict(inspection)
         elif args.mode == "audit":
             if capture_client is None:
@@ -750,9 +857,17 @@ def main(argv: list[str] | None = None) -> int:
                 preflight_fn=preflight_fn,
             )
             stream = sys.stdout if exit_code == 0 else sys.stderr
-            _ = stream.write(
-                json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
-            )
+            # The journal receives counters only. Audit responses and the
+            # source manifest are private, including on deferred exits.
+            inspection_data = cast(JsonObject, payload["inspection"])
+            summary = {
+                "status": payload["status"],
+                "batches": payload["batches"],
+                "captured_exchanges": payload["captured_exchanges"],
+                "quarantine_count": inspection_data["quarantine_count"],
+                "ready_count": inspection_data["ready_count"],
+            }
+            _ = stream.write(serialize_json(summary))
             return exit_code
         else:
             payload = asdict(bridge.drain_once())
@@ -762,10 +877,13 @@ def main(argv: list[str] | None = None) -> int:
     except CaptureDeferred as error:
         _ = sys.stderr.write(f"t3-activity-bridge: capture deferred: {error}\n")
         return 75
-    except (BridgeError, OSError) as error:
+    except BridgeError as error:
         _ = sys.stderr.write(f"t3-activity-bridge: {error}\n")
         # systemd treats ExecCondition 1..254 as a clean skip; exit 255 in
         # has-work mode so corrupt or unsafe state fails the unit visibly.
+        return 255 if args.mode == "has-work" else 65
+    except (OSError, ValueError, RecursionError, OverflowError) as error:
+        _ = sys.stderr.write(f"t3-activity-bridge: private transport failure ({type(error).__name__})\n")
         return 255 if args.mode == "has-work" else 65
     _ = sys.stdout.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
     return 0
