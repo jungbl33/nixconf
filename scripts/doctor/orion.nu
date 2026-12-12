@@ -6,43 +6,54 @@ def t3-port-absent-from-serve [config: any, max_depth: int = 8] {
   if ($max_depth <= 0) or not (($config | describe) | str starts-with "record") {
     return false
   }
-  let web = ($config.Web? | default {})
-  let tcp = ($config.TCP? | default {})
-  let foreground = ($config.Foreground? | default {})
-  if not ([$web $tcp $foreground] | all { |value|
+  # An omitted map is empty. A present null or scalar cannot establish isolation.
+  let maps = ({ Web: {}, TCP: {}, Foreground: {}, Services: {} } | merge $config)
+  if not ([$maps.Web $maps.TCP $maps.Foreground $maps.Services] | all { |value|
     ($value | describe) | str starts-with "record"
   }) {
     return false
   }
-  let tcp_ok = ($tcp | transpose port handler | all { |entry|
+  let t3_target = '(?i)^\s*(?:(?:https?(?:\+insecure)?|h2c)://)?(?:(?:127\.0\.0\.1|localhost|\[::1\]):)?0*39773(?:[/?#]|\s*$)'
+  let tcp_ok = ($maps.TCP | transpose port handler | all { |entry|
     if not (($entry.handler | describe) | str starts-with "record") {
       false
     } else {
-      let forward = ($entry.handler.TCPForward? | default "")
-      (($forward | describe) == "string") and ($forward !~ '(?i)^(?:127\.0\.0\.1|localhost|\[::1\]):39773$')
+      ("TCPForward" not-in $entry.handler) or (
+        (($entry.handler.TCPForward | describe) == "string") and ($entry.handler.TCPForward !~ $t3_target)
+      )
     }
   })
-  let web_ok = ($web | transpose host server | all { |entry|
+  let web_ok = ($maps.Web | transpose host server | all { |entry|
     if not (($entry.server | describe) | str starts-with "record") {
       false
     } else {
-      let handlers = ($entry.server.Handlers? | default {})
+      let handlers = $entry.server.Handlers?
       (
         (($handlers | describe) | str starts-with "record")
         and ($handlers | transpose path handler | all { |route|
           if not (($route.handler | describe) | str starts-with "record") {
             false
           } else {
-            let proxy = ($route.handler.Proxy? | default "")
-            (($proxy | describe) == "string") and ($proxy !~ '(?i)^(?:https?(?:\+insecure)?|h2c)://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
+            ("Proxy" not-in $route.handler) or (
+              (($route.handler.Proxy | describe) == "string") and ($route.handler.Proxy !~ $t3_target)
+            )
           }
         })
       )
     }
   })
-  $tcp_ok and $web_ok and ($foreground | transpose session config | all { |entry|
-    t3-port-absent-from-serve $entry.config ($max_depth - 1)
-  })
+  (
+    $tcp_ok and $web_ok
+    and ($maps.Foreground | values | all { |child| t3-port-absent-from-serve $child ($max_depth - 1) })
+    and ($maps.Services | values | all { |service|
+      (
+        (($service | describe) | str starts-with "record")
+        and (("Web" in $service) or ("TCP" in $service) or ("Tun" in $service))
+        and (("Tun" not-in $service) or (($service.Tun | describe) == "bool"))
+        and (t3-port-absent-from-serve $service ($max_depth - 1))
+      )
+    })
+  )
 }
 
 def tailscale-funnel-disabled [config: any, max_depth: int = 8] {
@@ -116,17 +127,12 @@ def parse-process-row [line: string] {
 
 def read-proc-argv [pid: int] {
   let cmdline = $"/proc/($pid)/cmdline"
-  if not ($cmdline | path exists) {
-    return { ok: false, argv: [] }
-  }
   try {
-    {
-      ok: true
-      argv: (
-        open --raw $cmdline
-        | split row (char nul)
-        | where { |argument| $argument | is-not-empty }
-      )
+    let raw = (open --raw $cmdline)
+    if (($raw | describe) != "string") or ($raw | is-empty) {
+      { ok: false, argv: [] }
+    } else {
+      { ok: true, argv: ($raw | str trim --right --char (char nul) | split row (char nul)) }
     }
   } catch {
     { ok: false, argv: [] }
@@ -194,21 +200,43 @@ def t3-runner-process-valid [executable: string, argv: list<string>] {
 }
 
 def argv-is-ob-continuous-sync [argv: list<string>] {
-  let invokes_ob = (
-    $argv
-    | any { |argument|
-      (
-        ($argument == "ob")
-        or ($argument | str ends-with "/ob")
-        or ($argument | str ends-with "/cli.js")
-      )
+  if ($argv | length) < 3 { return false }
+  let program = ($argv.0 | path basename)
+  let command_index = if $program == "ob" {
+    1
+  } else if ($program in ["node" "nodejs"]) and (
+    (($argv.1 | path basename) == "ob") or ($argv.1 =~ '(?:^|/)obsidian-headless/cli\.js$')
+  ) {
+    2
+  } else {
+    return false
+  }
+  (($argv | get $command_index) == "sync") and ("--continuous" in ($argv | skip ($command_index + 1)))
+}
+
+def obsidian-sync-process-observation [processes: list<record>, main_pid: int, main_argv: list<string>, main_matches_contract: bool] {
+  mut sync_pids = []
+  for process in $processes {
+    let inspected = if $process.pid == $main_pid {
+      { ok: true, argv: $main_argv }
+    } else {
+      read-proc-argv $process.pid
     }
-  )
-  (
-    ($argv | any { |argument| $argument == "sync" })
-    and ($argv | any { |argument| $argument == "--continuous" })
-    and $invokes_ob
-  )
+    if $inspected.ok {
+      if (argv-is-ob-continuous-sync $inspected.argv) {
+        $sync_pids = ($sync_pids | append $process.pid)
+      }
+    } else if (argv-is-ob-continuous-sync ($process.command | split row -r '\s+')) {
+      return (observation "Obsidian sync service" "UNPROVEN" "a possible competing continuous-sync process has unreadable argv")
+    }
+  }
+  if ($sync_pids | length) != 1 {
+    observation "Obsidian sync service" "FAIL" $"expected one continuous-sync process but observed (($sync_pids | length))"
+  } else if ($sync_pids.0 == $main_pid) and $main_matches_contract {
+    observation "Obsidian sync service" "PASS" "one active user service owns the explicit SecondBrain continuous-sync process"
+  } else {
+    observation "Obsidian sync service" "FAIL" "the service process, explicit vault path, or working directory differs from the contract"
+  }
 }
 
 def orion-obsidian-sync-service-observation [
@@ -269,26 +297,27 @@ def orion-obsidian-sync-service-observation [
   }
 
   let processes = ($process_table.stdout | lines | each { |line| parse-process-row $line } | compact)
-  let continuous_sync_pids = (
-    $processes
-    | where { |process|
-        let argv = if $process.pid == $main_pid {
-          $main_argv.argv
-        } else {
-          (read-proc-argv $process.pid).argv
-        }
-        argv-is-ob-continuous-sync $argv
-      }
-    | get pid
-    | uniq
-  )
-  if ($continuous_sync_pids | length) != 1 {
-    observation "Obsidian sync service" "FAIL" $"expected one continuous-sync process but observed (($continuous_sync_pids | length))"
-  } else if (($continuous_sync_pids | first) == $main_pid) and $main_matches_contract {
-    observation "Obsidian sync service" "PASS" "one active user service owns the explicit SecondBrain continuous-sync process"
-  } else {
-    observation "Obsidian sync service" "FAIL" "the service process, explicit vault path, or working directory differs from the contract"
+  obsidian-sync-process-observation $processes $main_pid $main_argv.argv $main_matches_contract
+}
+
+def obsidian-vault-ids-valid [vaults: any] {
+  (($vaults | describe) =~ '^(list|table)') and ($vaults | all { |vault|
+    (
+      (($vault | describe) | str starts-with "record")
+      and (($vault.id? | describe) == "string")
+      and ($vault.id | str trim | is-not-empty)
+    )
+  })
+}
+
+def obsidian-vault-path [path: any] {
+  if (($path | describe) != "string") or not ($path | str starts-with "/") {
+    return ""
   }
+  try {
+    let canonical = ($path | path expand --strict)
+    if ($canonical | path type) == "dir" { $canonical } else { "" }
+  } catch { "" }
 }
 
 def orion-obsidian-observations [env_ctx: record] {
@@ -312,11 +341,13 @@ def orion-obsidian-observations [env_ctx: record] {
   } else {
     let result = (probe-command "ob" ["sync-list-remote" "--json"])
     if $result.exit_code == 0 {
-      let valid_json = try { $result.stdout | from json | ignore; true } catch { false }
-      if $valid_json {
+      let remote = (parse-json-record --strict $result.stdout)
+      if $remote.ok and (obsidian-vault-ids-valid $remote.value.vaults?) and (
+        ("shared" not-in $remote.value) or (obsidian-vault-ids-valid $remote.value.shared)
+      ) {
         observation "Obsidian login" "PASS" "authenticated remote-vault listing succeeded"
       } else {
-        observation "Obsidian login" "UNPROVEN" "remote listing returned invalid JSON"
+        observation "Obsidian login" "UNPROVEN" "remote listing returned invalid vault data"
       }
     } else {
       observation "Obsidian login" "UNPROVEN" "remote authentication or network status is unobservable"
@@ -328,46 +359,26 @@ def orion-obsidian-observations [env_ctx: record] {
   } else {
     { exit_code: 127, stdout: "", stderr: "ob is unavailable" }
   }
-  let local_vaults_parse = if $local_vaults_result.exit_code == 0 {
-    let parsed = (parse-json-record $local_vaults_result.stdout)
-    let vaults = ($parsed.value.vaults? | default [])
-    if $parsed.ok and (($vaults | describe) =~ '^(list|table)') {
-      { ok: true, vaults: $vaults }
-    } else {
-      { ok: false, vaults: [] }
-    }
+  let local = if $local_vaults_result.exit_code == 0 {
+    parse-json-record --strict $local_vaults_result.stdout
   } else {
-    { ok: false, vaults: [] }
+    { ok: false, value: {} }
   }
-  let vault_count = ($local_vaults_parse.vaults | length)
-  let expected_vault_path = ($env_ctx.home | path join "Projects" "SecondBrain" | path expand)
-  let parsed_vault_entries = if $local_vaults_parse.ok {
-    $local_vaults_parse.vaults | each { |vault|
-      let has_path = (
-        (($vault | describe) | str starts-with "record")
-        and ("path" in ($vault | columns))
-        and (($vault.path | describe) == "string")
-        and ($vault.path | is-not-empty)
-      )
-      if $has_path {
-        { valid: true, raw_path: $vault.path, expanded: (try { $vault.path | path expand } catch { "" }) }
-      } else {
-        { valid: false, raw_path: "", expanded: "" }
-      }
+  let valid_list = $local.ok and (obsidian-vault-ids-valid $local.value.vaults?)
+  let entries = if $valid_list {
+    $local.value.vaults | each { |vault|
+      { id: $vault.id, path: (obsidian-vault-path $vault.path?) }
     }
   } else {
     []
   }
-  let configured_vault_paths = (
-    $parsed_vault_entries
-    | where { |entry| $entry.valid and ($entry.expanded | is-not-empty) }
-    | get expanded
-    | uniq
-  )
-  let expected_vault_configured = ($expected_vault_path in $configured_vault_paths)
+  let vault_count = ($entries | length)
+  let valid_mapping = $valid_list and ($entries | all { |entry| $entry.path != "" })
+  let expected_vault_path = ($env_ctx.home | path join "Projects" "SecondBrain" | path expand)
+  let expected_vault_configured = $valid_mapping and ($entries | any { |entry| $entry.path == $expected_vault_path })
   let vaults_check = if not $ob_available {
     observation "SecondBrain sync mapping" "UNPROVEN" "ob is unavailable"
-  } else if not $local_vaults_parse.ok {
+  } else if not $valid_mapping {
     observation "SecondBrain sync mapping" "UNPROVEN" "local vault JSON is unavailable or invalid"
   } else if $expected_vault_configured {
     observation "SecondBrain sync mapping" "PASS" "the expected local vault is configured; identifiers and paths suppressed"
@@ -375,24 +386,23 @@ def orion-obsidian-observations [env_ctx: record] {
     observation "SecondBrain sync mapping" "FAIL" "the expected local vault is not configured"
   }
 
-  let vault_status_results = ($parsed_vault_entries | each { |entry|
-    if not $entry.valid {
-      { ok: false }
-    } else {
-      let result = (probe-command "ob" ["sync-status" "--path" $entry.raw_path "--json"])
-      if $result.exit_code != 0 {
-        { ok: false }
-      } else {
-        let parsed = (parse-json-record $result.stdout)
-        let status_columns = ($parsed.value | columns)
-        { ok: ($parsed.ok and ("vaultId" in $status_columns) and ("vaultPath" in $status_columns)) }
-      }
+  let bad_statuses = if $valid_mapping {
+    $entries | where { |entry|
+      let result = (probe-command "ob" ["sync-status" "--path" $entry.path "--json"])
+      let parsed = (parse-json-record --strict $result.stdout)
+      (
+        ($result.exit_code != 0)
+        or (not $parsed.ok)
+        or ($parsed.value.vaultId? != $entry.id)
+        or ((obsidian-vault-path $parsed.value.vaultPath?) != $entry.path)
+      )
     }
-  })
-  let bad_statuses = ($vault_status_results | where { |item| not $item.ok })
+  } else {
+    []
+  }
   let vault_status_check = if not $ob_available {
     observation "Obsidian vault status" "UNPROVEN" "ob is unavailable"
-  } else if not $local_vaults_parse.ok {
+  } else if not $valid_mapping {
     observation "Obsidian vault status" "UNPROVEN" "local vault configuration is unobservable"
   } else if $vault_count == 0 {
     observation "Obsidian vault status" "UNPROVEN" "no configured vault is available to inspect"

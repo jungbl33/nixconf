@@ -87,6 +87,16 @@ def test-file-guards-and-exit-codes [tmp: string] {
   assert-eq (inspect-guarded-yaml-record $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "guarded yaml absent"
   assert-eq (inspect-guarded-yaml-record $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "guarded yaml symlink unsafe"
 
+  let binary_path = ($tmp | path join "binary")
+  for bytes in [0x[ff fe 81] 0x[61 00 62]] {
+    $bytes | save --raw --force $binary_path
+    assert-eq (inspect-guarded-json-record $binary_path).state "invalid" "binary JSON rejected"
+    assert-eq (inspect-guarded-toml-record $binary_path).state "invalid" "binary TOML rejected"
+    assert-eq (inspect-guarded-yaml-record $binary_path).state "invalid" "binary YAML rejected"
+    assert-eq (inspect-rendered-file $binary_path { |text| ghostty-theme-valid $text }).state "invalid" "binary theme rejected"
+    assert-eq (strict-json-object-inspection $binary_path).state "invalid" "binary strict JSON rejected"
+  }
+
   let bad_toml_path = ($tmp | path join "doctor-invalid.toml")
   "not = [valid toml\n" | save --force $bad_toml_path
   assert-eq (inspect-guarded-toml-record $bad_toml_path).state "invalid" "guarded toml invalid syntax"
@@ -146,6 +156,10 @@ def test-file-guards-and-exit-codes [tmp: string] {
     { |text| gtk-settings-valid $text })
   assert-eq (store-backed-selector-observation "fixture" [$missing_store_inspection]).status "FAIL" "missing store selector fail"
 
+  let bad_observation = try { observation "typo" "PAS" "fixture"; false } catch { true }
+  let bad_result = try { result-exit-code [$pass $fail { status: "PAS" }]; false } catch { true }
+  assert-true $bad_observation "observation rejects unknown status"
+  assert-true $bad_result "exit calculation rejects unknown status even alongside FAIL"
   assert-eq (result-exit-code [$pass $skip]) 0 "exit code pass/skip"
   assert-eq (result-exit-code [$pass $unproven]) 2 "exit code unproven"
   assert-eq (result-exit-code [$pass $fail $unproven]) 1 "exit code fail"
@@ -166,6 +180,22 @@ def test-service-and-tailscale-contracts [] {
   assert-eq (explicit-sync-path ["node" "cli.js" "sync" "--path=/vault" "--continuous"]) "/vault" "sync path equals arg"
   assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--path" "/other" "--continuous"]) "" "duplicate separate --path rejected"
   assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--path=/other" "--continuous"]) "" "mixed duplicate --path rejected"
+
+  assert-true (argv-is-ob-continuous-sync ["/bin/ob" "sync" "--continuous"]) "direct ob"
+  assert-true (argv-is-ob-continuous-sync ["/bin/node" "/bin/ob" "sync" "--path" "/vault" "--continuous"]) "node ob"
+  assert-true (argv-is-ob-continuous-sync ["node" "/lib/obsidian-headless/cli.js" "sync" "--continuous"]) "resolved ob"
+  for argv in [
+    ["echo" "ob" "sync" "--continuous"]
+    ["ob" "--continuous" "sync"]
+    ["node" "/other/cli.js" "sync" "--continuous"]
+    ["ob" "other" "sync" "--continuous"]
+  ] {
+    assert-true (not (argv-is-ob-continuous-sync $argv)) $"reject unrelated argv ($argv | to nuon)"
+  }
+  let processes = [{ pid: 10, command: "ob sync --continuous" } { pid: 99999999, command: "node /bin/ob sync --continuous" }]
+  let main_argv = ["ob" "sync" "--continuous"]
+  assert-eq (obsidian-sync-process-observation $processes 10 $main_argv true).status "UNPROVEN" "unreadable possible competitor"
+  assert-eq (obsidian-sync-process-observation ($processes | update 1.command "echo ob sync --continuous") 10 $main_argv true).status "PASS" "unrelated missing process"
 
   let orion_serve = {
     TCP: { "7297": { HTTPS: true } }
@@ -193,6 +223,20 @@ def test-service-and-tailscale-contracts [] {
   assert-true (not (t3-port-absent-from-serve $uppercase_root)) "case-insensitive serve with t3 port rejected"
   assert-true (not (t3-port-absent-from-serve { Foreground: { fixture: $old_root } })) "foreground serve with t3 port rejected"
   assert-true (not (t3-port-absent-from-serve "bad")) "malformed scalar serve config fails closed"
+  assert-true (t3-port-absent-from-serve { Services: { rex: $orion_serve } }) "other service allowed"
+  for target in ["39773" "localhost:39773" "127.0.0.1:39773" "[::1]:39773" "http://localhost:39773/" "https://[::1]:39773/api" "h2c://127.0.0.1:39773"] {
+    let web = { Web: { host: { Handlers: { "/": { Proxy: $target } } } } }
+    let tcp = { TCP: { "443": { TCPForward: $target } } }
+    assert-true (not (t3-port-absent-from-serve { Services: { app: $web } })) $"service web ($target)"
+    assert-true (not (t3-port-absent-from-serve { Foreground: { s: { Services: { app: $tcp } } } })) $"service tcp ($target)"
+  }
+  assert-true (t3-port-absent-from-serve { Services: { app: { Tun: true } } }) "Tun service has no web or TCP proxy"
+  for malformed in [
+    null [] "bad" { app: null } { app: { Proxy: "39773" } } { app: { Tun: 1 } }
+    { app: { TCP: null } } { app: { Web: [] } } { app: { Web: { host: { Handlers: 0 } } } }
+  ] {
+    assert-true (not (t3-port-absent-from-serve { Services: $malformed })) "malformed Services rejected"
+  }
   assert-true (tailscale-funnel-disabled $orion_serve) "tailscale funnel disabled"
   let top_level_funnel = ($orion_serve | upsert AllowFunnel { "orion.example.ts.net:443": true })
   assert-true (not (tailscale-funnel-disabled $top_level_funnel)) "top-level funnel rejected"
@@ -209,10 +253,59 @@ def test-service-and-tailscale-contracts [] {
   assert-true (not (tailscale-funnel-disabled $deep_serve)) "funnel recursion past depth cap fails closed"
 }
 
+def test-command-observations [tmp: string] {
+  let bin = ($tmp | path join "command-stubs")
+  let vault = ($tmp | path join "Projects" "SecondBrain")
+  let alias = ($tmp | path join "alias")
+  mkdir $bin $vault ($tmp | path join "obsidian-headless")
+  touch ($tmp | path join "obsidian-headless" "auth_token")
+  ^ln -s $vault $alias
+  let ob = ($bin | path join "ob")
+  let tailscale = ($bin | path join "tailscale")
+  '#!/bin/sh
+case "$1" in
+  --version) echo 1 ;;
+  sync-list-remote) printf "%s" "$REMOTE" ;;
+  sync-list-local) printf "%s" "$LOCAL" ;;
+  sync-status) printf "%s" "$STATUS" ;;
+  *) exit 1 ;;
+esac' | save $ob
+  '#!/bin/sh
+echo "$TAILSCALE_FIXTURE"
+exit 1' | save $tailscale
+  ^chmod +x $ob $tailscale
+  let checks = (with-env { PATH: $bin, TAILSCALE_FIXTURE: '{"BackendState":"Running","Self":{"HostName":"orion"}}' } { tailscale-observations "orion" })
+  assert-eq $checks.1.status "UNPROVEN" "tailscale nonzero overrides Running"
+  assert-eq $checks.2.status "UNPROVEN" "tailscale nonzero cannot establish Self"
+  let ctx = { home: $tmp, config_home: $tmp, uid: "" }
+  let fixture = {
+    PATH: $bin
+    REMOTE: '{"vaults":[{"id":"v"}],"shared":[]}'
+    LOCAL: ({ vaults: [{ id: "v", path: $vault }] } | to json)
+    STATUS: ({ vaultId: "v", vaultPath: $alias } | to json)
+  }
+  let valid = (with-env $fixture { orion-obsidian-observations $ctx })
+  assert-eq ($valid | skip 1 | first 3 | get status) ["PASS" "PASS" "PASS"] "valid lists and canonical vault alias"
+  for body in ["" "null" "{}" '{"vaults":null}' '{"vaults":[{"id":null}]}'] {
+    let invalid = (with-env ($fixture | merge { REMOTE: $body, LOCAL: $body, STATUS: $body }) { orion-obsidian-observations $ctx })
+    assert-eq ($invalid | skip 1 | first 3 | get status) ["UNPROVEN" "UNPROVEN" "UNPROVEN"] "invalid vault lists"
+  }
+  for status in [
+    null {}
+    { vaultId: null, vaultPath: $vault }
+    { vaultId: "other", vaultPath: $vault }
+    { vaultId: "v", vaultPath: null }
+    { vaultId: "v", vaultPath: $tmp }
+  ] {
+    let wrong = (with-env ($fixture | update STATUS ($status | to json)) { orion-obsidian-observations $ctx })
+    assert-eq $wrong.3.status "UNPROVEN" "invalid or mismatched vault status"
+  }
+}
+
 def test-t3-connect-status [tmp: string] {
   let empty_bin = $env.NIXCONF_DOCTOR_NO_T3_BIN
   let missing_t3_cli = (with-env { PATH: $empty_bin } {
-    t3-connect-status-observation "T3 Connect" ($tmp | path join "t3-state")
+    t3-connect-status-observation "T3 Connect" $tmp
   })
   assert-eq $missing_t3_cli.status "UNPROVEN" "missing t3 cli"
 
@@ -241,10 +334,31 @@ def test-t3-connect-status [tmp: string] {
     reachability: { status: "reachable" }
   }
 
+  assert-eq (do $run_connect ($base_status | to json) "" 0).status "UNPROVEN" "absent state"
+  assert-true (not ($argv_log | path exists)) "absent state never invokes t3"
+  assert-true (not ($t3_dir | path exists)) "absent T3 state stays absent"
+  mkdir $t3_dir
+  for malformed in [
+    {}
+    ($base_status | update desired "true")
+    ($base_status | update authenticated 1)
+    ($base_status | update linked "true")
+    ($base_status | reject revoked)
+    ($base_status | reject linkMode)
+    ($base_status | update linkMode "other")
+    ($base_status | update relayClient null)
+    ($base_status | update relayClient.status "other")
+    ($base_status | reject reachability)
+    ($base_status | update reachability {})
+    ($base_status | update reachability.status true)
+    ($base_status | update reachability.status "other")
+  ] {
+    assert-eq (do $run_connect ($malformed | to json) "" 0).status "FAIL" $"invalid Connect status ($malformed | to nuon)"
+  }
   let connect_reachable = (do $run_connect ($base_status | to json) "" 0)
   assert-eq $connect_reachable.status "PASS" "connect reachable pass"
   assert-eq (open --raw $argv_log | str trim) $"connect status --base-dir ($t3_dir) --json" "connect argv"
-  assert-eq (do $run_connect ($base_status | upsert linkMode "publish-only" | upsert reachability null | to json) "" 0).status "PASS" "connect publish-only pass"
+  assert-eq (do $run_connect ($base_status | upsert linkMode "publish_only" | upsert reachability null | to json) "" 0).status "PASS" "connect publish_only pass"
   assert-eq (do $run_connect ($base_status | upsert revoked true | upsert reachability null | to json) "" 0).status "FAIL" "connect revoked fail"
   assert-eq (do $run_connect ($base_status | upsert desired false | upsert reachability null | to json) "" 0).status "FAIL" "connect undesired linked fail"
   assert-eq (do $run_connect ($base_status | upsert relayClient { status: "missing" } | to json) "" 0).status "FAIL" "connect relay missing fail"
@@ -311,9 +425,6 @@ def test-community-theme-formats [tmp: string] {
   for bad_zed in ["7" "\"x\"" "[]" "null" '{"themes": 123}'] {
     assert-true (not (zed-theme-json-valid $bad_zed)) $"zed non-record/non-list rejected: ($bad_zed)"
   }
-  assert-true (lazygit-theme-yaml-valid $lazygit_valid) "lazygit yaml valid"
-  assert-true (not (lazygit-theme-yaml-valid $lazygit_non_string)) "lazygit non-string color rejected"
-  assert-true (not (lazygit-theme-yaml-valid "7")) "lazygit scalar yaml rejected"
   assert-true (resolved-template-text "# : Icons {{{\n") "yazi brace comment resolved"
   assert-true (not (resolved-template-text "color = \"{{ colors.primary.default.hex }}\"\n")) "unresolved template rejected"
 
@@ -373,6 +484,11 @@ def test-community-theme-formats [tmp: string] {
   assert-eq ($lg_ok | first).status "PASS" "lazygit valid root passes"
   assert-eq ($lg_ok | get 1).status "PASS" "lazygit valid projection passes"
 
+  for invalid in [$lazygit_non_string "7"] {
+    $invalid | save --force ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
+    let rejected = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
+    assert-eq ($rejected | get status) ["FAIL" "FAIL"] "lazygit rejects non-string colors and scalar themes"
+  }
   let lazygit_unresolved = ($lazygit_valid + "# {{ colors.primary.default.hex }}\n")
   $lazygit_unresolved | save --force ($lg_cfg_home | path join "lazygit" "config.yml")
   $lazygit_unresolved | save --force ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
@@ -487,6 +603,9 @@ def test-pinned-theme-and-toolkit-formats [] {
 
   assert-true (btop-theme-valid $btop) "btop valid"
   assert-true (ghostty-theme-valid $ghostty) "ghostty valid"
+  assert-true (not (ghostty-theme-valid ($ghostty | str replace "15=" "0="))) "ghostty duplicate palette index"
+  assert-true (not (ghostty-theme-valid ($ghostty | str replace "cursor-text" "foreground"))) "ghostty duplicate scalar"
+  assert-true (not (ghostty-theme-valid ($ghostty + "\npalette = 16=#abcdef"))) "ghostty extra palette index"
   assert-true (gtk-theme-valid $gtk) "gtk valid"
   assert-true (gtk-settings-valid $gtk_settings) "gtk settings valid"
   assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-theme-name=adw-gtk3\n"))) "gtk settings rejects theme override"
@@ -663,6 +782,16 @@ def test-t3-providers-and-workstation-desktop [tmp: string] {
   $valid_providers | upsert providerInstances.claudeAgent.config.binaryPath $non_exec_store | to json | save --force $settings_path
   assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "non-executable store binary fails"
 
+  $valid_providers | update providerInstances.codex.config 7 | to json | save --force $settings_path
+  assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "non-record provider config"
+  let outside = ($tmp | path join "outside-store")
+  ^cp $exec_bin $outside
+  ^chmod +x $outside
+  for unsafe in [($exec_bin | path dirname) $"/nix/store/../..($outside)"] {
+    $valid_providers | upsert providerInstances.codex.config.binaryPath $unsafe | to json | save --force $settings_path
+    assert-eq (t3-providers-observation "T3 providers" $settings_path $t3_required_providers).status "FAIL" "directory or escaping store path"
+  }
+
   let valid_ws_desktop = {
     localEnvironmentEnabled: false
     serverExposureMode: "local-only"
@@ -681,6 +810,7 @@ def main [] {
     test-jj-signing-and-agent
     test-file-guards-and-exit-codes $tmp
     test-service-and-tailscale-contracts
+    test-command-observations $tmp
     test-t3-connect-status $tmp
     test-community-theme-formats $tmp
     test-community-cache-contract

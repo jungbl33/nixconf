@@ -3,7 +3,14 @@
 const known_hosts = ["neumann" "orion" "torvalds" "turing"]
 const jj_expected_sign_on_push = '~signed() & mine() & (::bookmarks(exact:"main") | ::bookmarks(exact:"master") | ::bookmarks(exact:"trunk") | bookmarks())'
 
+def require-observation-status [status: string] {
+  if $status not-in ["PASS" "FAIL" "UNPROVEN" "SKIP"] {
+    error make { msg: $"unknown observation status: ($status)" }
+  }
+}
+
 def observation [name: string, status: string, detail: string] {
+  require-observation-status $status
   {
     name: $name
     status: $status
@@ -30,12 +37,12 @@ def command-detail [result: record] {
   | str join ", "
 }
 
-def parse-json-record [text: string] {
-  if ($text | str trim | is-empty) {
+def parse-json-record [text: any, --strict] {
+  if (($text | describe) != "string") or ($text | str trim | is-empty) {
     { ok: false, value: {} }
   } else {
     try {
-      let value = ($text | from json)
+      let value = ($text | from json --strict=$strict)
       let is_record = (($value | describe) | str starts-with "record")
       {
         ok: $is_record
@@ -205,20 +212,23 @@ def tailscale-observations [target_host: string] {
   } else {
     { exit_code: 127, stdout: "", stderr: "tailscale is absent from PATH" }
   }
-  let parsed_status = (parse-json-record $status_result.stdout)
+  let parsed_status = if $status_result.exit_code == 0 {
+    parse-json-record $status_result.stdout
+  } else {
+    { ok: false, value: {} }
+  }
   let backend_state = if $parsed_status.ok {
     try { $parsed_status.value.BackendState | into string } catch { "" }
   } else {
     ""
   }
-  let status_detail = (command-detail $status_result)
   let backend_check = if not $tailscale_installed {
     observation "Tailscale backend" "FAIL" "tailscale is absent from PATH"
   } else if not $parsed_status.ok {
     if $status_result.exit_code == 0 {
       observation "Tailscale backend" "FAIL" "tailscale status returned malformed JSON"
     } else {
-      observation "Tailscale backend" "UNPROVEN" $status_detail
+      observation "Tailscale backend" "UNPROVEN" $"tailscale status failed with exit ($status_result.exit_code)"
     }
   } else if $backend_state == "Running" {
     observation "Tailscale backend" "PASS" "BackendState=Running"
@@ -291,14 +301,23 @@ def guarded-runtime-file-state [path: string] {
   }
 }
 
-def inspect-guarded-record [path: string, parser: closure] {
+def read-runtime-text [path: string, --allow-symlink] {
   let guard = (guarded-runtime-file-state $path)
-  if $guard.state != "file" {
-    return { state: $guard.state, raw: "", value: {} }
+  if ($guard.state != "file") and not ($allow_symlink and ($guard.kind == "symlink")) {
+    return { state: $guard.state, text: "" }
   }
-  let raw_read = try { { ok: true, text: (open --raw $path) } } catch { { ok: false, text: "" } }
-  if not $raw_read.ok {
-    return { state: "unreadable", raw: "", value: {} }
+  let text = try { open --raw $path } catch { return { state: "unreadable", text: "" } }
+  if (($text | describe) != "string") or ($text | str contains (char nul)) {
+    { state: "invalid", text: "" }
+  } else {
+    { state: "ok", text: $text }
+  }
+}
+
+def inspect-guarded-record [path: string, parser: closure] {
+  let raw_read = (read-runtime-text $path)
+  if $raw_read.state != "ok" {
+    return { state: $raw_read.state, raw: "", value: {} }
   }
   let parsed = (do $parser $raw_read.text)
   if not $parsed.ok {
@@ -340,6 +359,9 @@ def guarded-record-failure-observation [
 }
 
 def result-exit-code [checks: list<record>] {
+  for check in $checks {
+    require-observation-status $check.status
+  }
   if not ($checks | where status == "FAIL" | is-empty) {
     1
   } else if not ($checks | where status == "UNPROVEN" | is-empty) {

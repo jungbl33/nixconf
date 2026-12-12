@@ -177,14 +177,6 @@ def lazygit-theme-record-valid [value: any] {
   (($colors | length) == 4) and ($colors | all { |color| hex-color-valid --allow-alpha $color })
 }
 
-def lazygit-theme-yaml-valid [text: string] {
-  if not (resolved-template-text $text) {
-    return false
-  }
-  let parsed = (parse-yaml-record $text)
-  $parsed.ok and (lazygit-theme-record-valid $parsed.value)
-}
-
 def zed-theme-json-valid [text: string] {
   if not (resolved-template-text $text) {
     return false
@@ -367,9 +359,15 @@ def btop-theme-valid [text: string] {
 }
 
 def ghostty-theme-valid [text: string] {
-  let palette_count = ($text | parse --regex '(?m)^palette = (?:[0-9]|1[0-5])=#[0-9A-Fa-f]{6}$' | length)
-  let scalar_count = ($text | parse --regex '(?m)^(?:background|foreground|cursor-color|cursor-text) = #[0-9A-Fa-f]{6}$' | length)
-  (resolved-template-text $text) and ($palette_count == 16) and ($scalar_count == 4)
+  let palette = ($text | parse --regex '(?m)^palette = (?<index>[0-9]|1[0-5])=#[0-9A-Fa-f]{6}$')
+  let scalars = ($text | parse --regex '(?m)^(?<key>background|foreground|cursor-color|cursor-text) = #[0-9A-Fa-f]{6}$')
+  let assignments = ($text | lines | where { |line| $line =~ '^\s*(palette|background|foreground|cursor-color|cursor-text)\s*=' })
+  (
+    (resolved-template-text $text)
+    and (($assignments | length) == 20)
+    and (($palette | get index | into int | sort) == (0..15 | each { |index| $index }))
+    and (($scalars | get key | sort) == ["background" "cursor-color" "cursor-text" "foreground"])
+  )
 }
 
 def gtk-theme-valid [text: string] {

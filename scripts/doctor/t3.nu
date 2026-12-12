@@ -36,6 +36,22 @@ def t3-running-listener-observation [name: string, port: int] {
   }
 }
 
+def t3-provider-binary-valid [bin: any] {
+  if (($bin | describe) != "string") or not ($bin | str starts-with "/nix/store/") or ($bin =~ '[\x00\r\n]') {
+    return false
+  }
+  let resolved = (probe-command "realpath" ["-e" "--" $bin])
+  if ($resolved.exit_code != 0) or (($resolved.stdout | describe) != "string") {
+    return false
+  }
+  let path = ($resolved.stdout | str trim --right --char (char newline))
+  (
+    ($path | str starts-with "/nix/store/")
+    and ((probe-command "test" ["-f" $path]).exit_code == 0)
+    and ((probe-command "test" ["-x" $path]).exit_code == 0)
+  )
+}
+
 def t3-providers-observation [name: string, settings_path: string, required_providers: list<string>] {
   let inspected = (inspect-guarded-json-record $settings_path)
   let guard_failure = (guarded-record-failure-observation $name $inspected "T3 settings.json" "JSON")
@@ -48,19 +64,13 @@ def t3-providers-observation [name: string, settings_path: string, required_prov
   } else {
     $required_providers | where { |provider|
       let entry = ($instances | get -o $provider)
-      if ($entry == null) or not (($entry | describe) | str starts-with "record") {
-        true
-      } else {
-        let driver = (try { $entry.driver? | default "" | into string } catch { "" })
-        let enabled = (try { ($entry.enabled? | default false) == true } catch { false })
-        let bin = (try { $entry.config?.binaryPath? | default "" | into string } catch { "" })
-        let exe_ok = if ($bin | str starts-with "/nix/store/") {
-          (probe-command "test" ["-x" $bin]).exit_code == 0
-        } else {
-          false
-        }
-        not (($driver == $provider) and $enabled and $exe_ok)
-      }
+      not (
+        (($entry | describe) | str starts-with "record")
+        and ($entry.driver? == $provider)
+        and ($entry.enabled? == true)
+        and (($entry.config? | describe) | str starts-with "record")
+        and (t3-provider-binary-valid $entry.config.binaryPath?)
+      )
     }
   }
   if ($invalid | is-empty) {
@@ -71,25 +81,42 @@ def t3-providers-observation [name: string, settings_path: string, required_prov
 }
 
 def t3-connect-status-observation [name: string, state_dir: string] {
+  # The CLI initializes its base directory even for a status query.
+  if not ($state_dir | path exists) {
+    return (observation $name "UNPROVEN" "T3 state directory is absent")
+  }
   let result = (probe-command "t3" ["connect" "status" "--base-dir" $state_dir "--json"])
   if $result.exit_code != 0 {
     return (observation $name "UNPROVEN" (command-detail $result))
   }
 
-  let parsed = (parse-json-record $result.stdout)
-  if not $parsed.ok {
-    return (observation $name "FAIL" "t3 connect status --json returned invalid JSON")
+  let parsed = (parse-json-record --strict $result.stdout)
+  let value = $parsed.value
+  let valid = (
+    $parsed.ok
+    and ([$value.desired? $value.authenticated? $value.linked? $value.revoked?] | all { |flag| ($flag | describe) == "bool" })
+    and ($value.linkMode? in ["managed" "publish_only"])
+    and (($value.relayClient? | describe) | str starts-with "record")
+    and ($value.relayClient.status? in ["available" "missing" "unsupported"])
+    and ("reachability" in $value)
+    and (($value.reachability == null) or (
+      (($value.reachability | describe) | str starts-with "record")
+      and ($value.reachability.status? in ["reachable" "unreachable"])
+    ))
+    and (($value.relayUrl? == null) or (($value.relayUrl | describe) == "string"))
+  )
+  if not $valid {
+    return (observation $name "FAIL" "t3 connect status --json returned invalid Connect data")
   }
 
-  let value = $parsed.value
-  let desired = (try { ($value.desired? | default false) == true } catch { false })
-  let authenticated = (try { ($value.authenticated? | default false) == true } catch { false })
-  let linked = (try { ($value.linked? | default false) == true } catch { false })
-  let revoked = (try { ($value.revoked? | default false) == true } catch { false })
-  let relay_url = (try { $value.relayUrl? | default "" | into string } catch { "" })
-  let relay_client = (try { $value.relayClient?.status? | default "unknown" | into string } catch { "unknown" })
-  let link_mode = (try { $value.linkMode? | default "unknown" | into string } catch { "unknown" })
-  let reachability = (try { $value.reachability?.status? | default "none" | into string } catch { "none" })
+  let desired = $value.desired
+  let authenticated = $value.authenticated
+  let linked = $value.linked
+  let revoked = $value.revoked
+  let relay_url = ($value.relayUrl? | default "")
+  let relay_client = $value.relayClient.status
+  let link_mode = $value.linkMode
+  let reachability = ($value.reachability.status? | default "none")
 
   if $revoked {
     observation $name "FAIL" "T3 Connect link is revoked"
@@ -104,7 +131,7 @@ def t3-connect-status-observation [name: string, state_dir: string] {
     observation $name "UNPROVEN" $detail
   } else if $relay_client != "available" {
     observation $name "FAIL" $"T3 Connect relay client is unavailable: status=($relay_client)"
-  } else if ($reachability == "reachable") or ($link_mode == "publish-only") {
+  } else if ($reachability == "reachable") or ($link_mode == "publish_only") {
     let summary = $"mode=($link_mode), reachability=($reachability)"
     let detail = if ($relay_url | is-not-empty) { $"($relay_url), ($summary)" } else { $summary }
     observation $name "PASS" $detail

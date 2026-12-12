@@ -21,20 +21,11 @@ def active-store-projection [path: string] {
 }
 
 def inspect-rendered-file [path: string, validator: closure] {
-  let guard = (guarded-runtime-file-state $path)
-  if $guard.state == "absent" {
-    { state: "absent", text: "" }
-  } else if $guard.state != "file" {
-    { state: "unsafe", text: "" }
+  let read = (read-runtime-text $path)
+  if ($read.state == "ok") and not (do $validator $read.text) {
+    { state: "invalid", text: $read.text }
   } else {
-    let text = try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
-    if not $text.ok {
-      { state: "unreadable", text: "" }
-    } else if (do $validator $text.value) {
-      { state: "ok", text: $text.value }
-    } else {
-      { state: "invalid", text: $text.value }
-    }
+    $read
   }
 }
 
@@ -42,31 +33,27 @@ def inspect-store-projection [path: string, validator: closure] {
   let exists = ($path | path exists)
   let store_backed = (active-store-projection $path)
   let text = if $store_backed {
-    try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
+    read-runtime-text --allow-symlink $path
   } else {
-    { ok: false, value: "" }
+    { state: "unsafe", text: "" }
   }
   {
     path: $path
     exists: $exists
     store_backed: $store_backed
-    ok: ($store_backed and $text.ok and (do $validator $text.value))
+    ok: (($text.state == "ok") and (do $validator $text.text))
   }
 }
 
 def strict-json-object-inspection [path: string] {
-  let guard = (guarded-runtime-file-state $path)
-  if $guard.state != "file" {
-    return { state: $guard.state, exists: ($guard.state != "absent"), ok: false, value: {} }
-  }
-  let raw_read = try { { ok: true, text: (open --raw $path) } } catch { { ok: false, text: "" } }
-  if not $raw_read.ok {
-    return { state: "unreadable", exists: true, ok: false, value: {} }
+  let raw_read = (read-runtime-text $path)
+  if $raw_read.state != "ok" {
+    return { state: $raw_read.state, exists: ($raw_read.state != "absent"), ok: false, value: {} }
   }
   if not (command-exists "jq") {
     return { state: "jq-absent", exists: true, ok: false, value: {} }
   }
-  let strict = (probe-command "jq" ["-e" 'type == "object"' $path])
+  let strict = ($raw_read.text | ^jq -es 'length == 1 and (.[0] | type == "object")' | complete)
   if $strict.exit_code != 0 {
     return { state: "invalid", exists: true, ok: false, value: {} }
   }
@@ -480,7 +467,7 @@ def workstation-bat-observations [cache_states: list<record>, env_ctx: record] {
     ($env_ctx.bat_theme in ["" "noctalia"])
     and ($env_ctx.bat_config_path in ["" $bat_config])
   )
-  let bat_config_guard = (guarded-runtime-file-state $bat_config)
+  let bat_config_guard = (read-runtime-text $bat_config)
   let bat_selector_check = if not $bat_environment_ok {
     observation "Bat theme selector" "FAIL" "BAT_THEME or BAT_CONFIG_PATH competes with the contracted selector"
   } else if $bat_config_guard.state == "absent" {
@@ -489,17 +476,14 @@ def workstation-bat-observations [cache_states: list<record>, env_ctx: record] {
     } else {
       observation "Bat theme selector" "UNPROVEN" "the community cache has not initialized Bat's selector"
     }
-  } else if $bat_config_guard.state != "file" {
+  } else if $bat_config_guard.state == "unsafe" {
     observation "Bat theme selector" "FAIL" "Bat's configuration is not a regular non-symlink file"
+  } else if $bat_config_guard.state == "unreadable" {
+    observation "Bat theme selector" "UNPROVEN" "Bat's configuration is unreadable"
+  } else if ($bat_config_guard.state == "ok") and (bat-theme-selector-valid $bat_config_guard.text) {
+    observation "Bat theme selector" "PASS" "the sole Bat theme selector is noctalia"
   } else {
-    let config_text = try { { ok: true, value: (open --raw $bat_config) } } catch { { ok: false, value: "" } }
-    if not $config_text.ok {
-      observation "Bat theme selector" "UNPROVEN" "Bat's configuration is unreadable"
-    } else if (bat-theme-selector-valid $config_text.value) {
-      observation "Bat theme selector" "PASS" "the sole Bat theme selector is noctalia"
-    } else {
-      observation "Bat theme selector" "FAIL" "Bat must have one noctalia selector and no competing environment override"
-    }
+    observation "Bat theme selector" "FAIL" "Bat must have one noctalia selector and no competing environment override"
   }
   let bat_theme = ($bat_root | path join "themes" "noctalia.tmTheme")
   let bat_projection_check = (rendered-projection-observation
@@ -670,8 +654,8 @@ def workstation-vesktop-observations [cache_states: list<record>, config_home: s
   } else if not ($vesktop_settings | path exists) {
     observation "Vesktop theme selector" "FAIL" "the Vencord settings document is absent"
   } else {
-    let raw_settings = try { { ok: true, text: (open --raw $vesktop_settings) } } catch { { ok: false, text: "" } }
-    if not $raw_settings.ok {
+    let raw_settings = (read-runtime-text --allow-symlink $vesktop_settings)
+    if $raw_settings.state == "unreadable" {
       observation "Vesktop theme selector" "UNPROVEN" "the Vencord settings document is unreadable"
     } else {
       let parsed = (parse-json-record $raw_settings.text)
