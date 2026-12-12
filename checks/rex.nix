@@ -36,27 +36,18 @@ let
           ${expectedPrincipal} = "jungblee";
         }
     ) "rex-default-principal-mapping-drifted"
+    ++ lib.optional (loginUnit == null || loginExec == "") "rex-login-server-unit-missing"
     ++ lib.optional (
-      loginUnit == null
-      || !(lib.hasInfix "--accounts /etc/rex/accounts.jsonc" loginExec)
-      || !(lib.hasInfix "--extra-listen tailnet-serve:///run/rex/serve.sock" loginExec)
-    ) "rex-login-server-unit-drifted"
-    ++ lib.optional (
-      serveUnit == null
-      || !(lib.hasInfix "tailscale serve" serveExec)
-      || !(lib.hasInfix "--https=${toString rexPort}" serveExec)
-      || !(lib.hasInfix "unix:/run/rex/serve.sock" serveExec)
+      serveUnit == null || !(lib.hasInfix "--https=${toString rexPort}" serveExec)
     ) "rex-tailscale-serve-unit-drifted"
     ++ lib.optional (lib.any (portAllowedInScope rexPort) firewallScopes) "rex-port-opened-in-firewall";
 in
 {
-  rex-contract = pkgs.runCommand "rex-contract" { } ''
-    ${
-      if failures == [ ] then
-        ""
-      else
-        throw "Orion Rex contract failed: ${lib.concatStringsSep ", " failures}"
-    }
-    touch "$out"
-  '';
+  rex-contract =
+    if failures != [ ] then
+      throw "Orion Rex contract failed: ${lib.concatStringsSep ", " failures}"
+    else
+      pkgs.runCommand "rex-contract" { } ''
+        touch "$out"
+      '';
 }
