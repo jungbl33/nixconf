@@ -131,7 +131,7 @@
       ;
     lib = pkgs.lib;
   };
-  doctor-syntax = import ./doctor.nix { inherit pkgs; };
+  doctor-syntax = import ./doctor.nix { inherit pkgs torvalds; };
   host-setup-contract = import ./host-setup.nix {
     inherit
       pkgs

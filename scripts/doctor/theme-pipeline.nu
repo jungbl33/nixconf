@@ -1,5 +1,16 @@
 # Noctalia theme cache, receipt/bootstrap, GTK appearance, and workstation consumer pipeline observations.
 
+const noctalia_community_template_ids = [
+  "bat"
+  "discord"
+  "fastfetch"
+  "lazygit"
+  "obsidian"
+  "yazi"
+  "zed"
+  "zen-browser"
+]
+
 def parse-community-cache-state [state: any] {
   try {
     let flags = [
@@ -241,19 +252,23 @@ def workstation-pinned-theme-observations [config_home: string, state_home: stri
     $output_inspections
   )
 
-  let starship_config = ($env.STARSHIP_CONFIG? | default ($state_home | path join "noctalia" "starship.toml"))
-  let starship = if not ($starship_config | path exists) or (($starship_config | path type) != "file") {
-    { ok: false, value: {} }
-  } else {
-    try { { ok: true, value: (open $starship_config) } } catch { { ok: false, value: {} } }
-  }
-  let starship_ok = $starship.ok and (starship-theme-valid $starship.value)
-  let starship_check = if $starship_ok {
-    observation "Starship projection structure" "PASS" "Noctalia selects a representative complete hex palette"
-  } else if not ($starship_config | path exists) {
+  let expected_starship_config = ($state_home | path join "noctalia" "starship.toml")
+  let configured_starship = ($env.STARSHIP_CONFIG? | default "")
+  let starship_env_ok = ($configured_starship in ["" $expected_starship_config])
+  let starship_guard = (guarded-runtime-file-state $expected_starship_config)
+  let starship_check = if not $starship_env_ok {
+    observation "Starship projection structure" "FAIL" "STARSHIP_CONFIG competes with Noctalia's starship.toml"
+  } else if $starship_guard.state == "absent" {
     observation "Starship projection structure" "FAIL" "Starship projection is absent"
+  } else if $starship_guard.state == "unsafe" {
+    observation "Starship projection structure" "FAIL" "Starship projection is not a regular non-symlink file"
   } else {
-    observation "Starship projection structure" "FAIL" "Starship projection is invalid or incomplete"
+    let starship = try { { ok: true, value: (open --raw $expected_starship_config | from toml) } } catch { { ok: false, value: {} } }
+    if $starship.ok and (starship-theme-valid $starship.value) {
+      observation "Starship projection structure" "PASS" "Noctalia selects a representative complete hex palette"
+    } else {
+      observation "Starship projection structure" "FAIL" "Starship projection is invalid or incomplete"
+    }
   }
 
   {
@@ -267,65 +282,49 @@ def workstation-receipt-and-bootstrap-observations [
   helper_sha256: string
   current_cache_frontier: list<string>
 ] {
-  let receipt_path = ($state_home | path join "noctalia" "theme-apply-receipt.json")
-  let receipt_guard = (guarded-runtime-file-state $receipt_path)
-  let receipt_raw = if $receipt_guard.state != "file" {
-    { ok: false, text: "" }
-  } else {
-    try { { ok: true, text: (open --raw $receipt_path) } } catch { { ok: false, text: "" } }
-  }
-  let receipt_document = if not $receipt_raw.ok {
-    { ok: false, value: {} }
-  } else {
-    parse-json-record $receipt_raw.text
-  }
-  let receipt_sha256 = if $receipt_document.ok {
-    $receipt_raw.text | hash sha256
-  } else {
-    ""
-  }
+  let receipt = (inspect-guarded-json-record ($state_home | path join "noctalia" "theme-apply-receipt.json"))
+  let receipt_ok = ($receipt.state == "ok")
+  let receipt_sha256 = if $receipt_ok { $receipt.raw | hash sha256 } else { "" }
+  let receipt_valid = ($receipt_ok and (theme-apply-receipt-valid $receipt.value))
   let receipt_matches_cache = (
-    $receipt_document.ok
-    and (theme-apply-receipt-valid $receipt_document.value)
-    and ($receipt_document.value.inspector_sha256 == $helper_sha256)
-    and ($receipt_document.value.frontier == $current_cache_frontier)
+    $receipt_valid
+    and ($receipt.value.inspector_sha256 == $helper_sha256)
+    and ($receipt.value.frontier == $current_cache_frontier)
   )
-  let receipt_check = if $receipt_guard.state == "absent" {
+  let receipt_check = if $receipt.state == "absent" {
     observation "Noctalia theme apply receipt" "UNPROVEN" "the render worker has not published a terminal receipt"
-  } else if $receipt_guard.state == "unsafe" {
+  } else if $receipt.state == "unreadable" {
+    observation "Noctalia theme apply receipt" "UNPROVEN" "the render worker receipt is unreadable"
+  } else if $receipt.state == "unsafe" {
     observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt is not a regular non-symlink file"
-  } else if not $receipt_document.ok {
+  } else if $receipt.state == "invalid" {
     observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt is invalid JSON"
-  } else if not (theme-apply-receipt-valid $receipt_document.value) {
+  } else if not $receipt_valid {
     observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt has an invalid schema, mode, palette, inspector, or frontier"
-  } else if ($receipt_document.value.inspector_sha256 != $helper_sha256) {
+  } else if ($receipt.value.inspector_sha256 != $helper_sha256) {
     observation "Noctalia theme apply receipt" "UNPROVEN" "the structurally valid receipt belongs to a different cache-inspector generation"
-  } else if ($receipt_document.value.frontier != $current_cache_frontier) {
+  } else if ($receipt.value.frontier != $current_cache_frontier) {
     observation "Noctalia theme apply receipt" "UNPROVEN" "the structurally valid receipt records a different cache frontier"
   } else {
     observation "Noctalia theme apply receipt" "PASS" "a terminal batch receipt sampled the active inspector and current cache frontier; request-start correlation, hook success, and live refresh remain unproven"
   }
 
-  let bootstrap_status_path = ($state_home | path join "noctalia" "theme-bootstrap-status.json")
-  let bootstrap_status_guard = (guarded-runtime-file-state $bootstrap_status_path)
-  let bootstrap_status_document = if $bootstrap_status_guard.state != "file" {
-    { ok: false, value: {} }
-  } else {
-    try { parse-json-record (open --raw $bootstrap_status_path) } catch { { ok: false, value: {} } }
-  }
+  let bootstrap = (inspect-guarded-json-record ($state_home | path join "noctalia" "theme-bootstrap-status.json"))
+  let bootstrap_valid = (($bootstrap.state == "ok") and (theme-bootstrap-status-valid $bootstrap.value))
   let bootstrap_status_matches = (
-    $bootstrap_status_document.ok
-    and (theme-bootstrap-status-valid $bootstrap_status_document.value)
+    $bootstrap_valid
     and $receipt_matches_cache
-    and ($bootstrap_status_document.value.inspector_sha256 == $helper_sha256)
-    and ($bootstrap_status_document.value.receipt_sha256 == $receipt_sha256)
-    and ($bootstrap_status_document.value.frontier == $current_cache_frontier)
+    and ($bootstrap.value.inspector_sha256 == $helper_sha256)
+    and ($bootstrap.value.receipt_sha256 == $receipt_sha256)
+    and ($bootstrap.value.frontier == $current_cache_frontier)
   )
-  let bootstrap_status_check = if $bootstrap_status_guard.state == "absent" {
+  let bootstrap_status_check = if $bootstrap.state == "absent" {
     observation "Noctalia theme bootstrap status" "UNPROVEN" "the bootstrap has not published a completed request frontier"
-  } else if $bootstrap_status_guard.state == "unsafe" {
+  } else if $bootstrap.state == "unreadable" {
+    observation "Noctalia theme bootstrap status" "UNPROVEN" "the bootstrap status is unreadable"
+  } else if $bootstrap.state == "unsafe" {
     observation "Noctalia theme bootstrap status" "FAIL" "the bootstrap status is not a regular non-symlink file"
-  } else if not $bootstrap_status_document.ok or not (theme-bootstrap-status-valid $bootstrap_status_document.value) {
+  } else if not $bootstrap_valid {
     observation "Noctalia theme bootstrap status" "FAIL" "the bootstrap status has invalid JSON or schema"
   } else if $bootstrap_status_matches {
     observation "Noctalia theme bootstrap status" "PASS" "current frontier matches inspector and receipt (upstream exposes no per-request queue ID)"
@@ -337,30 +336,16 @@ def workstation-receipt-and-bootstrap-observations [
     receipt_check: $receipt_check
     bootstrap_status_check: $bootstrap_status_check
     receipt_matches_cache: $receipt_matches_cache
-    receipt_document: $receipt_document
+    receipt_document: { ok: $receipt_ok, value: $receipt.value }
     bootstrap_status_matches: $bootstrap_status_matches
   }
 }
 
 def workstation-gtk-appearance-observation [
+  graphical_session: string
   receipt_matches_cache: bool
   receipt_document: record
 ] {
-  let graphical_session_result = if (command-exists "systemctl") {
-    ^systemctl --user is-active graphical-session.target | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "systemctl is absent from PATH" }
-  }
-  let graphical_session = if (
-    ($graphical_session_result.exit_code == 0)
-    and (($graphical_session_result.stdout | str trim) == "active")
-  ) {
-    "active"
-  } else if ($graphical_session_result.stdout | str trim) == "inactive" {
-    "inactive"
-  } else {
-    "unobservable"
-  }
   let gtk_theme_result = if ($graphical_session == "active") and (command-exists "gsettings") {
     ^gsettings get org.gnome.desktop.interface gtk-theme | complete
   } else {
@@ -392,14 +377,9 @@ def workstation-bat-observations [cache_states: list<record>, config_home: strin
     }
   } else {
     let config_text = try { { ok: true, value: (open --raw $bat_config) } } catch { { ok: false, value: "" } }
-    let selector_ok = (
-      $config_text.ok
-      and $bat_environment_ok
-      and (bat-theme-selector-valid $config_text.value)
-    )
     if not $config_text.ok {
       observation "Bat theme selector" "FAIL" "Bat's configuration is unreadable"
-    } else if $selector_ok {
+    } else if (bat-theme-selector-valid $config_text.value) {
       observation "Bat theme selector" "PASS" "the sole Bat theme selector is noctalia"
     } else {
       observation "Bat theme selector" "FAIL" "Bat must have one noctalia selector and no competing environment override"
@@ -470,6 +450,11 @@ def workstation-lazygit-observations [cache_states: list<record>, config_home: s
   let lazygit_config = ($lazygit_root | path join "config.yml")
   let lazygit_theme = ($lazygit_root | path join "themes" "noctalia.yml")
   let lazygit_theme_leaf = (inspect-rendered-file $lazygit_theme { |text| lazygit-theme-yaml-valid $text })
+  let parsed_theme = if $lazygit_theme_leaf.readable {
+    try { { ok: true, value: ($lazygit_theme_leaf.text | from yaml) } } catch { { ok: false, value: {} } }
+  } else {
+    { ok: false, value: {} }
+  }
   let lazygit_selector_check = if not ($lazygit_config | path exists) {
     if $lazygit_cache_observed {
       observation "Lazygit theme root" "FAIL" "cache artifacts exist but Lazygit's configuration is absent"
@@ -480,15 +465,6 @@ def workstation-lazygit-observations [cache_states: list<record>, config_home: s
     let parsed_config = try {
       { ok: true, value: (open --raw $lazygit_config | from yaml) }
     } catch {
-      { ok: false, value: {} }
-    }
-    let parsed_theme = if $lazygit_theme_leaf.readable {
-      try {
-        { ok: true, value: ($lazygit_theme_leaf.text | from yaml) }
-      } catch {
-        { ok: false, value: {} }
-      }
-    } else {
       { ok: false, value: {} }
     }
     let config_theme = try { $parsed_config.value.gui.theme } catch { {} }
@@ -534,7 +510,7 @@ def workstation-vesktop-observations [cache_states: list<record>, config_home: s
   } else if not ($vesktop_settings | path exists) {
     observation "Vesktop theme selector" "FAIL" "the Vencord settings document is absent"
   } else {
-    let parsed = try { { ok: true, value: (open $vesktop_settings) } } catch { { ok: false, value: {} } }
+    let parsed = try { parse-json-record (open --raw $vesktop_settings) } catch { { ok: false, value: {} } }
     let enabled_themes = try {
       $parsed.value.enabledThemes | each { |theme| $theme | into string }
     } catch {
@@ -570,7 +546,7 @@ def workstation-zed-observations [cache_states: list<record>, config_home: strin
   } else if not ($zed_settings | path exists) {
     observation "Zed theme selector" "FAIL" "the Zed settings document is absent"
   } else {
-    let parsed = try { { ok: true, value: (open $zed_settings) } } catch { { ok: false, value: {} } }
+    let parsed = try { parse-json-record (open --raw $zed_settings) } catch { { ok: false, value: {} } }
     let selector_ok = try {
       ($parsed.value.theme.mode == "system")
       and ($parsed.value.theme.dark == "Noctalia Dark")
@@ -608,7 +584,7 @@ def workstation-yazi-observations [cache_states: list<record>, config_home: stri
   } else if not ($yazi_settings | path exists) {
     observation "Yazi flavor selector" "FAIL" "the Yazi theme document is absent"
   } else {
-    let parsed = try { { ok: true, value: (open $yazi_settings) } } catch { { ok: false, value: {} } }
+    let parsed = try { { ok: true, value: (open --raw $yazi_settings | from toml) } } catch { { ok: false, value: {} } }
     let selector_ok = try {
       ($parsed.value.flavor.dark == "noctalia")
       and ($parsed.value.flavor.light == "noctalia")
@@ -760,7 +736,7 @@ def workstation-obsidian-observations [cache_states: list<record>] {
       if not ($appearance | path exists) {
         { ok: false }
       } else {
-        let parsed = try { { ok: true, value: (open $appearance) } } catch { { ok: false, value: {} } }
+        let parsed = try { parse-json-record (open --raw $appearance) } catch { { ok: false, value: {} } }
         let enabled = try { $parsed.value.enabledCssSnippets } catch { [] }
         let enabled_ok = try { $enabled | any { |snippet| $snippet == "noctalia" } } catch { false }
         { ok: ($parsed.ok and $enabled_ok) }
@@ -782,6 +758,7 @@ def workstation-theme-pipeline-observations [
   config_home: string
   cache_home: string
   state_home: string
+  graphical_session: string
 ] {
   let pinned = (workstation-pinned-theme-observations $config_home $state_home)
   let community_cache_root = ($state_home | path join "noctalia" "community-templates")
@@ -809,6 +786,7 @@ def workstation-theme-pipeline-observations [
     $helper_sha256
     $current_cache_frontier)
   let gtk_appearance_check = (workstation-gtk-appearance-observation
+    $graphical_session
     $receipt_state.receipt_matches_cache
     $receipt_state.receipt_document)
 

@@ -44,7 +44,7 @@ def main [
   let cache_home = ($env.XDG_CACHE_HOME? | default ($env.HOME | path join ".cache"))
   let state_home = ($env.XDG_STATE_HOME? | default ($env.HOME | path join ".local" "state"))
 
-  let common = (common-observations $target_host $repo $config_home $cache_home)
+  let common = (common-observations $target_host $uid $repo $config_home $cache_home)
   let host_checks = match $target_host {
     "neumann" | "torvalds" | "turing" => (
       workstation-observations $target_host $config_home $cache_home $state_home $common.expected_signing_key

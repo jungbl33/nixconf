@@ -2,6 +2,7 @@
 
 const known_hosts = ["neumann" "orion" "torvalds" "turing"]
 const t3_required_providers = ["codex" "antigravity" "claudeAgent"]
+const jj_expected_sign_on_push = '~signed() & mine() & (::bookmarks(exact:"main") | ::bookmarks(exact:"master") | ::bookmarks(exact:"trunk") | bookmarks())'
 
 def observation [name: string, status: string, detail: string] {
   {
@@ -80,6 +81,67 @@ def service-state-failed [state: record] {
   ($state.active == "failed") or ($state.service_result not-in ["" "success"])
 }
 
+def unit-active-running [state: record, --require-pid] {
+  (
+    $state.observable
+    and ($state.load == "loaded")
+    and ($state.active == "active")
+    and ($state.sub == "running")
+    and ((not $require_pid) or ($state.main_pid > 0))
+  )
+}
+
+def graphical-session-state [] {
+  let result = if (command-exists "systemctl") {
+    ^systemctl --user is-active graphical-session.target | complete
+  } else {
+    { exit_code: 127, stdout: "", stderr: "systemctl is absent from PATH" }
+  }
+  if ($result.exit_code == 0) and (($result.stdout | str trim) == "active") {
+    "active"
+  } else if ($result.stdout | str trim) == "inactive" {
+    "inactive"
+  } else {
+    "unobservable"
+  }
+}
+
+def user-linger-observation [uid: string] {
+  let linger_result = if (command-exists "loginctl") and ($uid | is-not-empty) {
+    ^loginctl show-user $uid --property=Linger --value | complete
+  } else {
+    { exit_code: 127, stdout: "", stderr: "loginctl or numeric user ID is unavailable" }
+  }
+  let linger_value = ($linger_result.stdout | str trim | str downcase)
+  if $linger_result.exit_code != 0 {
+    observation "User-manager persistence" "UNPROVEN" "login linger state is unobservable"
+  } else if $linger_value == "yes" {
+    observation "User-manager persistence" "PASS" "the user manager stays enabled independently of interactive sessions"
+  } else {
+    observation "User-manager persistence" "FAIL" "login linger is not enabled"
+  }
+}
+
+def ssh-key-identity [raw: string] {
+  let parts = ($raw | str trim | split row -r '\s+' | where { |part| $part | is-not-empty })
+  if ($parts | length) >= 2 {
+    $"($parts.0) ($parts.1)"
+  } else {
+    ""
+  }
+}
+
+def agent-exposes-signing-key [agent_stdout: string, expected_signing_key: string] {
+  let expected_id = (ssh-key-identity $expected_signing_key)
+  if ($expected_id | is-empty) {
+    false
+  } else {
+    $agent_stdout
+    | lines
+    | any { |line| (ssh-key-identity $line) == $expected_id }
+  }
+}
+
 def service-state-observation [name: string, state: record, accepted_substates: list<string>] {
   if not $state.observable {
     observation $name "UNPROVEN" $state.detail
@@ -118,6 +180,24 @@ def loopback-tcp-listener-state [port: int] {
     detail: (command-detail $socket)
     listener_count: ($listener_lines | length)
     loopback_only: ((($listener_lines | length) == 1) and (($loopback_lines | length) == 1))
+  }
+}
+
+def loopback-listener-observation [name: string, port: int, running: bool, --waiting] {
+  if not $running {
+    return (observation $name "UNPROVEN" "t3code.service is not running")
+  }
+  let listener = (loopback-tcp-listener-state $port)
+  if not $listener.observable {
+    observation $name "UNPROVEN" $listener.detail
+  } else if $waiting and ($listener.listener_count == 0) {
+    observation $name "UNPROVEN" $"the runner has not reached Electron and port ($port) is not ready"
+  } else if $waiting {
+    observation $name "FAIL" $"port ($port) is occupied while the declared service is still in its startup runner"
+  } else if $listener.loopback_only {
+    observation $name "PASS" $"port ($port) listens only on 127.0.0.1"
+  } else {
+    observation $name "FAIL" $"port ($port) is absent or has a non-loopback/additional listener"
   }
 }
 
@@ -230,6 +310,23 @@ def guarded-runtime-file-state [path: string] {
   }
 }
 
+def inspect-guarded-json-record [path: string] {
+  let guard = (guarded-runtime-file-state $path)
+  if $guard.state != "file" {
+    return { state: $guard.state, raw: "", value: {} }
+  }
+  let raw_read = try { { ok: true, text: (open --raw $path) } } catch { { ok: false, text: "" } }
+  if not $raw_read.ok {
+    return { state: "unreadable", raw: "", value: {} }
+  }
+  let parsed = (parse-json-record $raw_read.text)
+  if not $parsed.ok {
+    { state: "invalid", raw: $raw_read.text, value: {} }
+  } else {
+    { state: "ok", raw: $raw_read.text, value: $parsed.value }
+  }
+}
+
 def result-exit-code [checks: list<record>] {
   if not ($checks | where status == "FAIL" | is-empty) {
     1
@@ -290,12 +387,11 @@ def t3-connect-status-observation [name: string, state_dir: string] {
 def jj-publication-signing-observation [extra_configs: list<string>] {
   # Query outside the repository so this observation cannot snapshot it.
   let key = "revsets.git-sign-on-push"
-  let expected = '~signed() & mine() & (::bookmarks(exact:"main") | ::bookmarks(exact:"master") | ::bookmarks(exact:"trunk") | bookmarks())'
   let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
   if $result.exit_code != 0 {
     observation "JJ publication signing" "UNPROVEN" (command-detail $result)
-  } else if ($result.stdout | str trim) == $expected {
-    observation "JJ publication signing" "PASS" $"($key)=($expected)"
+  } else if ($result.stdout | str trim) == $jj_expected_sign_on_push {
+    observation "JJ publication signing" "PASS" $"($key)=($jj_expected_sign_on_push)"
   } else {
     observation "JJ publication signing" "FAIL" (command-detail $result)
   }
@@ -363,47 +459,47 @@ def jj-signing-observations [repo: string, config_home: string] {
   }
 }
 def t3-providers-observation [name: string, settings_path: string, required_providers: list<string>] {
-  let guard = (guarded-runtime-file-state $settings_path)
-  if $guard.state == "absent" {
+  let inspected = (inspect-guarded-json-record $settings_path)
+  if $inspected.state == "absent" {
     observation $name "UNPROVEN" "T3 settings.json is absent"
-  } else if $guard.state == "unsafe" {
+  } else if $inspected.state == "unreadable" {
+    observation $name "UNPROVEN" "T3 settings.json is unreadable"
+  } else if $inspected.state == "unsafe" {
     observation $name "FAIL" "T3 settings.json is not a regular non-symlink file"
+  } else if $inspected.state == "invalid" {
+    observation $name "FAIL" "T3 settings.json is invalid JSON"
   } else {
-    let parsed = (parse-json-record (try { open --raw $settings_path } catch { "" }))
-    if not $parsed.ok {
-      observation $name "FAIL" "T3 settings.json is invalid JSON"
+    let instances = (try { $inspected.value.providerInstances? | default {} } catch { {} })
+    let invalid = if not (($instances | describe) | str starts-with "record") {
+      $required_providers
     } else {
-      let instances = (try { $parsed.value.providerInstances? | default {} } catch { {} })
-      let invalid = if not (($instances | describe) | str starts-with "record") {
-        $required_providers
-      } else {
-        $required_providers | where { |provider|
-          let entry = ($instances | get -o $provider)
-          if ($entry == null) or not (($entry | describe) | str starts-with "record") {
-            true
+      $required_providers | where { |provider|
+        let entry = ($instances | get -o $provider)
+        if ($entry == null) or not (($entry | describe) | str starts-with "record") {
+          true
+        } else {
+          let driver = (try { $entry.driver? | default "" | into string } catch { "" })
+          let enabled = (try { ($entry.enabled? | default false) == true } catch { false })
+          let bin = (try { $entry.config?.binaryPath? | default "" | into string } catch { "" })
+          let exe_ok = if ($bin | str starts-with "/nix/store/") {
+            (^test -x $bin | complete).exit_code == 0
           } else {
-            let driver = (try { $entry.driver? | default "" | into string } catch { "" })
-            let enabled = (try { ($entry.enabled? | default false) == true } catch { false })
-            let bin = (try { $entry.config?.binaryPath? | default "" | into string } catch { "" })
-            let exe_ok = if ($bin | str starts-with "/nix/store/") {
-              (^test -x $bin | complete).exit_code == 0
-            } else {
-              false
-            }
-            not (($driver == $provider) and $enabled and $exe_ok)
+            false
           }
+          not (($driver == $provider) and $enabled and $exe_ok)
         }
       }
-      if ($invalid | is-empty) {
-        observation $name "PASS" $"($required_providers | str join ', ') enabled with executable Nix store binaries"
-      } else {
-        observation $name "FAIL" $"invalid or disabled providers: ($invalid | str join ', ')"
-      }
+    }
+    if ($invalid | is-empty) {
+      observation $name "PASS" $"($required_providers | str join ', ') enabled with executable Nix store binaries"
+    } else {
+      observation $name "FAIL" $"invalid or disabled providers: ($invalid | str join ', ')"
     }
   }
 }
 def common-observations [
   target_host: string
+  uid: string
   repo: string
   config_home: string
   cache_home: string
@@ -491,6 +587,7 @@ def common-observations [
     }
   }
 
+  let linger_check = (user-linger-observation $uid)
   let tailscale_checks = (tailscale-observations $target_host)
 
   let common_checks = (
@@ -501,7 +598,7 @@ def common-observations [
       $ownership_check
     ]
     ++ $jj_signing.checks
-    ++ [$user_units_check]
+    ++ [$linger_check $user_units_check]
     ++ $tailscale_checks
   )
 

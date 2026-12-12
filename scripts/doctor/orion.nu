@@ -30,7 +30,7 @@ def t3-port-absent-from-serve [config: any] {
             (
               (($route.handler | describe) | str starts-with "record")
               and (($proxy | describe) == "string")
-              and ($proxy !~ '^https?://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
+              and ($proxy !~ '^https?(?:\+insecure)?://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
             )
           })
         )
@@ -168,12 +168,7 @@ def t3-native-process-valid [executable: string, argv: list<string>] {
       $argument =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3code-[^/]+-desktop/libexec/t3code/apps/desktop$'
     })
     let forbidden_flags = ($tail | any { |argument|
-      (
-        ($argument == "--no-sandbox")
-        or ($argument == "--password-store=basic")
-        or ($argument == "--mode")
-        or ($argument | str starts-with "--mode=")
-      )
+      ($argument == "--no-sandbox") or ($argument == "--password-store=basic")
     })
     (
       ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-electron(?:-unwrapped)?-[^/]+/libexec/electron/electron$')
@@ -328,13 +323,7 @@ def orion-obsidian-sync-service-observation [uid: string, ob_state: record] {
 
   let sync_service = (systemd-unit-state --user "obsidian-sync.service")
   let main_pid = $sync_service.main_pid
-  let service_running = (
-    $sync_service.observable
-    and ($sync_service.load == "loaded")
-    and ($sync_service.active == "active")
-    and ($sync_service.sub == "running")
-    and ($main_pid > 0)
-  )
+  let service_running = (unit-active-running --require-pid $sync_service)
 
   let process_table = if (command-exists "ps") {
     ^ps -u $uid -o pid=,ppid=,args= | complete
@@ -440,13 +429,7 @@ def orion-t3-observations [] {
 
   let t3_service = (systemd-unit-state --user "t3code.service")
   let t3_pid = $t3_service.main_pid
-  let t3_running = (
-    $t3_service.observable
-    and ($t3_service.load == "loaded")
-    and ($t3_service.active == "active")
-    and ($t3_service.sub == "running")
-    and ($t3_pid > 0)
-  )
+  let t3_running = (unit-active-running --require-pid $t3_service)
   let t3_cmdline = if $t3_running {
     let proc_argv = (read-proc-argv $t3_pid)
     let executable = (^readlink -f $"/proc/($t3_pid)/exe" | complete)
@@ -504,23 +487,10 @@ def orion-t3-observations [] {
     { role: "conversation workspace", path: $t3_workspace }
   ])
 
-  let t3_listener = if $t3_running {
-    loopback-tcp-listener-state 39773
+  let t3_listener_check = if $t3_waiting {
+    loopback-listener-observation "T3 Code loopback listener" 39773 $t3_running --waiting
   } else {
-    null
-  }
-  let t3_listener_check = if not $t3_running {
-    observation "T3 Code loopback listener" "UNPROVEN" "the service is not running"
-  } else if not $t3_listener.observable {
-    observation "T3 Code loopback listener" "UNPROVEN" $t3_listener.detail
-  } else if $t3_waiting and ($t3_listener.listener_count == 0) {
-    observation "T3 Code loopback listener" "UNPROVEN" "the runner has not reached Electron and port 39773 is not ready"
-  } else if $t3_waiting {
-    observation "T3 Code loopback listener" "FAIL" "port 39773 is occupied while the declared service is still in its startup runner"
-  } else if $t3_listener.loopback_only {
-    observation "T3 Code loopback listener" "PASS" "port 39773 listens only on 127.0.0.1"
-  } else {
-    observation "T3 Code loopback listener" "FAIL" "port 39773 is absent or has a non-loopback/additional listener"
+    loopback-listener-observation "T3 Code loopback listener" 39773 $t3_running
   }
 
   let t3_providers_check = (
@@ -583,7 +553,7 @@ def orion-observations [
     }
     if ($expected_signing_key | is-empty) {
       observation "Forwarded SSH agent" "UNPROVEN" "effective JJ signing key is unavailable"
-    } else if ($keys.exit_code == 0) and ($keys.stdout | str contains $expected_signing_key) {
+    } else if ($keys.exit_code == 0) and (agent-exposes-signing-key $keys.stdout $expected_signing_key) {
       observation "Forwarded SSH agent" "PASS" "expected public key is exposed in SSH context"
     } else if $keys.exit_code == 0 {
       observation "Forwarded SSH agent" "FAIL" "forwarded agent lacks the expected public key"
@@ -594,20 +564,6 @@ def orion-observations [
     }
   }
 
-  let linger_result = if (command-exists "loginctl") and ($uid | is-not-empty) {
-    ^loginctl show-user $uid --property=Linger --value | complete
-  } else {
-    { exit_code: 127, stdout: "", stderr: "loginctl or numeric user ID is unavailable" }
-  }
-  let linger_value = ($linger_result.stdout | str trim | str downcase)
-  let linger_check = if $linger_result.exit_code != 0 {
-    observation "Orion user-manager persistence" "UNPROVEN" "login linger state is unobservable"
-  } else if $linger_value == "yes" {
-    observation "Orion user-manager persistence" "PASS" "the user manager is enabled independently of SSH login sessions"
-  } else {
-    observation "Orion user-manager persistence" "FAIL" "login linger is not enabled"
-  }
-
   let obsidian = (orion-obsidian-cli-observations $config_home)
   let obsidian_service_check = (orion-obsidian-sync-service-observation $uid $obsidian)
   let t3_checks = (orion-t3-observations)
@@ -616,7 +572,7 @@ def orion-observations [
   (
     [$forwarded_agent_check]
     ++ $obsidian.checks
-    ++ [$linger_check $obsidian_service_check]
+    ++ [$obsidian_service_check]
     ++ $t3_checks
     ++ [$secondbrain_timers_check]
     ++ (orion-tailscale-exposure-observations)

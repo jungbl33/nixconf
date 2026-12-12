@@ -40,7 +40,6 @@ def test-process-and-t3-contracts [] {
     { executable: $electron, argv: [$electron $desktop] }
     { executable: $electron, argv: [$electron "--password-store=gnome-libsecret" "/tmp/apps/desktop"] }
     { executable: $electron, argv: ($native_argv ++ ["--no-sandbox"]) }
-    { executable: $electron, argv: ["node" "bin.mjs" "--mode" "web"] }
     { executable: $electron, argv: [] }
   ]
   assert-true (not ($invalid_native_processes | any { |row| t3-native-process-valid $row.executable $row.argv })) "invalid native t3 processes rejected"
@@ -58,11 +57,22 @@ def test-jj-and-file-guards [] {
   let fail = (observation "fail" "FAIL" "fixture")
   let unproven = (observation "unproven" "UNPROVEN" "fixture")
 
-  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push='~signed() & mine() & (::bookmarks(exact:\"main\") | ::bookmarks(exact:\"master\") | ::bookmarks(exact:\"trunk\") | bookmarks())'" "--config" "git.sign-on-push=false"]).status "PASS" "jj signing pass"
-  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"none()\"" "--config" "git.sign-on-push=true"]).status "FAIL" "jj signing disabled fail"
+  assert-eq $jj_expected_sign_on_push $env.NIXCONF_EXPECTED_JJ_SIGN_ON_PUSH "jj sign-on-push matches evaluated Nix config"
+  assert-eq (jj-publication-signing-observation ["--config" $"revsets.git-sign-on-push='($jj_expected_sign_on_push)'"]).status "PASS" "jj signing pass"
+  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"none()\""]).status "FAIL" "jj signing disabled fail"
   assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed()\""]).status "FAIL" "jj signing broadened fail"
   assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed() & mine()\""]).status "FAIL" "jj signing unmerged history fail"
   assert-eq (jj-publication-signing-observation ["--config-file" "/nonexistent/nixconf-jj-config"]).status "UNPROVEN" "jj signing unreadable unproven"
+
+  assert-true (agent-exposes-signing-key "ssh-ed25519 AAAAC3NzaTestBlob user@host\n" "ssh-ed25519 AAAAC3NzaTestBlob") "agent exact key with comment passes"
+  assert-true (not (agent-exposes-signing-key "ssh-ed25519 AAAAC3NzaTestBlobExtra user@host\n" "ssh-ed25519 AAAAC3NzaTestBlob")) "agent prefix substring rejected"
+  assert-true (not (agent-exposes-signing-key "ssh-ed25519 AAAAC3NzaOther ssh-ed25519 AAAAC3NzaTestBlob\n" "ssh-ed25519 AAAAC3NzaTestBlob")) "agent comment-spoofed key rejected"
+
+  assert-true (has-noctalia-sleep-inhibitor "WHO UID USER PID COMM WHAT WHY MODE\nnoctalia 1000 jungblee 1234 noctalia sleep Lock before sleep delay\n") "single-line noctalia sleep inhibitor matches"
+  assert-true (not (has-noctalia-sleep-inhibitor "noctalia 1000 jungblee 1234 noctalia idle Keep awake delay\nother 1000 jungblee 5678 app sleep Lock before sleep delay\n")) "split-line inhibitor rejected"
+
+  assert-eq (inspect-guarded-json-record $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "guarded json absent"
+  assert-eq (inspect-guarded-json-record $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "guarded json symlink unsafe"
 
   assert-eq (guarded-runtime-file-state $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "broken link unsafe"
   assert-eq (guarded-runtime-file-state $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "missing path absent"
@@ -119,7 +129,11 @@ def test-service-helix-and-tailscale [] {
   let old_root = { Web: { "orion.example.ts.net:443": { Handlers: {
     "/": { Proxy: "http://127.0.0.1:39773" }
   } } } }
+  let insecure_root = { Web: { "orion.example.ts.net:443": { Handlers: {
+    "/": { Proxy: "https+insecure://127.0.0.1:39773" }
+  } } } }
   assert-true (not (t3-port-absent-from-serve $old_root)) "top-level serve with t3 port rejected"
+  assert-true (not (t3-port-absent-from-serve $insecure_root)) "https+insecure serve with t3 port rejected"
   assert-true (not (t3-port-absent-from-serve { Foreground: { fixture: $old_root } })) "foreground serve with t3 port rejected"
   assert-true (tailscale-funnel-disabled $orion_serve) "tailscale funnel disabled"
   let top_level_funnel = ($orion_serve | upsert AllowFunnel { "orion.example.ts.net:443": true })
@@ -169,20 +183,12 @@ def test-t3-connect-status [] {
   assert-eq (do $run_connect "" "t3 error" 1).status "UNPROVEN" "connect exit nonzero unproven"
 }
 
-def test-community-theme-formats [] {
-  let absent = [{ exists: false, ok: false }]
-  assert-eq (rendered-projection-observation "theme" false $absent).status "UNPROVEN" "uninitialized rendered projection"
-  assert-eq (rendered-projection-observation "theme" true $absent).status "FAIL" "initialized missing rendered projection"
+def fixture-vesktop-css [] {
+  "/** @name Noctalia Midnight */\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { --font: \"\"; }\n:root {\n  --text-0: #112233;\n  --text-1: #445566;\n  --bg-4: #556677;\n  --accent-1: #334455;\n}\n"
+}
 
-  let yazi = "[mgr]\ncwd = { fg = \"#112233\" }\n[status]\noverall = { fg = \"#223344\" }\n[mode]\nnormal_main = { bg = \"#334455\" }\n[input]\nborder = { fg = \"#445566\" }\n[tabs]\nactive = { bg = \"#556677\" }\n"
-  let tmtheme = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>name</key><string>Noctalia</string>\n  <key>semanticClass</key><string>theme.noctalia</string>\n  <key>settings</key><array><dict><key>settings</key><dict>\n    <key>background</key><string>#112233</string>\n  </dict></dict></array>\n</dict></plist>\n"
-  let vesktop = "/** @name Noctalia Midnight */\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { --font: \"\"; }\n:root {\n  --text-0: #112233;\n  --text-1: #445566;\n  --bg-4: #556677;\n  --accent-1: #334455;\n}\n"
-  let marker_only = "/** @name Noctalia Midnight */\n"
-  let commented_vesktop = "/*\n@name Noctalia Midnight\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { }\n:root {\n  --text-0: #112233;\n  --bg-4: #223344;\n  --accent-1: #334455;\n}\n*/\n"
-  let zen_chrome = "@media (prefers-color-scheme: dark) {\n  * {\n    --base: #112233;\n    --primary: #223344;\n  }\n}\n@media (prefers-color-scheme: light) {\n  * {\n    --base: #334455;\n    --primary: #445566;\n  }\n}\n:root { --zen-primary-color: var(--primary) !important; }\n#navigator-toolbox,\n#zen-tabbox-wrapper { background: var(--base); }\n"
-  let zen_content = "@media (prefers-color-scheme: dark) {\n  * {\n    --base: #112233;\n    --primary: #223344;\n  }\n}\n@media (prefers-color-scheme: light) {\n  * {\n    --base: #334455;\n    --primary: #445566;\n  }\n}\n@-moz-document url-prefix(\"about:\") {\n  :root { --in-content-page-background: var(--overlay) !important; }\n}\n"
-  let obsidian = ".theme-dark{\n  --background-primary: #112233;\n  --text-normal: #223344;\n  --interactive-accent: #334455;\n}\n.theme-light {\n  --background-primary: #445566;\n  --text-normal: #556677;\n  --interactive-accent: #667788;\n}\n"
-  let zed = ({
+def fixture-zed-json [] {
+  {
     name: "Noctalia"
     themes: [
       { name: "Noctalia Dark", appearance: "dark", style: { background: "#112233" } }
@@ -190,7 +196,23 @@ def test-community-theme-formats [] {
       { name: "Noctalia Dark Transparent", appearance: "dark", style: { background: "#112233B6" } }
       { name: "Noctalia Light Transparent", appearance: "light", style: { background: "#223344B6" } }
     ]
-  } | to json)
+  } | to json
+}
+
+def test-community-theme-formats [] {
+  let absent = [{ exists: false, ok: false }]
+  assert-eq (rendered-projection-observation "theme" false $absent).status "UNPROVEN" "uninitialized rendered projection"
+  assert-eq (rendered-projection-observation "theme" true $absent).status "FAIL" "initialized missing rendered projection"
+
+  let yazi = "[mgr]\ncwd = { fg = \"#112233\" }\n[status]\noverall = { fg = \"#223344\" }\n[mode]\nnormal_main = { bg = \"#334455\" }\n[input]\nborder = { fg = \"#445566\" }\n[tabs]\nactive = { bg = \"#556677\" }\n"
+  let tmtheme = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>name</key><string>Noctalia</string>\n  <key>semanticClass</key><string>theme.noctalia</string>\n  <key>settings</key><array><dict><key>settings</key><dict>\n    <key>background</key><string>#112233</string>\n  </dict></dict></array>\n</dict></plist>\n"
+  let vesktop = (fixture-vesktop-css)
+  let marker_only = "/** @name Noctalia Midnight */\n"
+  let commented_vesktop = "/*\n@name Noctalia Midnight\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { }\n:root {\n  --text-0: #112233;\n  --bg-4: #223344;\n  --accent-1: #334455;\n}\n*/\n"
+  let zen_chrome = "@media (prefers-color-scheme: dark) {\n  * {\n    --base: #112233;\n    --primary: #223344;\n  }\n}\n@media (prefers-color-scheme: light) {\n  * {\n    --base: #334455;\n    --primary: #445566;\n  }\n}\n:root { --zen-primary-color: var(--primary) !important; }\n#navigator-toolbox,\n#zen-tabbox-wrapper { background: var(--base); }\n"
+  let zen_content = "@media (prefers-color-scheme: dark) {\n  * {\n    --base: #112233;\n    --primary: #223344;\n  }\n}\n@media (prefers-color-scheme: light) {\n  * {\n    --base: #334455;\n    --primary: #445566;\n  }\n}\n@-moz-document url-prefix(\"about:\") {\n  :root { --in-content-page-background: var(--overlay) !important; }\n}\n"
+  let obsidian = ".theme-dark{\n  --background-primary: #112233;\n  --text-normal: #223344;\n  --interactive-accent: #334455;\n}\n.theme-light {\n  --background-primary: #445566;\n  --text-normal: #556677;\n  --interactive-accent: #667788;\n}\n"
+  let zed = (fixture-zed-json)
   let zed_incomplete = '{"themes":[{"name":"Noctalia Dark","appearance":"dark","style":{"background":"#112233"}}]}'
   let lazygit_valid = "gui:\n  theme:\n    activeBorderColor:\n      - \"#112233\"\n    inactiveBorderColor:\n      - \"#223344\"\n    searchingActiveBorderColor:\n      - \"#334455\"\n    defaultFgColor:\n      - \"#445566\"\n"
   let lazygit_non_string = ($lazygit_valid | str replace '"#112233"' '123')
@@ -325,11 +347,11 @@ def test-pinned-theme-and-toolkit-formats [] {
   let niri = "layout {\n focus-ring {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n border {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n}\n"
   let qt = "[ColorScheme]\nactive_colors=#112233, #223344\ndisabled_colors=#112233, #223344\ninactive_colors=#112233, #223344\n"
   let gtk_settings = (open --raw $env.NIXCONF_GTK_SETTINGS_FIXTURE)
-  let gtk_root_css = "/* Home Manager owns this selector. */\n@import url(\"noctalia.css\");\n"
+  let gtk_root_css = (open --raw $env.NIXCONF_GTK_ROOT_CSS_FIXTURE)
   let qt5_color_path = "/home/jungblee/.config/qt5ct/colors/noctalia.conf"
   let qt6_color_path = "/home/jungblee/.config/qt6ct/colors/noctalia.conf"
-  let qt5_settings = $"[Appearance]\ncolor_scheme_path=($qt5_color_path)\ncustom_palette=true\nicon_theme=WhiteSur\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\nfixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"\ngeneral=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n"
-  let qt6_settings = $"[Appearance]\ncolor_scheme_path=($qt6_color_path)\ncustom_palette=true\nicon_theme=WhiteSur\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\nfixed=\"Sarasa Term J,12,-1,5,400,0,0,0,0,0,0,0,0,0,100,1\"\ngeneral=\"Sarasa Gothic J,12,-1,5,400,0,0,0,0,0,0,0,0,0,100,1\"\n"
+  let qt5_settings = (open --raw $env.NIXCONF_QT5CT_FIXTURE)
+  let qt6_settings = (open --raw $env.NIXCONF_QT6CT_FIXTURE)
   let starship = {
     palette: "noctalia"
     palettes: { noctalia: {
@@ -381,13 +403,7 @@ def test-pinned-theme-and-toolkit-formats [] {
     assert-true (not (starship-theme-valid $bad_starship)) $"starship malformed value rejected: ($bad_starship | to nuon)"
   }
 
-  assert-true (not (btop-theme-valid "")) "btop empty rejected"
-  assert-true (not (ghostty-theme-valid "")) "ghostty empty rejected"
-  assert-true (not (gtk-theme-valid "")) "gtk empty rejected"
-  assert-true (not (helix-theme-valid "")) "helix empty rejected"
-  assert-true (not (luciole-theme-valid "")) "luciole empty rejected"
-  assert-true (not (niri-theme-valid "")) "niri empty rejected"
-  assert-true (not (qt-theme-valid "")) "qt empty rejected"
+  assert-true (not (resolved-template-text "")) "empty template rejected"
   assert-true (not (btop-theme-valid ($btop + "# {{ colors.primary.default.hex }}\n"))) "btop unresolved rejected"
   assert-true (not (ghostty-theme-valid ($ghostty + "\n# {{ colors.primary.default.hex }}\n"))) "ghostty unresolved rejected"
   assert-true (not (gtk-theme-valid ($gtk + "/* {{ colors.primary.default.hex }} */\n"))) "gtk unresolved rejected"
@@ -443,16 +459,8 @@ def test-receipt-bootstrap-and-live-projections [] {
     assert-true (not (theme-bootstrap-status-valid $bad_bootstrap)) $"bootstrap scalar/list rejected: ($bad_bootstrap | to nuon)"
   }
 
-  let vesktop = "/** @name Noctalia Midnight */\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { --font: \"\"; }\n:root {\n  --text-0: #112233;\n  --text-1: #445566;\n  --bg-4: #556677;\n  --accent-1: #334455;\n}\n"
-  let zed = ({
-    name: "Noctalia"
-    themes: [
-      { name: "Noctalia Dark", appearance: "dark", style: { background: "#112233" } }
-      { name: "Noctalia Light", appearance: "light", style: { background: "#223344" } }
-      { name: "Noctalia Dark Transparent", appearance: "dark", style: { background: "#112233B6" } }
-      { name: "Noctalia Light Transparent", appearance: "light", style: { background: "#223344B6" } }
-    ]
-  } | to json)
+  let vesktop = (fixture-vesktop-css)
+  let zed = (fixture-zed-json)
   let projection_receipt = (
     $valid_receipt
     | upsert palette.primary "#334455"

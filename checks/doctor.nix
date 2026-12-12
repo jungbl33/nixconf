@@ -1,12 +1,11 @@
-{ pkgs }:
+{ pkgs, torvalds }:
 let
-  gtkSettingsFixture = pkgs.writeText "doctor-gtk-settings.ini" ''
-    [Settings]
-    gtk-cursor-theme-name=Maple
-    gtk-cursor-theme-size=64
-    gtk-font-name=Sarasa Gothic J 12
-    gtk-icon-theme-name=WhiteSur
-  '';
+  torvaldsHome = torvalds.config.home-manager.users.jungblee;
+  gtkSettingsFixture = torvaldsHome.xdg.configFile."gtk-3.0/settings.ini".source;
+  gtkRootCssFixture = torvaldsHome.xdg.configFile."gtk-3.0/gtk.css".source;
+  qt5ctFixture = torvaldsHome.xdg.configFile."qt5ct/qt5ct.conf".source;
+  qt6ctFixture = torvaldsHome.xdg.configFile."qt6ct/qt6ct.conf".source;
+  expectedJjSignOnPush = torvaldsHome.programs.jujutsu.settings.revsets."git-sign-on-push";
 in
 pkgs.runCommand "nixconf-doctor-syntax"
   {
@@ -16,6 +15,10 @@ pkgs.runCommand "nixconf-doctor-syntax"
       pkgs.python3
     ];
     NIXCONF_GTK_SETTINGS_FIXTURE = gtkSettingsFixture;
+    NIXCONF_GTK_ROOT_CSS_FIXTURE = gtkRootCssFixture;
+    NIXCONF_QT5CT_FIXTURE = qt5ctFixture;
+    NIXCONF_QT6CT_FIXTURE = qt6ctFixture;
+    NIXCONF_EXPECTED_JJ_SIGN_ON_PUSH = expectedJjSignOnPush;
     NIXCONF_JQ_EXE = pkgs.lib.getExe pkgs.jq;
     NIXCONF_COMMUNITY_CACHE_INSPECTOR = ../home/desktop/theme/community-cache-ready.py;
     NIXCONF_COMMUNITY_INVENTORY = builtins.toJSON (

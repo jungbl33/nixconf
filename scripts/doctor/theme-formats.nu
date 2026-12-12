@@ -1,16 +1,5 @@
 # Noctalia theme, toolkit, receipt, and community-template format validators.
 
-const noctalia_community_template_ids = [
-  "bat"
-  "discord"
-  "fastfetch"
-  "lazygit"
-  "obsidian"
-  "yazi"
-  "zed"
-  "zen-browser"
-]
-
 def resolved-template-text [text: string] {
   let unresolved = [
     ($text =~ '\{\{[^{}\n]+\}\}')
@@ -483,21 +472,24 @@ def qtct-settings-valid [text: string, expected_color_path: string, qt_version: 
     } else {
       let fields = ($values | first | str trim --char '"' | split row ",")
       let field_count = ($fields | length)
-      # Qt 6 interprets weight on the OpenType scale only in its extended format.
-      let weight = if ($qt_version == 6) and ($field_count >= 16) { "400" } else { "50" }
       let valid_shape = if $qt_version == 5 { $field_count in [10 11] } else { $field_count in 10..17 }
-      let size = try { $fields | get 1 | into float } catch { 0 }
-      let pixels = try { $fields | get 2 | into int } catch { 1 }
-      let style_name = if $field_count in [11 17] { $fields | last } else { "" }
-      (
-        $valid_shape
-        and (($fields | first) == $entry.family)
-        and ($size == 12)
-        and ($pixels <= 0)
-        and (($fields | get 4) == $weight)
-        and (($fields | get 5) == "0")
-        and ($style_name in ["" "Regular"])
-      )
+      if not $valid_shape {
+        false
+      } else {
+        # Qt 6 interprets weight on the OpenType scale only in its extended format.
+        let weight = if ($qt_version == 6) and ($field_count >= 16) { "400" } else { "50" }
+        let size_ok = try { (($fields | get 1 | into float) == 12) } catch { false }
+        let pixels_ok = try { (($fields | get 2 | into int) <= 0) } catch { false }
+        let style_name = if $field_count in [11 17] { $fields | last } else { "" }
+        (
+          (($fields | first) == $entry.family)
+          and $size_ok
+          and $pixels_ok
+          and (($fields | get 4) == $weight)
+          and (($fields | get 5) == "0")
+          and ($style_name in ["" "Regular"])
+        )
+      }
     }
   })
   (
