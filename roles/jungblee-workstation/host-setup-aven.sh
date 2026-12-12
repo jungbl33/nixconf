@@ -81,16 +81,42 @@ if [[ "$mode" == "invite" ]]; then
 fi
 
 # Desktop can host the database while a running daemon waits to take over.
-daemon_running() {
-  local report
-  report="$("$AVEN_BIN" daemon status --json)" || return 1
-  jq -es --arg program "$DAEMON_PROGRAM" '
-    length == 1 and (.[0] | type == "object"
-      and .version == 1 and .installed == true and .loaded == true and .running == true
-      and ((.paths | type) == "object" and .paths.program == $program)
-      and .executable_matches == true
-      and (.state == "healthy" or .state == "waiting"))
-  ' <<<"$report" >/dev/null
+# Classify daemon status into healthy, repairable, or unobservable so failed
+# probes or unknown schemas never trigger blind auto-repair.
+inspect_daemon_status() {
+  local report="" verdict=""
+  if ! report="$("$AVEN_BIN" daemon status --json)"; then
+    printf 'unobservable\n'
+    return 0
+  fi
+  if verdict="$(jq -ers --arg program "$DAEMON_PROGRAM" '
+    if length == 1 and (.[0] | type == "object") then
+      .[0]
+      | if .version == 1
+          and (.installed | type == "boolean")
+          and (.loaded | type == "boolean")
+          and (.running | type == "boolean")
+          and (.executable_matches | type == "boolean")
+          and (.paths | type == "object")
+          and ((.paths.program // null) | type == "null" or type == "string")
+          and (.state | type == "string")
+        then
+          if .installed == true and .loaded == true and .running == true
+            and .paths.program == $program
+            and .executable_matches == true
+            and (.state == "healthy" or .state == "waiting")
+          then "healthy"
+          else "repairable"
+          end
+        else "unobservable"
+        end
+    else "unobservable"
+    end
+  ' <<<"$report" 2>/dev/null)"; then
+    printf '%s\n' "$verdict"
+  else
+    printf 'unobservable\n'
+  fi
 }
 
 if [[ "$mode" != "daemon-only" ]]; then
@@ -102,11 +128,20 @@ if [[ "$mode" != "daemon-only" ]]; then
     printf 'sync.enabled: %s\n' "${sync_enabled:-unset}"
     "$AVEN_BIN" sync status
     [[ "$state" == "ready" && "$sync_enabled" == "true" ]] || exit 1
-    if ! daemon_running; then
-      printf 'host-setup-aven: check "aven daemon status" or run --daemon-only to repair the service.\n' >&2
-      exit 1
-    fi
-    exit 0
+    daemon_state="$(inspect_daemon_status)"
+    case "$daemon_state" in
+      healthy)
+        exit 0
+        ;;
+      repairable)
+        printf 'host-setup-aven: check "aven daemon status" or run --daemon-only to repair the service.\n' >&2
+        exit 1
+        ;;
+      *)
+        printf 'host-setup-aven: cannot observe daemon status from "aven daemon status --json".\n' >&2
+        exit 1
+        ;;
+    esac
   fi
 
   case "$state" in
@@ -115,7 +150,12 @@ if [[ "$mode" != "daemon-only" ]]; then
         "$AVEN_BIN" sync setup
       else
         sync_enabled="$("$AVEN_BIN" config get sync.enabled | tr -d '[:space:]')"
-        if [[ "$sync_enabled" == "true" ]] && daemon_running; then
+        daemon_state="$(inspect_daemon_status)"
+        if [[ "$daemon_state" == "unobservable" ]]; then
+          printf 'host-setup-aven: cannot observe daemon status; refusing automatic repair. Check "aven daemon status" or run --daemon-only.\n' >&2
+          exit 1
+        fi
+        if [[ "$sync_enabled" == "true" && "$daemon_state" == "healthy" ]]; then
           printf 'Aven client sync is already configured and its daemon is running.\n'
           exit 0
         fi
