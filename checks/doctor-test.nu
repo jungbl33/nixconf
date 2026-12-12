@@ -110,13 +110,15 @@ def test-file-guards-and-exit-codes [tmp: string] {
   assert-eq (guarded-runtime-file-state $env.NIXCONF_GTK_SETTINGS_FIXTURE).state "file" "regular file state"
 
   let gtk_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_FIXTURE { |text| gtk-settings-valid $text })
-  assert-true ($gtk_rendered.exists and $gtk_rendered.readable and $gtk_rendered.ok) "inspect-rendered-file accepts regular file"
+  assert-eq $gtk_rendered.state "ok" "inspect-rendered-file accepts regular file"
   let gtk_symlink_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_LINK { |text| gtk-settings-valid $text })
-  assert-true ($gtk_symlink_rendered.exists and (not $gtk_symlink_rendered.readable) and (not $gtk_symlink_rendered.ok)) "inspect-rendered-file rejects symlink"
+  assert-eq $gtk_symlink_rendered.state "unsafe" "inspect-rendered-file rejects symlink as unsafe"
   let broken_rendered = (inspect-rendered-file $env.NIXCONF_BROKEN_RUNTIME_LINK { |text| true })
-  assert-true ($broken_rendered.exists and (not $broken_rendered.readable) and (not $broken_rendered.ok)) "inspect-rendered-file flags dangling symlink as existing/invalid"
+  assert-eq $broken_rendered.state "unsafe" "inspect-rendered-file flags dangling symlink as unsafe"
   let missing_rendered = (inspect-rendered-file $env.NIXCONF_MISSING_RUNTIME_PATH { |text| true })
-  assert-true ((not $missing_rendered.exists) and (not $missing_rendered.ok)) "inspect-rendered-file absent file"
+  assert-eq $missing_rendered.state "absent" "inspect-rendered-file absent file"
+  let invalid_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_FIXTURE { |text| false })
+  assert-eq $invalid_rendered.state "invalid" "inspect-rendered-file flags failing validator as invalid"
 
   let missing_strict_json = (strict-json-object-inspection $env.NIXCONF_MISSING_RUNTIME_PATH)
   assert-eq $missing_strict_json.state "absent" "strict-json-object-inspection absent state"
@@ -162,6 +164,8 @@ def test-service-and-tailscale-contracts [] {
   assert-eq (explicit-sync-path ["ob" "sync" "--continuous"]) "" "sync path empty"
   assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--continuous"]) "/vault" "sync path separate arg"
   assert-eq (explicit-sync-path ["node" "cli.js" "sync" "--path=/vault" "--continuous"]) "/vault" "sync path equals arg"
+  assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--path" "/other" "--continuous"]) "" "duplicate separate --path rejected"
+  assert-eq (explicit-sync-path ["ob" "sync" "--path" "/vault" "--path=/other" "--continuous"]) "" "mixed duplicate --path rejected"
 
   let orion_serve = {
     TCP: { "7297": { HTTPS: true } }
@@ -177,8 +181,16 @@ def test-service-and-tailscale-contracts [] {
   let insecure_root = { Web: { "orion.example.ts.net:443": { Handlers: {
     "/": { Proxy: "https+insecure://127.0.0.1:39773" }
   } } } }
+  let h2c_root = { Web: { "orion.example.ts.net:443": { Handlers: {
+    "/": { Proxy: "h2c://127.0.0.1:39773" }
+  } } } }
+  let uppercase_root = { Web: { "orion.example.ts.net:443": { Handlers: {
+    "/": { Proxy: "HTTP://LOCALHOST:39773/" }
+  } } } }
   assert-true (not (t3-port-absent-from-serve $old_root)) "top-level serve with t3 port rejected"
   assert-true (not (t3-port-absent-from-serve $insecure_root)) "https+insecure serve with t3 port rejected"
+  assert-true (not (t3-port-absent-from-serve $h2c_root)) "h2c serve with t3 port rejected"
+  assert-true (not (t3-port-absent-from-serve $uppercase_root)) "case-insensitive serve with t3 port rejected"
   assert-true (not (t3-port-absent-from-serve { Foreground: { fixture: $old_root } })) "foreground serve with t3 port rejected"
   assert-true (not (t3-port-absent-from-serve "bad")) "malformed scalar serve config fails closed"
   assert-true (tailscale-funnel-disabled $orion_serve) "tailscale funnel disabled"
@@ -259,9 +271,11 @@ def fixture-zed-json [] {
 }
 
 def test-community-theme-formats [tmp: string] {
-  let absent = [{ exists: false, ok: false }]
+  let absent = [{ state: "absent" }]
   assert-eq (rendered-projection-observation "theme" false $absent).status "UNPROVEN" "uninitialized rendered projection"
   assert-eq (rendered-projection-observation "theme" true $absent).status "FAIL" "initialized missing rendered projection"
+  assert-eq (rendered-projection-observation "theme" true [{ state: "unreadable" }]).status "UNPROVEN" "unreadable rendered projection is unproven"
+  assert-eq (rendered-projection-observation "theme" false [{ state: "unsafe" }]).status "FAIL" "unsafe rendered projection fails"
 
   let yazi = "[mgr]\ncwd = { fg = \"#112233\" }\n[status]\noverall = { fg = \"#223344\" }\n[mode]\nnormal_main = { bg = \"#334455\" }\n[input]\nborder = { fg = \"#445566\" }\n[tabs]\nactive = { bg = \"#556677\" }\n"
   let tmtheme = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>name</key><string>Noctalia</string>\n  <key>semanticClass</key><string>theme.noctalia</string>\n  <key>settings</key><array><dict><key>settings</key><dict>\n    <key>background</key><string>#112233</string>\n  </dict></dict></array>\n</dict></plist>\n"
@@ -374,11 +388,14 @@ def test-community-theme-formats [tmp: string] {
   assert-true (($lg_symlink | first).detail | str contains "regular non-symlink") "lazygit symlink theme reports symlink instead of invalid YAML"
 
   let mutable_cfg_home = ($tmp | path join "mutable-root-symlinks")
-  mkdir ($mutable_cfg_home | path join "bat") ($mutable_cfg_home | path join "yazi")
+  mkdir ($mutable_cfg_home | path join "bat") ($mutable_cfg_home | path join "yazi") ($mutable_cfg_home | path join "zed")
   let regular_target = ($tmp | path join "regular-target")
   "--theme=noctalia\n" | save --force $regular_target
   run-external "ln" "-s" $regular_target ($mutable_cfg_home | path join "bat" "config")
   run-external "ln" "-s" $regular_target ($mutable_cfg_home | path join "yazi" "theme.toml")
+  let zed_target = ($tmp | path join "zed-target.json")
+  ({ theme: { mode: "system", dark: "Noctalia Dark", light: "Noctalia Light" } } | to json) | save --force $zed_target
+  run-external "ln" "-s" $zed_target ($mutable_cfg_home | path join "zed" "settings.json")
   let bat_symlink = (workstation-bat-observations [{ id: "bat", observed: true, current: true }] {
     config_home: $mutable_cfg_home, bat_theme: "", bat_config_path: ""
   })
@@ -387,6 +404,9 @@ def test-community-theme-formats [tmp: string] {
   let yazi_symlink = (workstation-yazi-observations [{ id: "yazi", observed: true, current: true }] $mutable_cfg_home)
   assert-eq ($yazi_symlink | first).status "FAIL" "yazi symlink theme.toml fails"
   assert-true (($yazi_symlink | first).detail | str contains "regular non-symlink") "yazi symlink reports non-regular file"
+  let zed_symlink = (workstation-zed-observations [{ id: "zed", observed: true, current: true }] $mutable_cfg_home)
+  assert-eq ($zed_symlink.checks | first).status "FAIL" "zed symlink settings.json fails"
+  assert-true (($zed_symlink.checks | first).detail | str contains "regular non-symlink") "zed symlink reports non-regular file"
 }
 
 def test-community-cache-contract [] {
@@ -410,6 +430,10 @@ def test-community-cache-contract [] {
     ok: true, reason: "", catalog_observed: true, catalog_valid: true,
     states: [{ id: "bat", observed: false, current: false, reason: "catalog_entry_absent" }]
   })
+  let cache_not_catalogued = (community-cache-observation {
+    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
+    states: [{ id: "bat", observed: false, current: false, reason: "manifest_not_catalogued" }]
+  })
   let cache_not_downloaded = (community-cache-observation {
     ok: true, reason: "", catalog_observed: true, catalog_valid: true,
     states: [{ id: "bat", observed: false, current: false, reason: "manifest_dependency_missing" }]
@@ -419,6 +443,7 @@ def test-community-cache-contract [] {
   assert-eq $cache_current.status "PASS" "cache current"
   assert-eq $cache_invalid_catalog.status "FAIL" "cache invalid catalog"
   assert-eq $cache_missing_catalog_entry.status "FAIL" "cache missing catalog entry"
+  assert-eq $cache_not_catalogued.status "FAIL" "cache manifest_not_catalogued fails even when unobserved"
   assert-eq $cache_not_downloaded.status "UNPROVEN" "cache not downloaded"
 
   let declared_inventory = ($env.NIXCONF_COMMUNITY_INVENTORY | from json)
@@ -534,7 +559,7 @@ def test-gtk-appearance-observation [] {
   assert-eq (gtk-appearance-observation "active" true "dark" $failed_gsettings $dark_scheme_result).status "UNPROVEN" "gtk failed cmd unproven"
 }
 
-def test-receipt-bootstrap-and-live-projections [] {
+def test-receipt-bootstrap-and-live-projections [tmp: string] {
   let valid_receipt = {
     schema: 1
     mode: "dark"
@@ -579,6 +604,35 @@ def test-receipt-bootstrap-and-live-projections [] {
   assert-true (not (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed)) "live projections reject mismatched background"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\""))) "live projections reject zed mismatch"
   assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\""))) "live projections reject opaque transparency mismatch"
+
+  # Failed cache inspection (cache_ok=false, empty frontier) must not falsely PASS a receipt with frontier:[].
+  let state_home = ($tmp | path join "failed-cache-state")
+  mkdir ($state_home | path join "noctalia")
+  let empty_frontier_receipt = ($valid_receipt | upsert frontier [])
+  let receipt_raw = ($empty_frontier_receipt | to json)
+  $receipt_raw | save --force ($state_home | path join "noctalia" "theme-apply-receipt.json")
+  let empty_bootstrap = ($valid_bootstrap_status | upsert frontier [] | upsert receipt_sha256 ($receipt_raw | hash sha256))
+  ($empty_bootstrap | to json) | save --force ($state_home | path join "noctalia" "theme-bootstrap-status.json")
+  let failed_cache_obs = (workstation-receipt-and-bootstrap-observations
+    $state_home
+    $valid_receipt.inspector_sha256
+    false
+    [])
+  assert-eq $failed_cache_obs.receipt_check.status "UNPROVEN" "failed cache inspection cannot pass empty-frontier receipt"
+  assert-eq $failed_cache_obs.bootstrap_status_check.status "UNPROVEN" "failed cache inspection cannot pass empty-frontier bootstrap"
+  assert-true (not $failed_cache_obs.receipt_matches_cache) "failed cache inspection keeps receipt_matches_cache false"
+
+  # Unresolved placeholder in non-checked Starship key must fail Starship projection structure.
+  let starship_cfg = ($tmp | path join "starship-unresolved-cfg")
+  let starship_state = ($tmp | path join "starship-unresolved-state")
+  mkdir ($starship_state | path join "noctalia")
+  "palette = \"noctalia\"\n[palettes.noctalia]\nblue = \"#112233\"\nred = \"#112233\"\ngreen = \"#112233\"\nyellow = \"#112233\"\ncyan = \"#112233\"\nmagenta = \"#112233\"\nwhite = \"#112233\"\nblack = \"#112233\"\ntext = \"#112233\"\nbase = \"#112233\"\nsurface0 = \"{{colors.surface.default.hex}}\"\n" | save --force ($starship_state | path join "noctalia" "starship.toml")
+  let pinned_obs = (workstation-pinned-theme-observations {
+    config_home: $starship_cfg
+    state_home: $starship_state
+    starship_config: ""
+  })
+  assert-eq ($pinned_obs.tail_checks | get 1).status "FAIL" "unresolved placeholder in extra starship key fails"
 }
 
 def test-t3-providers-and-workstation-desktop [tmp: string] {
@@ -632,7 +686,7 @@ def main [] {
     test-community-cache-contract
     test-pinned-theme-and-toolkit-formats
     test-gtk-appearance-observation
-    test-receipt-bootstrap-and-live-projections
+    test-receipt-bootstrap-and-live-projections $tmp
     test-t3-providers-and-workstation-desktop $tmp
     rm -rf $tmp
   } catch { |err|

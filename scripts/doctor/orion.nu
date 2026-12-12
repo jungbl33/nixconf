@@ -19,7 +19,7 @@ def t3-port-absent-from-serve [config: any, max_depth: int = 8] {
       false
     } else {
       let forward = ($entry.handler.TCPForward? | default "")
-      (($forward | describe) == "string") and ($forward !~ '^(?:127\.0\.0\.1|localhost|\[::1\]):39773$')
+      (($forward | describe) == "string") and ($forward !~ '(?i)^(?:127\.0\.0\.1|localhost|\[::1\]):39773$')
     }
   })
   let web_ok = ($web | transpose host server | all { |entry|
@@ -34,7 +34,7 @@ def t3-port-absent-from-serve [config: any, max_depth: int = 8] {
             false
           } else {
             let proxy = ($route.handler.Proxy? | default "")
-            (($proxy | describe) == "string") and ($proxy !~ '^https?(?:\+insecure)?://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
+            (($proxy | describe) == "string") and ($proxy !~ '(?i)^(?:https?(?:\+insecure)?|h2c)://(?:127\.0\.0\.1|localhost|\[::1\]):39773(?:[/?#]|$)')
           }
         })
       )
@@ -135,16 +135,20 @@ def read-proc-argv [pid: int] {
 
 def explicit-sync-path [argv: list<string>] {
   let separate = ($argv | enumerate | where item == "--path")
-  if not ($separate | is-empty) {
-    let index = (($separate | first).index + 1)
+  let separate_values = ($separate | each { |entry|
+    let index = ($entry.index + 1)
     if $index < ($argv | length) { $argv | get $index } else { "" }
+  })
+  let joined_values = (
+    $argv
+    | where { |argument| $argument | str starts-with "--path=" }
+    | each { |argument| $argument | str replace --regex '^--path=' '' }
+  )
+  let all_values = ($separate_values ++ $joined_values)
+  if ($all_values | length) == 1 {
+    $all_values | first
   } else {
-    let joined = ($argv | where { |argument| $argument | str starts-with "--path=" })
-    if ($joined | is-empty) {
-      ""
-    } else {
-      $joined | first | str replace --regex '^--path=' ''
-    }
+    ""
   }
 }
 
@@ -559,11 +563,11 @@ def orion-observations [
     observation "Forwarded SSH agent" "UNPROVEN" "not running inside an SSH connection"
   } else if ($agent_socket | is-empty) or not (is-socket $agent_socket) {
     observation "Forwarded SSH agent" "FAIL" "SSH connection has no live agent socket"
+  } else if ($expected_signing_key | is-empty) {
+    observation "Forwarded SSH agent" "UNPROVEN" "effective JJ signing key is unavailable"
   } else {
     let keys = (probe-ssh-agent-keys)
-    if ($expected_signing_key | is-empty) {
-      observation "Forwarded SSH agent" "UNPROVEN" "effective JJ signing key is unavailable"
-    } else if ($keys.exit_code == 0) and (agent-exposes-signing-key $keys.stdout $expected_signing_key) {
+    if ($keys.exit_code == 0) and (agent-exposes-signing-key $keys.stdout $expected_signing_key) {
       observation "Forwarded SSH agent" "PASS" "expected public key is exposed in SSH context"
     } else if $keys.exit_code == 0 {
       observation "Forwarded SSH agent" "FAIL" "forwarded agent lacks the expected public key"

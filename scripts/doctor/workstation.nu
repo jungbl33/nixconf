@@ -58,23 +58,21 @@ def workstation-access-observations [env_ctx: record, expected_signing_key: stri
     observation "1Password agent socket" "FAIL" "~/.1password/agent.sock is not a live socket"
   }
 
-  let agent_keys = if $expected_agent_live {
-    probe-ssh-agent-keys
-  } else {
-    { exit_code: 127, stdout: "", stderr: "expected 1Password agent is unavailable" }
-  }
   let key_check = if ($expected_signing_key | is-empty) {
     observation "JJ signing key in agent" "UNPROVEN" "effective JJ signing key is unavailable"
   } else if not $expected_agent_live {
     observation "JJ signing key in agent" "UNPROVEN" "expected 1Password agent socket is unavailable"
-  } else if ($agent_keys.exit_code == 0) and (agent-exposes-signing-key $agent_keys.stdout $expected_signing_key) {
-    observation "JJ signing key in agent" "PASS" "expected public key is exposed"
-  } else if $agent_keys.exit_code == 0 {
-    observation "JJ signing key in agent" "FAIL" "expected public key is not exposed"
-  } else if $agent_keys.exit_code == 124 {
-    observation "JJ signing key in agent" "UNPROVEN" "1Password agent did not respond within 3s"
   } else {
-    observation "JJ signing key in agent" "UNPROVEN" (command-detail $agent_keys)
+    let agent_keys = (probe-ssh-agent-keys)
+    if ($agent_keys.exit_code == 0) and (agent-exposes-signing-key $agent_keys.stdout $expected_signing_key) {
+      observation "JJ signing key in agent" "PASS" "expected public key is exposed"
+    } else if $agent_keys.exit_code == 0 {
+      observation "JJ signing key in agent" "FAIL" "expected public key is not exposed"
+    } else if $agent_keys.exit_code == 124 {
+      observation "JJ signing key in agent" "UNPROVEN" "1Password agent did not respond within 3s"
+    } else {
+      observation "JJ signing key in agent" "UNPROVEN" (command-detail $agent_keys)
+    }
   }
 
   let ssh_config = (probe-command "ssh" ["-G" "orion"])

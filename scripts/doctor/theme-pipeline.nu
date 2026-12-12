@@ -23,16 +23,17 @@ def active-store-projection [path: string] {
 def inspect-rendered-file [path: string, validator: closure] {
   let guard = (guarded-runtime-file-state $path)
   if $guard.state == "absent" {
-    { exists: false, readable: false, text: "", ok: false }
+    { state: "absent", text: "" }
   } else if $guard.state != "file" {
-    { exists: true, readable: false, text: "", ok: false }
+    { state: "unsafe", text: "" }
   } else {
     let text = try { { ok: true, value: (open --raw $path) } } catch { { ok: false, value: "" } }
-    {
-      exists: true
-      readable: $text.ok
-      text: $text.value
-      ok: ($text.ok and (do $validator $text.value))
+    if not $text.ok {
+      { state: "unreadable", text: "" }
+    } else if (do $validator $text.value) {
+      { state: "ok", text: $text.value }
+    } else {
+      { state: "invalid", text: $text.value }
     }
   }
 }
@@ -91,13 +92,18 @@ def rendered-projection-observation [
   cache_observed: bool
   inspections: list<record>
 ] {
-  let existing_count = ($inspections | where exists == true | length)
-  let invalid_count = ($inspections | where ok == false | length)
+  let ok_count = ($inspections | where state == "ok" | length)
+  let unsafe_or_invalid_count = ($inspections | where { |item| $item.state in ["unsafe" "invalid"] } | length)
+  let unreadable_count = ($inspections | where state == "unreadable" | length)
 
-  if ($inspections | is-not-empty) and ($invalid_count == 0) {
+  if ($inspections | is-not-empty) and ($ok_count == ($inspections | length)) {
     observation $name "PASS" $"all ($inspections | length) rendered outputs pass their format-specific representative structure checks"
-  } else if $existing_count > 0 {
-    observation $name "FAIL" "one or more rendered outputs are absent, unreadable, unresolved, or structurally invalid"
+  } else if $unsafe_or_invalid_count > 0 {
+    observation $name "FAIL" "one or more rendered outputs are not regular files, unresolved, or structurally invalid"
+  } else if $unreadable_count > 0 {
+    observation $name "UNPROVEN" "one or more rendered outputs are unreadable"
+  } else if $ok_count > 0 {
+    observation $name "FAIL" "one or more expected rendered outputs are absent"
   } else if not $cache_observed {
     observation $name "UNPROVEN" "the selected community template cache has not been observed"
   } else {
@@ -240,6 +246,7 @@ def community-cache-observation [inspection: record] {
     "catalog_entry_ambiguous"
     "catalog_entry_invalid"
     "inline_catalog_topology_unsupported"
+    "manifest_not_catalogued"
   ]
   let contract_failures = ($inspection.states | where { |state|
     ($state.reason? | default "") in $contract_failure_reasons
@@ -362,10 +369,10 @@ def workstation-pinned-theme-observations [env_ctx: record] {
       --absent-status "FAIL")
     if $guard_failure != null {
       $guard_failure
-    } else if (starship-theme-valid $inspected.value) {
+    } else if (resolved-template-text $inspected.raw) and (starship-theme-valid $inspected.value) {
       observation "Starship projection structure" "PASS" "Noctalia selects a representative complete hex palette"
     } else {
-      observation "Starship projection structure" "FAIL" "Starship projection is invalid or incomplete"
+      observation "Starship projection structure" "FAIL" "Starship projection is unresolved, invalid, or incomplete"
     }
   }
 
@@ -378,13 +385,15 @@ def workstation-pinned-theme-observations [env_ctx: record] {
 def workstation-receipt-and-bootstrap-observations [
   state_home: string
   helper_sha256: string
+  cache_ok: bool
   current_cache_frontier: list<string>
 ] {
   let receipt = (inspect-guarded-json-record ($state_home | path join "noctalia" "theme-apply-receipt.json"))
   let receipt_sha256 = if $receipt.state == "ok" { $receipt.raw | hash sha256 } else { "" }
   let receipt_valid = (($receipt.state == "ok") and (theme-apply-receipt-valid $receipt.value))
   let receipt_matches_cache = (
-    $receipt_valid
+    $cache_ok
+    and $receipt_valid
     and ($receipt.value.inspector_sha256 == $helper_sha256)
     and ($receipt.value.frontier == $current_cache_frontier)
   )
@@ -398,6 +407,8 @@ def workstation-receipt-and-bootstrap-observations [
     $receipt_guard
   } else if not $receipt_valid {
     observation "Noctalia theme apply receipt" "FAIL" "the render worker receipt has an invalid schema, mode, palette, inspector, or frontier"
+  } else if not $cache_ok {
+    observation "Noctalia theme apply receipt" "UNPROVEN" "community cache inspection failed; receipt frontier currency is unobservable"
   } else if ($receipt.value.inspector_sha256 != $helper_sha256) {
     observation "Noctalia theme apply receipt" "UNPROVEN" "the structurally valid receipt belongs to a different cache-inspector generation"
   } else if ($receipt.value.frontier != $current_cache_frontier) {
@@ -553,14 +564,20 @@ def workstation-fastfetch-observations [cache_states: list<record>, config_home:
   }
   let fastfetch_projection_check = match $parsed_fastfetch_theme.state {
     "jq-absent" => (observation "Fastfetch theme projection" "FAIL" "jq is absent; the strict-JSON hook prerequisite cannot be verified")
-    "unreadable" => (observation "Fastfetch theme projection" "UNPROVEN" "the rendered Fastfetch theme is unreadable")
     _ => (
       rendered-projection-observation
         "Fastfetch theme projection"
         $fastfetch_cache_observed
         [{
-          exists: $parsed_fastfetch_theme.exists
-          ok: $fastfetch_theme_structure_ok
+          state: (
+            if $fastfetch_theme_structure_ok {
+              "ok"
+            } else if ($parsed_fastfetch_theme.state in ["absent" "unsafe" "unreadable"]) {
+              $parsed_fastfetch_theme.state
+            } else {
+              "invalid"
+            }
+          )
         }]
     )
   }
@@ -579,10 +596,16 @@ def workstation-lazygit-observations [cache_states: list<record>, config_home: s
     and (lazygit-theme-record-valid $inspected_theme.value)
   )
   let lazygit_theme_leaf = {
-    exists: ($inspected_theme.state != "absent")
-    readable: ($inspected_theme.state in ["ok" "invalid"])
+    state: (
+      if $theme_valid {
+        "ok"
+      } else if ($inspected_theme.state in ["absent" "unsafe" "unreadable"]) {
+        $inspected_theme.state
+      } else {
+        "invalid"
+      }
+    )
     text: $inspected_theme.raw
-    ok: $theme_valid
   }
 
   let inspected_config = (inspect-guarded-yaml-record $lazygit_config)
@@ -685,24 +708,25 @@ def workstation-zed-observations [cache_states: list<record>, config_home: strin
   let zed_settings = ($zed_root | path join "settings.json")
   let zed_selector_check = if not ($zed_root | path exists) {
     observation "Zed theme selector" "UNPROVEN" "Zed has not initialized its configuration"
-  } else if not ($zed_settings | path exists) {
-    observation "Zed theme selector" "FAIL" "the Zed settings document is absent"
   } else {
-    let raw_settings = try { { ok: true, text: (open --raw $zed_settings) } } catch { { ok: false, text: "" } }
-    if not $raw_settings.ok {
-      observation "Zed theme selector" "UNPROVEN" "the Zed settings document is unreadable"
+    let inspected = (inspect-guarded-json-record $zed_settings)
+    let guard_failure = (guarded-record-failure-observation
+      "Zed theme selector"
+      $inspected
+      "the Zed settings document"
+      "JSON"
+      --absent-status "FAIL")
+    if $guard_failure != null {
+      $guard_failure
     } else {
-      let parsed = (parse-json-record $raw_settings.text)
       let selector_ok = try {
-        ($parsed.value.theme.mode == "system")
-        and ($parsed.value.theme.dark == "Noctalia Dark")
-        and ($parsed.value.theme.light == "Noctalia Light")
+        ($inspected.value.theme.mode == "system")
+        and ($inspected.value.theme.dark == "Noctalia Dark")
+        and ($inspected.value.theme.light == "Noctalia Light")
       } catch {
         false
       }
-      if not $parsed.ok {
-        observation "Zed theme selector" "FAIL" "the Zed settings document is invalid"
-      } else if $selector_ok {
+      if $selector_ok {
         observation "Zed theme selector" "PASS" "system mode selects standard Noctalia Dark and Light"
       } else {
         observation "Zed theme selector" "FAIL" "mode, dark, or light theme selection differs from policy"
@@ -812,26 +836,39 @@ def workstation-zen-observations [cache_states: list<record>, env_ctx: record] {
     ]
     let profile_states = ($zen_profile_prefs | each { |prefs|
       let profile_root = ($prefs | path dirname)
-      let user_chrome = ($profile_root | path join "chrome" "userChrome.css")
-      let user_content = ($profile_root | path join "chrome" "userContent.css")
-      let user_js = ($profile_root | path join "user.js")
-      let chrome_text = try { { ok: true, value: (open --raw $user_chrome) } } catch { { ok: false, value: "" } }
-      let content_text = try { { ok: true, value: (open --raw $user_content) } } catch { { ok: false, value: "" } }
-      let user_text = try { { ok: true, value: (open --raw $user_js) } } catch { { ok: false, value: "" } }
-      let chrome_ok = $chrome_text.ok and ((exact-trimmed-line-count $chrome_text.value $expected_chrome_import) == 1)
-      let content_ok = $content_text.ok and ((exact-trimmed-line-count $content_text.value $expected_content_import) == 1)
-      let prefs_ok = $user_text.ok and ($expected_prefs | all { |key|
-        zen-user-pref-valid $user_text.value $key
-      })
-      { ok: ($chrome_ok and $content_ok and $prefs_ok) }
+      let chrome_state = (inspect-rendered-file
+        ($profile_root | path join "chrome" "userChrome.css")
+        { |text| (exact-trimmed-line-count $text $expected_chrome_import) == 1 })
+      let content_state = (inspect-rendered-file
+        ($profile_root | path join "chrome" "userContent.css")
+        { |text| (exact-trimmed-line-count $text $expected_content_import) == 1 })
+      let user_state = (inspect-rendered-file
+        ($profile_root | path join "user.js")
+        { |text| $expected_prefs | all { |key| zen-user-pref-valid $text $key } })
+      let states = [$chrome_state.state $content_state.state $user_state.state]
+      if ($states | all { |state| $state == "ok" }) {
+        { status: "ok" }
+      } else if ($states | any { |state| $state in ["unsafe" "invalid"] }) {
+        { status: "invalid" }
+      } else if ($states | any { |state| $state == "unreadable" }) {
+        { status: "unreadable" }
+      } else {
+        { status: "absent" }
+      }
     })
-    let broken_profiles = ($profile_states | where ok == false | length)
-    if ($broken_profiles == 0) and ($zen_profile_scan.exit_code == 0) {
+    let invalid_profiles = ($profile_states | where status == "invalid" | length)
+    let unreadable_profiles = ($profile_states | where status == "unreadable" | length)
+    let absent_profiles = ($profile_states | where status == "absent" | length)
+    if ($invalid_profiles == 0) and ($unreadable_profiles == 0) and ($absent_profiles == 0) and ($zen_profile_scan.exit_code == 0) {
       observation "Zen Browser theme consumer" "PASS" $"all ($profile_states | length) discovered profiles import both leaves and enable both stylesheet preferences"
-    } else if $broken_profiles == 0 {
+    } else if $invalid_profiles > 0 {
+      observation "Zen Browser theme consumer" "FAIL" $"($invalid_profiles) discovered profiles have unsafe, invalid, or incomplete imports or stylesheet preferences"
+    } else if $unreadable_profiles > 0 {
+      observation "Zen Browser theme consumer" "UNPROVEN" $"($unreadable_profiles) discovered profiles have unreadable theme consumer files"
+    } else if ($absent_profiles == 0) {
       observation "Zen Browser theme consumer" "UNPROVEN" "discovered profiles passed, but profile discovery exited with errors"
     } else if $zen_cache_observed {
-      observation "Zen Browser theme consumer" "FAIL" $"($broken_profiles) discovered profiles have incomplete imports or stylesheet preferences"
+      observation "Zen Browser theme consumer" "FAIL" $"($absent_profiles) discovered profiles are missing imports or stylesheet preferences"
     } else {
       observation "Zen Browser theme consumer" "UNPROVEN" "the community cache has not initialized discovered Zen Browser profiles"
     }
@@ -880,23 +917,32 @@ def workstation-obsidian-observations [cache_states: list<record>, env_ctx: reco
     $obsidian_projection_base
   }
   let appearance_states = ($obsidian_vaults | each { |vault|
-    let appearance = ($vault | path join "appearance.json")
-    if not ($appearance | path exists) {
-      { ok: false }
-    } else {
-      let parsed = try { parse-json-record (open --raw $appearance) } catch { { ok: false, value: {} } }
-      let enabled = try { $parsed.value.enabledCssSnippets } catch { [] }
+    let inspected = (inspect-guarded-json-record ($vault | path join "appearance.json"))
+    if $inspected.state == "ok" {
+      let enabled = try { $inspected.value.enabledCssSnippets } catch { [] }
       let enabled_ok = try { $enabled | any { |snippet| $snippet == "noctalia" } } catch { false }
-      { ok: ($parsed.ok and $enabled_ok) }
+      { status: (if $enabled_ok { "ok" } else { "invalid" }) }
+    } else if ($inspected.state in ["unsafe" "invalid"]) {
+      { status: "invalid" }
+    } else if $inspected.state == "unreadable" {
+      { status: "unreadable" }
+    } else {
+      { status: "absent" }
     }
   })
-  let broken_vaults = ($appearance_states | where ok == false | length)
-  let obsidian_selector_check = if ($broken_vaults == 0) and ($obsidian_vault_scan.exit_code == 0) {
+  let invalid_vaults = ($appearance_states | where status == "invalid" | length)
+  let unreadable_vaults = ($appearance_states | where status == "unreadable" | length)
+  let absent_vaults = ($appearance_states | where status == "absent" | length)
+  let obsidian_selector_check = if ($invalid_vaults == 0) and ($unreadable_vaults == 0) and ($absent_vaults == 0) and ($obsidian_vault_scan.exit_code == 0) {
     observation "Obsidian theme selector" "PASS" $"all ($appearance_states | length) discovered vaults enable the noctalia CSS snippet"
-  } else if $broken_vaults == 0 {
+  } else if $invalid_vaults > 0 {
+    observation "Obsidian theme selector" "FAIL" $"($invalid_vaults) discovered vaults have an unsafe, invalid, or disabled CSS snippet selector"
+  } else if $unreadable_vaults > 0 {
+    observation "Obsidian theme selector" "UNPROVEN" $"($unreadable_vaults) discovered vaults have an unreadable appearance.json"
+  } else if $absent_vaults == 0 {
     observation "Obsidian theme selector" "UNPROVEN" "discovered vaults passed, but vault discovery exited with errors"
   } else if $obsidian_cache_observed {
-    observation "Obsidian theme selector" "FAIL" $"($broken_vaults) discovered vaults have a missing, invalid, or disabled CSS snippet selector"
+    observation "Obsidian theme selector" "FAIL" $"($absent_vaults) discovered vaults are missing appearance.json"
   } else {
     observation "Obsidian theme selector" "UNPROVEN" "the community cache has not initialized discovered vault selectors"
   }
@@ -933,6 +979,7 @@ def workstation-theme-pipeline-observations [
   let receipt_state = (workstation-receipt-and-bootstrap-observations
     $state_home
     $helper_sha256
+    $community_cache.ok
     $current_cache_frontier)
   let gtk_appearance_check = (workstation-gtk-appearance-observation
     $graphical_session
@@ -943,10 +990,12 @@ def workstation-theme-pipeline-observations [
   let zed = (workstation-zed-observations $community_cache_states $config_home)
   let receipt_projection_check = if not $receipt_state.bootstrap_status_matches {
     observation "Receipt-to-live-leaf palette" "UNPROVEN" "no completed bootstrap status matches the active inspector, receipt, and cache frontier"
-  } else if not $vesktop.leaf.exists or not $zed.leaf.exists {
+  } else if ($vesktop.leaf.state == "absent") or ($zed.leaf.state == "absent") {
     observation "Receipt-to-live-leaf palette" "UNPROVEN" "Vesktop or Zed has not initialized its rendered leaf"
-  } else if not $vesktop.leaf.readable or not $zed.leaf.readable {
-    observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf is unreadable or not a regular file"
+  } else if ($vesktop.leaf.state == "unsafe") or ($zed.leaf.state == "unsafe") {
+    observation "Receipt-to-live-leaf palette" "FAIL" "a rendered live leaf is not a regular non-symlink file"
+  } else if ($vesktop.leaf.state == "unreadable") or ($zed.leaf.state == "unreadable") {
+    observation "Receipt-to-live-leaf palette" "UNPROVEN" "a rendered live leaf is unreadable"
   } else if (live-theme-projections-match-receipt $receipt_state.receipt_value $vesktop.leaf.text $zed.leaf.text) {
     observation "Receipt-to-live-leaf palette" "PASS" "Vesktop and the receipt-selected Zed variant agree with the terminal receipt palette"
   } else {
