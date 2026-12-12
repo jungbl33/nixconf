@@ -4,6 +4,7 @@ import argparse
 from collections.abc import Callable, Iterator, Sequence
 import contextlib
 from dataclasses import dataclass
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -200,6 +201,21 @@ def read_valid_receipt(
     )
 
 
+@contextlib.contextmanager
+def _theme_state_lock(state_dir: Path) -> Iterator[None]:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = state_dir / ".theme-state.lock"
+    flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(lock_path, flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"Theme state lock is not a regular file: {lock_path}")
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def atomic_write_bytes(target: Path, payload: bytes, prefix: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, staged_name = tempfile.mkstemp(prefix=prefix, dir=target.parent)
@@ -211,6 +227,8 @@ def atomic_write_bytes(target: Path, payload: bytes, prefix: str) -> None:
             raise
         with stream:
             stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(staged_name, target)
     except BaseException:
         try:
@@ -248,7 +266,7 @@ def sync_gtk_appearance(noctalia_bin: Path, gtk_apply_script: Path) -> None:
     # rendered, so an earlier wallpaper transition cannot reapply a stale mode.
     result = subprocess.run(
         [str(noctalia_bin), "msg", "theme-mode-get"],
-        capture_output=True,
+        stdout=subprocess.PIPE,
         text=True,
         check=True,
         timeout=SUBPROCESS_TIMEOUT_SECONDS,
@@ -309,34 +327,35 @@ def publish_receipt(
     # and before publishing the receipt so consumers observe a coherent apply.
     sync_gtk_appearance(noctalia_bin, gtk_apply_script)
 
-    atomic_write_bytes(
-        final_path,
-        published_bytes,
-        prefix=f"{final_path.name}.nixconf-publish.",
-    )
-    try:
-        staged_path.unlink()
-    except FileNotFoundError:
-        pass
-
-    # Keep an already-valid bootstrap proof correlated with later normal palette
-    # receipts only while the exact cache frontier is unchanged.
-    status_loaded = read_json_regular_file(status_path)
-    if status_loaded is None:
-        return
-    status_doc, _, _ = status_loaded
-    if bootstrap_status_is_valid(status_doc, inspector_sha256, frontier):
-        updated_status = {
-            "schema": 1,
-            "frontier": frontier,
-            "inspector_sha256": inspector_sha256,
-            "receipt_sha256": receipt_sha256,
-        }
+    with _theme_state_lock(state_dir):
         atomic_write_bytes(
-            status_path,
-            encode_json(updated_status),
-            prefix=f"{status_path.name}.nixconf-publish.",
+            final_path,
+            published_bytes,
+            prefix=f"{final_path.name}.nixconf-publish.",
         )
+        try:
+            staged_path.unlink()
+        except FileNotFoundError:
+            pass
+
+        # Keep an already-valid bootstrap proof correlated with later normal palette
+        # receipts only while the exact cache frontier is unchanged.
+        status_loaded = read_json_regular_file(status_path)
+        if status_loaded is None:
+            return
+        status_doc, _, _ = status_loaded
+        if bootstrap_status_is_valid(status_doc, inspector_sha256, frontier):
+            updated_status = {
+                "schema": 1,
+                "frontier": frontier,
+                "inspector_sha256": inspector_sha256,
+                "receipt_sha256": receipt_sha256,
+            }
+            atomic_write_bytes(
+                status_path,
+                encode_json(updated_status),
+                prefix=f"{status_path.name}.nixconf-publish.",
+            )
 
 
 def ensure_bat_config(config_home: Path) -> None:
@@ -445,21 +464,22 @@ def publish_bootstrap_status(
     inspector_sha256: str,
     expected_frontier: list[str],
 ) -> bool:
-    snapshot = read_valid_receipt(receipt_path, inspector_sha256)
-    if snapshot is None or snapshot.frontier != expected_frontier:
-        return False
-    payload = {
-        "schema": 1,
-        "frontier": expected_frontier,
-        "inspector_sha256": inspector_sha256,
-        "receipt_sha256": snapshot.sha256,
-    }
     try:
-        atomic_write_bytes(
-            bootstrap_status_path,
-            encode_json(payload),
-            prefix=f"{bootstrap_status_path.name}.nixconf-publish.",
-        )
+        with _theme_state_lock(bootstrap_status_path.parent):
+            snapshot = read_valid_receipt(receipt_path, inspector_sha256)
+            if snapshot is None or snapshot.frontier != expected_frontier:
+                return False
+            payload = {
+                "schema": 1,
+                "frontier": expected_frontier,
+                "inspector_sha256": inspector_sha256,
+                "receipt_sha256": snapshot.sha256,
+            }
+            atomic_write_bytes(
+                bootstrap_status_path,
+                encode_json(payload),
+                prefix=f"{bootstrap_status_path.name}.nixconf-publish.",
+            )
     except OSError as exc:
         print(
             f"Failed to publish Noctalia bootstrap status {bootstrap_status_path}: {exc}",
@@ -512,7 +532,7 @@ def run_bootstrap(
     has_new_current_frontier = False
 
     def settle_pending_apply() -> None:
-        nonlocal pending_apply
+        nonlocal pending_apply, status_published_frontier
         if pending_apply is None:
             return
         published = read_valid_receipt(receipt_path, inspector_sha256)
@@ -523,6 +543,7 @@ def run_bootstrap(
                 pending_apply.frontier.intersection(published.frontier)
             )
             pending_apply = None
+            status_published_frontier = None
             return
         pending_apply.attempts_waited += 1
         if pending_apply.attempts_waited >= max_pending_apply_ticks:
@@ -600,7 +621,9 @@ def run_bootstrap(
         unready_count = selected_count - len(current_frontier_list)
         print(
             "Noctalia community template observation window ended: "
-            f"ready={len(current_frontier_list)} unready={unready_count}",
+            f"ready={len(current_frontier_list)} unready={unready_count} "
+            f"pending_apply={pending_apply is not None} "
+            f"unapplied={has_new_current_frontier}",
             file=sys.stderr,
         )
     return 0

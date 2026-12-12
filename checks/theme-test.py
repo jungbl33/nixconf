@@ -305,6 +305,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
 
             tick = {"index": 0}
             apply_calls: list[list[str]] = []
+            receipt_hashes: list[str] = []
 
             def frontier_fn(_cache_dir: Path, _ids: list[str]) -> list[str]:
                 return list(frontiers[tick["index"]])
@@ -315,9 +316,12 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 payload = _make_receipt_payload(
                     inspector_sha256=inspector_sha,
                     frontier=snapshot,
+                    mode="light" if len(apply_calls) == 2 else "dark",
                 )
+                encoded = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+                receipt_hashes.append(hashlib.sha256(encoded).hexdigest())
                 staged = state_dir / f"receipt-test-{len(apply_calls)}.tmp"
-                staged.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+                staged.write_bytes(encoded)
                 os.replace(staged, receipt_path)
                 return True
 
@@ -344,10 +348,12 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                     [bat_entry, zed_entry],
                 ],
             )
+            self.assertNotEqual(receipt_hashes[1], receipt_hashes[2])
             status_doc = json.loads(status_path.read_text(encoding="utf-8"))
             self.assertEqual(status_doc["schema"], 1)
             self.assertEqual(status_doc["inspector_sha256"], inspector_sha)
             self.assertEqual(status_doc["frontier"], [bat_entry, zed_entry])
+            self.assertEqual(status_doc["receipt_sha256"], receipt_hashes[2])
             self.assertEqual(
                 status_doc["receipt_sha256"],
                 hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
