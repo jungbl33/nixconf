@@ -100,8 +100,12 @@ static void desktop_snapshot_free(desktop_snapshot_t *snap) {
 static bool desktop_snapshot_load(niri_conn_t *c, desktop_snapshot_t *snap) {
     memset(snap, 0, sizeof(*snap));
     if (!niri_query_windows(c, &snap->wins) ||
-        !niri_query_workspaces(c, &snap->wss) ||
-        (snap->fw_status = niri_query_focused_window(c, &snap->fw)) == FOCUSED_WIN_ERR) {
+        !niri_query_workspaces(c, &snap->wss)) {
+        desktop_snapshot_free(snap);
+        return false;
+    }
+    snap->fw_status = niri_query_focused_window(c, &snap->fw);
+    if (snap->fw_status == FOCUSED_WIN_ERR || snap->fw_status == FOCUSED_WIN_INVALID) {
         desktop_snapshot_free(snap);
         return false;
     }
@@ -253,7 +257,10 @@ static void deoverlap_floating_windows_in(
     uint64_t focused_ws_id,
     const id_list_t *target_ids
 ) {
-    dims_t out = niri_query_focused_output_size(c);
+    dims_t out;
+    if (!niri_query_focused_output_size(c, &out)) {
+        return;
+    }
     point_list_t peers = {0};
 
     /* Collect positions of remaining floating peers on the target workspace. */
@@ -275,6 +282,9 @@ static void deoverlap_floating_windows_in(
             continue;
         }
         point_t pos = nudge_window_away_from_peers(c, w->id, w->pos, out, &peers);
+        if (c->fd < 0) {
+            break;
+        }
         (void)point_list_push(&peers, pos);
     }
 
@@ -380,7 +390,11 @@ static int cmd_float(niri_conn_t *c, const ctl_config_t *cfg) {
     if (!niri_query_windows(c, &wins)) {
         return 1;
     }
-    dims_t out = niri_query_focused_output_size(c);
+    dims_t out;
+    if (!niri_query_focused_output_size(c, &out)) {
+        win_list_free(&wins);
+        return 1;
+    }
 
     point_list_t peers = {0};
     for (size_t i = 0; i < wins.len; i++) {
@@ -394,10 +408,12 @@ static int cmd_float(niri_conn_t *c, const ctl_config_t *cfg) {
         (void)point_list_push(&peers, p->pos);
     }
 
+    int lock_fd = -1;
     local_state_t st = {0};
     state_load_status_t state_st = STATE_LOAD_MISSING;
     if (cfg->has_state_path) {
-        state_st = local_state_load(cfg->state_path, &st);
+        lock_fd = local_state_lock(cfg->state_path);
+        state_st = (lock_fd >= 0) ? local_state_load(cfg->state_path, &st) : STATE_LOAD_ERR;
     }
     bool already_floated = id_list_contains(&st.floated_ids, fw.id);
 
@@ -440,6 +456,7 @@ static int cmd_float(niri_conn_t *c, const ctl_config_t *cfg) {
 
 cleanup:
     local_state_free(&st);
+    local_state_unlock(lock_fd);
     point_list_free(&peers);
     win_list_free(&wins);
     return rc;
@@ -487,8 +504,13 @@ static bool float_hide_via_state(
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap
 ) {
+    int lock_fd = local_state_lock(cfg->state_path);
+    if (lock_fd < 0) {
+        return false;
+    }
     local_state_t st = {0};
     if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
+        local_state_unlock(lock_fd);
         return false;
     }
 
@@ -509,6 +531,9 @@ static bool float_hide_via_state(
                     (void)parked_list_set(&st.parked_floats, wid, snap->focused_ws.id);
                 } else {
                     ok = false;
+                    if (c->fd < 0) {
+                        break;
+                    }
                 }
             }
             if (moved_any) {
@@ -543,6 +568,9 @@ static bool float_hide_via_state(
                 dirty = true;
             } else {
                 ok = false;
+                if (c->fd < 0) {
+                    break;
+                }
             }
         }
         if (dirty) {
@@ -563,6 +591,7 @@ static bool float_hide_via_state(
 
     id_list_free(&visible_ordinary);
     local_state_free(&st);
+    local_state_unlock(lock_fd);
     return ok;
 }
 
@@ -606,20 +635,24 @@ static bool scratchpad_toggle_via_nirius(
     }
 
     if (!snap->fw.is_floating) {
+        int lock_fd = -1;
         local_state_t st = {0};
         state_load_status_t state_st = STATE_LOAD_MISSING;
         if (cfg->has_state_path) {
-            state_st = local_state_load(cfg->state_path, &st);
+            lock_fd = local_state_lock(cfg->state_path);
+            state_st = (lock_fd >= 0) ? local_state_load(cfg->state_path, &st) : STATE_LOAD_ERR;
         }
         float_init_t init = float_for_scratchpad(c, win_id, &st.floated_ids);
         if (init == FLOAT_INIT_ERROR) {
             local_state_free(&st);
+            local_state_unlock(lock_fd);
             return false;
         }
         if (init == FLOAT_INIT_NEW && cfg->has_state_path && state_st != STATE_LOAD_ERR) {
             (void)local_state_save(cfg->state_path, &st, &snap->wins);
         }
         local_state_free(&st);
+        local_state_unlock(lock_fd);
     }
 
     if (!nirius_toggle_id(cfg->nirius_sock, win_id, false)) {
@@ -634,8 +667,13 @@ static bool scratchpad_toggle_via_state(
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap
 ) {
+    int lock_fd = local_state_lock(cfg->state_path);
+    if (lock_fd < 0) {
+        return false;
+    }
     local_state_t st = {0};
     if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
+        local_state_unlock(lock_fd);
         return false;
     }
 
@@ -678,6 +716,7 @@ static bool scratchpad_toggle_via_state(
 
 cleanup:
     local_state_free(&st);
+    local_state_unlock(lock_fd);
     return ok;
 }
 
@@ -688,10 +727,6 @@ static int cmd_scratchpad_toggle(niri_conn_t *c, const ctl_config_t *cfg) {
     }
 
     int rc = 0;
-    if (snap.fw_status == FOCUSED_WIN_INVALID) {
-        rc = 1;
-        goto cleanup;
-    }
     if (snap.fw_status == FOCUSED_WIN_NONE || snap.fw.is_pip) {
         goto cleanup;
     }
@@ -760,8 +795,13 @@ static bool scratchpad_hide_via_state(
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap
 ) {
+    int lock_fd = local_state_lock(cfg->state_path);
+    if (lock_fd < 0) {
+        return false;
+    }
     local_state_t st = {0};
     if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
+        local_state_unlock(lock_fd);
         return false;
     }
 
@@ -802,6 +842,9 @@ static bool scratchpad_hide_via_state(
                     moved_any = true;
                 } else {
                     ok = false;
+                    if (c->fd < 0) {
+                        break;
+                    }
                 }
             }
             if (moved_any && focused_was_sp) {
@@ -816,6 +859,9 @@ static bool scratchpad_hide_via_state(
                 (void)id_list_push(&restored, stashed_sp.items[i]);
             } else {
                 ok = false;
+                if (c->fd < 0) {
+                    break;
+                }
             }
         }
         if (restored.len > 0) {
@@ -828,6 +874,7 @@ static bool scratchpad_hide_via_state(
     id_list_free(&stashed_sp);
     id_list_free(&live_sp);
     local_state_free(&st);
+    local_state_unlock(lock_fd);
     return ok;
 }
 

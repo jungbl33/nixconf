@@ -64,7 +64,10 @@ let
     ) workstations
   );
 
-  validatedNiriConfig = torvaldsHome.xdg.configFile."niri/config.kdl".source;
+  validatedNiriConfigs = lib.mapAttrsToList (
+    name: host:
+    "${name}=${host.config.home-manager.users.jungblee.xdg.configFile."niri/config.kdl".source}"
+  ) workstations;
 in
 {
   niri-contract =
@@ -80,10 +83,8 @@ in
           ];
         }
         ''
-          python3 - ${validatedNiriConfig} <<'PY'
+          python3 - ${lib.escapeShellArgs validatedNiriConfigs} <<'PY'
           import pathlib, re, sys
-
-          kdl = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 
           def extract_block(text: str, header_pattern: str) -> str:
               m = re.search(header_pattern, text, re.MULTILINE)
@@ -112,26 +113,30 @@ in
                   i += 1
               raise AssertionError(f"unclosed KDL block: {header_pattern}")
 
-          binds = extract_block(kdl, r"^\s*binds\s*\{")
+          assert len(sys.argv) == 4, sys.argv
+          for arg in sys.argv[1:]:
+              host, path = arg.split("=", 1)
+              kdl = pathlib.Path(path).read_text(encoding="utf-8")
+              binds = extract_block(kdl, r"^\s*binds\s*\{")
 
-          mod_block = extract_block(binds, r"^\s*Mod\s*\{")
-          mod_release = extract_block(mod_block, r"^\s*release\s*\{")
-          assert re.search(r"\btoggle-overview\b", mod_release), mod_release
+              mod_block = extract_block(binds, r"^\s*Mod\s*\{")
+              mod_release = extract_block(mod_block, r"^\s*release\s*\{")
+              assert re.search(r"\btoggle-overview\b", mod_release), (host, mod_release)
 
-          mod_v = extract_block(binds, r"^\s*Mod\+V\b[^\{]*\{")
-          v_press = extract_block(mod_v, r"^\s*press\s*\{")
-          v_release = extract_block(mod_v, r"^\s*release\s*\{")
-          assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"0"', v_press), v_press
-          assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"1"', v_release), v_release
+              mod_v = extract_block(binds, r"^\s*Mod\+V\b[^\{]*\{")
+              v_press = extract_block(mod_v, r"^\s*press\s*\{")
+              v_release = extract_block(mod_v, r"^\s*release\s*\{")
+              assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"0"', v_press), (host, v_press)
+              assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"1"', v_release), (host, v_release)
 
-          float_bind = extract_block(binds, r"^\s*Mod\+Ctrl\+I\b[^\{]*\{")
-          float_hide_bind = extract_block(binds, r"^\s*Mod\+Shift\+I\b[^\{]*\{")
-          scratchpad_toggle_bind = extract_block(binds, r"^\s*Mod\+Alt\+I\b[^\{]*\{")
-          scratchpad_hide_bind = extract_block(binds, r"^\s*Mod\+Alt\+Shift\+I\b[^\{]*\{")
-          assert re.search(r'niri-float-ctl"\s+"float"', float_bind), float_bind
-          assert re.search(r'niri-float-ctl"\s+"float-hide"', float_hide_bind), float_hide_bind
-          assert re.search(r'niri-float-ctl"\s+"scratchpad-toggle"', scratchpad_toggle_bind), scratchpad_toggle_bind
-          assert re.search(r'niri-float-ctl"\s+"scratchpad-hide"', scratchpad_hide_bind), scratchpad_hide_bind
+              float_bind = extract_block(binds, r"^\s*Mod\+Ctrl\+I\b[^\{]*\{")
+              float_hide_bind = extract_block(binds, r"^\s*Mod\+Shift\+I\b[^\{]*\{")
+              scratchpad_toggle_bind = extract_block(binds, r"^\s*Mod\+Alt\+I\b[^\{]*\{")
+              scratchpad_hide_bind = extract_block(binds, r"^\s*Mod\+Alt\+Shift\+I\b[^\{]*\{")
+              assert re.search(r'niri-float-ctl"\s+"float"', float_bind), (host, float_bind)
+              assert re.search(r'niri-float-ctl"\s+"float-hide"', float_hide_bind), (host, float_hide_bind)
+              assert re.search(r'niri-float-ctl"\s+"scratchpad-toggle"', scratchpad_toggle_bind), (host, scratchpad_toggle_bind)
+              assert re.search(r'niri-float-ctl"\s+"scratchpad-hide"', scratchpad_hide_bind), (host, scratchpad_hide_bind)
           PY
 
           nirius scratchpad-toggle --help | grep -Fq -- '--id'

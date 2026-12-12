@@ -33,6 +33,8 @@ class MockDesktop:
         self.parked_floats = {}
         self.fail_rpc = False
         self.fail_list_rpc = False
+        self.niri_focused_window_override = None
+        self.niri_drop_on_request = None
         self.state = {
             "output_w": 1920.0,
             "output_h": 1080.0,
@@ -92,6 +94,8 @@ class MockDesktop:
         self.parked_floats = dict(parked_floats or {})
         self.fail_rpc = fail_rpc
         self.fail_list_rpc = fail_list_rpc
+        self.niri_focused_window_override = None
+        self.niri_drop_on_request = None
         self.state["workspaces"] = list(
             workspaces
             if workspaces is not None
@@ -178,6 +182,8 @@ class MockDesktop:
     def _handle_niri_req(self, req):
         self.niri_reqs.append(req)
         if req == "FocusedWindow":
+            if self.niri_focused_window_override is not None:
+                return self.niri_focused_window_override
             return {"Ok": {"FocusedWindow": self._focused_win()}}
         if req == "Windows":
             return {"Ok": {"Windows": self.state["windows"]}}
@@ -355,7 +361,11 @@ class MockDesktop:
                             if not line:
                                 continue
                             with self.lock:
-                                resp = self._handle_niri_req(json.loads(line))
+                                parsed_req = json.loads(line)
+                                if self.niri_drop_on_request is not None and self.niri_drop_on_request(parsed_req):
+                                    self.niri_reqs.append(parsed_req)
+                                    break
+                                resp = self._handle_niri_req(parsed_req)
                             conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
         except BaseException as exc:
             self.thread_errors.append(exc)
@@ -826,6 +836,56 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.assertIn("UNIX socket path limit", res.stderr)
         self.assertFalse(self.state_file.exists())
         self.assertEqual(self.desk.workspace_of(10), 1)
+
+    def test_malformed_focused_window_payload_fails_all_commands(self):
+        for payload in ({"Ok": {}}, {"Ok": {"FocusedWindow": "not-an-object"}}):
+            self.reset_case([
+                make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
+                make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
+            ])
+            self.desk.niri_focused_window_override = payload
+            for cmd in (["float"], ["float-hide"], ["scratchpad-toggle"], ["scratchpad-hide"]):
+                res = run_ctl(cmd, self.no_nirius_env)
+                self.assertEqual(res.returncode, 1, (payload, cmd))
+                self.assertIn("invalid FocusedWindow payload", res.stderr, (payload, cmd))
+
+    def test_transport_disconnect_closes_connection_and_halts_follow_up_actions(self):
+        self.reset_case([make_win(10, ws=1, focused=True, floating=False)])
+        self.desk.niri_drop_on_request = lambda req: req == "FocusedOutput"
+        res = run_ctl(["float"], self.no_nirius_env)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("niri IPC read failed", res.stderr)
+        self.assertEqual(self.desk.niri_action_names(), [])
+        self.assertFalse(self.desk.is_floating(10))
+
+        self.reset_case([
+            make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
+            make_win(20, ws=1, floating=True, pos=[240.0, 240.0]),
+            make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
+        ])
+        self.desk.niri_drop_on_request = (
+            lambda req: isinstance(req, dict) and "MoveWindowToWorkspace" in req.get("Action", {})
+        )
+        res = run_ctl(["float-hide"], self.no_nirius_env)
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(self.desk.niri_action_names(), ["MoveWindowToWorkspace"])
+
+    def test_corrupt_state_field_types_and_entries_are_not_overwritten(self):
+        self.reset_case([
+            make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
+            make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
+        ])
+        for bad_json in (
+            '{"hidden_ids":"bad"}',
+            '{"floated_ids":[10,-1]}',
+            '{"parked_floats":[{"id":10,"ws":"bad"}]}',
+        ):
+            self.state_file.write_text(bad_json, encoding="utf-8")
+            res = run_ctl(["float-hide"], self.no_nirius_env)
+            self.assertEqual(res.returncode, 1, bad_json)
+            self.assertIn("malformed state field", res.stderr, bad_json)
+            self.assertEqual(self.state_file.read_text(encoding="utf-8"), bad_json, bad_json)
+            self.assertEqual(self.desk.workspace_of(10), 1, bad_json)
 
 
 if __name__ == "__main__":

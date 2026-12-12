@@ -3,6 +3,7 @@
 #include "state.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <jansson.h>
 #include <limits.h>
 #include <stdio.h>
@@ -50,41 +51,91 @@ void parked_list_remove(parked_list_t *list, uint64_t id) {
     }
 }
 
-static void load_id_array(json_t *obj, const char *key, id_list_t *out) {
+int local_state_lock(const char *path) {
+    char lock_path[PATH_MAX];
+    int n = snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
+    if (n <= 0 || (size_t)n >= sizeof(lock_path)) {
+        fprintf(stderr, "niri-float-ctl: state lock path too long: %s\n", path);
+        return -1;
+    }
+    int fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        fprintf(stderr, "niri-float-ctl: failed to open state lock %s: %s\n", lock_path, strerror(errno));
+        return -1;
+    }
+    struct flock fl = {
+        .l_type = F_WRLCK,
+        .l_whence = SEEK_SET,
+        .l_start = 0,
+        .l_len = 0,
+    };
+    while (fcntl(fd, F_SETLKW, &fl) < 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        fprintf(stderr, "niri-float-ctl: failed to lock state %s: %s\n", lock_path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+void local_state_unlock(int lock_fd) {
+    if (lock_fd >= 0) {
+        close(lock_fd);
+    }
+}
+
+static bool load_id_array(json_t *obj, const char *key, id_list_t *out) {
     json_t *arr = json_object_get(obj, key);
+    if (!arr) {
+        return true;
+    }
     if (!json_is_array(arr)) {
-        return;
+        return false;
     }
     size_t idx;
     json_t *val;
     json_array_foreach(arr, idx, val) {
-        if (json_is_integer(val) && json_integer_value(val) >= 0) {
-            (void)id_list_push(out, (uint64_t)json_integer_value(val));
+        if (!json_is_integer(val) || json_integer_value(val) < 0) {
+            return false;
+        }
+        if (!id_list_push(out, (uint64_t)json_integer_value(val))) {
+            return false;
         }
     }
+    return true;
 }
 
-static void load_parked_array(json_t *obj, parked_list_t *out) {
+static bool load_parked_array(json_t *obj, parked_list_t *out) {
     json_t *arr = json_object_get(obj, "parked_floats");
+    if (!arr) {
+        return true;
+    }
     if (!json_is_array(arr)) {
-        return;
+        return false;
     }
     size_t idx;
     json_t *entry;
     json_array_foreach(arr, idx, entry) {
         if (!json_is_object(entry)) {
-            continue;
+            return false;
         }
         json_t *jid = json_object_get(entry, "id");
         json_t *jws = json_object_get(entry, "ws");
-        if (json_is_integer(jid) && json_is_integer(jws)) {
-            json_int_t idv = json_integer_value(jid);
-            json_int_t wsv = json_integer_value(jws);
-            if (idv >= 0 && wsv >= 0) {
-                (void)parked_list_set(out, (uint64_t)idv, (uint64_t)wsv);
-            }
+        if (!json_is_integer(jid) || !json_is_integer(jws)) {
+            return false;
+        }
+        json_int_t idv = json_integer_value(jid);
+        json_int_t wsv = json_integer_value(jws);
+        if (idv < 0 || wsv < 0) {
+            return false;
+        }
+        if (!parked_list_set(out, (uint64_t)idv, (uint64_t)wsv)) {
+            return false;
         }
     }
+    return true;
 }
 
 state_load_status_t local_state_load(const char *path, local_state_t *st) {
@@ -110,9 +161,14 @@ state_load_status_t local_state_load(const char *path, local_state_t *st) {
         fprintf(stderr, "niri-float-ctl: invalid state file %s: expected JSON object\n", path);
         return STATE_LOAD_ERR;
     }
-    load_id_array(root, "floated_ids", &st->floated_ids);
-    load_id_array(root, "hidden_ids", &st->hidden_ids);
-    load_parked_array(root, &st->parked_floats);
+    if (!load_id_array(root, "floated_ids", &st->floated_ids) ||
+        !load_id_array(root, "hidden_ids", &st->hidden_ids) ||
+        !load_parked_array(root, &st->parked_floats)) {
+        json_decref(root);
+        local_state_free(st);
+        fprintf(stderr, "niri-float-ctl: corrupt state file %s: malformed state field\n", path);
+        return STATE_LOAD_ERR;
+    }
     json_decref(root);
     return STATE_LOAD_OK;
 }
@@ -224,9 +280,11 @@ bool local_state_save(const char *path, const local_state_t *st, const win_list_
     }
 
     int rc = json_dumpf(root, fp, JSON_COMPACT);
+    int flush_rc = (rc == 0) ? fflush(fp) : -1;
+    int sync_rc = (flush_rc == 0) ? fsync(fileno(fp)) : -1;
     int close_rc = fclose(fp);
     json_decref(root);
-    if (rc == 0 && close_rc == 0) {
+    if (rc == 0 && flush_rc == 0 && sync_rc == 0 && close_rc == 0) {
         if (rename(tmp_path, path) == 0) {
             return true;
         }

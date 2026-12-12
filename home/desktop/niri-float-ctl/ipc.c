@@ -195,6 +195,7 @@ static char *conn_read_line(niri_conn_t *c) {
             return line;
         }
         if (c->len >= MAX_LINE) {
+            errno = EMSGSIZE;
             return NULL;
         }
         if (c->cap < MAX_LINE && c->cap - c->len < 4096) {
@@ -217,6 +218,7 @@ static char *conn_read_line(niri_conn_t *c) {
             return NULL;
         }
         if (n == 0) {
+            errno = EPIPE;
             return NULL;
         }
         c->len += (size_t)n;
@@ -235,6 +237,7 @@ static char *read_until_eof(int fd) {
         if (cap - len < 1024) {
             if (cap >= MAX_RESP) {
                 free(buf);
+                errno = EMSGSIZE;
                 return NULL;
             }
             size_t next_cap = cap * 2;
@@ -337,6 +340,9 @@ static bool parse_workspace(json_t *ws, ws_info_t *out) {
 }
 
 static json_t *niri_request(niri_conn_t *c, const char *json_payload) {
+    if (c->fd < 0) {
+        return NULL;
+    }
     size_t plen = strlen(json_payload);
     char *wire = malloc(plen + 2);
     if (!wire) {
@@ -346,23 +352,36 @@ static json_t *niri_request(niri_conn_t *c, const char *json_payload) {
     wire[plen] = '\n';
     wire[plen + 1] = '\0';
     bool ok = write_all(c->fd, wire, plen + 1);
+    int saved_errno = errno;
     free(wire);
     if (!ok) {
+        fprintf(stderr, "niri-float-ctl: niri IPC write failed: %s\n", strerror(saved_errno));
+        niri_close(c);
         return NULL;
     }
 
     char *line = conn_read_line(c);
     if (!line) {
+        saved_errno = errno;
+        fprintf(stderr, "niri-float-ctl: niri IPC read failed: %s\n", strerror(saved_errno));
+        niri_close(c);
         return NULL;
     }
     json_error_t jerr;
     json_t *root = json_loads(line, 0, &jerr);
     free(line);
     if (!root) {
+        fprintf(stderr, "niri-float-ctl: invalid niri IPC JSON: %s\n", jerr.text);
         return NULL;
     }
     json_t *ok_val = json_object_get(root, "Ok");
     if (!ok_val) {
+        json_t *err_val = json_object_get(root, "Err");
+        if (json_is_string(err_val)) {
+            fprintf(stderr, "niri-float-ctl: niri IPC error: %s\n", json_string_value(err_val));
+        } else {
+            fprintf(stderr, "niri-float-ctl: niri IPC returned an error response\n");
+        }
         json_decref(root);
         return NULL;
     }
@@ -405,9 +424,10 @@ focused_win_status_t niri_query_focused_window(niri_conn_t *c, win_info_t *out) 
     }
     json_t *fw = json_object_get(resp, "FocusedWindow");
     focused_win_status_t status;
-    if (!json_is_object(fw)) {
+    if (json_is_null(fw)) {
         status = FOCUSED_WIN_NONE;
-    } else if (!parse_window(fw, out)) {
+    } else if (!json_is_object(fw) || !parse_window(fw, out)) {
+        fprintf(stderr, "niri-float-ctl: invalid FocusedWindow payload\n");
         status = FOCUSED_WIN_INVALID;
     } else {
         status = FOCUSED_WIN_OK;
@@ -462,11 +482,11 @@ bool niri_query_workspaces(niri_conn_t *c, ws_list_t *out) {
     return true;
 }
 
-dims_t niri_query_focused_output_size(niri_conn_t *c) {
-    dims_t out = {.w = 1920.0, .h = 1080.0};
+bool niri_query_focused_output_size(niri_conn_t *c, dims_t *out) {
+    *out = (dims_t){.w = 1920.0, .h = 1080.0};
     json_t *resp = niri_request(c, "\"FocusedOutput\"");
     if (!resp) {
-        return out;
+        return false;
     }
     json_t *fout = json_object_get(resp, "FocusedOutput");
     json_t *logical = json_is_object(fout) ? json_object_get(fout, "logical") : NULL;
@@ -474,12 +494,12 @@ dims_t niri_query_focused_output_size(niri_conn_t *c) {
         double lw = json_number_value(json_object_get(logical, "width"));
         double lh = json_number_value(json_object_get(logical, "height"));
         if (isfinite(lw) && isfinite(lh) && lw > 0.0 && lh > 0.0 && lw <= 32768.0 && lh <= 32768.0) {
-            out.w = lw;
-            out.h = lh;
+            out->w = lw;
+            out->h = lh;
         }
     }
     json_decref(resp);
-    return out;
+    return true;
 }
 
 bool niri_focus_tiling(niri_conn_t *c) {
@@ -579,13 +599,16 @@ static nirius_status_t nirius_request(const char *sock_path, const char *json_pa
         return NIRIUS_ERR;
     }
     if (!write_all(fd, json_payload, strlen(json_payload))) {
+        fprintf(stderr, "niri-float-ctl: nirius IPC write failed: %s\n", strerror(errno));
         close(fd);
         return NIRIUS_ERR;
     }
     (void)shutdown(fd, SHUT_WR);
     char *raw = read_until_eof(fd);
+    int saved_errno = errno;
     close(fd);
     if (!raw) {
+        fprintf(stderr, "niri-float-ctl: nirius IPC read failed: %s\n", strerror(saved_errno));
         return NIRIUS_ERR;
     }
 
@@ -593,10 +616,17 @@ static nirius_status_t nirius_request(const char *sock_path, const char *json_pa
     json_t *root = json_loads(raw, 0, &jerr);
     free(raw);
     if (!root) {
+        fprintf(stderr, "niri-float-ctl: invalid nirius IPC JSON: %s\n", jerr.text);
         return NIRIUS_ERR;
     }
     json_t *ok_val = json_object_get(root, "Ok");
     if (!ok_val || !json_is_string(ok_val)) {
+        json_t *err_val = json_object_get(root, "Err");
+        if (json_is_string(err_val)) {
+            fprintf(stderr, "niri-float-ctl: nirius IPC error: %s\n", json_string_value(err_val));
+        } else {
+            fprintf(stderr, "niri-float-ctl: nirius IPC returned an error response\n");
+        }
         json_decref(root);
         return NIRIUS_ERR;
     }

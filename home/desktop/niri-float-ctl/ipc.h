@@ -88,7 +88,7 @@ void niri_close(niri_conn_t *c);
 focused_win_status_t niri_query_focused_window(niri_conn_t *c, win_info_t *out);
 bool niri_query_windows(niri_conn_t *c, win_list_t *out);
 bool niri_query_workspaces(niri_conn_t *c, ws_list_t *out);
-dims_t niri_query_focused_output_size(niri_conn_t *c);
+bool niri_query_focused_output_size(niri_conn_t *c, dims_t *out);
 
 bool niri_focus_tiling(niri_conn_t *c);
 bool niri_move_window_to_floating(niri_conn_t *c, uint64_t win_id);
