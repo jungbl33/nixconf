@@ -46,6 +46,13 @@ let
   '';
   ritchieRemminaProfileDir = "${config.xdg.dataHome}/remmina";
   ritchieRemminaSeedPath = "${ritchieRemminaProfileDir}/nixconf-ritchie-seed.remmina";
+  seedRitchieProfile = pkgs.writeShellScript "seed-ritchie-remmina-profile" ''
+    set -eu
+    staged=$(${lib.getExe' pkgs.coreutils "mktemp"} "$1/.ritchie.XXXXXXXX")
+    trap '${lib.getExe' pkgs.coreutils "rm"} -f -- "$staged"' EXIT
+    ${lib.getExe' pkgs.coreutils "cat"} ${ritchieRemminaProfile} > "$staged"
+    ${lib.getExe' pkgs.coreutils "ln"} -T -- "$staged" "$2"
+  '';
   ritchieRdp = pkgs.writeShellApplication {
     name = "ritchie-rdp";
     inheritPath = false;
@@ -124,7 +131,7 @@ in
       fi
       verboseEcho "Seeding the Ritchie Remmina profile"
       run ${lib.getExe' pkgs.coreutils "install"} -d -m 0700 "$profile_dir"
-      run ${lib.getExe' pkgs.coreutils "install"} -m 0600 ${ritchieRemminaProfile} "$seed_path"
+      run ${seedRitchieProfile} "$profile_dir" "$seed_path"
     else
       verboseEcho "Preserving the existing Ritchie Remmina profile"
     fi

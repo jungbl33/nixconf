@@ -303,7 +303,14 @@ in
           --replace-fail ${lib.escapeShellArg (lib.getExe pkgs.remmina)} "$TMPDIR/remmina"
 
         cat > "$TMPDIR/activation-prologue" <<'EOF'
-        run() { "$@"; }
+        run() {
+          if [ -n "''${DRY_RUN:-}" ]; then return 0; fi
+          "$@"
+          if [ -n "''${RITCHIE_TEST_COLLISION:-}" ] && [ "$2" = -d ]; then
+            printf '%s\n' unmanaged > "$seed_path"
+            chmod 0640 "$seed_path"
+          fi
+        }
         errorEcho() { printf '%s\n' "$*" >&2; }
         verboseEcho() { :; }
         EOF
@@ -322,6 +329,8 @@ in
           test ! -e "$RITCHIE_TEST_CONNECTION"
           rmdir "$profile_dir"
 
+          DRY_RUN=1 "$BASH" -e "$TMPDIR/activate-ritchie"
+          test ! -e "$profile_dir"
           "$BASH" -e "$TMPDIR/activate-ritchie"
           seed="$profile_dir/nixconf-ritchie-seed.remmina"
           test "$(stat -c %a "$profile_dir")" = 700
@@ -375,12 +384,20 @@ in
           test ! -e "$RITCHIE_TEST_CONNECTION"
           rm "$edited" "$profile_dir/duplicate.remmina"
 
-          printf '%s\n' unmanaged > "$seed"
+          # Another writer creates the seed after the initial existence check.
+          if RITCHIE_TEST_COLLISION=1 "$BASH" -e "$TMPDIR/activate-ritchie"; then
+            echo "Ritchie activation replaced a concurrently created seed" >&2
+            exit 1
+          fi
+          test "$(cat "$seed")" = unmanaged
+          test "$(stat -c %a "$seed")" = 640
+          test -z "$(find "$profile_dir" -name '.ritchie.*' -print -quit)"
           if "$BASH" -e "$TMPDIR/activate-ritchie"; then
             echo "Ritchie activation accepted an unmarked seed collision" >&2
             exit 1
           fi
           test "$(cat "$seed")" = unmanaged
+          test "$(stat -c %a "$seed")" = 640
           rm "$seed"
           ln -s "$profile_dir/untouched" "$seed"
           if "$BASH" -e "$TMPDIR/activate-ritchie"; then
