@@ -510,6 +510,9 @@ in
         cat > stubs/sudo <<'SH'
         #!${pkgs.runtimeShell}
         printf 'sudo %s\n' "$*" >> "$LOG"
+        if [[ -n "''${SUDO_STOP_FAIL:-}" && "$*" == "systemctl stop aven-server" ]]; then
+          exit 1
+        fi
         exec "$@"
         SH
         cat > stubs/systemctl <<'SH'
@@ -523,6 +526,9 @@ in
                 if [[ -f "$PWD/server-started" ]]; then
                   exit 0
                 fi
+                if [[ -f "$PWD/server-stopped" ]]; then
+                  exit 3
+                fi
                 exit "''${SERVER_RC:-0}" ;;
               caddy) exit 0 ;;
               *) exit "''${WORKER_RC:-0}" ;;
@@ -530,12 +536,18 @@ in
           start)
             rc="''${START_RC:-0}"
             if [[ "$rc" -eq 0 && "$unit" == "aven-server" && -z "''${SERVER_STAYS_INACTIVE:-}" ]]; then
+              rm -f "$PWD/server-stopped"
               touch "$PWD/server-started"
             fi
             exit "$rc" ;;
           stop)
             if [[ "$unit" == "aven-server" ]]; then
               rm -f "$PWD/server-started"
+              touch "$PWD/server-stopped"
+              if [[ -n "''${STOP_SIGNAL:-}" ]]; then
+                kill "-$STOP_SIGNAL" "$PPID"
+                exit 0
+              fi
             fi
             exit 0 ;;
           show)
@@ -598,6 +610,7 @@ in
         def run(command, expected=0, *, report=ready, diagnostic=None, **env):
             log.write_text("")
             (root / "server-started").unlink(missing_ok=True)
+            (root / "server-stopped").unlink(missing_ok=True)
             status = report if isinstance(report, str) else json.dumps(report)
             result = subprocess.run(
                 ["./" + command.split()[0], *command.split()[1:]],
@@ -710,6 +723,7 @@ in
                 dict(DAEMON=json.dumps(healthy), DAEMON_RC="23"),
                 dict(DAEMON="{truncated"),
                 dict(DAEMON=json.dumps(dict(healthy, version=2))),
+                dict(DAEMON=json.dumps(dict(healthy, paths=dict(program=False)))),
                 dict(DAEMON="null"),
             ):
                 calls = run(command, 1, ENABLED="true", diagnostic="refusing automatic repair", **bad_env)
@@ -735,11 +749,20 @@ in
         assert calls.index("systemctl stop aven-server") < calls.index(setup) < calls.index("sudo systemctl start aven-server")
         calls = run("orion --force", 143, SETUP_SIGNAL="TERM")
         assert calls.index("systemctl stop aven-server") < calls.index(setup) < calls.index("sudo systemctl start aven-server")
+        # SIGTERM arriving right after stop must still restore aven-server; sudo cancel before stop must not re-prompt start.
+        calls = run("orion --force", 143, STOP_SIGNAL="TERM")
+        assert calls.index("systemctl stop aven-server") < calls.index("sudo systemctl start aven-server")
+        assert setup not in calls
+        calls = run("orion --force", 1, SUDO_STOP_FAIL="1")
+        assert "sudo systemctl start aven-server" not in calls
         calls = run("orion --force", 17, SETUP_RC="17", SERVER_RC="3")
         assert "sudo systemctl stop aven-server" in calls and "systemctl start aven-server" not in calls
         run("orion --force", 17, SETUP_RC="17", START_RC="42", diagnostic="failed to restore aven-server")
 
         run("orion --status", report=local, SYNC="inactive exec-condition")
+        for incomplete in (joining, setting_up):
+            run("orion --status", 1, report=incomplete, SYNC="inactive exec-condition", diagnostic=incomplete["state"])
+            run("enrolled --status", 1, report=incomplete, MCP="inactive exec-condition", diagnostic=incomplete["state"])
         calls = run("orion --status", SYNC="active success", MCP="inactive exec-condition")
         assert f"{client} sync status --json" in calls and f"{client} sync status" in calls
         run("orion --status", 1, SYNC="inactive exec-condition")

@@ -98,7 +98,7 @@ inspect_daemon_status() {
           and (.running | type == "boolean")
           and (.executable_matches | type == "boolean")
           and (.paths | type == "object")
-          and ((.paths.program // null) | type == "null" or type == "string")
+          and (.paths.program | type == "null" or type == "string")
           and (.state | type == "string")
         then
           if .installed == true and .loaded == true and .running == true

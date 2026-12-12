@@ -75,8 +75,10 @@ if [[ "$mode" == "setup" ]]; then
     trap - EXIT INT TERM
     if [[ "$restore_server_needed" == "true" ]]; then
       restore_server_needed=false
-      if ! sudo systemctl start aven-server || ! systemctl is-active --quiet aven-server; then
-        printf 'host-setup-aven: failed to restore aven-server after setup interrupted or failed (exit %s).\n' "$exit_rc" >&2
+      if ! systemctl is-active --quiet aven-server; then
+        if ! sudo systemctl start aven-server || ! systemctl is-active --quiet aven-server; then
+          printf 'host-setup-aven: failed to restore aven-server after setup interrupted or failed (exit %s).\n' "$exit_rc" >&2
+        fi
       fi
     fi
     exit "$exit_rc"
@@ -86,19 +88,16 @@ if [[ "$mode" == "setup" ]]; then
   trap 'exit 143' TERM
 
   if [[ ! -f "$SERVER_DATA_PATH" || "$force" == "true" ]]; then
-    was_active=false
     if [[ "$force" == "true" ]]; then
       if systemctl is-active --quiet aven-server; then
-        was_active=true
+        # Arm before stopping so SIGINT/SIGTERM mid-stop still restores the server.
+        restore_server_needed=true
       elif [[ $? -ne 3 ]]; then
         printf 'host-setup-aven: cannot determine whether aven-server is active.\n' >&2
         exit 1
       fi
       # Stop even when activating so pending restarts cannot race SQLite setup.
       sudo systemctl stop aven-server
-      if [[ "$was_active" == "true" ]]; then
-        restore_server_needed=true
-      fi
     fi
     "$AVEN_BIN" server setup --url "https://$SYNC_DOMAIN" --data "$SERVER_DATA_PATH"
   else
@@ -182,6 +181,10 @@ else
 fi
 systemctl is-active --quiet aven-server || rc=1
 systemctl is-active --quiet caddy || rc=1
+if [[ "$state" != "ready" && "$state" != "not-set-up" ]]; then
+  printf 'host-setup-aven: Orion client sync is %s.\n' "$state" >&2
+  rc=1
+fi
 
 for unit in aven-sync aven-mcp aven-mcp-tunnel; do
   if ! props="$(systemctl show -p ActiveState -p Result "$unit")"; then
