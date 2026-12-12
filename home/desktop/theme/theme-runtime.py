@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import IO, Any
+from typing import IO
 
 
 FRONTIER_ENTRY_RE = re.compile(r"^[A-Za-z0-9_.-]+:[0-9a-f]{64}$")
@@ -133,23 +133,17 @@ def bootstrap_status_is_valid(
 
 
 @contextlib.contextmanager
-def _open_regular_file(
-    path: Path,
-    flags: int,
-    stream_mode: str,
-    *,
-    encoding: str | None = None,
-) -> Iterator[tuple[IO[Any], os.stat_result]]:
+def _open_regular_readonly(path: Path) -> Iterator[tuple[IO[bytes], os.stat_result]]:
     descriptor = os.open(
         path,
-        flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
     )
-    stream: IO[Any] | None = None
+    stream: IO[bytes] | None = None
     try:
         file_stat = os.fstat(descriptor)
         if not stat.S_ISREG(file_stat.st_mode):
             raise OSError(f"Path is not a regular file: {path}")
-        stream = os.fdopen(descriptor, stream_mode, encoding=encoding)
+        stream = os.fdopen(descriptor, "rb")
         descriptor = -1
         yield stream, file_stat
     finally:
@@ -161,7 +155,7 @@ def _open_regular_file(
 
 def read_regular_file(path: Path) -> tuple[bytes, str] | None:
     try:
-        with _open_regular_file(path, os.O_RDONLY, "rb") as (stream, file_stat):
+        with _open_regular_readonly(path) as (stream, file_stat):
             raw = stream.read()
     except OSError:
         return None
@@ -282,7 +276,7 @@ def sync_gtk_appearance(noctalia_bin: Path, gtk_apply_script: Path) -> None:
 
 
 @contextlib.contextmanager
-def _claim_receipt(staged_path: Path, claim_path: Path) -> Iterator[tuple[IO[Any], os.stat_result]]:
+def _claim_receipt(staged_path: Path, claim_path: Path) -> Iterator[tuple[IO[bytes], os.stat_result]]:
     state_dir = staged_path.parent
     # Keep the claimed inode open until publication. Another hook can replace
     # it during GTK sync, but cannot recycle its identity while it is open.
@@ -291,7 +285,7 @@ def _claim_receipt(staged_path: Path, claim_path: Path) -> Iterator[tuple[IO[Any
             if not stat.S_ISREG(staged_path.lstat().st_mode):
                 raise RuntimeError("Staged theme receipt is not a regular file")
             os.replace(staged_path, claim_path)
-            stream, claim = stack.enter_context(_open_regular_file(claim_path, os.O_RDONLY, "rb"))
+            stream, claim = stack.enter_context(_open_regular_readonly(claim_path))
 
         try:
             yield stream, claim

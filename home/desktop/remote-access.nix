@@ -55,8 +55,6 @@ let
   '';
   ritchieRdp = pkgs.writeShellApplication {
     name = "ritchie-rdp";
-    inheritPath = false;
-    runtimeInputs = [ pkgs.gnugrep ];
     runtimeEnv = {
       RITCHIE_REMMINA_DIR = ritchieRemminaProfileDir;
       RITCHIE_REMMINA_MARKER = ritchieRemminaProfileMarker;
@@ -70,7 +68,7 @@ let
       profiles=()
       shopt -s nullglob
       for candidate in "$RITCHIE_REMMINA_DIR"/*.remmina; do
-        if [ -f "$candidate" ] && grep -Fqx -- "$RITCHIE_REMMINA_MARKER" "$candidate"; then
+        if [ -f "$candidate" ] && ${lib.getExe pkgs.gnugrep} -Fqx -- "$RITCHIE_REMMINA_MARKER" "$candidate"; then
           profiles+=("$candidate")
         fi
       done

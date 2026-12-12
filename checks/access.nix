@@ -293,9 +293,11 @@ in
         # Exercise the shipped scripts with private files and a Remmina recorder.
         profile_dir="$TMPDIR/profiles"
         export RITCHIE_TEST_CONNECTION="$TMPDIR/connection"
+        export RITCHIE_TEST_PATH="$TMPDIR/remmina-path"
         cat > "$TMPDIR/remmina" <<'EOF'
         #!${pkgs.runtimeShell}
         printf '%s\n' "$@" > "$RITCHIE_TEST_CONNECTION"
+        printf '%s\n' "$PATH" > "$RITCHIE_TEST_PATH"
         EOF
         chmod +x "$TMPDIR/remmina"
         substitute ${lib.escapeShellArg ritchieRdpLauncher} "$TMPDIR/ritchie-rdp" \
@@ -366,10 +368,11 @@ in
           test ! -e "$seed"
           cmp "$TMPDIR/edited-profile" "$edited"
 
-          "$BASH" "$TMPDIR/ritchie-rdp"
+          PATH="/sentinel/session/bin:$PATH" "$BASH" "$TMPDIR/ritchie-rdp"
           printf -- '--connect\n%s\n' "$edited" > "$TMPDIR/expected-connection"
           cmp "$TMPDIR/expected-connection" "$RITCHIE_TEST_CONNECTION"
-          rm "$RITCHIE_TEST_CONNECTION"
+          ${pkgs.gnugrep}/bin/grep -Fq -- "/sentinel/session/bin" "$RITCHIE_TEST_PATH"
+          rm "$RITCHIE_TEST_CONNECTION" "$RITCHIE_TEST_PATH"
           if "$BASH" "$TMPDIR/ritchie-rdp" unrelated.remmina; then
             echo "Ritchie launcher accepted an argument" >&2
             exit 1
