@@ -37,10 +37,7 @@ PALETTE_KEYS = (
 
 @dataclass(frozen=True)
 class ParsedReceipt:
-    mode: str
-    palette: dict[str, str]
     frontier: list[str]
-    inspector_sha256: str
 
 
 @dataclass(frozen=True)
@@ -93,23 +90,16 @@ def parse_receipt(document: object, inspector_sha256: str) -> ParsedReceipt | No
         return None
     if not _is_schema_v1(document.get("schema")):
         return None
-    mode = document.get("mode")
-    if mode not in ("dark", "light"):
+    if document.get("mode") not in ("dark", "light"):
         return None
-    palette = _validated_palette(document.get("palette"))
-    if palette is None:
+    if _validated_palette(document.get("palette")) is None:
         return None
     frontier = parse_frontier(document.get("frontier"))
     if frontier is None:
         return None
     if document.get("inspector_sha256") != inspector_sha256:
         return None
-    return ParsedReceipt(
-        mode=mode,
-        palette=palette,
-        frontier=frontier,
-        inspector_sha256=inspector_sha256,
-    )
+    return ParsedReceipt(frontier=frontier)
 
 
 def bootstrap_status_is_valid(

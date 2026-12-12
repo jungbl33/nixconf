@@ -68,62 +68,56 @@ if failures != [ ] then
   throw "Zen browser contract failed: ${lib.concatStringsSep ", " failures}"
 else
   pkgs.runCommand "zen-browser-contract" { } ''
-    ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg "${torvaldsZen}"} ${lib.escapeShellArg torvaldsZen.unwrapped.libName} <<'PY'
-    import json
-    import pathlib
-    import re
-    import sys
+    ${pkgs.nodejs-slim}/bin/node - ${lib.escapeShellArg "${torvaldsZen}"} ${lib.escapeShellArg torvaldsZen.unwrapped.libName} <<'JS'
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const { join } = require("node:path");
+    const { isDeepStrictEqual } = require("node:util");
+    const vm = require("node:vm");
+    const [root, libName] = process.argv.slice(2);
+    const libDir = join(root, "lib", libName);
 
-    zen_root = pathlib.Path(sys.argv[1])
-    lib_dir = zen_root / "lib" / sys.argv[2]
-
-    assert (zen_root / "bin/zen").is_file(), f"missing launcher binary: {zen_root / 'bin/zen'}"
-    assert (zen_root / "share/applications/zen.desktop").is_file(), (
-        f"missing desktop entry: {zen_root / 'share/applications/zen.desktop'}"
-    )
-
-    autoconfig = (lib_dir / "defaults/pref/autoconfig.js").read_text(encoding="utf-8")
-    assert 'pref("general.config.filename", "mozilla.cfg");' in autoconfig, (
-        f"autoconfig.js missing mozilla.cfg loader:\n{autoconfig}"
-    )
-    assert 'pref("general.config.obscure_value", 0);' in autoconfig, (
-        f"autoconfig.js missing unobscured flag:\n{autoconfig}"
-    )
-
-    mozilla_cfg = (lib_dir / "mozilla.cfg").read_text(encoding="utf-8")
-    # Firefox AutoConfig skips the first line as a required comment.
-    assert mozilla_cfg.startswith("//"), "mozilla.cfg must start with a comment line"
-
-    prefs = {}
-    for match in re.finditer(
-        r'^defaultPref\("([^"]+)",\s*("(?:\\.|[^"\\])*")\);\s*$',
-        mozilla_cfg,
-        re.MULTILINE,
-    ):
-        prefs[match.group(1)] = json.loads(match.group(2))
-
-    expected_rule = {
-        "firstPartyDomain": "discord.com",
-        "overrides": "+WindowOuterSize",
+    for (const path of ["bin/zen", "share/applications/zen.desktop"]) {
+      assert(fs.statSync(join(root, path)).isFile(), path);
     }
-    for pref_name in (
-        "privacy.baselineFingerprintingProtection.granularOverrides",
-        "privacy.fingerprintingProtection.granularOverrides",
-    ):
-        assert pref_name in prefs, f"missing defaultPref for {pref_name}"
-        parsed_overrides = json.loads(prefs[pref_name])
-        assert isinstance(parsed_overrides, list), f"{pref_name} must decode to a JSON array"
-        assert expected_rule in parsed_overrides, (
-            f"{pref_name} missing expected Discord WindowOuterSize rule: {parsed_overrides!r}"
-        )
 
-    policies_path = lib_dir / "distribution/policies.json"
-    if policies_path.exists():
-        policies = json.loads(policies_path.read_text(encoding="utf-8"))
-        assert policies == {"policies": {}}, (
-            f"unexpected enterprise policies would trigger org-managed UI banner: {policies!r}"
-        )
-    PY
+    // Let the JS parser handle comments, escapes and line breaks. Record
+    // the last declaration for each key in the generated preference files.
+    function preferences(file, method) {
+      const filename = join(libDir, file);
+      const source = fs.readFileSync(filename, "utf8");
+      if (file === "mozilla.cfg") {
+        assert(source.startsWith("//"), "mozilla.cfg must start with a comment line");
+      }
+      const prefs = new Map();
+      vm.runInNewContext(source, {
+        [method](key, value) { prefs.set(key, value); }
+      }, { filename, timeout: 1000 });
+      return prefs;
+    }
+
+    const loader = preferences("defaults/pref/autoconfig.js", "pref");
+    assert.equal(loader.get("general.config.filename"), "mozilla.cfg");
+    assert.equal(loader.get("general.config.obscure_value"), 0);
+
+    const prefs = preferences("mozilla.cfg", "defaultPref");
+    const expectedRule = { firstPartyDomain: "discord.com", overrides: "+WindowOuterSize" };
+    for (const name of [
+      "privacy.baselineFingerprintingProtection.granularOverrides",
+      "privacy.fingerprintingProtection.granularOverrides",
+    ]) {
+      assert(prefs.has(name), "missing defaultPref for " + name);
+      const rules = JSON.parse(prefs.get(name));
+      assert(Array.isArray(rules) && rules.some(rule => isDeepStrictEqual(rule, expectedRule)),
+        name + " missing Discord WindowOuterSize override");
+    }
+
+    const policies = join(libDir, "distribution/policies.json");
+    if (fs.existsSync(policies)) {
+      assert.deepEqual(JSON.parse(fs.readFileSync(policies, "utf8")), { policies: {} },
+        "unexpected enterprise policies would trigger org-managed UI banner");
+    }
+    JS
 
     touch "$out"
   ''

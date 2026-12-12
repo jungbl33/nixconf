@@ -78,65 +78,46 @@ in
         {
           nativeBuildInputs = [
             pkgs.gnugrep
-            pkgs.python3
+            (pkgs.python3.withPackages (ps: [ ps.kdl-py ]))
             torvaldsNirius
           ];
         }
         ''
           python3 - ${lib.escapeShellArgs validatedNiriConfigs} <<'PY'
-          import pathlib, re, sys
+          import sys
+          from pathlib import Path
 
-          def extract_block(text: str, header_pattern: str) -> str:
-              m = re.search(header_pattern, text, re.MULTILINE)
-              assert m, f"missing KDL block: {header_pattern}"
-              start = text.find("{", m.end() - 1)
-              assert start != -1
-              depth, i, in_str, esc = 0, start, False, False
-              while i < len(text):
-                  ch = text[i]
-                  if in_str:
-                      if esc:
-                          esc = False
-                      elif ch == "\\":
-                          esc = True
-                      elif ch == '"':
-                          in_str = False
-                  else:
-                      if ch == '"':
-                          in_str = True
-                      elif ch == "{":
-                          depth += 1
-                      elif ch == "}":
-                          depth -= 1
-                          if depth == 0:
-                              return text[start + 1 : i]
-                  i += 1
-              raise AssertionError(f"unclosed KDL block: {header_pattern}")
+          import kdl
 
-          assert len(sys.argv) == 4, sys.argv
+          def child(parent, name):
+              nodes = [node for node in parent.nodes if node.name == name]
+              assert len(nodes) == 1, (host, name, nodes)
+              return nodes[0]
+
+          def check_spawn(binding, executable, *arguments):
+              argv = child(binding, "spawn").args
+              assert argv and Path(argv[0]).name == executable and argv[1:] == list(arguments), (
+                  host, binding.name, argv, executable, arguments
+              )
+
           for arg in sys.argv[1:]:
               host, path = arg.split("=", 1)
-              kdl = pathlib.Path(path).read_text(encoding="utf-8")
-              binds = extract_block(kdl, r"^\s*binds\s*\{")
+              binds = child(kdl.parse(Path(path).read_text(encoding="utf-8")), "binds")
+              mod = child(binds, "Mod")
+              assert [node.name for node in mod.nodes] == ["release"], (host, mod)
+              child(child(mod, "release"), "toggle-overview")
 
-              mod_block = extract_block(binds, r"^\s*Mod\s*\{")
-              mod_release = extract_block(mod_block, r"^\s*release\s*\{")
-              assert re.search(r"\btoggle-overview\b", mod_release), (host, mod_release)
+              mic = child(binds, "Mod+V")
+              for phase, mute in (("press", "0"), ("release", "1")):
+                  check_spawn(child(mic, phase), "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", mute)
 
-              mod_v = extract_block(binds, r"^\s*Mod\+V\b[^\{]*\{")
-              v_press = extract_block(mod_v, r"^\s*press\s*\{")
-              v_release = extract_block(mod_v, r"^\s*release\s*\{")
-              assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"0"', v_press), (host, v_press)
-              assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"1"', v_release), (host, v_release)
-
-              float_bind = extract_block(binds, r"^\s*Mod\+Ctrl\+I\b[^\{]*\{")
-              float_hide_bind = extract_block(binds, r"^\s*Mod\+Shift\+I\b[^\{]*\{")
-              scratchpad_toggle_bind = extract_block(binds, r"^\s*Mod\+Alt\+I\b[^\{]*\{")
-              scratchpad_hide_bind = extract_block(binds, r"^\s*Mod\+Alt\+Shift\+I\b[^\{]*\{")
-              assert re.search(r'niri-float-ctl"\s+"float"', float_bind), (host, float_bind)
-              assert re.search(r'niri-float-ctl"\s+"float-hide"', float_hide_bind), (host, float_hide_bind)
-              assert re.search(r'niri-float-ctl"\s+"scratchpad-toggle"', scratchpad_toggle_bind), (host, scratchpad_toggle_bind)
-              assert re.search(r'niri-float-ctl"\s+"scratchpad-hide"', scratchpad_hide_bind), (host, scratchpad_hide_bind)
+              for key, action in (
+                  ("Mod+Ctrl+I", "float"),
+                  ("Mod+Shift+I", "float-hide"),
+                  ("Mod+Alt+I", "scratchpad-toggle"),
+                  ("Mod+Alt+Shift+I", "scratchpad-hide"),
+              ):
+                  check_spawn(child(binds, key), "niri-float-ctl", action)
           PY
 
           nirius scratchpad-toggle --help | grep -Fq -- '--id'

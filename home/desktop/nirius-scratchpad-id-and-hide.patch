@@ -1,5 +1,5 @@
 diff --git a/src/cmds.rs b/src/cmds.rs
-index 7efdf32..b1d53e5 100644
+index 7efdf32..15ef97c 100644
 --- a/src/cmds.rs
 +++ b/src/cmds.rs
 @@ -15,7 +15,10 @@
@@ -8,7 +8,7 @@ index 7efdf32..b1d53e5 100644
      ipc,
 -    state::{STATE, State},
 +    state::{
-+        FocusTarget, STATE, ScratchpadShowAllPlan, StashRequest, State,
++        FocusTarget, STATE, ScratchpadShowAllPlan, StashRequest, StashUpdate, State,
 +        reveal_window,
 +    },
  };
@@ -203,7 +203,7 @@ index 7efdf32..b1d53e5 100644
  }
  
  /// Calls `f` for each item, returning the number of items processed or the
-@@ -822,151 +869,201 @@ fn list_all_marked() -> Result<String, String> {
+@@ -822,151 +869,210 @@ fn list_all_marked() -> Result<String, String> {
  fn scratchpad_toggle(
      match_opts: &MatchOptions,
      no_move: bool,
@@ -272,6 +272,20 @@ index 7efdf32..b1d53e5 100644
 +    Ok(format!("Removed window {window_id} from scratchpad."))
 +}
 +
++pub(crate) fn move_stash_targets(
++    state: &std::sync::RwLock<State>,
++    targets: Vec<(u64, bool, Option<StashUpdate>)>,
++    mut move_window: impl FnMut(u64, bool) -> Result<String, String>,
++) -> Result<usize, String> {
++    try_for_each_and_count(targets, |(id, floating, update)| {
++        let mut do_move = || move_window(id, floating);
++        match update {
++            Some(update) => update.execute(state, id, do_move),
++            None => do_move(),
++        }
++    })
++}
++
 +fn stash_windows(request: StashRequest<'_>) -> Result<String, String> {
 +    let (ws_id, targets) = {
 +        let state = STATE.read().expect("Could not read() STATE.");
@@ -293,19 +307,14 @@ index 7efdf32..b1d53e5 100644
 +        };
 +        (ws_id, targets)
 +    };
-+    let i = try_for_each_and_count(targets, |(wid, is_floating, update)| {
++    let i = move_stash_targets(&STATE, targets, |wid, is_floating| {
 +        if !is_floating {
 +            exec_niri_action(
 +                Action::MoveWindowToFloating { id: Some(wid) },
 +                "Moved to floating.",
 +            )?;
 +        }
-+        let do_move =
-+            || move_window_to_workspace(wid, WorkspaceReferenceArg::Id(ws_id), false);
-+        match update {
-+            Some(update) => update.execute(&STATE, wid, do_move),
-+            None => do_move(),
-+        }
++        move_window_to_workspace(wid, WorkspaceReferenceArg::Id(ws_id), false)
 +    })?;
 +    Ok(format!(
 +        "Moved {i} scratchpad windows to workspace with id {ws_id}."
@@ -521,7 +530,7 @@ index 7efdf32..b1d53e5 100644
      }
  }
  
-@@ -980,3 +1077,43 @@ fn list_scratchpad() -> Result<String, String> {
+@@ -980,3 +1086,43 @@ fn list_scratchpad() -> Result<String, String> {
      let str = list_windows(scratch_wins);
      Ok(str)
  }
@@ -616,7 +625,7 @@ index 0161c58..df9dcf0 100644
  /// workspace.
  fn move_follow_mode_windows(state: &State) -> Result<String, String> {
 diff --git a/src/state.rs b/src/state.rs
-index 42592d1..2512f7f 100644
+index 42592d1..6357fe4 100644
 --- a/src/state.rs
 +++ b/src/state.rs
 @@ -14,7 +14,7 @@
@@ -628,7 +637,7 @@ index 42592d1..2512f7f 100644
      sync::{LazyLock, RwLock},
  };
  
-@@ -22,12 +22,89 @@ use niri_ipc::{Window, Workspace};
+@@ -22,12 +22,90 @@ use niri_ipc::{Window, Workspace};
  
  use crate::cmds::FollowPolicy;
  
@@ -661,7 +670,8 @@ index 42592d1..2512f7f 100644
 +    focus(id)
 +}
 +
-+#[derive(Debug, PartialEq, Eq)]
++#[derive(Clone, Copy)]
++#[cfg_attr(test, derive(Debug, PartialEq))]
 +pub enum StashUpdate {
 +    Hide,
 +    Add,
@@ -718,7 +728,7 @@ index 42592d1..2512f7f 100644
      pub mark_to_win_ids: HashMap<String, Vec<u64>>,
  }
  
-@@ -36,6 +113,115 @@ impl State {
+@@ -36,6 +114,115 @@ impl State {
          self.all_windows.iter().find(|w| w.is_focused).map(|w| w.id)
      }
  
@@ -834,7 +844,7 @@ index 42592d1..2512f7f 100644
      /// Returns whether the currently focused window is a scratchpad window.
      pub fn focused_win_is_scratchpad_window(&self) -> bool {
          self.get_focused_win_id()
-@@ -61,7 +247,7 @@ impl State {
+@@ -61,7 +248,7 @@ impl State {
  
          // If it's not floating, then it's no scratchpad window anymore.
          if !win.is_floating {
@@ -843,7 +853,7 @@ index 42592d1..2512f7f 100644
          }
  
          // A window can become focused via a WindowOpenedOrChanged event (which
-@@ -101,7 +287,7 @@ impl State {
+@@ -101,7 +288,7 @@ impl State {
      pub fn window_closed(&mut self, id: &u64) -> Result<String, String> {
          self.all_windows.retain(|w| w.id != *id);
          self.follow_mode_wins.remove(id);
@@ -852,7 +862,7 @@ index 42592d1..2512f7f 100644
          for v in self.mark_to_win_ids.values_mut() {
              v.retain(|i| i != id);
          }
-@@ -111,6 +297,53 @@ impl State {
+@@ -111,6 +298,53 @@ impl State {
          ))
      }
  
@@ -906,7 +916,7 @@ index 42592d1..2512f7f 100644
      pub fn window_urgency_changed(
          &mut self,
          id: u64,
-@@ -260,11 +493,14 @@ impl State {
+@@ -260,11 +494,14 @@ impl State {
  
      pub fn is_bottom_workspace_focused(&self) -> bool {
          if let Some(ws) = self.get_focused_workspace() {
@@ -926,7 +936,7 @@ index 42592d1..2512f7f 100644
              // It's the bottom workspace if the max index of all workspaces on
              // the same output is this workspace's index + 1 because there is
              // always one empty workspace at the bottom.
-@@ -276,13 +512,13 @@ impl State {
+@@ -276,13 +513,13 @@ impl State {
  
      /// Returns whether the focused workspace is a scratchpad workspace, i.e.,
      /// the bottom-most non-empty workspace of its output which holds nothing
@@ -945,7 +955,7 @@ index 42592d1..2512f7f 100644
          // above the bottom-most non-empty one is out of the question.
          if !self.is_bottom_workspace_focused() {
              return false;
-@@ -299,13 +535,11 @@ impl State {
+@@ -299,13 +536,11 @@ impl State {
              .filter(|w| w.workspace_id == Some(ws_id))
              .peekable();
  
@@ -963,7 +973,7 @@ index 42592d1..2512f7f 100644
      }
  }
  
-@@ -315,6 +549,318 @@ pub static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
+@@ -315,6 +550,329 @@ pub static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
          all_workspaces: Vec::new(),
          follow_mode_wins: HashMap::new(),
          scratchpad_win_ids: vec![],
@@ -976,6 +986,7 @@ index 42592d1..2512f7f 100644
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++    use crate::cmds::move_stash_targets;
 +    use niri_ipc::WindowLayout;
 +
 +    fn make_window(
@@ -1110,28 +1121,36 @@ index 42592d1..2512f7f 100644
 +        assert_eq!(st.mark_to_win_ids.get("m"), Some(&vec![1]));
 +    }
 +
++    fn restash_ids(state: &State) -> Vec<u64> {
++        state.stash_targets(StashRequest::Restash).unwrap()
++            .into_iter().map(|(id, _, _)| id).collect()
++    }
++
 +    #[test]
 +    fn restore_prefers_matching_windows_over_orphans() {
 +        let mut st = empty_state();
 +        st.all_workspaces = vec![make_workspace(1, 1, true), make_workspace(9, 9, false)];
 +        st.all_windows = VecDeque::from([
-+            make_window(10, Some(9), true, false),
++            make_window(10, Some(1), true, false),
 +            make_window(11, Some(9), true, false),
 +            make_window(20, Some(1), true, false),
 +            make_window(30, Some(9), false, false),
 +        ]);
 +        st.scratchpad_win_ids = vec![20];
-+        st.parked_float_wins = HashMap::from([(10, 1), (11, 2), (30, 1)]);
++        st.parked_float_wins = HashMap::from([(11, 2), (30, 1)]);
 +        let targets = st
 +            .stash_targets(StashRequest::Park { home_ws_id: 1, ids: &[10, 20] })
 +            .unwrap();
-+        assert!(targets.iter().any(|(id, _, u)| *id == 10 && *u == Some(StashUpdate::Park(1))));
-+        assert!(targets.iter().any(|(id, _, u)| *id == 11 && u.is_none()));
-+        assert!(!targets.iter().any(|(id, _, _)| *id == 20));
-+        assert_eq!(st.parked_floats_to_restore(None).unwrap(), (1, vec![10]));
-+        assert_eq!(st.parked_float_wins.get(&10), Some(&1));
-+
 +        let state = RwLock::new(st);
++        let mut moved = Vec::new();
++        move_stash_targets(&state, targets, |id, _| {
++            moved.push(id);
++            Ok(String::new())
++        }).unwrap();
++        assert!(moved.contains(&11)); // Restash the orphan without changing its home.
++        assert!(!moved.contains(&20)); // A visible scratchpad stays visible.
++        assert_eq!(state.read().unwrap().parked_floats_to_restore(None).unwrap(), (1, vec![10]));
++
 +        reveal_window(&state, 10, || Ok(String::new()), |_| Ok(String::new())).unwrap();
 +        assert_eq!(state.read().unwrap().parked_floats_to_restore(None).unwrap(), (1, vec![11]));
 +    }
@@ -1164,9 +1183,13 @@ index 42592d1..2512f7f 100644
 +                    )
 +                });
 +                assert_eq!(result, Err("move".into()));
-+                for id in 1..=3 {
-+                    assert_eq!(state.read().unwrap().is_win_parked_on_stash(id), id >= failed);
-+                }
++                let st = state.read().unwrap();
++                let remaining = if scratchpad {
++                    restash_ids(&st)
++                } else {
++                    st.parked_floats_to_restore(None).unwrap().1
++                };
++                assert_eq!(remaining, (failed..=3).collect::<Vec<_>>());
 +            }
 +        }
 +    }
@@ -1183,24 +1206,18 @@ index 42592d1..2512f7f 100644
 +            }
 +            let targets = st.stash_targets(request).unwrap();
 +            let state = RwLock::new(st);
-+            let result = crate::cmds::try_for_each_and_count(targets, |(id, _, update)| {
-+                let do_move = || if id == 2 { Err("move".into()) } else { Ok(String::new()) };
-+                match update {
-+                    Some(update) => update.execute(&state, id, do_move),
-+                    None => do_move(),
-+                }
++            let result = move_stash_targets(&state, targets, |id, _| {
++                if id == 2 { Err("move".into()) } else { Ok(String::new()) }
 +            });
 +            assert_eq!(result, Err("move".into()));
-+            let st = state.read().unwrap();
-+            assert!(st.is_win_parked_on_stash(1));
-+            assert!(!st.is_win_parked_on_stash(2));
-+            assert!(!st.is_win_parked_on_stash(3));
++            assert_eq!(restash_ids(&state.read().unwrap()), [1]);
 +        }
 +    }
 +
 +    #[test]
 +    fn adding_a_parked_window_only_transfers_ownership_after_moving() {
 +        let mut st = empty_state();
++        st.all_workspaces = vec![make_workspace(1, 1, true)];
 +        st.all_windows.push_back(make_window(10, Some(9), true, false));
 +        st.all_windows.push_back(make_window(20, Some(1), true, false));
 +        st.parked_float_wins.insert(10, 1);
@@ -1208,18 +1225,22 @@ index 42592d1..2512f7f 100644
 +        let state = RwLock::new(st);
 +        for success in [false, true] {
 +            let targets = state.read().unwrap().stash_targets(StashRequest::Add(10)).unwrap();
-+            assert_eq!(targets.len(), 1);
-+            let (id, _, update) = targets.into_iter().next().unwrap();
-+            assert_eq!(id, 10);
-+            let result = update.unwrap().execute(
-+                &state, id,
-+                || if success { Ok(String::new()) } else { Err("move".into()) },
-+            );
-+            assert_eq!(result.is_ok(), success);
++            let result = move_stash_targets(&state, targets, |id, _| {
++                assert_eq!(id, 10);
++                if success { Ok(String::new()) } else { Err("move".into()) }
++            });
++            if success {
++                assert_eq!(result, Ok(1));
++            } else {
++                assert_eq!(result, Err("move".into()));
++            }
 +            let st = state.read().unwrap();
-+            assert_eq!(st.parked_float_wins.contains_key(&10), !success);
-+            assert_eq!(st.scratchpad_win_ids.contains(&10), success);
-+            assert_eq!(st.hidden_scratchpad_win_ids.contains(&10), success);
++            let (_, parked) = st.parked_floats_to_restore(None).unwrap();
++            assert_eq!(parked.contains(&10), !success);
++            let ScratchpadShowAllPlan::Show { ids, .. } =
++                st.scratchpad_show_all_plan().unwrap() else { panic!() };
++            assert_eq!(ids.contains(&10), success);
++            assert!(st.is_win_parked_on_stash(10));
 +        }
 +    }
 +

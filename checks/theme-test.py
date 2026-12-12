@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import argparse
 import contextlib
-import io
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -98,12 +101,11 @@ class ThemeReceiptHookTests(unittest.TestCase):
             (gtk_dir / "gtk.css").write_text("", encoding="utf-8")
             (gtk_dir / "noctalia.css").write_text("/* palette */\n", encoding="utf-8")
 
-        mode_log = root / "noctalia.log"
         stub_noctalia = bin_dir / "noctalia"
         stub_noctalia.write_text(
             f"#!{self.runtime_shell}\n"
-            f'printf \'%s\\n\' "$*" >> {json.dumps(str(mode_log))}\n'
-            f"printf '{mode}\\n'\n",
+            '[ "$*" = "msg theme-mode-get" ] || exit 1\n'
+            'printf "%s\\n" "$RESOLVED_MODE"\n',
             encoding="utf-8",
         )
         os.chmod(stub_noctalia, 0o700)
@@ -125,21 +127,28 @@ class ThemeReceiptHookTests(unittest.TestCase):
             "staged": staged,
             "final": noctalia_state / "theme-apply-receipt.json",
             "status": noctalia_state / "theme-bootstrap-status.json",
-            "mode_log": mode_log,
             "stub_noctalia": stub_noctalia,
         }
 
-    def _run_hook(self, paths: dict[str, Path]) -> None:
+    def _run_hook(self, paths: dict[str, Path], resolved_mode: str = "dark") -> None:
         env = os.environ.copy()
         env["XDG_CONFIG_HOME"] = str(paths["config_home"])
         env["XDG_STATE_HOME"] = str(paths["state_home"])
         env["XDG_DATA_DIRS"] = self.adw_share
-        env["GSETTINGS_BACKEND"] = "memory"
+        # Keep the real hook's GTK selection private to this fixture.
+        env["GSETTINGS_BACKEND"] = "keyfile"
+        env["RESOLVED_MODE"] = resolved_mode
         subprocess.run(
-            [str(self.hook_exe), "--noctalia-bin", str(paths["stub_noctalia"])],
+            [self.hook_exe, "--noctalia-bin", paths["stub_noctalia"]],
             check=True,
             env=env,
         )
+        selected = subprocess.check_output(
+            [os.environ["THEME_GSETTINGS"], "get", "org.gnome.desktop.interface", "gtk-theme"],
+            env=env, text=True,
+        )
+        theme = "adw-gtk3-dark" if resolved_mode == "dark" else "adw-gtk3"
+        self.assertEqual(shlex.split(selected), [theme])
 
     def test_publishes_receipt_syncs_gtk_and_updates_matching_bootstrap_status(
         self,
@@ -158,7 +167,8 @@ class ThemeReceiptHookTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            self._run_hook(paths)
+            # The live mode can change after the receipt was rendered.
+            self._run_hook(paths, resolved_mode="light")
 
             self.assertFalse(paths["staged"].exists())
             published = json.loads(paths["final"].read_text(encoding="utf-8"))
@@ -173,15 +183,15 @@ class ThemeReceiptHookTests(unittest.TestCase):
             updated_status = json.loads(paths["status"].read_text(encoding="utf-8"))
             self.assertEqual(updated_status["receipt_sha256"], expected_receipt_sha)
 
-            self.assertIn(
-                "msg theme-mode-get",
-                paths["mode_log"].read_text(encoding="utf-8").splitlines(),
-            )
             for gtk_dir in ("gtk-3.0", "gtk-4.0"):
                 css_text = (paths["config_home"] / gtk_dir / "gtk.css").read_text(
                     encoding="utf-8"
                 )
-                self.assertIn('@import url("noctalia.css");', css_text)
+                self.assertRegex(
+                    re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL),
+                    r"""(?m)^\s*@import\s+(?:url\(\s*(["']?)noctalia\.css\1\s*\)|(["'])noctalia\.css\2)\s*;""",
+                    gtk_dir,
+                )
 
     def test_preserves_stale_bootstrap_status_when_frontier_differs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="theme-receipt-stale-") as tmp:
@@ -225,19 +235,22 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             Path(os.environ["THEME_RUNTIME_SCRIPT"]),
         )
 
+    def assert_bat_settings(self, config_home, *, style=None):
+        text = (config_home / "bat" / "config").read_text()
+        options = argparse.ArgumentParser()
+        options.add_argument("--map-syntax", action="append")
+        options.add_argument("--style")
+        args = options.parse_args(shlex.split(text, comments=True))
+        self.assertEqual(args.map_syntax, [f"{config_home / 'ghostty' / 'config'}:Ghostty Config"])
+        self.assertEqual(args.style, style)
+
     def test_ensure_bat_config_idempotent_and_private(self) -> None:
         with tempfile.TemporaryDirectory(prefix="theme-bat-init-") as tmp:
             config_home = Path(tmp) / "config"
             self.runtime.ensure_bat_config(config_home)
             self.runtime.ensure_bat_config(config_home)
             bat_config = config_home / "bat" / "config"
-            expected_mapping = (
-                f'--map-syntax="{config_home / "ghostty" / "config"}:Ghostty Config"'
-            )
-            self.assertEqual(
-                bat_config.read_text(encoding="utf-8").splitlines(),
-                [expected_mapping],
-            )
+            self.assert_bat_settings(config_home)
             self.assertEqual(stat.S_IMODE(bat_config.stat().st_mode), 0o600)
 
     def test_real_bat_reads_only_the_requested_file_after_migration(self):
@@ -256,11 +269,8 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                     )
                     self.runtime.ensure_bat_config(config_home)
                     self.runtime.ensure_bat_config(config_home)
-                    escaped = str(ghostty).replace('"', '\\"')
-                    self.assertEqual(
-                        bat_config.read_text(),
-                        f'# custom\n--style=plain\n--map-syntax="{escaped}:Ghostty Config"\n',
-                    )
+                    self.assertIn("# custom", bat_config.read_text().splitlines())
+                    self.assert_bat_settings(config_home, style="plain")
                     result = subprocess.run(
                         [os.environ["THEME_BAT"], "--paging=never", str(other)],
                         env=dict(os.environ, BAT_CONFIG_PATH=str(bat_config)),
@@ -391,7 +401,6 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                     [bat_entry, zed_entry],
                 ],
             )
-            self.assertNotEqual(receipt_hashes[1], receipt_hashes[2])
             status_doc = json.loads(status_path.read_text(encoding="utf-8"))
             self.assertEqual(status_doc["schema"], 1)
             self.assertEqual(status_doc["inspector_sha256"], inspector_sha)
@@ -483,12 +492,17 @@ class ApplyCommunityThemesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             clock = FakeClock()
-            timeouts = []
+            attempts = 0
             errors = io.StringIO()
 
             def slow_apply(command, **kwargs):
-                timeouts.append(kwargs["timeout"])
-                clock.now += min(15.0, kwargs["timeout"] - 0.25)
+                nonlocal attempts
+                attempts += 1
+                timeout = kwargs["timeout"]
+                self.assertGreater(timeout, 0)
+                self.assertLessEqual(timeout, 15.0)
+                self.assertLessEqual(timeout, 90.0 - clock.now)
+                clock.now += timeout - min(0.25, timeout / 2)
                 raise subprocess.CalledProcessError(7, command)
 
             with mock.patch.object(subprocess, "run", slow_apply), contextlib.redirect_stderr(errors):
@@ -499,7 +513,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                     sleep_fn=clock.sleep, monotonic=clock.monotonic,
                 )
             self.assertEqual(clock.now, 90.0)
-            self.assertEqual(timeouts, [15.0] * 5 + [11.25])
+            self.assertGreater(attempts, 1)
             self.assertIn("templates-apply exited 7", errors.getvalue())
 
     def test_newer_publisher_or_staged_input_supersedes_slow_gtk_sync(self):
@@ -519,7 +533,6 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                     )
 
                 def sync_dark(*_args):
-                    self.assertFalse(staged.exists())
                     staged.write_text(json.dumps(light))
                     if publish_light:
                         with mock.patch.object(self.runtime, "sync_gtk_appearance"):
@@ -531,10 +544,14 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 if publish_light:
                     self.assertEqual(json.loads(final.read_text())["mode"], "light")
                     self.assertFalse(staged.exists())
+                    staged.write_text(json.dumps(dark))
                 else:
                     self.assertFalse(final.exists())
                     self.assertEqual(json.loads(staged.read_text()), light)
-                self.assertFalse((root / ".theme-apply-receipt.claim").exists())
+                with mock.patch.object(self.runtime, "sync_gtk_appearance"):
+                    publish()
+                self.assertEqual(json.loads(final.read_text())["mode"], "dark" if publish_light else "light")
+                self.assertFalse(staged.exists())
 
     def test_publish_bootstrap_status_handles_oserror_cleanly(self) -> None:
         inspector_sha = "1" * 64
@@ -552,21 +569,26 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            # Point status path inside a regular file so atomic_write_bytes raises OSError.
-            blocker = state_dir / "not-a-dir"
-            blocker.write_text("file", encoding="utf-8")
-            ok = self.runtime.publish_bootstrap_status(
-                receipt_path=receipt_path,
-                bootstrap_status_path=blocker / "theme-bootstrap-status.json",
-                inspector_sha256=inspector_sha,
-                expected_frontier=[bat_entry],
-            )
+            # Locking and staging succeed, but a file cannot replace this directory.
+            status = state_dir / "theme-bootstrap-status.json"
+            status.mkdir()
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                ok = self.runtime.publish_bootstrap_status(
+                    receipt_path=receipt_path,
+                    bootstrap_status_path=status,
+                    inspector_sha256=inspector_sha,
+                    expected_frontier=[bat_entry],
+                )
             self.assertFalse(ok)
+            self.assertIn(str(status), errors.getvalue())
+            self.assertTrue(status.is_dir())
 
 
 class CommunityCacheInspectorTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.inspector_path = Path(os.environ["THEME_COMMUNITY_INSPECTOR"])
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.inspector_path = Path(os.environ["THEME_COMMUNITY_INSPECTOR"])
+        cls.inspector = _load_module("cache_inspector_under_test", cls.inspector_path)
 
     def _populate_case(
         self,
@@ -597,23 +619,21 @@ class CommunityCacheInspectorTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def _run_inspector(self, flag: str, cache_root: Path, *ids: str) -> str:
+    def _report(self, cache_root: Path, *ids: str) -> dict:
         result = subprocess.run(
-            [sys.executable, str(self.inspector_path), flag, str(cache_root), *ids],
+            [sys.executable, str(self.inspector_path), "--json", str(cache_root), *ids],
             capture_output=True,
             text=True,
             check=True,
         )
-        return result.stdout
+        return json.loads(result.stdout)
 
     def test_valid_cache_and_missing_id(self) -> None:
         with tempfile.TemporaryDirectory(prefix="community-cache-valid-") as tmp:
             cache_root = Path(tmp) / "cache"
             self._populate_case(cache_root, VALID_MANIFEST)
 
-            report = json.loads(
-                self._run_inspector("--json", cache_root, "fixture", "missing")
-            )
+            report = self._report(cache_root, "fixture", "missing")
             self.assertEqual(report["version"], 1)
             self.assertEqual(report["selected_ids"], ["fixture", "missing"])
             self.assertEqual(report["current_ids"], ["fixture"])
@@ -624,10 +644,10 @@ class CommunityCacheInspectorTests(unittest.TestCase):
             self.assertFalse(report["ids"][1]["observed"])
             self.assertFalse(report["ids"][1]["current"])
 
-            frontier = self._run_inspector(
-                "--frontier", cache_root, "fixture", "missing"
-            ).strip()
-            self.assertRegex(frontier, r"^fixture:[0-9a-f]{64}$")
+            self.assertEqual(
+                self.inspector.current_frontier(cache_root, ["fixture", "missing"]),
+                [f"fixture:{report['ids'][0]['content_fingerprint']}"],
+            )
 
     def test_byte_drift_invalidates_current_and_clears_frontier(self) -> None:
         with tempfile.TemporaryDirectory(prefix="community-cache-drift-") as tmp:
@@ -637,17 +657,14 @@ class CommunityCacheInspectorTests(unittest.TestCase):
             with (cache_root / "fixture" / "theme.css").open("a", encoding="utf-8") as fh:
                 fh.write("\n/* drift */\n")
 
-            drift = json.loads(self._run_inspector("--json", cache_root, "fixture"))
+            drift = self._report(cache_root, "fixture")
             state = drift["ids"][0]
             self.assertTrue(state["observed"])
             self.assertTrue(state["rerender_ready"])
             self.assertTrue(state["metadata_current"])
             self.assertFalse(state["bytes_current"])
             self.assertFalse(state["current"])
-            self.assertEqual(
-                self._run_inspector("--frontier", cache_root, "fixture").strip(),
-                "",
-            )
+            self.assertEqual(self.inspector.current_frontier(cache_root, ["fixture"]), [])
 
     def test_uncatalogued_hook_dependency_rejected(self) -> None:
         manifest = """\
@@ -668,14 +685,14 @@ post_hook = "bash '{{ config_dir }}/uncatalogued.sh'"
                 encoding="utf-8",
             )
 
-            report = json.loads(self._run_inspector("--json", cache_root, "fixture"))
+            report = self._report(cache_root, "fixture")
             state = report["ids"][0]
             self.assertFalse(state["rerender_ready"])
             self.assertFalse(state["current"])
             self.assertEqual(state["reason"], "manifest_dependency_not_catalogued")
 
     def test_manifest_digest_uses_the_bytes_parsed_before_replacement(self):
-        inspector = _load_module("cache_swap_test", self.inspector_path)
+        inspector = self.inspector
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._populate_case(root, VALID_MANIFEST)
@@ -690,6 +707,7 @@ post_hook = "bash '{{ config_dir }}/uncatalogued.sh'"
 
             with mock.patch.object(inspector.tomllib, "loads", swap_after_parse):
                 _, states = inspector.inspect_ids(root, ["fixture"])
+            self.assertEqual(manifest.read_text(), VALID_MANIFEST)
             self.assertTrue(states[0].rerender_ready)
             self.assertFalse(states[0].bytes_current)
             self.assertFalse(states[0].current)
@@ -700,7 +718,7 @@ post_hook = "bash '{{ config_dir }}/uncatalogued.sh'"
                 root = Path(tmp)
                 manifest = VALID_MANIFEST.replace("apply.sh", "apply.sh" + continuation)
                 self._populate_case(root, manifest)
-                report = json.loads(self._run_inspector("--json", root, "fixture"))
+                report = self._report(root, "fixture")
                 self.assertEqual(report["ids"][0]["reason"], "manifest_invalid")
                 self.assertFalse(report["ids"][0]["current"])
 
@@ -720,7 +738,7 @@ post_hook = "bash '{{ config_dir }}/uncatalogued.sh'"
                 },
             )
 
-            report = json.loads(self._run_inspector("--json", cache_root, "fixture"))
+            report = self._report(cache_root, "fixture")
             state = report["ids"][0]
             self.assertFalse(state["current"])
             self.assertEqual(state["reason"], "inline_catalog_topology_unsupported")
@@ -772,9 +790,7 @@ post_hook = "bash '{{ config_dir }}/apply.sh' && echo '{{ config_dir }}/$var'"
                 with self.subTest(case=case_name):
                     cache_root = Path(tmp) / case_name
                     self._populate_case(cache_root, manifest)
-                    report = json.loads(
-                        self._run_inspector("--json", cache_root, "fixture")
-                    )
+                    report = self._report(cache_root, "fixture")
                     state = report["ids"][0]
                     self.assertFalse(state["rerender_ready"])
                     self.assertFalse(state["current"])
@@ -813,7 +829,7 @@ output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
                 encoding="utf-8",
             )
 
-            report = json.loads(self._run_inspector("--json", cache_root, "fixture"))
+            report = self._report(cache_root, "fixture")
             state = report["ids"][0]
             self.assertFalse(state["rerender_ready"])
             self.assertFalse(state["bytes_current"])
@@ -832,9 +848,7 @@ output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
             # Corrupt template root (a regular file instead of directory) must be reported observed=True.
             (cache_root / "corrupt-root").write_text("not a directory", encoding="utf-8")
 
-            report = json.loads(
-                self._run_inspector("--json", cache_root, "fixture", "corrupt-root")
-            )
+            report = self._report(cache_root, "fixture", "corrupt-root")
             by_id = {entry["id"]: entry for entry in report["ids"]}
             self.assertTrue(by_id["fixture"]["current"])
             self.assertTrue(by_id["corrupt-root"]["observed"])

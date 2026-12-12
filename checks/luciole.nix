@@ -18,10 +18,20 @@ let
     expected: packages:
     expected != null && lib.any (candidate: (candidate.outPath or null) == expected.outPath) packages;
 
-  isLucioleChooserFloatingRule =
-    rule:
-    ((rule.match._props.app-id or null) == "^dev\\.noctalia\\.luciole-chooser$")
-    && (rule.open-floating or false);
+  chooserFloats =
+    rules: appId:
+    let
+      matches =
+        rule:
+        let
+          props = rule.match._props or { };
+        in
+        builtins.match ".*(${props.app-id or ".*"}).*" appId != null
+        && builtins.match ".*(${props.title or ".*"}).*" "" != null;
+    in
+    lib.foldl' (
+      floating: rule: if rule ? open-floating && matches rule then rule.open-floating else floating
+    ) false rules;
 
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
   torvaldsLuciole = torvaldsHome.programs.luciole.package or null;
@@ -59,8 +69,15 @@ let
         directoryApps != [ "dev.noctalia.luciole.desktop" ]
       ) "${name}:luciole-mime-directory-invalid"
       ++ lib.optional (
-        !lib.any isLucioleChooserFloatingRule rules
-      ) "${name}:luciole-chooser-floating-rule-missing"
+        !(chooserFloats rules "dev.noctalia.luciole-chooser")
+        || lib.any (chooserFloats rules) [
+          "dev.noctalia.luciole"
+          "other.dev.noctalia.luciole-chooser"
+          "dev.noctalia.luciole-chooser-preview"
+          "devXnoctalia.luciole-chooser"
+          "dev.noctaliaXluciole-chooser"
+        ]
+      ) "${name}:luciole-chooser-floating-rule-invalid"
       ++ lib.optional (
         !(
           (template.enabled or false)
@@ -78,16 +95,37 @@ in
       throw "Luciole contract failed: ${lib.concatStringsSep ", " failures}"
     else
       pkgs.runCommand "luciole-contract" { } ''
-        test -s ${lib.escapeShellArg "${validatedConfig}"}
-        ${pkgs.gnugrep}/bin/grep -Fq 'color_scheme = "auto"' ${lib.escapeShellArg "${validatedConfig}"}
+        ${lib.getExe pkgs.python3} - ${lib.escapeShellArg "${validatedConfig}"} ${lib.escapeShellArg "${torvaldsLuciole}/share"} <<'PY'
+        import configparser
+        from pathlib import Path
+        import sys
+        import tomllib
 
-        portal_file=${lib.escapeShellArg "${torvaldsLuciole}/share/xdg-desktop-portal/portals/luciole.portal"}
-        test -s "$portal_file"
-        ${pkgs.gnugrep}/bin/grep -Fq 'org.freedesktop.impl.portal.FileChooser' "$portal_file"
+        config, share = map(Path, sys.argv[1:])
+        with config.open("rb") as stream:
+            assert tomllib.load(stream)["browser"]["color_scheme"] == "auto", config
 
-        test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/dbus-1/services/org.freedesktop.impl.portal.desktop.luciole.service"}
-        test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/dbus-1/services/dev.noctalia.luciole.FileManager1.service"}
-        test -s ${lib.escapeShellArg "${torvaldsLuciole}/share/applications/dev.noctalia.luciole.desktop"}
+        def section(file, name):
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.optionxform = str
+            with (share / file).open() as stream:
+                parser.read_file(stream)
+            return parser[name]
+
+        portal = section("xdg-desktop-portal/portals/luciole.portal", "portal")
+        assert "org.freedesktop.impl.portal.FileChooser" in portal["Interfaces"].split(";")
+        assert portal["DBusName"] == "org.freedesktop.impl.portal.desktop.luciole"
+        for service, bus_name in (
+            (portal["DBusName"], portal["DBusName"]),
+            ("dev.noctalia.luciole.FileManager1", "org.freedesktop.FileManager1"),
+        ):
+            entry = section(f"dbus-1/services/{service}.service", "D-BUS Service")
+            assert entry["Name"] == bus_name and entry["Exec"].strip(), service
+
+        desktop = section("applications/dev.noctalia.luciole.desktop", "Desktop Entry")
+        assert desktop["Type"] == "Application" and desktop["Exec"].strip()
+        assert "inode/directory" in desktop["MimeType"].split(";")
+        PY
 
         touch "$out"
       '';

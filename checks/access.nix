@@ -163,10 +163,18 @@ let
       file = pkgs.writeText "turing-ssh-config" turingHome.home.file.".ssh/config".text;
     }
   ];
-  fleetBashrcFiles = map (entry: {
-    inherit (entry) name;
-    file = entry.system.config.home-manager.users.jungblee.home.file.".bashrc".source;
-  }) fleetSystems;
+  fleetBashrcFiles = map (
+    entry:
+    let
+      home = entry.system.config.home-manager.users.jungblee;
+    in
+    {
+      inherit (entry) name;
+      inherit (home.home) homeDirectory;
+      file = home.home.file.".bashrc".source;
+      nu = lib.getExe home.programs.nushell.package;
+    }
+  ) fleetSystems;
 
 in
 {
@@ -193,23 +201,58 @@ in
         fi
       done
     '') workstationSshConfigs}
-    ${lib.concatMapStringsSep "\n" (entry: ''
-      ${lib.getExe pkgs.python3} - ${lib.escapeShellArg entry.name} ${lib.escapeShellArg "${entry.file}"} <<'PY'
-      import re
-      import sys
-      from pathlib import Path
+    ${lib.getExe pkgs.python3} - ${lib.escapeShellArg (builtins.toJSON fleetBashrcFiles)} <<'PY'
+    import json
+    import os
+    from pathlib import Path
+    import pty
+    import socket
+    import subprocess
+    import sys
+    import tempfile
 
-      host, path = sys.argv[1], sys.argv[2]
-      text = Path(path).read_text(encoding="utf-8")
-      agent = re.search(r'export SSH_AUTH_SOCK="/home/jungblee/\.ssh/auth_sock"', text)
-      trampoline = re.search(r"exec /nix/store/[^\s]+/bin/nu\b", text)
-      assert agent is not None, f"{host} .bashrc missing forwarded SSH_AUTH_SOCK export"
-      assert trampoline is not None, f"{host} .bashrc missing Nushell exec trampoline"
-      assert agent.start() < trampoline.start(), (
-          f"{host} .bashrc must export SSH_AUTH_SOCK before exec nu"
-      )
-      PY
-    '') fleetBashrcFiles}
+    def check_shell(entry, home):
+        stable = home / ".ssh/auth_sock"
+        stable.parent.mkdir()
+        forwarded = home / "forwarded.sock"
+        graphical = home / "graphical.sock"
+        stable.symlink_to(forwarded)
+        recorder = home / "nu"
+        recorder.write_text('#!${pkgs.runtimeShell}\nprintf "%s\\n" "$SSH_AUTH_SOCK" > "$HOME/observed"\n')
+        recorder.chmod(0o700)
+        rc = home / ".bashrc"
+        text = Path(entry["file"]).read_text()
+        rc.write_text(text.replace(entry["homeDirectory"], str(home)).replace(entry["nu"], str(recorder)))
+
+        with socket.socket(socket.AF_UNIX) as remote, socket.socket(socket.AF_UNIX) as local:
+            remote.bind(str(forwarded))
+            local.bind(str(graphical))
+            for agent, expected in ((forwarded, stable), (graphical, graphical)):
+                env = dict(HOME=str(home), TERM="xterm", SSH_AUTH_SOCK=str(agent))
+                if agent == forwarded:
+                    env["SSH_CONNECTION"] = "192.0.2.1 12345 192.0.2.2 22"
+                observed = home / "observed"
+                observed.unlink(missing_ok=True)
+                master, slave = pty.openpty()
+                try:
+                    # Only an interactive Bash with a terminal on both descriptors
+                    # enters the trampoline. Fail if it returns to a Bash prompt.
+                    os.write(master, b"exit 1\n")
+                    result = subprocess.run(
+                        ["${pkgs.runtimeShell}", "--noprofile", "--rcfile", str(rc), "-i"],
+                        stdin=slave, stdout=slave, stderr=subprocess.PIPE, env=env, timeout=5,
+                    )
+                finally:
+                    os.close(slave)
+                    os.close(master)
+                assert result.returncode == 0, (entry["name"], agent, result.stderr)
+                actual = observed.read_text().strip()
+                assert actual == str(expected), (entry["name"], agent, actual, expected)
+
+    for entry in json.loads(sys.argv[1]):
+        with tempfile.TemporaryDirectory() as tmp:
+            check_shell(entry, Path(tmp))
+    PY
     touch "$out"
   '';
 
@@ -305,9 +348,10 @@ in
         run() {
           if [ -n "''${DRY_RUN:-}" ]; then return 0; fi
           "$@"
-          if [ -n "''${RITCHIE_TEST_COLLISION:-}" ] && [ "$2" = -d ]; then
-            printf '%s\n' unmanaged > "$seed_path"
-            chmod 0640 "$seed_path"
+          # Let another writer win as soon as its destination directory exists.
+          if [[ -n "''${RITCHIE_TEST_COLLISION:-}" && -d "''${RITCHIE_TEST_COLLISION%/*}" ]]; then
+            ln "$TMPDIR/unmanaged" "$RITCHIE_TEST_COLLISION"
+            unset RITCHIE_TEST_COLLISION
           fi
         }
         errorEcho() { printf '%s\n' "$*" >&2; }
@@ -384,20 +428,26 @@ in
           test ! -e "$RITCHIE_TEST_CONNECTION"
           rm "$edited" "$profile_dir/duplicate.remmina"
 
-          # Another writer creates the seed after the initial existence check.
-          if RITCHIE_TEST_COLLISION=1 "$BASH" -e "$TMPDIR/activate-ritchie"; then
+          # Check identity as well as content, mode and the full directory inventory.
+          assert_unmanaged_seed() {
+            test "$seed" -ef "$TMPDIR/unmanaged"
+            printf '%s\n' unmanaged | cmp - "$seed"
+            test "$(stat -c %a "$seed")" = 640
+            test -z "$(find "$profile_dir" -mindepth 1 ! -path "$seed" -print -quit)"
+          }
+          printf '%s\n' unmanaged > "$TMPDIR/unmanaged"
+          chmod 0640 "$TMPDIR/unmanaged"
+          rmdir "$profile_dir"
+          if RITCHIE_TEST_COLLISION="$seed" "$BASH" -e "$TMPDIR/activate-ritchie"; then
             echo "Ritchie activation replaced a concurrently created seed" >&2
             exit 1
           fi
-          test "$(cat "$seed")" = unmanaged
-          test "$(stat -c %a "$seed")" = 640
-          test -z "$(find "$profile_dir" -name '.ritchie.*' -print -quit)"
+          assert_unmanaged_seed
           if "$BASH" -e "$TMPDIR/activate-ritchie"; then
             echo "Ritchie activation accepted an unmarked seed collision" >&2
             exit 1
           fi
-          test "$(cat "$seed")" = unmanaged
-          test "$(stat -c %a "$seed")" = 640
+          assert_unmanaged_seed
           rm "$seed"
           ln -s "$profile_dir/untouched" "$seed"
           if "$BASH" -e "$TMPDIR/activate-ritchie"; then

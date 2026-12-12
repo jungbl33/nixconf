@@ -434,9 +434,7 @@ def current_frontier(root: Path, ids: Sequence[str]) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    output = parser.add_mutually_exclusive_group()
-    output.add_argument("--json", action="store_true", dest="as_json")
-    output.add_argument("--frontier", action="store_true", dest="as_frontier")
+    parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("root", type=Path)
     parser.add_argument("ids", nargs="*")
     args = parser.parse_args()
@@ -458,8 +456,6 @@ def main() -> int:
             "ids": [state.to_dict() for state in states],
         }
         print(json.dumps(report, sort_keys=True, separators=(",", ":")))
-    elif args.as_frontier:
-        print("\n".join(frontier_from_states(states)))
     elif current_ids:
         print("\n".join(current_ids))
     return 0

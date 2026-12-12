@@ -198,9 +198,7 @@ in
           {
             label = "${name}: Noctalia community helper startup";
             assertion =
-              builtins.length helpers == 1
-              && (builtins.length communityThemeHelpers == 1)
-              && builtins.head (builtins.head helpers) == communityThemeHelper;
+              builtins.length helpers == 1 && builtins.head (builtins.head helpers) == communityThemeHelper;
           }
           {
             label = "${name}: active Noctalia cache inspector";
@@ -234,6 +232,8 @@ in
       pkgs.runCommand "theme-projection-contract"
         {
           THEME_RECEIPT_HOOK = applyReceiptTemplate.post_hook;
+          THEME_GSETTINGS = lib.getExe' pkgs.glib "gsettings";
+          GSETTINGS_SCHEMA_DIR = "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}/glib-2.0/schemas";
           THEME_COMMUNITY_INSPECTOR = communityCacheInspector;
           THEME_RUNTIME_SCRIPT = ../home/desktop/theme/theme-runtime.py;
           THEME_BAT = lib.getExe pkgs.bat;

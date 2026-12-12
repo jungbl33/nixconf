@@ -14,41 +14,60 @@ let
       ;
   };
 
-  findIndex =
-    pred: list:
+  # Niri searches string properties and applies the last matching value
+  # independently for each setting. Match alternatives are disjunctive.
+  effectiveRule =
+    rules: window:
     let
-      indexed = lib.imap0 (i: v: { inherit i v; }) list;
-      matched = builtins.filter (entry: pred entry.v) indexed;
+      matches =
+        condition:
+        lib.all (
+          key:
+          let
+            pattern = condition._props.${key};
+            value = window.${key} or null;
+          in
+          if builtins.isString pattern then
+            value != null && builtins.match ".*(${pattern}).*" value != null
+          else
+            value == pattern
+        ) (builtins.attrNames (condition._props or { }));
+      applies =
+        rule:
+        let
+          alternatives = lib.toList (rule.match or [ ]);
+          exclusions = lib.toList (rule.exclude or [ ]);
+        in
+        (alternatives == [ ] || lib.any matches alternatives) && !(lib.any matches exclusions);
     in
-    if matched == [ ] then null else (builtins.head matched).i;
+    lib.foldl' (result: rule: if applies rule then result // rule else result) { } rules;
 
-  findLastIndex =
-    pred: list:
-    let
-      indexed = lib.imap0 (i: v: { inherit i v; }) list;
-      matched = builtins.filter (entry: pred entry.v) indexed;
-    in
-    if matched == [ ] then null else (lib.last matched).i;
-
-  isPipRule =
-    rule:
-    let
-      props = rule.match._props or { };
-    in
-    (props.app-id or null) == "(firefox|zen)$"
-    && (props.title or null) == "^(Picture-in-Picture|화면 속 화면)$"
-    && (rule.open-floating or false)
-    && !(rule.open-focused or true)
-    && (rule.opacity or null) == 1.0;
-
-  isLittleZenRule =
-    rule:
-    let
-      props = rule.match._props or { };
-    in
-    (props.app-id or null) == "^zen$"
-    && (props.title or null) == "(^|— )Little Zen$"
-    && (rule.open-floating or false);
+  window = app-id: title: { inherit app-id title; };
+  pipWindows = lib.attrsets.cartesianProduct {
+    app-id = [
+      "firefox"
+      "org.mozilla.firefox"
+      "zen"
+    ];
+    title = [
+      "Picture-in-Picture"
+      "화면 속 화면"
+    ];
+  };
+  littleZenWindows = [
+    (window "zen" "Little Zen")
+    (window "zen" "Search — Little Zen")
+  ];
+  ordinaryWindows = [
+    (window "other" "Picture-in-Picture")
+    (window "firefox-beta" "화면 속 화면")
+    (window "firefox" "About Picture-in-Picture")
+    (window "zen" "Picture-in-Picture settings")
+    (window "zen" "About Little Zen")
+    (window "zen" "Little Zen settings")
+    (window "firefox" "Little Zen")
+    (window "other.zen" "Search — Little Zen")
+  ];
 
   failures = lib.concatLists (
     lib.mapAttrsToList (
@@ -57,21 +76,34 @@ let
         settings = host.config.home-manager.users.jungblee.wayland.windowManager.niri.settings;
         rules = settings.window-rule or [ ];
         binds = settings.binds or { };
-        pipIdx = findIndex isPipRule rules;
-        lastTranslucentIdx = findLastIndex (
-          rule: builtins.hasAttr "opacity" rule && rule.opacity != 1.0
-        ) rules;
-        littleZenIdx = findIndex isLittleZenRule rules;
+        forWindow =
+          w: is-active: is-floating:
+          effectiveRule rules (w // { inherit is-active is-floating; });
+        atOpen = w: forWindow w false false;
+        checkWindows =
+          windows: predicate: label:
+          map (w: "${name}:${label} (${w.app-id}, ${w.title})") (builtins.filter (w: !(predicate w)) windows);
+        pipMatches =
+          w:
+          let
+            opening = atOpen w;
+            opaque = active: ((forWindow w active true).opacity or null) == 1.0;
+          in
+          (opening.open-floating or false) && !(opening.open-focused or true) && opaque false && opaque true;
         modB = binds."Mod+B" or { };
         modShiftB = binds."Mod+Shift+B" or { };
         modBSpawn = modB.spawn or [ ];
         modShiftBSpawn = modShiftB.spawn or [ ];
       in
-      lib.optional (pipIdx == null) "${name}:pip-window-rule-missing"
-      ++ lib.optional (
-        pipIdx != null && lastTranslucentIdx != null && pipIdx <= lastTranslucentIdx
-      ) "${name}:pip-rule-must-follow-translucent-rules"
-      ++ lib.optional (littleZenIdx == null) "${name}:little-zen-window-rule-missing"
+      checkWindows pipWindows pipMatches "pip-window-rule-invalid"
+      ++ checkWindows littleZenWindows (w: (atOpen w).open-floating or false) "little-zen-not-floating"
+      ++ checkWindows ordinaryWindows (
+        w:
+        let
+          opening = atOpen w;
+        in
+        !(opening.open-floating or false) && (opening.open-focused or true)
+      ) "unexpected-window-rule"
       ++ lib.optional (
         !(
           builtins.length modBSpawn == 1
