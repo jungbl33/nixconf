@@ -1,4 +1,6 @@
 # host-setup: Create a temporary T3 Code pairing link for Orion recovery access
+umask 0077
+
 usage() {
   cat <<EOF
 Usage: host-setup-t3-pair [--status] [<t3-orion-pair args...>]
@@ -37,12 +39,18 @@ if [[ "$want_help" == "true" ]]; then
   exit 0
 fi
 
+if [[ "$want_status" == "true" && $# -gt 1 ]]; then
+  printf 'host-setup-t3-pair: --status cannot be combined with other arguments\n' >&2
+  usage >&2
+  exit 2
+fi
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  printf 'host-setup-t3-pair: run as %s without sudo so pairing state stays user-owned.\n' "$USER_NAME" >&2
+  exit 1
+fi
+
 if [[ "$want_status" == "true" ]]; then
-  if [[ $# -gt 1 ]]; then
-    printf 'host-setup-t3-pair: --status cannot be combined with other arguments\n' >&2
-    usage >&2
-    exit 2
-  fi
   rc=0
   if ! systemctl --user is-active --quiet t3code.service; then
     rc=1
@@ -52,11 +60,6 @@ if [[ "$want_status" == "true" ]]; then
   printf '\nSSH forward command from workstation:\n'
   printf '  ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s orion\n' "$LISTEN_PORT" "$LISTEN_PORT"
   exit "$rc"
-fi
-
-if [[ "$(id -u)" -eq 0 ]]; then
-  printf 'host-setup-t3-pair: run as %s without sudo so pairing state stays user-owned.\n' "$USER_NAME" >&2
-  exit 1
 fi
 
 has_base_url=false

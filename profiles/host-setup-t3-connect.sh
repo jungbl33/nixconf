@@ -141,15 +141,15 @@ finish_after_restart() {
   exit 1
 }
 
+if [[ "$(id -u)" -eq 0 ]]; then
+  printf 'host-setup-t3-connect: run as %s without sudo so T3 Connect credentials stay user-owned.\n' "$USER_NAME" >&2
+  exit 1
+fi
+
 if [[ "$mode" == "status" ]]; then
   current_json="$(fetch_status_json 15)" || current_json=""
   print_status "$(service_state 15)" "$current_json" || exit 1
   exit 0
-fi
-
-if [[ "$(id -u)" -eq 0 ]]; then
-  printf 'host-setup-t3-connect: run as %s without sudo so T3 Connect credentials stay user-owned.\n' "$USER_NAME" >&2
-  exit 1
 fi
 
 if ! current_json="$(fetch_status_json 15)"; then

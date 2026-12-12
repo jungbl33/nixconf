@@ -387,15 +387,15 @@ prompt_pairing_code() {
   return 0
 }
 
+if [[ "$(id -u)" -eq 0 ]]; then
+  printf 'host-setup-t3-link: run as %s without sudo so T3 links stay user-owned.\n' "$USER_NAME" >&2
+  exit 1
+fi
+
 if [[ "$mode" == "status" ]]; then
   rc=0
   run_status || rc=$?
   exit "$rc"
-fi
-
-if [[ "$(id -u)" -eq 0 ]]; then
-  printf 'host-setup-t3-link: run as %s without sudo so T3 links stay user-owned.\n' "$USER_NAME" >&2
-  exit 1
 fi
 
 case "$mode" in

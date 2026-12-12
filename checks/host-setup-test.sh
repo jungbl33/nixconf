@@ -367,7 +367,13 @@ assert "unobservable" in check(sober, ["--status"], 1, REMOTE="flathub", REMOTE_
 orion_work.mkdir(parents=True)
 orion_enrolled = orion_work / "op-enrolled"
 
-stub("t3", 'if [ "$1 $2" = "connect status" ]; then exit 19; fi; exit 0')
+stub("id", 'echo "${UID_STUB:-1000}"')
+stub("t3", """
+if [ -n "${T3_UMASK_FILE:-}" ]; then
+  umask > "$T3_UMASK_FILE"
+fi
+if [ "$1 $2" = "connect status" ]; then exit 19; fi
+exit 0""")
 stub("systemctl", "exit 0")
 stub("op", """
 case "$1 $2" in
@@ -430,7 +436,14 @@ assert ts_retry_mutations == [
 ], ts_retry_mutations
 
 orion_pair = wrapper("t3-pair", "systemd", "t3", host="ORION_BIN")
-run_orion(orion_pair, ["--status"], 19)
+orion_pair.write_text(orion_pair.read_text().replace('export PATH="', f'export PATH="{stubs}:', 1))
+pair_umask_file = orion_work / "pair-umask"
+run_orion(orion_pair, ["--status"], 19, T3_UMASK_FILE=str(pair_umask_file))
+assert pair_umask_file.read_text().strip() == "0077", pair_umask_file.read_text()
+pair_umask_file.unlink()
+root_pair = run_orion(orion_pair, ["--status"], 1, UID_STUB="0", T3_UMASK_FILE=str(pair_umask_file))
+assert "without sudo" in root_pair.stderr, root_pair.stderr
+assert not pair_umask_file.exists(), "t3 should not run when host-setup-t3-pair --status is invoked as root"
 PY
 }
 

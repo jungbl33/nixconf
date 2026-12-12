@@ -53,8 +53,12 @@ if [ -n "${T3_STUB_SSH_OUT:-}" ]; then
 fi
 exit "${T3_STUB_SSH_RC:-1}"
 SH
+  printf '#!%s\necho "${T3_STUB_UID:-1000}"\n' "$RUNTIME_SHELL" >"$work/stubs/id"
   printf '#!%s\nEXPECTED_BASE_DIR=%q\n' "$RUNTIME_SHELL" "$expected_base_dir" >"$work/stubs/t3"
   cat >>"$work/stubs/t3" <<'SH'
+if [ -n "${T3_STUB_CALLED_LOG:-}" ]; then
+  printf '%s\n' "$*" >>"$T3_STUB_CALLED_LOG"
+fi
 has_base_dir_and_json() {
   local found_dir=0 found_json=0
   while [ "$#" -gt 0 ]; do
@@ -109,7 +113,7 @@ fi
 echo "unexpected t3-link stub call: $*" >&2
 exit 99
 SH
-  chmod +x "$work/stubs/systemctl" "$work/stubs/ss" "$work/stubs/ssh" "$work/stubs/t3"
+  chmod +x "$work/stubs/id" "$work/stubs/systemctl" "$work/stubs/ss" "$work/stubs/ssh" "$work/stubs/t3"
   patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-link"
 }
 
@@ -148,6 +152,12 @@ run_t3_link_tests() {
     if "$GREP_EXE" -q PASTED_SECRET "$work/unrecognized.log"; then exit 1; fi
 
     printf '%s\n' '[{"environmentId":"env_orion","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_neumann","label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_turing","label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/all-reachable.json"
+    if root_status_out="$(T3_STUB_UID=0 T3_STUB_CALLED_LOG="$work/root-link-status.log" T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status 2>&1)"; then
+      echo "torvalds: host-setup-t3-link --status succeeded as root" >&2
+      exit 1
+    fi
+    "$GREP_EXE" -Fq -- "without sudo" <<<"$root_status_out"
+    test ! -e "$work/root-link-status.log"
     T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
 
     "$JQ_EXE" '.[0].status = "unreachable"' "$work/all-reachable.json" >"$work/one-offline.json"
@@ -370,8 +380,12 @@ case "\$2" in
   restart) printf '%s\n' "\$*" >> "$work/restarts.log" ;;
 esac
 EOF
+  printf '#!%s\necho "${T3_STUB_UID:-1000}"\n' "$RUNTIME_SHELL" >"$work/stubs/id"
   printf '#!%s\nEXPECTED_BASE_DIR=%q\n' "$RUNTIME_SHELL" "$expected_base_dir" >"$work/stubs/t3"
   cat >>"$work/stubs/t3" <<'SH'
+if [ -n "${T3_STUB_CALLED_LOG:-}" ]; then
+  printf '%s\n' "$*" >>"$T3_STUB_CALLED_LOG"
+fi
 has_base_dir_and_json() {
   local found_dir=0 found_json=0
   while [ "$#" -gt 0 ]; do
@@ -413,7 +427,7 @@ fi
 echo "unexpected t3-connect stub call: $*" >&2
 exit 99
 SH
-  chmod +x "$work/stubs/systemctl" "$work/stubs/t3"
+  chmod +x "$work/stubs/id" "$work/stubs/systemctl" "$work/stubs/t3"
   patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-connect"
 }
 
@@ -439,6 +453,12 @@ run_t3_connect_tests() {
     printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' >"$work/reachable.json"
     printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' >"$work/unlinked.json"
     "$JQ_EXE" '.revoked = true' "$work/reachable.json" >"$work/revoked.json"
+    if root_connect_out="$(T3_STUB_UID=0 T3_STUB_CALLED_LOG="$work/root-connect-status.log" T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status 2>&1)"; then
+      echo "torvalds: host-setup-t3-connect --status succeeded as root" >&2
+      exit 1
+    fi
+    "$GREP_EXE" -Fq -- "without sudo" <<<"$root_connect_out"
+    test ! -e "$work/root-connect-status.log"
     T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status >/dev/null
     "$JQ_EXE" '.linkMode = "publish_only" | .reachability = null' "$work/reachable.json" >"$work/publish.json"
     T3_STUB_CONNECT_JSON="$work/publish.json" "$work/t3-connect" --status >/dev/null
