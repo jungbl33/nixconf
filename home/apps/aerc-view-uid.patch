@@ -29,28 +29,41 @@
  	return &Response{}
 --- /dev/null
 +++ b/lib/ipc/receive_ui_test.go
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,43 @@
 +package ipc
 +
 +import (
 +	"errors"
++	"sync/atomic"
 +	"testing"
 +	"time"
 +
 +	"git.sr.ht/~rjarry/aerc/lib/ui"
 +)
 +
-+type unreadyStore struct{}
++type unreadyStore struct {
++	called atomic.Bool
++}
 +
-+func (unreadyStore) Command([]string) error { return errors.New("message store not ready") }
++func (s *unreadyStore) Command([]string) error {
++	s.called.Store(true)
++	return errors.New("message store not ready")
++}
 +
 +func TestIPCWaitsForUIResult(t *testing.T) {
-+	server := AercServer{handler: unreadyStore{}}
++	store := &unreadyStore{}
++	server := AercServer{handler: store}
 +	reply := make(chan *Response, 1)
 +	go func() { reply <- server.handleMessage(&Request{Arguments: []string{":view-uid", "M1"}}) }()
 +	select {
 +	case cb := <-ui.Callbacks:
++		if store.called.Load() {
++			t.Fatal("handler executed before UI callback")
++		}
 +		cb()
++		if !store.called.Load() {
++			t.Fatal("handler did not execute inside UI callback")
++		}
 +	case <-reply:
 +		t.Fatal("acknowledged before UI dispatch")
 +	case <-time.After(time.Second):

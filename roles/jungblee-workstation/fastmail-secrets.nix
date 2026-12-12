@@ -13,13 +13,11 @@
   ...
 }:
 let
+  policy = import ./fastmail-policy.nix;
   hostName = config.networking.hostName;
   hasNotifyFile = builtins.pathExists notifyFile;
   hasMailFile = builtins.pathExists mailFile;
   hostNames = builtins.attrNames enrollmentData.hosts;
-  hostKeys = builtins.attrValues enrollmentData.hosts;
-  recoveryKeys = enrollmentData.recovery or [ ];
-  isRecipient = key: builtins.isString key && builtins.match "age1[02-9ac-hj-np-z]{58}" key != null;
   notifyRecipients = rules."fastmail-jmap-notify.age".publicKeys or [ ];
   mailRecipients = rules."fastmail-jmap-mail.age".publicKeys or [ ];
   hostEnrolled = hasNotifyFile && hasMailFile && builtins.elem hostName hostNames;
@@ -29,15 +27,6 @@ let
     group = config.users.users.${userName}.group;
     mode = "0400";
   };
-  hasIndependentRecovery =
-    recipients:
-    builtins.isList recoveryKeys
-    && recoveryKeys != [ ]
-    && builtins.all (key: !(builtins.elem key hostKeys)) recoveryKeys
-    && builtins.isList recipients
-    && builtins.all isRecipient recipients
-    && lib.subtractLists recipients (hostKeys ++ recoveryKeys) == [ ]
-    && lib.subtractLists (hostKeys ++ recoveryKeys) recipients == [ ];
   hostSetupFastmail = pkgs.writeShellApplication {
     name = "host-setup-fastmail";
     runtimeInputs = [
@@ -56,6 +45,7 @@ let
       NOTIFY_SECRET_PATH = "/run/agenix/fastmail-jmap-notify";
       MAIL_SECRET_PATH = "/run/agenix/fastmail-jmap-mail";
       DEFAULT_FLAKE_DIR = "/home/${userName}/nixconf";
+      FASTMAIL_POLICY_NIX = "${./fastmail-policy.nix}";
       USER_NAME = userName;
     };
     text = builtins.readFile ./host-setup-fastmail.sh;
@@ -83,7 +73,9 @@ in
       message = "Fastmail JMAP agenix enrollment requires both fastmail-jmap-notify.age and fastmail-jmap-mail.age (found only one).";
     }
     {
-      assertion = hasIndependentRecovery notifyRecipients && hasIndependentRecovery mailRecipients;
+      assertion =
+        policy.validRecipients enrollmentData notifyRecipients
+        && policy.validRecipients enrollmentData mailRecipients;
       message = "Fastmail JMAP agenix enrollment requires every enrolled host key plus an independent administrator age recovery recipient (all recipients must be age1 public keys).";
     }
   ];
