@@ -13,10 +13,8 @@ let
   bindAddress = "127.0.0.1:3746";
   mcpBindAddress = "127.0.0.1:3747";
   syncDomain = "orion.tailscale.jungbl33.com";
-  acmeEmail = "dlwjdqls0828@gmail.com";
   serverDataPath = "/home/jungblee/.local/state/aven/server/sync-server.sqlite";
   clientDataPath = "/home/jungblee/.local/state/aven/db.sqlite";
-  tailscaleInterface = config.services.tailscale.interfaceName;
   mcpTokenSecretPath =
     if mcpEnrollment == null then
       "/run/agenix/aven-mcp-token"
@@ -52,6 +50,9 @@ let
       SYNC_DOMAIN = syncDomain;
       SERVER_DATA_PATH = serverDataPath;
       CLIENT_DATA_PATH = clientDataPath;
+      MCP_ENROLLED = if mcpEnrollment != null then "true" else "false";
+      MCP_TOKEN_SECRET_PATH = mcpTokenSecretPath;
+      MCP_TUNNEL_SECRET_PATH = mcpTunnelSecretPath;
     };
     text = builtins.readFile ./host-setup-aven.sh;
   };
@@ -177,6 +178,7 @@ in
       unitConfig.ConditionPathExists = [
         mcpTunnelSecretPath
         mcpTokenSecretPath
+        clientDataPath
       ];
       serviceConfig = {
         Type = "simple";
@@ -201,33 +203,14 @@ in
     };
   };
 
-  security.acme = {
-    acceptTerms = true;
-    defaults.email = acmeEmail;
-    certs.${syncDomain} = {
-      dnsProvider = "cloudflare";
-      dnsResolver = "1.1.1.1:53";
-      environmentFile = config.age.secrets.aven-cloudflare-dns.path;
-      group = config.services.caddy.group;
-    };
-  };
+  # Shared ACME, Caddy, and tailscale0 firewall defaults come from
+  # profiles/tailscale-https.nix; Aven supplies Orion's DNS-01 credential and
+  # overrides the root virtual host with the loopback sync reverse proxy.
+  security.acme.certs.${syncDomain}.environmentFile = config.age.secrets.aven-cloudflare-dns.path;
 
-  # Terminate TLS for the Tailscale-only custom domain and reverse proxy to the
-  # loopback Aven sync server. Disable HTTP redirects so port 80 stays unused.
-  services.caddy = {
-    enable = true;
-    openFirewall = false;
-    virtualHosts.${syncDomain} = {
-      useACMEHost = syncDomain;
-      extraConfig = ''
-        reverse_proxy http://${bindAddress}
-      '';
-    };
-  };
+  services.caddy.virtualHosts.${syncDomain}.extraConfig = ''
+    reverse_proxy http://${bindAddress}
+  '';
 
   environment.systemPackages = [ hostSetupAven ];
-
-  # Accept HTTPS only on the Tailscale interface so public ens3 stays closed on
-  # ports 80, 443, 3746, and 3747.
-  networking.firewall.interfaces.${tailscaleInterface}.allowedTCPPorts = [ 443 ];
 }

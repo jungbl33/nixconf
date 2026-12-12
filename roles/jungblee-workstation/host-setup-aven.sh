@@ -1,13 +1,14 @@
-# host-setup: Configure Aven client sync, enable sync daemon, or generate a device invite
+# host-setup: Configure Aven client sync, join via invite, enable sync daemon, or generate a device invite
 usage() {
   cat <<'EOF'
-Usage: host-setup-aven [--status] [--invite] [--daemon-only] [--force]
+Usage: host-setup-aven [--status] [--join] [--invite] [--daemon-only] [--force]
 
-Enroll this workstation as an Aven sync client, enable sync, and install its
-user daemon, or generate an invitation for additional devices.
+Enroll this workstation as an Aven sync client, join an existing sync group via
+invite, enable sync and install its user daemon, or generate a device invite.
 
 Options:
   --status       Show sync.enabled setting and 'aven sync status'
+  --join         Run 'aven sync join' to pair this workstation with an existing device invite
   --invite       Run 'aven sync invite' to pair another laptop or phone
   --daemon-only  Enable sync and install/refresh the background daemon without sync setup
   --force        Re-run 'aven sync setup' even when sync.enabled is already true
@@ -37,6 +38,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --status)
       set_mode "status" "$1"
+      shift
+      ;;
+    --join)
+      set_mode "join" "$1"
       shift
       ;;
     --invite)
@@ -84,6 +89,16 @@ case "$mode" in
     ;;
   invite)
     exec "$AVEN_BIN" sync invite
+    ;;
+  join)
+    sync_enabled="$("$AVEN_BIN" config get sync.enabled 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$sync_enabled" == "true" ]]; then
+      printf "Aven client sync is already enabled (use --daemon-only to refresh the daemon or --invite to add a device).\n"
+      exit 0
+    fi
+    "$AVEN_BIN" sync join
+    "$AVEN_BIN" config set sync.enabled true
+    "$AVEN_BIN" daemon install
     ;;
   daemon)
     "$AVEN_BIN" config set sync.enabled true

@@ -17,7 +17,7 @@ let
   };
   expectedSecretPath = "/run/agenix/tailscale-cloudflare-dns";
   expectedEnvFileByHost = {
-    orion = null;
+    orion = "/run/agenix/aven-cloudflare-dns";
     neumann = null;
     torvalds = expectedSecretPath;
     turing = null;

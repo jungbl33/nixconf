@@ -543,7 +543,7 @@ preserving them. `./exo.sh fresh` deletes that state and is not a routine
 restart command. Exo's own launcher manages its scheduler and adapters, so
 there is no second Exo systemd service or Tailscale/Funnel ingress here.
 
-### Aven on Orion and workstations
+### Aven on Orion and workstations (experiment)
 
 `exp/aven` installs headless `aven` from the existing `llm-agents` input on
 Orion, installs the prebuilt GPUI `aven-desktop` package
@@ -569,7 +569,7 @@ host-setup aven
 # sudo systemctl start aven-server
 # systemctl status acme-orion.tailscale.jungbl33.com caddy aven-server
 
-# On the first client device (using the one-hour setup invitation; supports --status, --force)
+# On the first client device (using the one-hour setup invitation; supports --status, --join, --invite, --daemon-only, --force)
 host-setup aven
 # Equivalent underlying steps:
 # aven sync setup
@@ -581,20 +581,22 @@ host-setup aven --invite
 # Equivalent underlying command:
 # aven sync invite
 
+# Join an additional NixOS workstation (or refresh only the daemon with --daemon-only)
+host-setup aven --join
 # Join Orion's own client DB for T3 agents (aven is on Orion T3 PATH) and aven-mcp
 host-setup aven --join
 ```
 
 `aven-server.service` is gated by
 `ConditionPathExists=/home/jungblee/.local/state/aven/server/sync-server.sqlite`
-and binds loopback `127.0.0.1:3746` only. `security.acme` obtains a Let's
-Encrypt certificate for `orion.tailscale.jungbl33.com` using Cloudflare DNS-01
-with the `agenix`-encrypted token in `hosts/orion/aven-cloudflare-dns.age`
-(rekey rules in `hosts/orion/aven-agenix-rules.nix`; from `hosts/orion/`, run
-`RULES=./aven-agenix-rules.nix nix run ../..#agenix -- --rekey -i /path/to/recovery.agekey`),
-and Caddy terminates HTTPS on port `443` with HTTP redirects disabled while the
-host firewall allows port `443` only on `tailscale0`, keeping the public
-interface closed on ports `80`, `443`, `3746`, and `3747`.
+and binds loopback `127.0.0.1:3746` only. Orion reuses the shared
+[Tailscale HTTPS](#tailscale-https-tailscalejungbl33com) ACME, Caddy, and
+`tailscale0`-only firewall baseline while overriding the root virtual host with
+`reverse_proxy http://127.0.0.1:3746` and supplying Orion's Cloudflare DNS-01
+credential from `hosts/orion/aven-cloudflare-dns.age` (rekey rules in
+`hosts/orion/aven-agenix-rules.nix`; from `hosts/orion/`, run
+`RULES=./aven-agenix-rules.nix nix run ../..#agenix -- --rekey -i /path/to/recovery.agekey`).
+Ports `3746` and `3747` remain loopback-only and closed in the firewall.
 
 For cloud MCP clients such as **Grok Bot**, `hosts/orion/aven.nix` also declares
 `aven-mcp.service` (`aven mcp --http --bind 127.0.0.1:3747 --sync`, refusing to
