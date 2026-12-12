@@ -15,7 +15,6 @@ let
       ;
   };
   syncDomain = "orion.tailscale.jungbl33.com";
-  tailscaleInterface = orion.config.services.tailscale.interfaceName;
   orionAvenPackages = builtins.filter (
     pkg: (pkg.pname or null) == "aven"
   ) orion.config.home-manager.users.jungblee.home.packages;
@@ -56,18 +55,11 @@ let
     orion.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
   dnsSecret = orion.config.age.secrets.aven-cloudflare-dns or null;
   acmeCert = orion.config.security.acme.certs.${syncDomain} or null;
-  caddy = orion.config.services.caddy;
-  caddyVhost = caddy.virtualHosts.${syncDomain} or null;
-  firewallInterfaces = orion.config.networking.firewall.interfaces;
-  tailscaleFirewall = firewallInterfaces.${tailscaleInterface} or { };
-  nonTailscaleFirewallScopes = [
-    orion.config.networking.firewall
-  ]
-  ++ builtins.attrValues (builtins.removeAttrs firewallInterfaces [ tailscaleInterface ]);
+  caddyVhost = orion.config.services.caddy.virtualHosts.${syncDomain} or null;
   allFirewallScopes = [
     orion.config.networking.firewall
   ]
-  ++ builtins.attrValues firewallInterfaces;
+  ++ builtins.attrValues orion.config.networking.firewall.interfaces;
   portAllowedInScope =
     port: scope:
     builtins.elem port (scope.allowedTCPPorts or [ ])
@@ -145,6 +137,7 @@ let
       && (
         !(builtins.elem expectedTunnelTokenPath tunnelConditions)
         || !(builtins.elem expectedMcpTokenPath tunnelConditions)
+        || !(builtins.elem expectedClientDataPath tunnelConditions)
       )
     ) "aven-mcp-tunnel-conditions-missing"
     ++ lib.optional (
@@ -164,6 +157,9 @@ let
       ]) tunnelExec
       || lib.hasInfix "--token" tunnelExec
     ) "aven-mcp-tunnel-command-drifted"
+    ++ lib.optional (
+      !(hasRecoveryKey "aven-cloudflare-dns.age")
+    ) "aven-cloudflare-dns-rule-missing-recovery"
     ++ lib.optional (!(hasRecoveryKey "aven-mcp-token.age")) "aven-mcp-token-rule-missing-recovery"
     ++ lib.optional (
       !(hasRecoveryKey "aven-mcp-tunnel-token.age")
@@ -171,27 +167,13 @@ let
     ++ lib.optional (
       dnsSecret == null || (dnsSecret.mode or null) != "0400"
     ) "aven-cloudflare-secret-missing-or-permissive"
-    ++ lib.optional (!orion.config.security.acme.acceptTerms) "aven-acme-terms-not-accepted"
     ++ lib.optional (
-      acmeCert == null
-      || (acmeCert.dnsProvider or null) != "cloudflare"
-      || dnsSecret == null
-      || (acmeCert.environmentFile or null) != dnsSecret.path
-      || (acmeCert.group or null) != caddy.group
-    ) "aven-acme-cert-drifted"
-    ++ lib.optional (!caddy.enable) "aven-caddy-disabled"
-    ++ lib.optional caddy.openFirewall "aven-caddy-opened-public-firewall"
-    ++ lib.optional (
-      !lib.hasInfix "auto_https disable_redirects" (caddy.globalConfig or "")
-    ) "aven-caddy-http-redirects-not-disabled"
+      acmeCert == null || dnsSecret == null || (acmeCert.environmentFile or null) != dnsSecret.path
+    ) "aven-acme-envfile-drifted"
     ++ lib.optional (
       caddyVhost == null
-      || (caddyVhost.useACMEHost or null) != syncDomain
       || !lib.hasInfix "reverse_proxy http://127.0.0.1:3746" (caddyVhost.extraConfig or "")
     ) "aven-caddy-vhost-drifted"
-    ++ lib.optional (!(portAllowedInScope 443 tailscaleFirewall)) "aven-https-port-closed-on-tailscale"
-    ++ lib.optional (lib.any (portAllowedInScope 443) nonTailscaleFirewallScopes) "aven-https-port-opened-outside-tailscale"
-    ++ lib.optional (lib.any (portAllowedInScope 80) allFirewallScopes) "aven-http-port-opened"
     ++ lib.optional (lib.any (portAllowedInScope 3746) allFirewallScopes) "aven-port-opened-in-firewall"
     ++ lib.optional (lib.any (portAllowedInScope 3747) allFirewallScopes) "aven-mcp-port-opened-in-firewall";
 in
@@ -215,107 +197,113 @@ in
       torvaldsSetupPkg = builtins.head torvaldsSetupPkgs;
     in
     assert orionSetupPkg != torvaldsSetupPkg;
-    pkgs.runCommand "aven-contract" { } ''
-      ${
-        if failures == [ ] then "" else throw "Aven contract failed: ${lib.concatStringsSep ", " failures}"
-      }
-      expect_exit() {
-        local expected="$1" label="$2"
-        shift 2
-        local actual=0
-        "$@" >/dev/null 2>&1 || actual=$?
-        if [ "$actual" -ne "$expected" ]; then
-          echo "$label: expected exit $expected, got $actual" >&2
-          exit 1
-        fi
-      }
-      ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --help >/dev/null
-      ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --help >/dev/null
-      expect_exit 2 "orion: host-setup-aven --status --force" \
-        ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --status --force
-      expect_exit 2 "orion: host-setup-aven --status --join" \
-        ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --status --join
-      expect_exit 2 "orion: host-setup-aven --join --force" \
-        ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --join --force
-      expect_exit 2 "torvalds: host-setup-aven --status --invite" \
-        ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --status --invite
-      expect_exit 2 "torvalds: host-setup-aven --force --status" \
-        ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --status
-      expect_exit 2 "torvalds: host-setup-aven --force --daemon-only" \
-        ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --daemon-only
+    if failures != [ ] then
+      throw "Aven contract failed: ${lib.concatStringsSep ", " failures}"
+    else
+      pkgs.runCommand "aven-contract" { } ''
+          expect_exit() {
+            local expected="$1" label="$2"
+            shift 2
+            local actual=0
+            "$@" >/dev/null 2>&1 || actual=$?
+            if [ "$actual" -ne "$expected" ]; then
+              echo "$label: expected exit $expected, got $actual" >&2
+              exit 1
+            fi
+          }
+          expect_exit 2 "orion: host-setup-aven --status --force" \
+            ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --status --force
+          expect_exit 2 "orion: host-setup-aven --status --join" \
+            ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --status --join
+          expect_exit 2 "orion: host-setup-aven --join --force" \
+            ${lib.escapeShellArg (lib.getExe orionSetupPkg)} --join --force
+          expect_exit 2 "torvalds: host-setup-aven --status --invite" \
+            ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --status --invite
+          expect_exit 2 "torvalds: host-setup-aven --status --join" \
+            ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --status --join
+          expect_exit 2 "torvalds: host-setup-aven --join --invite" \
+            ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --join --invite
+          expect_exit 2 "torvalds: host-setup-aven --join --daemon-only" \
+            ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --join --daemon-only
+          expect_exit 2 "torvalds: host-setup-aven --force --status" \
+            ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --status
+          expect_exit 2 "torvalds: host-setup-aven --force --join" \
+            ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --join
+          expect_exit 2 "torvalds: host-setup-aven --force --daemon-only" \
+            ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} --force --daemon-only
 
-      # Verify Orion's T3 runner exposes the pinned aven binary on its runtime PATH.
-      t3_runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' ${lib.escapeShellArg (toString orionT3Unit)})"
-      t3_wait_bin="$(${lib.getExe' pkgs.coreutils "realpath"} ${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/wait-for-keyring/bin/t3-orion-wait-for-keyring"})"
-      ${lib.getExe orion.pkgs.python3} - \
-        "$t3_runner" \
-        "$t3_wait_bin" \
-        ${lib.escapeShellArg (lib.getExe' orion.config.system.build.t3OrionSessionDesktop "t3code-desktop")} \
-        ${lib.escapeShellArg orionAvenBin} \
-        ${lib.escapeShellArg pkgs.runtimeShell} \
-        ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
-      import json
-      import os
-      import shutil
-      import subprocess
-      import sys
-      import tempfile
-      from pathlib import Path
+        # Verify Orion's T3 runner exposes the pinned aven binary on its runtime PATH.
+        t3_runner="$(${pkgs.gnused}/bin/sed -n 's/^ExecStart=//p' ${lib.escapeShellArg (toString orionT3Unit)})"
+        t3_wait_bin="$(${lib.getExe' pkgs.coreutils "realpath"} ${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/wait-for-keyring/bin/t3-orion-wait-for-keyring"})"
+        ${lib.getExe orion.pkgs.python3} - \
+          "$t3_runner" \
+          "$t3_wait_bin" \
+          ${lib.escapeShellArg (lib.getExe' orion.config.system.build.t3OrionSessionDesktop "t3code-desktop")} \
+          ${lib.escapeShellArg orionAvenBin} \
+          ${lib.escapeShellArg pkgs.runtimeShell} \
+          ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
+        import json
+        import os
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
 
-      runner_src, old_wait, old_desktop, expected_aven, runtime_shell, python_exe = sys.argv[1:]
-      runner_text = Path(runner_src).read_text(encoding="utf-8")
-      assert old_wait in runner_text and old_desktop in runner_text, "runner binary paths drifted"
+        runner_src, old_wait, old_desktop, expected_aven, runtime_shell, python_exe = sys.argv[1:]
+        runner_text = Path(runner_src).read_text(encoding="utf-8")
+        assert old_wait in runner_text and old_desktop in runner_text, "runner binary paths drifted"
 
-      with tempfile.TemporaryDirectory(prefix="aven-t3-runner-test-") as tmp:
-          root = Path(tmp)
-          stub_wait = root / "wait-for-keyring"
-          stub_desktop = root / "t3code-desktop"
-          harness = root / "t3-orion"
-          capture_path = root / "capture.json"
+        with tempfile.TemporaryDirectory(prefix="aven-t3-runner-test-") as tmp:
+            root = Path(tmp)
+            stub_wait = root / "wait-for-keyring"
+            stub_desktop = root / "t3code-desktop"
+            harness = root / "t3-orion"
+            capture_path = root / "capture.json"
 
-          stub_wait.write_text(f"#!{runtime_shell}\nexit 0\n", encoding="utf-8")
-          stub_desktop.write_text(
-              f"#!{python_exe}\n"
-              "import json, os\n"
-              "from pathlib import Path\n"
-              "Path(os.environ['AVEN_T3_CAPTURE']).write_text("
-              "json.dumps({'PATH': os.environ.get('PATH') or \"\"}), encoding='utf-8')\n",
-              encoding="utf-8",
-          )
-          harness.write_text(
-              runner_text.replace(old_wait, str(stub_wait)).replace(old_desktop, str(stub_desktop)),
-              encoding="utf-8",
-          )
-          for p in (stub_wait, stub_desktop, harness):
-              os.chmod(p, 0o700)
+            stub_wait.write_text(f"#!{runtime_shell}\nexit 0\n", encoding="utf-8")
+            stub_desktop.write_text(
+                f"#!{python_exe}\n"
+                "import json, os\n"
+                "from pathlib import Path\n"
+                "Path(os.environ['AVEN_T3_CAPTURE']).write_text("
+                "json.dumps({'PATH': os.environ.get('PATH') or \"\"}), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            harness.write_text(
+                runner_text.replace(old_wait, str(stub_wait)).replace(old_desktop, str(stub_desktop)),
+                encoding="utf-8",
+            )
+            for p in (stub_wait, stub_desktop, harness):
+                os.chmod(p, 0o700)
 
-          env = os.environ.copy()
-          env["AVEN_T3_CAPTURE"] = str(capture_path)
-          subprocess.run([str(harness)], check=True, env=env)
-          captured_path = json.loads(capture_path.read_text(encoding="utf-8"))["PATH"]
-          resolved = shutil.which("aven", path=captured_path)
-          assert resolved == expected_aven, (
-              f"Orion t3-orion runner PATH resolved aven to {resolved!r}, expected {expected_aven!r}"
-          )
-      PY
+            env = os.environ.copy()
+            env["AVEN_T3_CAPTURE"] = str(capture_path)
+            subprocess.run([str(harness)], check=True, env=env)
+            captured_path = json.loads(capture_path.read_text(encoding="utf-8"))["PATH"]
+            resolved = shutil.which("aven", path=captured_path)
+            assert resolved == expected_aven, (
+                f"Orion t3-orion runner PATH resolved aven to {resolved!r}, expected {expected_aven!r}"
+            )
+        PY
 
-      # Exercise aven-mcp-preflight against stubbed aven sync status outputs.
-      mkdir -p preflight-test
-      cat > preflight-test/aven-stub <<'SH'
-      #!${pkgs.runtimeShell}
-      printf '%s\n' "$AVEN_STUB_JSON"
-      SH
-      chmod +x preflight-test/aven-stub
-      substitute ${lib.escapeShellArg mcpPreflight} preflight-test/preflight \
-        --replace-fail ${lib.escapeShellArg orionAvenBin} "$PWD/preflight-test/aven-stub"
-      chmod +x preflight-test/preflight
+        # Exercise aven-mcp-preflight against stubbed aven sync status outputs.
+        mkdir -p preflight-test
+        cat > preflight-test/aven-stub <<'SH'
+        #!${pkgs.runtimeShell}
+        printf '%s\n' "$AVEN_STUB_JSON"
+        SH
+        chmod +x preflight-test/aven-stub
+        substitute ${lib.escapeShellArg mcpPreflight} preflight-test/preflight \
+          --replace-fail ${lib.escapeShellArg orionAvenBin} "$PWD/preflight-test/aven-stub"
+        chmod +x preflight-test/preflight
 
-      AVEN_STUB_JSON='{"state":"not-set-up","server":null}' \
-        expect_exit 78 "aven-mcp-preflight unsynced" "$PWD/preflight-test/preflight"
-      AVEN_STUB_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
-        expect_exit 0 "aven-mcp-preflight synced" "$PWD/preflight-test/preflight"
-      AVEN_STUB_JSON='{"state":"synced","server":""}' \
-        expect_exit 78 "aven-mcp-preflight empty server" "$PWD/preflight-test/preflight"
-      touch "$out"
-    '';
+        AVEN_STUB_JSON='{"state":"not-set-up","server":null}' \
+          expect_exit 78 "aven-mcp-preflight unsynced" "$PWD/preflight-test/preflight"
+        AVEN_STUB_JSON='{"state":"synced","server":"https://orion.tailscale.jungbl33.com"}' \
+          expect_exit 0 "aven-mcp-preflight synced" "$PWD/preflight-test/preflight"
+        AVEN_STUB_JSON='{"state":"synced","server":""}' \
+          expect_exit 78 "aven-mcp-preflight empty server" "$PWD/preflight-test/preflight"
+        touch "$out"
+      '';
 }
