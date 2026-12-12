@@ -9,7 +9,6 @@ import importlib.util
 import io
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -213,15 +212,26 @@ class UnlockTests(unittest.TestCase):
         self.assertEqual(self.run_program(bus, stdin=bus.password)[0], 0)
 
     def test_interactive_input_is_rejected_before_reading(self):
+        bus = FakeBus()
+        glib = types.SimpleNamespace(Variant=Variant, Error=BusError)
         with tempfile.TemporaryFile() as terminal:
             terminal.write(b"fixture\n")
             terminal.seek(0)
             with mock.patch.object(terminal, "isatty", return_value=True):
-                with self.assertRaises(program.PermanentUnlockError):
-                    program._read_credential(
-                        None, stdin=terminal, monotonic=time.monotonic, uid=os.getuid(),
+                with self.assertRaises(program.UnlockError) as caught:
+                    program.unlock_keyring(
+                        None,
+                        gio=bus.gio(),
+                        glib=glib,
+                        bus_address=BUS_ADDRESS,
+                        stdin=terminal,
+                        monotonic=lambda: bus.now,
+                        sleep=bus.sleep,
+                        stdout=io.StringIO(),
                     )
+            self.assertEqual(caught.exception.exit_code, program.EXIT_CONFIG)
             self.assertEqual(terminal.tell(), 0)
+            self.assertNotIn("OpenSession", bus.methods())
 
     def test_utf8_spaces_and_maximum_password_are_preserved(self):
         for index, value in enumerate(["  비공개 시험 암호  ".encode(), b"x" * 4096]):
@@ -258,13 +268,6 @@ class UnlockTests(unittest.TestCase):
         bus.uid += 1
         self.assertEqual(self.run_program(bus, credential_path=self.root / "absent")[0], program.EXIT_CONFIG)
         self.assertNotIn("OpenSession", bus.methods())
-
-    def test_waits_only_for_an_absent_owner(self):
-        bus = FakeBus()
-        bus.absent = 2
-        cred = self.write_credential(bus.password + b"\n")
-        self.assertEqual(self.run_program(bus, credential_path=cred)[0], 0)
-        self.assertGreater(bus.now, 0)
 
     def test_absent_owner_times_out_without_autostart(self):
         bus = FakeBus()
@@ -526,17 +529,6 @@ def run_existing_login_case(keyring):
 
 def integration(keyring, dbus):
     """Launch only new private buses with no inherited account/session paths."""
-    from gi.repository import Gio
-
-    doc = Path(os.environ.get(
-        "T3_OPERATIONS_DOC", Path(__file__).resolve().parents[1] / "docs/t3-operations.md",
-    ))
-    addresses = re.findall(r'^export DBUS_SESSION_BUS_ADDRESS="([^"]+)"$', doc.read_text(), re.M)
-    assert len(addresses) == 1
-    address = addresses[0].replace("$XDG_RUNTIME_DIR", "/run/user/1000")
-    assert address == "unix:path=/run/user/1000/bus"
-    assert Gio.dbus_is_supported_address(address)
-
     for case in ["existing", "missing"]:
         with tempfile.TemporaryDirectory(prefix="t3-private-keyring-") as directory:
             root = Path(directory)

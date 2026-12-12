@@ -50,6 +50,11 @@ def write_private_json(path: Path, value: object) -> None:
     path.chmod(0o600)
 
 
+def drain_once(bridge: BRIDGE.ActivityBridge) -> BRIDGE.RunReport:
+    prepared = bridge.prepare_once()
+    return bridge.capture_once(audited_batch=prepared.ready_batch)
+
+
 def as_object(value: object) -> JsonObject:
     if not isinstance(value, dict):
         raise AssertionError("expected JSON object")
@@ -245,7 +250,7 @@ class ActivityBridgeTests(unittest.TestCase):
                 clock=interrupt_clock,
             )
             with self.assertRaises(KeyboardInterrupt):
-                _ = interrupted_bridge.drain_once()
+                _ = drain_once(interrupted_bridge)
 
             with state.with_name("state.json.lock").open("rb") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -301,7 +306,7 @@ class ActivityBridgeTests(unittest.TestCase):
                 clock=lambda: dt.datetime(2026, 8, 30, 11, tzinfo=KST),
             )
 
-            _ = bridge.drain_once()
+            _ = drain_once(bridge)
 
             captured_utterances = utterances(captured[0])
             self.assertEqual(captured_utterances[0]["act"], "utterance")
@@ -393,7 +398,7 @@ class ActivityBridgeTests(unittest.TestCase):
                 clock=lambda: dt.datetime(2026, 8, 30, 12, tzinfo=KST),
             )
             with self.assertRaises(BRIDGE.CaptureDeferred):
-                _ = first.drain_once()
+                _ = drain_once(first)
 
             self.assertEqual(list(inbox.glob("*.json")), [])
             self.assertEqual(state.stat().st_mode & 0o777, 0o600)
@@ -441,7 +446,7 @@ class ActivityBridgeTests(unittest.TestCase):
                 capture=captured.append,
                 clock=lambda: dt.datetime(2026, 8, 30, 13, tzinfo=KST),
             )
-            report = second.drain_once()
+            report = drain_once(second)
             self.assertEqual(report.captured_exchanges, 1)
             self.assertEqual(captured, [payload])
             inspection = second.inspect_once()
@@ -455,8 +460,9 @@ class ActivityBridgeTests(unittest.TestCase):
                     inbox / f"replay-{event['sequence']}.json",
                     event,
                 )
-            report = second.drain_once()
-            self.assertEqual(report.processed_files, 0)
+            prepared = second.prepare_once()
+            report = second.capture_once(audited_batch=prepared.ready_batch)
+            self.assertEqual(prepared.admitted_files, 0)
             self.assertEqual(report.captured_exchanges, 0)
             self.assertEqual(captured, [payload])
             self.assertEqual(list(inbox.glob("*.json")), [])
@@ -603,7 +609,7 @@ class ActivityBridgeTests(unittest.TestCase):
                 clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
             )
 
-            _ = bridge.drain_once()
+            _ = drain_once(bridge)
 
             by_id = {str(item["event_id"]): item for item in captured}
             self.assertEqual(set(by_id), {"t3:event:user-a", "t3:event:user-b", "t3:event:user-c"})
@@ -834,7 +840,7 @@ class ActivityBridgeTests(unittest.TestCase):
             for event in events:
                 write_private_json(inbox / f"{event['sequence']}.json", event)
 
-            report = bridge.drain_once()
+            report = drain_once(bridge)
             self.assertEqual(report.captured_exchanges, 1)
 
     def test_active_turn_rebinding_and_steered_sibling_preserve_invariant(self) -> None:
@@ -880,7 +886,6 @@ class ActivityBridgeTests(unittest.TestCase):
             )
             _ = bridge.prepare_once()
             self.assertEqual(bridge.inspect_once().pending_exchanges, 1)
-            self.assertEqual(json.loads(state.read_text())["active_turns"], {})
             write_private_json(
                 inbox / "5.json",
                 session_set_event(5, "run2", turn_id="turn-2", status="running"),
@@ -896,21 +901,25 @@ class ActivityBridgeTests(unittest.TestCase):
                 ),
             )
             _ = bridge.prepare_once()
-            before = json.loads(state.read_text())
-            self.assertEqual(
-                {key: item["turn_id"] for key, item in before["pending"].items()},
-                {"u1": "turn-2", "u2": "turn-2"},
-            )
-            self.assertEqual(before["active_turns"], {"thread-1": "turn-2"})
+            self.assertEqual(bridge.inspect_once().pending_exchanges, 2)
 
             clock_now[0] = dt.datetime(2026, 8, 30, 14, 0, tzinfo=KST)
             expired = bridge.prepare_once()
             self.assertEqual(expired.expired_finalized, 1)
             self.assertEqual(bridge.inspect_once().pending_exchanges, 1)
-            after = json.loads(state.read_text())
-            self.assertEqual([item["event_id"] for item in after["ready"]], ["t3:event:u1"])
-            self.assertEqual(list(after["pending"]), ["u2"])
-            self.assertEqual(after["active_turns"], {"thread-1": "turn-2"})
+            _ = bridge.capture_once(audited_batch=expired.ready_batch)
+            self.assertEqual([item["event_id"] for item in captured], ["t3:event:u1"])
+
+            # Expiring u1 must keep turn-2 active for its steered sibling u2 so
+            # settling the session finalizes u2 cleanly.
+            write_private_json(
+                inbox / "7.json",
+                session_set_event(7, "ready2", turn_id=None, status="ready"),
+            )
+            report = drain_once(bridge)
+            self.assertEqual(report.captured_exchanges, 1)
+            self.assertEqual(bridge.inspect_once().pending_exchanges, 0)
+            self.assertEqual([item["event_id"] for item in captured], ["t3:event:u1", "t3:event:u2"])
 
     def test_malformed_inbox_event_does_not_commit_earlier_files_in_batch(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -999,7 +1008,7 @@ class ActivityBridgeTests(unittest.TestCase):
                 _thread_event(2, "settle", "thread.settled", {"threadId": "thread-1"}),
             )
             with self.assertRaises(TypeError):
-                _ = bridge.drain_once()
+                _ = drain_once(bridge)
 
     def test_run_bounded_capture_loops_audits_and_respects_batch_bound(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1067,23 +1076,6 @@ class ActivityBridgeTests(unittest.TestCase):
                     ("post-capture-1", 0),
                 ],
             )
-
-    def test_has_work_exits_255_on_malformed_bridge_state(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            inbox = root / "inbox"
-            inbox.mkdir(mode=0o700)
-            state_dir = root / "state"
-            state_dir.mkdir(mode=0o700)
-            state = state_dir / "bridge.json"
-            state.write_text("{not-json", encoding="utf-8")
-            state.chmod(0o600)
-            rc = BRIDGE.main([
-                "--inbox", str(inbox),
-                "--state", str(state),
-                "--mode", "has-work",
-            ])
-            self.assertEqual(rc, 255)
 
     def test_audit_exits_65_when_secondbrain_cli_is_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1284,7 +1276,7 @@ class DurableCaptureTests(unittest.TestCase):
 
     def test_escape_after_whitespace_normalization_and_before_truncation(self):
         self.exchange(text="<!--\n  secondbrain:activity-event:start -->" + "a" * 600)
-        self.bridge().drain_once()
+        drain_once(self.bridge())
         payload = self.sent[0]
         self.assertNotIn("<!-- secondbrain:", json.dumps(payload))
         self.assertTrue(payload["topic"].startswith("<!-- second-brain:"))
@@ -1305,28 +1297,24 @@ class DurableCaptureTests(unittest.TestCase):
                  "status": "running", "providerInstanceId": run},
             ))
             self.bridge(manifest_capacity=2).prepare_once()
-            if seq == 2:
-                hints = json.loads(self.state.read_text())["pending_run_providers"]
-                self.assertEqual(hints["t\0z"]["observed_sequence"], 2)
-        hints = json.loads(self.state.read_text())["pending_run_providers"]
-        self.assertEqual(set(hints), {"t\0a", "t\0b"})
-        self.assertEqual(hints["t\0a"]["observed_sequence"], 3)
-
-    def test_legacy_message_id_history_is_dropped_on_next_write(self):
-        write_private_json(self.inbox / "1.json", message_event(
-            1, "e", role="user", text="msg", streaming=False, message_id="q", turn_id="run",
-        ))
-        self.bridge().prepare_once()
-        data = json.loads(self.state.read_text())
-        data["pending"]["e"]["assistant_message_ids"] = ["legacy"]
-        write_private_json(self.state, data)
-        write_private_json(self.inbox / "2.json", message_event(
-            2, "a", role="assistant", text="answer", streaming=False, message_id="a", turn_id="run",
-        ))
-        self.bridge().prepare_once()
-        pending = json.loads(self.state.read_text())["pending"]["e"]
-        self.assertNotIn("assistant_message_ids", pending)
-        self.assertEqual(pending["assistant_text"], "answer")
+        # Refreshed "a" and newest "b" stay cached while stale "z" is evicted
+        # despite sort_keys=True JSON serialization between runs.
+        for offset, run in enumerate(("a", "b", "z"), 5):
+            write_private_json(self.inbox / f"{offset}.json", message_event(
+                offset, f"msg-{run}", role="user", text=f"text-{run}",
+                streaming=False, message_id=run, turn_id=run, thread_id="t",
+            ))
+        write_private_json(
+            self.inbox / "8.json",
+            _thread_event(8, "settle-t", "thread.settled", {"threadId": "t"}, thread_id="t"),
+        )
+        drain_once(self.bridge())
+        providers = {item["event_id"]: item["provider"] for item in self.sent}
+        self.assertEqual(providers, {
+            "t3:event:msg-a": "a",
+            "t3:event:msg-b": "b",
+            "t3:event:msg-z": "codex",
+        })
 
     def test_ready_state_is_validated_before_any_send(self):
         self.exchange()
@@ -1344,7 +1332,7 @@ class DurableCaptureTests(unittest.TestCase):
                 data["ready"][0][key] = value
                 write_private_json(self.state, data)
                 with self.assertRaises(BRIDGE.BridgeDataError):
-                    self.bridge().drain_once()
+                    drain_once(self.bridge())
         for key in json.loads(original)["ready"][0]:
             with self.subTest(missing=key):
                 data = json.loads(original)
@@ -1355,7 +1343,7 @@ class DurableCaptureTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
     def test_exec_condition_rejects_overflow_recursion_and_oversize(self):
-        for raw in ("9" * 4500, "[" * 5000 + "]" * 5000):
+        for raw in ("{not-json", "9" * 4500, "[" * 5000 + "]" * 5000):
             self.state.write_text(raw)
             self.state.chmod(0o600)
             with contextlib.redirect_stderr(io.StringIO()):
@@ -1425,10 +1413,10 @@ class DurableCaptureTests(unittest.TestCase):
 
     def test_old_post_audit_cannot_clear_newer_ack(self):
         self.exchange()
-        self.bridge().drain_once()
+        drain_once(self.bridge())
         first = self.bridge().inspect_once().post_audit_generation
         self.exchange(3)
-        self.bridge().drain_once()
+        drain_once(self.bridge())
         self.bridge().complete_post_audit(first)
         self.assertGreater(self.bridge().inspect_once().post_audit_generation, first)
 
@@ -1442,14 +1430,14 @@ class DurableCaptureTests(unittest.TestCase):
         for minutes in (0, 2, 4, 8):
             self.now += dt.timedelta(minutes=minutes)
             with self.assertRaises(BRIDGE.CaptureDeferred):
-                self.bridge(timeout).drain_once()
+                drain_once(self.bridge(timeout))
             self.assertFalse(self.bridge().inspect_once().capture_actionable)
-            self.bridge(timeout).drain_once()
+            drain_once(self.bridge(timeout))
         self.now += dt.timedelta(minutes=16)
-        report = self.bridge(timeout).drain_once()
+        report = drain_once(self.bridge(timeout))
         self.assertEqual(report.quarantine_count, 1)
         self.now += dt.timedelta(days=1)
-        self.bridge(timeout).drain_once()
+        drain_once(self.bridge(timeout))
         self.assertEqual(len(self.sent), 5)
         stored = json.loads(self.state.read_text())
         self.assertEqual(stored["ready"], [])
@@ -1494,7 +1482,7 @@ class DurableCaptureTests(unittest.TestCase):
 
                 with mock.patch("subprocess.run", side_effect=malformed):
                     with self.assertRaises(BRIDGE.CaptureDeferred):
-                        self.bridge(self.client).drain_once()
+                        drain_once(self.bridge(self.client))
                 self.assertEqual(self.bridge().inspect_once().ready_count, 1)
 
     def test_correlated_conflict_quarantines_only_rejected_exchange(self):

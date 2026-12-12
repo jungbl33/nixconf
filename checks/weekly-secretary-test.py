@@ -103,25 +103,92 @@ class WeeklySecretaryTests(unittest.TestCase):
                 self.assertIn("Stale synthesis in Logs/2026/W13.md", result["summary"])
                 self.assertIn("truncated", result["summary"])
 
+    def _run_main_with_mocked_subprocesses(self, handler) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sb = root / "sb"
+            sb.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            sb.chmod(0o700)
+            prompt = root / "prompt.md"
+            prompt.write_text("owners=@@OWNERS_JSON@@\n", encoding="utf-8")
+            codex_home = root / "codex"
+            codex_home.mkdir()
+            (codex_home / "synth.config.toml").write_text("", encoding="utf-8")
+            runtime = root / "runtime"
+            runtime.mkdir(mode=0o700)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            env = {**os.environ, "CODEX_HOME": str(codex_home), "XDG_RUNTIME_DIR": str(runtime)}
+            argv = [
+                "--bridge-cli", str(root / "bridge"),
+                "--secondbrain-cli", str(sb),
+                "--codex-bin", str(root / "codex-bin"),
+                "--codex-profile", "synth",
+                "--vault-root", str(root / "vault"),
+                "--secondbrain-state-root", str(root / "state"),
+                "--workspace", str(root / "ws"),
+                "--prompt-file", str(prompt),
+                "--output-schema", str(root / "schema.json"),
+            ]
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch("subprocess.run", side_effect=handler),
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(stderr),
+            ):
+                rc = SECRETARY.main(argv)
+            return rc, stdout.getvalue(), stderr.getvalue()
+
     def test_failed_children_and_activity_responses_are_redacted(self):
-        for body in ({"ok": False, "error": {"message": "SECRET"}},
-                     {"ok": True, "result": {"diagnostics": [], "events": ["SECRET"]}}):
-            with self.assertRaises(SECRETARY.SecretaryError) as caught:
-                SECRETARY._parse_activity_get_result(
-                    70, body, owner="Logs/2026/W01.md", purpose="preflight", allow_diagnostics_exit=True,
-                )
-            self.assertNotIn("SECRET", str(caught.exception))
-        child = subprocess.CompletedProcess(["sb"], 70, "SECRET stdout", "SECRET stderr")
-        with mock.patch("subprocess.run", return_value=child):
-            with self.assertRaises(SECRETARY.SecretaryError) as caught:
-                SECRETARY._call_bridge_audit(Path("bridge"), "post-synthesis")
-            self.assertNotIn("SECRET", str(caught.exception))
-            with self.assertRaises(SECRETARY.SecretaryError) as caught:
-                SECRETARY._call_get_activity(
-                    secondbrain_cli=Path("sb"), vault_root=Path("."), state_root=Path("."),
-                    owner="Logs/2026/W01.md", purpose="readback", now="2026-01-01T12:00:00+09:00",
-                )
-            self.assertNotIn("SECRET", str(caught.exception))
+        clean_audit_json = json.dumps(_clean_audit_factory([])("pre-synthesis"))
+
+        def audit_failure(cmd, **_kwargs):
+            return subprocess.CompletedProcess(cmd, 70, "SECRET stdout", "SECRET stderr")
+
+        rc, out, err = self._run_main_with_mocked_subprocesses(audit_failure)
+        self.assertNotEqual(rc, 0)
+        self.assertNotIn("SECRET", out + err)
+
+        cases = [
+            lambda _req: (70, "SECRET stdout", "SECRET stderr"),
+            lambda req: (
+                70,
+                json.dumps({
+                    "schema": "secondbrain.response.v1",
+                    "request_id": req["request_id"],
+                    "operation": "activity.get",
+                    "ok": False,
+                    "exit_code": 70,
+                    "error": {"code": "BAD", "message": "SECRET"},
+                    "result": None,
+                }),
+                "SECRET stderr",
+            ),
+            lambda req: (
+                0,
+                json.dumps({
+                    "schema": "secondbrain.response.v1",
+                    "request_id": req["request_id"],
+                    "operation": "activity.get",
+                    "ok": True,
+                    "exit_code": 0,
+                    "error": None,
+                    "result": {"diagnostics": [], "events": ["SECRET"]},
+                }),
+                "",
+            ),
+        ]
+        for idx, respond in enumerate(cases):
+            with self.subTest(case=idx):
+                def handler(cmd, **kwargs):
+                    if Path(cmd[0]).name == "bridge":
+                        return subprocess.CompletedProcess(cmd, 0, clean_audit_json, "")
+                    req = json.loads(kwargs["input"])
+                    code, stdout, stderr = respond(req)
+                    return subprocess.CompletedProcess(cmd, code, stdout, stderr)
+
+                rc, out, err = self._run_main_with_mocked_subprocesses(handler)
+                self.assertNotEqual(rc, 0)
+                self.assertNotIn("SECRET", out + err)
 
     def test_build_owner_inventory_bounds_attention_and_holds_capture_gaps(self) -> None:
         audit_result = {
@@ -493,49 +560,49 @@ class WeeklySecretaryTests(unittest.TestCase):
                 )
 
     def test_call_get_activity_enforces_response_envelope_correlation_and_unique_keys(self) -> None:
-        owner = "Logs/2026/W43.md"
-        purpose = "preflight"
-        expected_req_id = f"secretary-{purpose}-{owner.replace('/', '_')}"
-        base_env = {
-            "schema": "secondbrain.response.v1",
-            "request_id": expected_req_id,
-            "operation": "activity.get",
-            "ok": True,
-            "exit_code": 0,
-            "error": None,
-            "result": {"exists": True, "dirty": False, "event_count": 0, "diagnostics": []},
-        }
+        clean_audit_json = json.dumps(_clean_audit_factory([])("pre-synthesis"))
 
-        def invoke_with(stdout: str, rc: int = 0):
-            proc = subprocess.CompletedProcess(["sb"], rc, stdout, "")
-            with mock.patch("subprocess.run", return_value=proc):
-                return SECRETARY._call_get_activity(
-                    secondbrain_cli=Path("/sb"),
-                    vault_root=Path("/vault"),
-                    state_root=Path("/state"),
-                    owner=owner,
-                    purpose=purpose,
-                    now="2026-10-22T21:30:00+09:00",
-                )
+        def make_env(req: dict[str, object]) -> dict[str, object]:
+            return {
+                "schema": "secondbrain.response.v1",
+                "request_id": req["request_id"],
+                "operation": "activity.get",
+                "ok": True,
+                "exit_code": 0,
+                "error": None,
+                "result": {"exists": True, "dirty": False, "event_count": 0, "diagnostics": []},
+            }
 
-        rc, response = invoke_with(json.dumps(base_env))
+        def run_with(make_stdout):
+            def handler(cmd, **kwargs):
+                if Path(cmd[0]).name == "bridge":
+                    return subprocess.CompletedProcess(cmd, 0, clean_audit_json, "")
+                req = json.loads(kwargs["input"])
+                return subprocess.CompletedProcess(cmd, 0, make_stdout(req), "")
+
+            return self._run_main_with_mocked_subprocesses(handler)
+
+        rc, out, _ = run_with(lambda req: json.dumps(make_env(req)))
         self.assertEqual(rc, 0)
-        self.assertEqual(response["request_id"], expected_req_id)
+        self.assertEqual(json.loads(out)["status"], "no-op")
 
-        bad_payloads = [
-            json.dumps({**base_env, "schema": "other.v1"}),
-            json.dumps({**base_env, "operation": "activity.capture"}),
-            json.dumps({**base_env, "request_id": "wrong-id"}),
-            json.dumps({**base_env, "exit_code": 70}),
-            json.dumps({**base_env, "error": {"code": "BAD"}}),
-            json.dumps({k: v for k, v in base_env.items() if k != "error"}),
-            '{"schema":"secondbrain.response.v1","schema":"secondbrain.response.v1","request_id":"'
-            + expected_req_id
-            + '","operation":"activity.get","ok":true,"exit_code":0,"error":null,"result":{}}',
+        mutations = [
+            lambda req: json.dumps({**make_env(req), "schema": "other.v1"}),
+            lambda req: json.dumps({**make_env(req), "operation": "activity.capture"}),
+            lambda req: json.dumps({**make_env(req), "request_id": "wrong-id"}),
+            lambda req: json.dumps({**make_env(req), "exit_code": 70}),
+            lambda req: json.dumps({**make_env(req), "error": {"code": "BAD"}}),
+            lambda req: json.dumps({k: v for k, v in make_env(req).items() if k != "error"}),
+            lambda req: (
+                '{"schema":"secondbrain.response.v1","schema":"secondbrain.response.v1","request_id":"'
+                + str(req["request_id"])
+                + '","operation":"activity.get","ok":true,"exit_code":0,"error":null,"result":{}}'
+            ),
         ]
-        for payload in bad_payloads:
-            with self.assertRaises(SECRETARY.SecretaryError):
-                invoke_with(payload)
+        for idx, mutate in enumerate(mutations):
+            with self.subTest(mutation=idx):
+                rc, _, _ = run_with(mutate)
+                self.assertNotEqual(rc, 0)
 
 
 if __name__ == "__main__":

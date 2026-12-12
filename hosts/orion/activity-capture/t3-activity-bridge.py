@@ -99,7 +99,6 @@ class BatchChanged(BridgeError):
 
 @dataclass(frozen=True)
 class RunReport:
-    processed_files: int
     captured_exchanges: int
     awaiting_completion: int
     ready_retries: int
@@ -224,12 +223,7 @@ class ActivityBridge:
         captured = 0
         for item in batch:
             try:
-                result = self.capture(item.payload)
-                if result is False:
-                    raise CaptureDeferred(
-                        "capture callback rejected the payload",
-                        captured_count=captured,
-                    )
+                _ = self.capture(item.payload)
             except BridgeDataError:
                 raise
             except CaptureRejected as error:
@@ -387,21 +381,6 @@ class ActivityBridge:
             more_input = bool(inbox_files(self.inbox))
             captured = self._retry_ready(state_value, batch)
             return RunReport(
-                processed_files=0,
-                captured_exchanges=captured,
-                awaiting_completion=len(state_value.pending),
-                ready_retries=len(state_value.ready),
-                quarantine_count=len(state_value.quarantine),
-                source_event_count=state_value.active_event_count(),
-                more_input=more_input,
-            )
-
-    def drain_once(self) -> RunReport:
-        with self._locked_state() as state_value:
-            processed, _expired, more_input = self._prepare_state(state_value)
-            captured = self._retry_ready(state_value, state_value.due_captures(self._now_aware()))
-            return RunReport(
-                processed_files=processed,
                 captured_exchanges=captured,
                 awaiting_completion=len(state_value.pending),
                 ready_retries=len(state_value.ready),

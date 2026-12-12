@@ -112,25 +112,28 @@ in
 
         # Execute patched copies of t3-orion and t3-orion-pair against stubs instead of
         # grepping internal export lines or flag formatting.
-        t3_wait_bin="$(${lib.getExe' pkgs.coreutils "realpath"} ${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/wait-for-keyring/bin/t3-orion-wait-for-keyring"})"
         runner_shell="$(
           ${lib.getExe orion.pkgs.python3} - \
             "$runner" \
-            "$t3_wait_bin" \
-            ${lib.escapeShellArg (lib.getExe' orion.config.system.build.t3OrionSessionDesktop "t3code-desktop")} \
+            ${lib.escapeShellArg (lib.getExe' orionT3CodePackage.desktop "t3code-desktop")} \
             ${lib.escapeShellArg pkgs.runtimeShell} \
             ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
         import json
         import os
+        import re
         import shutil
         import subprocess
         import sys
         import tempfile
         from pathlib import Path
 
-        runner_src, old_wait, old_desktop, runtime_shell, python_exe = sys.argv[1:]
+        runner_src, old_desktop, runtime_shell, python_exe = sys.argv[1:]
         runner_text = Path(runner_src).read_text(encoding="utf-8")
-        assert old_wait in runner_text and old_desktop in runner_text, "runner binary paths drifted"
+        wait_matches = sorted(set(re.findall(r"/nix/store/[^\s'\"\\]+/bin/t3-orion-wait-for-keyring", runner_text)))
+        assert len(wait_matches) == 1, f"expected 1 wait-for-keyring path in runner, got {wait_matches!r}"
+        old_wait = wait_matches[0]
+        assert os.access(old_wait, os.X_OK), f"wait-for-keyring is not executable: {old_wait}"
+        assert old_desktop in runner_text, "runner desktop binary path drifted"
 
         with tempfile.TemporaryDirectory(prefix="t3-runner-test-") as tmp:
             root = Path(tmp)
@@ -402,73 +405,83 @@ in
     touch "$out"
   '';
 
-  t3-session-prepare-contract = pkgs.runCommand "t3-session-prepare-contract" { } ''
-    prepare=${lib.escapeShellArg "${orion.config.system.build.t3OrionSession}/prepare/bin/t3-orion-desktop-prepare"}
-    ${lib.getExe orion.pkgs.python3} - "$prepare" <<'PY'
-    import json
-    import os
-    import socket
-    import subprocess
-    import sys
-    import tempfile
-    from pathlib import Path
+  t3-session-prepare-contract =
+    let
+      t3CodeUnit = orionHome.xdg.configFile."systemd/user/t3code.service".source;
+    in
+    pkgs.runCommand "t3-session-prepare-contract" { } ''
+        unit=${lib.escapeShellArg (toString t3CodeUnit)}
+        prepare="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$unit" \
+          | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-orion-desktop-prepare')"
+        if ! test -x "$prepare"; then
+          echo "generated T3 unit does not reference its executable desktop prepare helper" >&2
+          exit 1
+        fi
+        ${lib.getExe orion.pkgs.python3} - "$prepare" <<'PY'
+      import json
+      import os
+      import socket
+      import subprocess
+      import sys
+      import tempfile
+      from pathlib import Path
 
-    source_text = Path(sys.argv[1]).read_text(encoding="utf-8")
-    old_dir = "/home/jungblee/.local/state/t3code/orion/userdata"
-    assert old_dir in source_text and "sport = :39773" in source_text
+      source_text = Path(sys.argv[1]).read_text(encoding="utf-8")
+      old_dir = "/home/jungblee/.local/state/t3code/orion/userdata"
+      assert old_dir in source_text and "sport = :39773" in source_text
 
-    with tempfile.TemporaryDirectory(prefix="orion-session-prepare-") as directory, socket.socket() as listener:
-        root = Path(directory)
-        state = root / "state"
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        port = listener.getsockname()[1]
+      with tempfile.TemporaryDirectory(prefix="orion-session-prepare-") as directory, socket.socket() as listener:
+          root = Path(directory)
+          state = root / "state"
+          listener.bind(("127.0.0.1", 0))
+          listener.listen()
+          port = listener.getsockname()[1]
 
-        harness = root / "t3-orion-desktop-prepare"
-        harness.write_text(
-            source_text.replace(old_dir, str(state / "userdata")).replace(
-                "sport = :39773", f"sport = :{port}"
-            ),
-            encoding="utf-8",
-        )
-        os.chmod(harness, 0o700)
+          harness = root / "t3-orion-desktop-prepare"
+          harness.write_text(
+              source_text.replace(old_dir, str(state / "userdata")).replace(
+                  "sport = :39773", f"sport = :{port}"
+              ),
+              encoding="utf-8",
+          )
+          os.chmod(harness, 0o700)
 
-        def run() -> subprocess.CompletedProcess[str]:
-            return subprocess.run([str(harness)], capture_output=True, text=True)
+          def run() -> subprocess.CompletedProcess[str]:
+              return subprocess.run([str(harness)], capture_output=True, text=True)
 
-        occupied = run()
-        assert occupied.returncode != 0, f"expected occupied port failure, got 0: {occupied.stderr}"
-        assert not state.exists(), "occupied port must refuse before writing state"
-        listener.close()
+          occupied = run()
+          assert occupied.returncode != 0, f"expected occupied port failure, got 0: {occupied.stderr}"
+          assert not state.exists(), "occupied port must refuse before writing state"
+          listener.close()
 
-        settings = state / "userdata/desktop-settings.json"
-        settings.parent.mkdir(parents=True, mode=0o700)
-        settings.write_text('{"presentation":"keep","localEnvironmentEnabled":false}', encoding="utf-8")
-        prepared = run()
-        assert prepared.returncode == 0, f"expected prepare success, got rc={prepared.returncode}: {prepared.stderr}"
-        value = json.loads(settings.read_text(encoding="utf-8"))
-        assert value["presentation"] == "keep" and value["localEnvironmentEnabled"] is True
-        assert value["linuxPasswordStore"] == "gnome-libsecret"
-        assert value["serverExposureMode"] == "local-only"
-        assert value["tailscaleServeEnabled"] is False
-        assert settings.stat().st_mode & 0o777 == 0o600
+          settings = state / "userdata/desktop-settings.json"
+          settings.parent.mkdir(parents=True, mode=0o700)
+          settings.write_text('{"presentation":"keep","localEnvironmentEnabled":false}', encoding="utf-8")
+          prepared = run()
+          assert prepared.returncode == 0, f"expected prepare success, got rc={prepared.returncode}: {prepared.stderr}"
+          value = json.loads(settings.read_text(encoding="utf-8"))
+          assert value["presentation"] == "keep" and value["localEnvironmentEnabled"] is True
+          assert value["linuxPasswordStore"] == "gnome-libsecret"
+          assert value["serverExposureMode"] == "local-only"
+          assert value["tailscaleServeEnabled"] is False
+          assert settings.stat().st_mode & 0o777 == 0o600
 
-        for content in ("fixture invalid JSON", "", '{}\n{"second": true}'):
-            settings.write_text(content, encoding="utf-8")
-            invalid = run()
-            assert invalid.returncode != 0, f"accepted {content!r}: {invalid.stderr}"
-            assert settings.read_text(encoding="utf-8") == content
+          for content in ("fixture invalid JSON", "", '{}\n{"second": true}'):
+              settings.write_text(content, encoding="utf-8")
+              invalid = run()
+              assert invalid.returncode != 0, f"accepted {content!r}: {invalid.stderr}"
+              assert settings.read_text(encoding="utf-8") == content
 
-        settings.unlink()
-        target = root / "unrelated.json"
-        target.write_text('{"unrelated":true}', encoding="utf-8")
-        settings.symlink_to(target)
-        symlinked = run()
-        assert symlinked.returncode != 0, f"expected symlink failure, got 0: {symlinked.stderr}"
-        assert settings.is_symlink() and target.read_text(encoding="utf-8") == '{"unrelated":true}'
-    PY
-    touch "$out"
-  '';
+          settings.unlink()
+          target = root / "unrelated.json"
+          target.write_text('{"unrelated":true}', encoding="utf-8")
+          settings.symlink_to(target)
+          symlinked = run()
+          assert symlinked.returncode != 0, f"expected symlink failure, got 0: {symlinked.stderr}"
+          assert settings.is_symlink() and target.read_text(encoding="utf-8") == '{"unrelated":true}'
+      PY
+      touch "$out"
+    '';
 
   t3-activity-tests =
     let

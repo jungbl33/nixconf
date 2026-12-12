@@ -363,7 +363,9 @@ class V2ActivityReplayTests(unittest.TestCase):
         # Recreate both readers between single-event pages, like timer runs.
         for _ in range(100):
             report = self.export()
-            self.bridge().drain_once()
+            bridge = self.bridge()
+            prepared = bridge.prepare_once()
+            bridge.capture_once(audited_batch=prepared.ready_batch)
             if not report.more_events:
                 return
         self.fail("drain exceeded bound")
@@ -440,9 +442,6 @@ class V2ActivityReplayTests(unittest.TestCase):
         self.message("answer", "assistant", run_id="target")
         self.drain()
         self.assertEqual(self.captured, [])
-        pending = _load(self.bridge_state)["pending"]
-        self.assertEqual(list(pending), ["event-3"])
-        self.assertEqual(pending["event-3"]["turn_id"], "target")
         self.run_event("completed", "other", "target", provider_instance_id=None)
         self.drain()
         self.assertEqual(len(self.captured), 1)
@@ -488,8 +487,9 @@ class V2ActivityReplayTests(unittest.TestCase):
             raise OSError("simulated lost ACK")
 
         bridge = self.bridge(capture=fail_after_write)
+        prepared = bridge.prepare_once()
         with self.assertRaises(BRIDGE.CaptureDeferred):
-            bridge.drain_once()
+            bridge.capture_once(audited_batch=prepared.ready_batch)
         self.now += dt.timedelta(minutes=2)
         self.drain()
         self.assertEqual(len(self.captured), 1)

@@ -375,28 +375,6 @@ in
     (t3Setup.mkClosedPortAssertion config "Orion's T3 port must remain closed; Connect, Caddy, and SSH use its loopback backend.")
   ];
 
-  # Build targets consumed by contract tests (checks/t3.nix) to verify session
-  # scripts without building Orion's full system toplevel.
-  system.build.t3OrionSessionDesktop = t3CodePackage.desktop;
-  system.build.t3OrionSession = pkgs.linkFarm "t3-orion-session-preparation" [
-    {
-      name = "desktop";
-      path = t3CodePackage.desktop;
-    }
-    {
-      name = "runner";
-      path = t3Runner;
-    }
-    {
-      name = "prepare";
-      path = desktopPrepare;
-    }
-    {
-      name = "wait-for-keyring";
-      path = waitForKeyring;
-    }
-  ];
-
   home-manager.users.${userName} =
     { config, ... }:
     {

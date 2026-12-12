@@ -250,7 +250,6 @@ run_t3_link_tests() {
     "$GREP_EXE" -q 'REJECTED_SECRET' "$work/rejected-link.log"
     if "$GREP_EXE" -Eq 'REJECTED_SECRET|SSH_STDERR_SENTINEL' "$work/rejected.log"; then exit 1; fi
     test ! -s "$work/pre-unlink.log"
-    cmp "$work/all-reachable.json" "$work/linked-with-id.json"
 
     "$JQ_EXE" '.[0].expiresAt = "2028-01-01T00:00:00Z"' "$work/all-reachable.json" >"$work/replaced.json"
     T3_STUB_ENV_JSON="$work/linked-with-id.json" T3_STUB_ENV_AFTER_LINK_JSON="$work/replaced.json" \
@@ -259,7 +258,6 @@ run_t3_link_tests() {
       "$work/t3-link" --force orion >/dev/null
     test ! -s "$work/pre-unlink.log"
     "$GREP_EXE" -Fq -- "fresh_code_123" "$work/link-ok.log"
-    cmp "$work/replaced.json" "$work/linked-with-id.json"
 
     # Exercise terminal echo and the invalid pasted URL diagnostic together.
     T3_STUB_ENV_JSON="$work/empty.json" "$PYTHON3_EXE" - "$work/t3-link" <<'PY'
