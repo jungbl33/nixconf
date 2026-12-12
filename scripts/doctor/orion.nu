@@ -1,4 +1,4 @@
-# Orion host observations (forwarded SSH agent, T3 Code, Tailscale exposure).
+# Orion host observations (forwarded SSH agent, T3 Code, Rex, Tailscale exposure).
 
 def t3-port-absent-from-serve [config: any, max_depth: int = 8] {
   # Inspect destinations rather than reserving a hostname, path or HTTPS port:
@@ -115,6 +115,15 @@ def orion-tailscale-exposure-observations [] {
     observation "Tailscale Funnel absence" "FAIL" "one or more AllowFunnel entries are enabled or its shape is unreadable"
   }
   [$targets_check $funnel_check]
+}
+
+def orion-rex-observations [] {
+  let server_state = (systemd-unit-state "rex-login-server.service")
+  let serve_state = (systemd-unit-state "rex-tailscale-serve.service")
+  [
+    (service-state-observation "Rex login server" $server_state ["running"])
+    (service-state-observation "Rex Tailscale Serve" $serve_state ["exited" "running"])
+  ]
 }
 
 def read-proc-argv [pid: int] {
@@ -313,5 +322,6 @@ def orion-observations [
     [$forwarded_agent_check]
     ++ (orion-t3-observations $env_ctx)
     ++ (orion-tailscale-exposure-observations)
+    ++ (orion-rex-observations)
   )
 }

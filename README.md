@@ -501,6 +501,50 @@ the client, remove its shared workstation package and protocol associations,
 and Orion's separate package, protocol associations, and autostart;
 local app data and the provider's account/cloud data need separate user review.
 
+### Rex on Orion
+
+Orion enables the official Rex Linux server through its upstream NixOS module.
+The `rex` flake input tracks the preview release and follows the root Nixpkgs.
+
+The owner's iPhone beta client connects through Orion's existing Tailscale
+enrollment and HTTPS at:
+
+```text
+https://orion.tail40b338.ts.net:7297
+```
+
+After an approved activation, turn on Tailscale on the iPhone, sign in as the
+same owner allowed in `services.rex.loginServer.accounts.jungblee.principals`,
+and enter this URL in Rex's remote server address field. The login server
+selects `jungblee` by default. If the tailnet policy restricts Orion to TCP 443,
+extend the existing owner-to-Orion grant to include TCP 7297. Account enrollment
+and tailnet policy remain operator state.
+
+The official login server verifies Tailscale identity, opens a PAM login
+session and starts the terminal server as `jungblee`, with the existing home
+and login shell. Only the exact owner principal is admitted; root, wildcard and
+anonymous account grants are absent. The module installs the CLI, terminfo and
+SSH fallback globally. There is no separate Home Manager Rex service.
+
+The module owns `rex-login-server.service` and `rex-tailscale-serve.service`.
+It maps HTTPS 7297 to a dedicated Unix socket. Keep other Serve mappings
+intact when maintaining this port. Orion's tailnet needs MagicDNS and HTTPS.
+
+Use `systemctl status rex-login-server rex-tailscale-serve` and
+`tailscale serve status` to check the 7297 mapping.
+Connect from the iPhone, verify `id -un` is `jungblee`, the home and Nushell/PATH
+are correct, then close and reopen the app and reattach the same terminal.
+After the account server exists, `rex --autostart=false ls` on Orion should
+show the same sessions; verify this before treating local and phone work as
+one server. SSH agent forwarding is not automatically inherited by an iPhone
+Rex session; Git authentication and the existing signing policy need separate
+confirmation.
+
+The [upstream login-server lifecycle](https://www.superlogical.com/rex/docs/linux/login-server)
+keeps account servers alive when the login controller restarts or upgrades;
+each account server keeps its current binary until its sessions end. Package
+and configuration checks do not prove an actual iPhone connection or PAM login.
+
 ### T3 Code on Orion
 
 Orion's T3 desktop owns the backend and native browser in its LightDM/Xfce
@@ -1426,7 +1470,8 @@ same graphical checks and skips fingerprint and laptop power checks. Orion adds 
 forwarded agent, user-manager linger, and T3 checks: it distinguishes the native T3
 owner from its waiting runner, checks private runtime roots, T3 providers, and T3
 Connect tunnel status, and ensures no Tailscale Serve target forwards to loopback
-port 39773 and Tailscale Funnel remains disabled. Missing external Tailscale
+port 39773 and Tailscale Funnel remains disabled. It also checks Orion's Rex
+login server and Tailscale Serve units. Missing external Tailscale
 enrollment remains `UNPROVEN`; runtime drift after those prerequisites is a failure.
 These are boundary observations, not proof of
 complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
