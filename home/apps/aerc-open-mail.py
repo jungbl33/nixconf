@@ -12,8 +12,10 @@ import socket
 import subprocess
 import sys
 import time
+from typing import Literal
 
 APP_CLASS = "com.jungbl33.aerc"
+IpcStatus = Literal["ok", "not_ready", "error", "unreachable"]
 
 
 def default_sock_path() -> str:
@@ -35,7 +37,7 @@ def validate_email_id(email_id: str | None) -> str | None:
     return email_id
 
 
-def send_ipc(sock_path: str, arguments: list[str]) -> tuple[str, str | None]:
+def send_ipc(sock_path: str, arguments: list[str]) -> tuple[IpcStatus, str | None]:
     payload = (json.dumps({"arguments": arguments}) + "\n").encode("utf-8")
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -55,12 +57,17 @@ def send_ipc(sock_path: str, arguments: list[str]) -> tuple[str, str | None]:
     except json.JSONDecodeError as exc:
         return "error", f"invalid IPC JSON response: {exc}"
 
-    err = resp.get("error") or ""
-    if err == "":
+    if not isinstance(resp, dict):
+        return "error", f"unexpected IPC JSON response type: {type(resp).__name__}"
+
+    raw_err = resp.get("error")
+    if raw_err is None or raw_err == "":
         return "ok", None
-    if err == "message store not ready":
-        return "not_ready", err
-    return "error", err
+    if not isinstance(raw_err, str):
+        return "error", f"unexpected IPC error field type: {type(raw_err).__name__}"
+    if raw_err == "message store not ready":
+        return "not_ready", raw_err
+    return "error", raw_err
 
 
 def find_aerc_window_id(windows: object) -> int | None:
@@ -171,8 +178,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if email_id is None:
-        status, _ = send_ipc(sock_path, [])
+        status, detail = send_ipc(sock_path, [])
         focused = focus_aerc_window(niri_bin)
+        if status == "error" and not focused:
+            print(f"aerc-open-mail: {detail}", file=sys.stderr)
+            return 1
         if status != "unreachable" or focused:
             return 0
         try:
@@ -189,19 +199,23 @@ def main(argv: list[str] | None = None) -> int:
 
     while True:
         status, detail = send_ipc(sock_path, ipc_cmd)
-        if status == "ok":
-            focus_aerc_window(niri_bin)
-            return 0
-        if status == "error":
-            print(f"aerc-open-mail: {detail}", file=sys.stderr)
-            return 1
-        if status == "unreachable" and not launched:
-            try:
-                launch_aerc(ghostty_bin, aerc_bin)
-            except (OSError, RuntimeError) as exc:
-                print(f"aerc-open-mail: {exc}", file=sys.stderr)
+        match status:
+            case "ok":
+                focus_aerc_window(niri_bin)
+                return 0
+            case "error":
+                print(f"aerc-open-mail: {detail}", file=sys.stderr)
                 return 1
-            launched = True
+            case "unreachable":
+                if not launched:
+                    try:
+                        launch_aerc(ghostty_bin, aerc_bin)
+                    except (OSError, RuntimeError) as exc:
+                        print(f"aerc-open-mail: {exc}", file=sys.stderr)
+                        return 1
+                    launched = True
+            case "not_ready":
+                pass
 
         last_reason = detail or "socket unavailable"
         if deadline is None:
