@@ -1,5 +1,6 @@
 {
   appearance,
+  niriFloatCtlPackage,
   niriPackage,
   niriWindowRules,
   config,
@@ -16,33 +17,14 @@ let
     patches = (old.patches or [ ]) ++ [ ./nirius-scratchpad-id-and-hide.patch ];
   });
   niriusd = lib.getExe' niriusPackage "niriusd";
-  niriFloatCtl =
-    pkgs.runCommand "niri-float-ctl"
-      {
-        nativeBuildInputs = [
-          pkgs.gcc
-          pkgs.pkg-config
-        ];
-        buildInputs = [ pkgs.jansson ];
-      }
-      ''
-        mkdir -p "$out/bin"
-        cc -O2 -std=c11 -Wall -Wextra -Werror \
-          -I${./niri-float-ctl} \
-          ${./niri-float-ctl/main.c} \
-          ${./niri-float-ctl/ipc.c} \
-          ${./niri-float-ctl/state.c} \
-          $(pkg-config --cflags --libs jansson) -lm \
-          -o "$out/bin/niri-float-ctl"
-      '';
-  niriFloatCtlBin = lib.getExe' niriFloatCtl "niri-float-ctl";
+  niriFloatCtlBin = lib.getExe niriFloatCtlPackage;
   noctalia = lib.getExe config.programs.noctalia.package;
   playerctl = lib.getExe pkgs.playerctl;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
 in
 {
   home.packages = [
-    niriFloatCtl
+    niriFloatCtlPackage
     niriusPackage
   ];
 

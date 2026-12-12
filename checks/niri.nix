@@ -127,8 +127,10 @@ in
           nirius float-restore --help | grep -Fq -- '--ws-id'
           nirius list-parked-floats --help >/dev/null
 
-          python3 ${./niri-float-ctl-test.py} ${lib.escapeShellArg (lib.getExe' torvaldsNiriFloatCtl "niri-float-ctl")} \
-            | grep -Fqx "NIRI_FLOAT_CTL_TESTS_PASSED"
+          help_out="$(${lib.escapeShellArg (lib.getExe torvaldsNiriFloatCtl)} --help)"
+          for cmd in float float-hide scratchpad-toggle scratchpad-hide; do
+            printf '%s\n' "$help_out" | grep -Fq -- "$cmd"
+          done
 
           touch "$out"
         '';

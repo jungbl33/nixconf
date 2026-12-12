@@ -48,6 +48,10 @@
       url = "git+https://codeberg.org/BANanaD3V/niri-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    niri-float-ctl = {
+      url = "github:jungbl33/niri-float-ctl";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     noctalia = {
       # Keep the upstream configuration module; select runtime packages below.
       url = "github:noctalia-dev/noctalia/cachix";
@@ -80,6 +84,7 @@
       nix-index-database,
       nixos-hardware,
       niri-nix,
+      niri-float-ctl,
       noctalia,
       luciole,
       noctalia-greeter,
@@ -127,6 +132,7 @@
           ;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
+        niriFloatCtlPackage = niri-float-ctl.packages.${system}.default;
         noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
         noctaliaHomeModule = noctalia.homeModules.default;
         luciolePackage = luciole.packages.${system}.default;

@@ -5,6 +5,7 @@
   grokBotPackage,
   lucioleHomeModule,
   luciolePackage,
+  niriFloatCtlPackage,
   niriHomeModule,
   niriNixosModule,
   niriPackage,
@@ -100,6 +101,7 @@ in
         appearance
         grokBotPackage
         luciolePackage
+        niriFloatCtlPackage
         niriPackage
         niriWindowRules
         ;
