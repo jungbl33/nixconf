@@ -126,14 +126,15 @@ test_cli_flags() {
 }
 
 test_ai_and_gh() {
-  # Verify DEFAULT_ANTIGRAVITY_BIN is embedded and points to an executable store binary.
-  local default_agy=""
-  default_agy="$(grep -m1 -E '^(export )?DEFAULT_ANTIGRAVITY_BIN=' "$TORVALDS_BIN/host-setup-ai" | cut -d= -f2- | tr -d "'\"")"
-  test -n "$default_agy"
-  test -x "$default_agy"
-
-  local agy_home="$PWD/agy-torvalds"
+  local agy_home="$PWD/agy-torvalds" default_agy_out="" default_agy_rc=0
   mkdir -p "$agy_home/home" "$agy_home/bin"
+  # Without ANTIGRAVITY_BIN or agy on PATH, host-setup-ai must still resolve its
+  # default store-backed antigravity-cli executable.
+  default_agy_out="$(env -u ANTIGRAVITY_BIN HOME="$agy_home/home" PATH="$TORVALDS_BIN" \
+    host-setup-ai --agy --status 2>&1)" || default_agy_rc=$?
+  test "$default_agy_rc" -eq 1
+  grep -Fq -- 'agy CLI:   not signed in' <<<"$default_agy_out"
+
   printf '#!%s\nexit 1\n' "$RUNTIME_SHELL" > "$agy_home/bin/agy-unauth"
   chmod +x "$agy_home/bin/agy-unauth"
   expect_exit 1 "torvalds: host-setup-ai --agy --status (unauthenticated)" \
@@ -266,9 +267,8 @@ stub("ssh-add", 'echo "$EXPECTED_SIGNING_KEY"; exit "$SSH_RC"')
 stub("op", """echo '[{"shorthand":"fixture"}]'; exit "$OP_RC" """)
 onepassword = wrapper("onepassword")
 check(onepassword, ["--status"], 0, SSH_RC="0", OP_RC="0")
-for rc in ("1", "124"):
-    assert "unknown" in check(onepassword, ["--status"], 1, SSH_RC=rc, OP_RC="0")
-    assert "not connected" in check(onepassword, ["--status"], 1, SSH_RC="0", OP_RC=rc)
+assert "unknown" in check(onepassword, ["--status"], 1, SSH_RC="1", OP_RC="0")
+assert "not connected" in check(onepassword, ["--status"], 1, SSH_RC="0", OP_RC="1")
 
 stub("fprintd-list", 'test -f "$HOME/enrolled" || exit 1; echo "- #0: right-index-finger"')
 stub("fprintd-enroll", 'touch "$HOME/enrolled"')

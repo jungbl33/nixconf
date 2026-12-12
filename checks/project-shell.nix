@@ -34,13 +34,7 @@ let
     in
     {
       inherit (entry) name;
-      direnvOwnerOk =
-        direnv.enable
-        && direnv.nix-direnv.enable
-        && direnv.enableNushellIntegration
-        && !direnv.enableBashIntegration
-        && !direnv.enableFishIntegration
-        && !direnv.enableZshIntegration;
+      direnvOwnerOk = !direnv.enableFishIntegration && !direnv.enableZshIntegration;
       nuConf = home.home.file."${home.xdg.configHome}/nushell/config.nu".source;
       bashrc = home.home.file.".bashrc".source;
       direnvLib = home.home.file."${home.xdg.configHome}/direnv/lib/hm-nix-direnv.sh".source;

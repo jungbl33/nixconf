@@ -125,7 +125,7 @@ report_status() {
     fi
   fi
   if [[ "$want_agy" == "true" ]]; then
-    if [[ -z "$agy_bin" ]]; then
+    if [[ -z "$agy_bin" || ! -x "$agy_bin" ]]; then
       printf 'agy CLI:   missing from PATH\n'
       ok=1
     elif agy_cli_ok; then

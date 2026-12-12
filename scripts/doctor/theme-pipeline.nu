@@ -30,17 +30,13 @@ def inspect-rendered-file [path: string, validator: closure] {
 }
 
 def inspect-store-projection [path: string, validator: closure] {
-  let exists = ($path | path exists)
-  let store_backed = (active-store-projection $path)
-  let text = if $store_backed {
+  let text = if (active-store-projection $path) {
     read-runtime-text --allow-symlink $path
   } else {
     { state: "unsafe", text: "" }
   }
   {
     path: $path
-    exists: $exists
-    store_backed: $store_backed
     ok: (($text.state == "ok") and (do $validator $text.text))
   }
 }
@@ -48,20 +44,20 @@ def inspect-store-projection [path: string, validator: closure] {
 def strict-json-object-inspection [path: string] {
   let raw_read = (read-runtime-text $path)
   if $raw_read.state != "ok" {
-    return { state: $raw_read.state, exists: ($raw_read.state != "absent"), ok: false, value: {} }
+    return { state: $raw_read.state, ok: false, value: {} }
   }
   if not (command-exists "jq") {
-    return { state: "jq-absent", exists: true, ok: false, value: {} }
+    return { state: "jq-absent", ok: false, value: {} }
   }
   let strict = ($raw_read.text | ^jq -es 'length == 1 and (.[0] | type == "object")' | complete)
   if $strict.exit_code != 0 {
-    return { state: "invalid", exists: true, ok: false, value: {} }
+    return { state: "invalid", ok: false, value: {} }
   }
   let parsed = (parse-json-record $raw_read.text)
   if not $parsed.ok {
-    return { state: "invalid", exists: true, ok: false, value: {} }
+    return { state: "invalid", ok: false, value: {} }
   }
-  { state: "ok", exists: true, ok: true, value: $parsed.value }
+  { state: "ok", ok: true, value: $parsed.value }
 }
 
 def store-backed-selector-observation [name: string, inspections: list<record>] {
