@@ -26,15 +26,8 @@ After encrypting or rekeying:
 EOF
 }
 
-run_as_root() {
-  if [[ "$(id -u)" -eq 0 ]]; then
-    "$@"
-  else
-    sudo "$@"
-  fi
-}
-
 staged_files=()
+staged_targets=()
 cleanup_staged() {
   if [[ ${#staged_files[@]} -gt 0 ]]; then
     rm -f -- "${staged_files[@]}"
@@ -42,11 +35,16 @@ cleanup_staged() {
 }
 trap cleanup_staged EXIT
 
-# Prints JSON array of enrolled host names to stdout; returns 2 if unavailable/invalid.
+stage_file() {
+  local tmp_path="$1"
+  local target_path="$2"
+  staged_files+=("$tmp_path")
+  staged_targets+=("$target_path")
+}
+
+# Prints JSON array of enrolled host names to stdout; returns 2 on evaluation/schema failure.
+# Callers verify enrollment_file and nix-instantiate exist before invoking.
 eval_enrolled_hosts_json() {
-  if [[ ! -f "$enrollment_file" ]] || ! command -v nix-instantiate >/dev/null 2>&1; then
-    return 2
-  fi
   local hosts_json=""
   if ! hosts_json="$(nix-instantiate --json --eval --strict --argstr file "$enrollment_file" -E '{ file }: builtins.attrNames (import (/. + file)).hosts')"; then
     printf 'host-setup-fastmail: failed to evaluate %s\n' "$enrollment_file" >&2
@@ -59,18 +57,14 @@ eval_enrolled_hosts_json() {
   printf '%s' "$hosts_json"
 }
 
-load_encrypt_args() {
+load_recipients() {
   local secret_name="$1"
   local enrolled_count="$2"
-  local -n out_args="$3"
   local keys_json=""
   keys_json="$(nix-instantiate --json --eval --strict \
     --argstr rules "$rules_file" \
     --argstr secret "$secret_name" \
     -E '{ rules, secret }: (builtins.getAttr secret (import (/. + rules))).publicKeys')"
-
-  local -a recipients=()
-  mapfile -t recipients < <(jq -r '.[]' <<<"$keys_json")
 
   local unique_age_count=""
   unique_age_count="$(jq -r '[.[] | select(startswith("age1"))] | unique | length' <<<"$keys_json")"
@@ -80,10 +74,18 @@ load_encrypt_args() {
     return 1
   fi
 
+  jq -r '.[]' <<<"$keys_json"
+}
+
+recipients_to_age_args() {
+  local raw="$1"
+  local -n out_args="$2"
+  local -a recipients=()
+  mapfile -t recipients <<<"$raw"
   out_args=()
   local recipient=""
   for recipient in "${recipients[@]}"; do
-    out_args+=(-r "$recipient")
+    [[ -n "$recipient" ]] && out_args+=(-r "$recipient")
   done
 }
 
@@ -115,6 +117,18 @@ sync_jj_state() {
   fi
 }
 
+commit_staged_files() {
+  local verb="$1"
+  local idx=0
+  for idx in "${!staged_targets[@]}"; do
+    mv -f "${staged_files[$idx]}" "${staged_targets[$idx]}"
+    printf '%s %s\n' "$verb" "${staged_targets[$idx]}"
+  done
+  staged_files=()
+  staged_targets=()
+  sync_jj_state
+}
+
 run_status() {
   local live_enrolled="$HOST_ENROLLED"
   if [[ -f "$enrollment_file" ]] && command -v nix-instantiate >/dev/null 2>&1; then
@@ -130,13 +144,16 @@ run_status() {
     fi
   fi
 
-  local notify_age_state="missing"
-  [[ -s "$notify_age" ]] && notify_age_state="present ($notify_age)"
-  local mail_age_state="missing"
-  [[ -s "$mail_age" ]] && mail_age_state="present ($mail_age)"
+  local notify_age_state=""
+  local mail_age_state=""
   if [[ ! -d "$rules_dir" ]]; then
     notify_age_state="unknown (repo dir absent: $rules_dir)"
     mail_age_state="unknown (repo dir absent: $rules_dir)"
+  else
+    notify_age_state="missing"
+    [[ -s "$notify_age" ]] && notify_age_state="present ($notify_age)"
+    mail_age_state="missing"
+    [[ -s "$mail_age" ]] && mail_age_state="present ($mail_age)"
   fi
 
   local notify_runtime="missing ($NOTIFY_SECRET_PATH)"
@@ -182,46 +199,43 @@ run_rekey() {
       printf 'host-setup-fastmail: cannot read identity key: %s\n' "$identity_path" >&2
       return 1
     fi
-  elif ! run_as_root test -s "$AGE_IDENTITY_PATH"; then
+  elif ! sudo test -s "$AGE_IDENTITY_PATH"; then
     printf "host-setup-fastmail: missing %s; pass -i <recovery.key> or run 'host-setup age-key'.\n" "$AGE_IDENTITY_PATH" >&2
     return 1
   fi
 
   local -a rekey_files=(fastmail-jmap-notify.age fastmail-jmap-mail.age)
-  local -a rekey_staged=()
-  local -a rekey_targets=()
-  local local_file=""
-  for local_file in "${rekey_files[@]}"; do
+  local -a rekey_recipients=()
+  local idx=0
+  for idx in "${!rekey_files[@]}"; do
+    local local_file="${rekey_files[$idx]}"
     local target_path="$rules_dir/$local_file"
     if [[ ! -s "$target_path" ]]; then
       printf 'host-setup-fastmail: missing %s to rekey.\n' "$target_path" >&2
       return 1
     fi
+    rekey_recipients[idx]="$(load_recipients "$local_file" "$enrolled_count")"
+  done
+
+  local age_bin=""
+  age_bin="$(command -v age)"
+  for idx in "${!rekey_files[@]}"; do
+    local local_file="${rekey_files[$idx]}"
+    local target_path="$rules_dir/$local_file"
     local -a encrypt_args=()
-    load_encrypt_args "$local_file" "$enrolled_count" encrypt_args
+    recipients_to_age_args "${rekey_recipients[$idx]}" encrypt_args
     local tmp_out=""
     tmp_out="$(mktemp "$rules_dir/.$local_file.XXXXXX")"
-    staged_files+=("$tmp_out")
-    local age_bin=""
-    age_bin="$(command -v age)"
+    stage_file "$tmp_out" "$target_path"
     if [[ -n "$identity_path" ]]; then
       "$age_bin" -d -i "$identity_path" "$target_path" | "$age_bin" "${encrypt_args[@]}" -o "$tmp_out"
     else
-      run_as_root "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$target_path" | "$age_bin" "${encrypt_args[@]}" -o "$tmp_out"
+      sudo "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$target_path" | "$age_bin" "${encrypt_args[@]}" -o "$tmp_out"
     fi
     chmod 0644 "$tmp_out"
-    rekey_staged+=("$tmp_out")
-    rekey_targets+=("$target_path")
   done
 
-  local idx=0
-  for idx in "${!rekey_targets[@]}"; do
-    mv -f "${rekey_staged[$idx]}" "${rekey_targets[$idx]}"
-    printf 'Rekeyed %s\n' "${rekey_targets[$idx]}"
-  done
-  staged_files=()
-
-  sync_jj_state
+  commit_staged_files "Rekeyed"
   printf '\nNext:\n  nh os switch\n  host-setup fastmail --status\n'
 }
 
@@ -236,7 +250,7 @@ run_setup() {
     return 1
   fi
 
-  if ! run_as_root test -s "$AGE_IDENTITY_PATH"; then
+  if ! sudo test -s "$AGE_IDENTITY_PATH"; then
     printf "host-setup-fastmail: missing %s.\n" "$AGE_IDENTITY_PATH" >&2
     printf "Run 'host-setup age-key' first, ensure %s matches its public key, then retry.\n" "$enrollment_file" >&2
     return 1
@@ -250,8 +264,8 @@ run_setup() {
     if [[ -s "$notify_age" && -s "$mail_age" ]]; then
       local age_bin=""
       age_bin="$(command -v age)"
-      if run_as_root "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$notify_age" >/dev/null 2>&1 \
-        && run_as_root "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$mail_age" >/dev/null 2>&1; then
+      if sudo "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$notify_age" >/dev/null 2>&1 \
+        && sudo "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$mail_age" >/dev/null 2>&1; then
         printf 'Encrypted Fastmail JMAP secrets are decryptable by %s:\n  %s\n  %s\n' \
           "$HOST_NAME" "$notify_age" "$mail_age"
         printf "Run 'nh os switch' to decrypt them (or re-run with --force to overwrite tokens).\n"
@@ -279,34 +293,30 @@ run_setup() {
     fi
   fi
 
-  local -a setup_staged=()
-  local -a setup_targets=()
+  # Validate recipient lists for every target before prompting for any secret token.
+  local -a target_recipients=()
   local idx=0
+  for idx in "${!targets[@]}"; do
+    target_recipients[idx]="$(load_recipients "${targets[$idx]}" "$enrolled_count")"
+  done
+
   for idx in "${!targets[@]}"; do
     local secret_name="${targets[$idx]}"
     local label="${labels[$idx]}"
     local target_path="$rules_dir/$secret_name"
     local -a encrypt_args=()
-    load_encrypt_args "$secret_name" "$enrolled_count" encrypt_args
+    recipients_to_age_args "${target_recipients[$idx]}" encrypt_args
 
     local token=""
     token="$(read_token "$label")"
     local tmp_out=""
     tmp_out="$(mktemp "$rules_dir/.$secret_name.XXXXXX")"
-    staged_files+=("$tmp_out")
+    stage_file "$tmp_out" "$target_path"
     printf '%s' "$token" | age "${encrypt_args[@]}" -o "$tmp_out"
     chmod 0644 "$tmp_out"
-    setup_staged+=("$tmp_out")
-    setup_targets+=("$target_path")
   done
 
-  for idx in "${!setup_targets[@]}"; do
-    mv -f "${setup_staged[$idx]}" "${setup_targets[$idx]}"
-    printf 'Encrypted %s\n' "${setup_targets[$idx]}"
-  done
-  staged_files=()
-
-  sync_jj_state
+  commit_staged_files "Encrypted"
   printf '\nNext:\n  nh os switch\n  host-setup fastmail --status\n'
   printf '  Disable in-app desktop notifications in Fastmail Desktop so Noctalia stays the single owner.\n'
 }
