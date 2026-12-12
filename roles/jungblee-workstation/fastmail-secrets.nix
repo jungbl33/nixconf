@@ -45,7 +45,11 @@ let
     runtimeEnv = {
       HOST_NAME = hostName;
       HOST_ENROLLED = lib.boolToString hostEnrolled;
-      AGE_IDENTITY_PATH = builtins.head config.age.identityPaths;
+      AGE_IDENTITY_PATH =
+        if config.age.identityPaths == [ ] then
+          "/etc/age/host.key"
+        else
+          builtins.head config.age.identityPaths;
       NOTIFY_SECRET_PATH = "/run/agenix/fastmail-jmap-notify";
       MAIL_SECRET_PATH = "/run/agenix/fastmail-jmap-mail";
       DEFAULT_FLAKE_DIR = "/home/${userName}/nixconf";
@@ -57,26 +61,20 @@ in
 {
   imports = [ agenixNixosModule ];
 
-  # Ensure age-keygen is available on workstations even when tailscale-https is absent.
-  environment.systemPackages = [
-    pkgs.age
-    hostSetupFastmail
-  ];
+  # `pkgs.age`, `/etc/age`, and `age.identityPaths` are owned by
+  # profiles/tailscale-https.nix on every workstation.
+  environment.systemPackages = [ hostSetupFastmail ];
 
-  systemd.tmpfiles.rules = [
-    "d /etc/age 0700 root root -"
-  ];
-
-  age = {
-    # Yield to host/profile identity configuration when both are composed.
-    identityPaths = lib.mkDefault [ "/etc/age/host.key" ];
-    secrets = lib.optionalAttrs hostEnrolled {
-      fastmail-jmap-notify = mkSecret autoEnrollment.notifyFile;
-      fastmail-jmap-mail = mkSecret autoEnrollment.mailFile;
-    };
+  age.secrets = lib.optionalAttrs hostEnrolled {
+    fastmail-jmap-notify = mkSecret autoEnrollment.notifyFile;
+    fastmail-jmap-mail = mkSecret autoEnrollment.mailFile;
   };
 
   assertions = [
+    {
+      assertion = config.age.identityPaths != [ ];
+      message = "Fastmail JMAP agenix secrets require a host age identity path (profiles/tailscale-https.nix).";
+    }
     {
       assertion =
         autoEnrollment == null
