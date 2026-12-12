@@ -27,7 +27,6 @@ let
     in
     toString file == toString (./. + "/${rule}")
     && builtins.length keys >= 2
-    && builtins.isString (builtins.head keys)
     && builtins.match "ssh-ed25519 [A-Za-z0-9+/]{68}( .*)?" (builtins.head keys) != null
     && builtins.all isRecoveryKey (builtins.tail keys);
   mcpTokenSecretPath =
@@ -122,12 +121,10 @@ in
       assertion =
         mcpEnrollment == null
         || (
-          builtins.isAttrs mcpEnrollment
-          &&
-            builtins.attrNames mcpEnrollment == [
-              "tokenFile"
-              "tunnelTokenFile"
-            ]
+          builtins.attrNames mcpEnrollment == [
+            "tokenFile"
+            "tunnelTokenFile"
+          ]
           && validSecret "aven-mcp-token.age" mcpEnrollment.tokenFile
           && validSecret "aven-mcp-tunnel-token.age" mcpEnrollment.tunnelTokenFile
           && mcpTokenSecretPath != mcpTunnelSecretPath
