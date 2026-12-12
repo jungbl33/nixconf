@@ -807,10 +807,9 @@ function P.parseSseStateChange(eventType, rawData, accountId, decodeJson)
 end
 
 -- Returns (frame, sawActivity):
---   frame: { eventType, rawData } when a blank line completes an event within maxBytes, else nil.
+--   frame: { eventType, rawData } when a blank line completes an event within the byte limit, else nil.
 --   sawActivity: true when the line confirms a live stream (comment, event, or completed/dropped frame).
-function P.createSseFrameParser(maxBytes)
-	local limit = math.max(1, math.floor(maxBytes or P.MAX_SSE_EVENT_BYTES))
+function P.createSseFrameParser()
 	local sseEvent = ""
 	local sseData = {}
 	local sseBytes = 0
@@ -857,7 +856,7 @@ function P.createSseFrameParser(maxBytes)
 				payload = string.sub(payload, 2)
 			end
 			local addedBytes = #payload + (if #sseData > 0 then 1 else 0)
-			if sseBytes + addedBytes > limit then
+			if sseBytes + addedBytes > P.MAX_SSE_EVENT_BYTES then
 				oversized = true
 				sseData = {}
 				sseBytes = 0

@@ -480,9 +480,6 @@ function M.createService(host, protocol)
 		setPublished("status", computeStatus())
 		setPublished("account", cfg.account)
 		setPublished("inbox", runtime.inbox)
-		if runtime.lastSyncAtMs > 0 or lastPublished["last_sync_ms"] ~= nil then
-			setPublished("last_sync_ms", runtime.lastSyncAtMs)
-		end
 	end
 
 	local function readConfig()
