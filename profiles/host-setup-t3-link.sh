@@ -1,4 +1,6 @@
 # host-setup: Link and verify T3 Code peer environments across the fleet
+umask 0077
+
 usage() {
   cat <<EOF
 Usage: host-setup-t3-link [--status [--strict]] [--force] [--access <mode>] [peer...]
@@ -343,6 +345,7 @@ if ! links_json="$(list_links_json)"; then
   exit 1
 fi
 skipped_any=false
+failed_any=false
 
 for peer in "${target_peers[@]}"; do
   target_url="$(peer_url "$peer")"
@@ -368,11 +371,14 @@ for peer in "${target_peers[@]}"; do
     if [[ "$ssh_rc" -eq 0 ]]; then
       minted_url=""
       auto_code=""
-      read -r minted_url auto_code <<<"$ssh_out"
-      if [[ -n "$minted_url" && -n "$auto_code" ]]; then
+      extra=""
+      if [[ "$ssh_out" != *$'\n'* ]]; then
+        read -r minted_url auto_code extra <<<"$ssh_out" || true
+      fi
+      if [[ "$minted_url" == "$target_url" && -n "$auto_code" && -z "$extra" ]]; then
         resolved_code="$auto_code"
       else
-        printf 'host-setup-t3-link: unexpected Orion pairing output: %s\n' "$ssh_out" >&2
+        printf 'host-setup-t3-link: unexpected Orion pairing output (expected "%s <code>"): %s\n' "$target_url" "$ssh_out" >&2
       fi
     else
       printf 'host-setup-t3-link: automatic Orion pairing mint failed (exit %s); falling back to manual paste.\n' "$ssh_rc" >&2
@@ -385,13 +391,28 @@ for peer in "${target_peers[@]}"; do
       pasted=""
       read -r -p "Paste code for $peer (or '<url> <code>', Enter to skip): " pasted || true
       pasted="${pasted%$'\r'}"
-      pasted="${pasted#"${pasted%%[![:space:]]*}"}"
-      pasted="${pasted%"${pasted##*[![:space:]]}"}"
-      if [[ -n "$pasted" ]]; then
-        resolved_code="${pasted##*[[:space:]]}"
-      else
+      tok1=""
+      tok2=""
+      extra=""
+      read -r tok1 tok2 extra <<<"$pasted" || true
+      if [[ -z "$tok1" ]]; then
         printf 'Skipped %s.\n' "$peer"
         skipped_any=true
+      elif [[ -n "$extra" ]]; then
+        printf 'host-setup-t3-link: unexpected extra tokens in pasted pairing input for %s.\n' "$peer" >&2
+        failed_any=true
+      elif [[ -n "$tok2" ]]; then
+        if [[ "$tok1" == "$target_url" || "$tok1" == "$target_url/" ]]; then
+          resolved_code="$tok2"
+        else
+          printf "host-setup-t3-link: pasted URL '%s' does not match target peer %s (%s).\n" "$tok1" "$peer" "$target_url" >&2
+          failed_any=true
+        fi
+      elif [[ "$tok1" == http://* || "$tok1" == https://* ]]; then
+        printf 'host-setup-t3-link: pasted URL without pairing code for %s.\n' "$peer" >&2
+        failed_any=true
+      else
+        resolved_code="$tok1"
       fi
     else
       printf "Non-interactive input; run interactively or pass 'host-setup t3-link --from -'.\n"
@@ -403,14 +424,17 @@ for peer in "${target_peers[@]}"; do
     if [[ -n "$existing_env_id" ]]; then
       "$T3_BIN" --log-level warn environment unlink --base-dir "$T3_STATE" "$existing_env_id" >/dev/null 2>&1 || true
     fi
-    link_peer_with_code "$target_url" "$resolved_code"
+    if ! link_peer_with_code "$target_url" "$resolved_code"; then
+      printf 'host-setup-t3-link: failed to link peer %s.\n' "$peer" >&2
+      failed_any=true
+    fi
   fi
 done
 
 printf '\n'
 rc=0
 run_status || rc=$?
-if [[ "$skipped_any" == "true" && "$rc" -eq 0 ]]; then
+if [[ ( "$skipped_any" == "true" || "$failed_any" == "true" ) && "$rc" -eq 0 ]]; then
   exit 1
 fi
 exit "$rc"

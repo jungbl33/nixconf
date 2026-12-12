@@ -856,6 +856,21 @@ in
       fi
       test ! -s "$work/unlink-fail.log"
 
+      # Mismatched URL or extra tokens from SSH auto-mint must be rejected without unlinking.
+      for bad_ssh_out in \
+        "https://t3.neumann.tailscale.jungbl33.com wrong_host_code" \
+        "https://t3.orion.tailscale.jungbl33.com extra_code trailing_tok"; do
+        if T3_STUB_ENV_JSON="$work/linked-with-id.json" \
+          T3_STUB_SSH_RC=0 \
+          T3_STUB_SSH_OUT="$bad_ssh_out" \
+          T3_STUB_UNLINK_LOG="$work/unlink-bad-ssh.log" \
+          "$work/t3-link" --force orion >/dev/null 2>&1; then
+          echo "torvalds: --force orion accepted malformed SSH pairing output: $bad_ssh_out" >&2
+          exit 1
+        fi
+      done
+      test ! -s "$work/unlink-bad-ssh.log"
+
       # --force unlinks existing environmentId only after acquiring a replacement pairing code.
       T3_STUB_ENV_JSON="$work/linked-with-id.json" \
         T3_STUB_SSH_RC=0 \

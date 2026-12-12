@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-agy_bin="${ANTIGRAVITY_BIN:-$(command -v agy 2>/dev/null || true)}"
+agy_bin="${ANTIGRAVITY_BIN:-${DEFAULT_ANTIGRAVITY_BIN:-$(command -v agy 2>/dev/null || true)}}"
 
 if [[ "$want_codex" == "false" && "$want_claude" == "false" && "$want_agy" == "false" ]]; then
   want_codex=true

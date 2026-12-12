@@ -9,7 +9,10 @@
   homeManagerModule,
   agenixNixosModule,
 }:
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
+let
+  orionContract = import ./secondbrain/contract.nix { inherit lib; };
+in
 {
   imports = [
     ./hardware.nix
@@ -47,6 +50,7 @@
         homeManagerModule
         ;
       homeStateVersion = "26.05";
+      t3StateRel = lib.removePrefix "${orionContract.homeDirectory}/" orionContract.t3State;
     })
     # BB and Herdr remain Orion-only evaluation packages.
     ({ ... }: {

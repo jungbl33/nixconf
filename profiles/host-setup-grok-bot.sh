@@ -100,9 +100,20 @@ if [[ "$force" == "false" ]] && check_status; then
   exit 0
 fi
 
+grok_bot_running() {
+  local pid="" args=""
+  while read -r pid args; do
+    [[ "$pid" == "$$" || "$args" == *host-setup-* ]] && continue
+    if [[ "$args" =~ (/|\.)grok-bot(-wrapped)?([[:space:]]|$)|/grok-bot/ ]]; then
+      return 0
+    fi
+  done < <(ps -u "$(id -u)" -o pid=,args= 2>/dev/null || true)
+  return 1
+}
+
 printf '\n'
 if [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
-  if ! pgrep -u "$(id -u)" -x grok-bot >/dev/null 2>&1; then
+  if ! grok_bot_running; then
     printf 'Launching Grok Bot...\n'
     nohup "$GROK_BOT_BIN" </dev/null >/dev/null 2>&1 &
   fi

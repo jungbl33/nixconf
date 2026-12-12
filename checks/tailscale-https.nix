@@ -256,7 +256,6 @@ in
         ) (throw "torvalds-host-setup-age-key-missing") torvalds.config.environment.systemPackages;
       in
       ''
-        ${lib.escapeShellArg (lib.getExe ageKeyPkg)} --help >/dev/null
         for bad_args in "--status --public-key" "--public-key --status" "--bogus-flag"; do
           rc=0
           # shellcheck disable=SC2086
@@ -266,6 +265,92 @@ in
             exit 1
           fi
         done
+
+        # Exercise host-setup-age-key lifecycle against isolated paths and a sudo stub.
+        age_work="$PWD/age-key-test"
+        mkdir -p "$age_work/stubs"
+        cat > "$age_work/stubs/sudo" <<'SH'
+        #!${pkgs.runtimeShell}
+        if [ "''${AGE_TEST_SUDO_FAIL:-0}" = "1" ]; then
+          echo "sudo: a password is required" >&2
+          exit 1
+        fi
+        # Strip root ownership flags so install succeeds under the unprivileged sandbox UID.
+        if [ "''${1:-}" = "install" ]; then
+          shift
+          args=()
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              -o|-g) shift 2 ;;
+              *) args+=("$1"); shift ;;
+            esac
+          done
+          exec install "''${args[@]}"
+        fi
+        exec "$@"
+        SH
+        chmod +x "$age_work/stubs/sudo"
+        ${lib.getExe pkgs.python3} - \
+          ${lib.escapeShellArg (lib.getExe ageKeyPkg)} \
+          "$age_work/stubs" \
+          "$age_work/etc-age" \
+          "$age_work/host-setup-age-key" <<'PY'
+        import os
+        import re
+        import sys
+        from pathlib import Path
+
+        src, stubs, key_dir, out = sys.argv[1:]
+        text = Path(src).read_text(encoding="utf-8")
+        text, n1 = re.subn(r"^(?:export )?KEY_PATH=.*$", f"KEY_PATH='{key_dir}/host.key'", text, flags=re.M)
+        text, n2 = re.subn(r"^(?:export )?KEY_DIR=.*$", f"KEY_DIR='{key_dir}'", text, flags=re.M)
+        assert n1 == 1 and n2 == 1, (n1, n2)
+        text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
+        Path(out).write_text(text, encoding="utf-8")
+        os.chmod(out, 0o700)
+        PY
+
+        # 1. sudo failure must not be misreported as missing key.
+        if AGE_TEST_SUDO_FAIL=1 "$age_work/host-setup-age-key" --status > "$age_work/sudo-fail.log" 2>&1; then
+          echo "host-setup-age-key --status succeeded despite sudo failure" >&2
+          exit 1
+        fi
+        ${pkgs.gnugrep}/bin/grep -Fq "sudo cancelled or unavailable" "$age_work/sudo-fail.log"
+
+        # 2. Missing key fails --status and --public-key; setup creates 0400 age1... key.
+        if "$age_work/host-setup-age-key" --status >/dev/null 2>&1; then
+          echo "host-setup-age-key --status succeeded for missing key" >&2
+          exit 1
+        fi
+        "$age_work/host-setup-age-key" >/dev/null
+        test "$(stat -c '%a' "$age_work/etc-age/host.key")" = "400"
+        pub1="$("$age_work/host-setup-age-key" --public-key)"
+        case "$pub1" in age1*) ;; *) echo "invalid generated public key: $pub1" >&2; exit 1 ;; esac
+        "$age_work/host-setup-age-key" --status >/dev/null
+
+        # 3. Re-running setup preserves the existing key.
+        "$age_work/host-setup-age-key" >/dev/null
+        test "$("$age_work/host-setup-age-key" --public-key)" = "$pub1"
+
+        # 4. A 0-byte leftover regular file is recovered cleanly instead of wedging mv -n.
+        chmod 0600 "$age_work/etc-age/host.key"
+        : > "$age_work/etc-age/host.key"
+        "$age_work/host-setup-age-key" >/dev/null
+        pub2="$("$age_work/host-setup-age-key" --public-key)"
+        case "$pub2" in age1*) ;; *) echo "failed to recover 0-byte key: $pub2" >&2; exit 1 ;; esac
+        test "$pub2" != "$pub1"
+
+        # 5. Symlink at KEY_PATH is rejected in setup and --status.
+        rm -f "$age_work/etc-age/host.key"
+        ln -s /dev/null "$age_work/etc-age/host.key"
+        if "$age_work/host-setup-age-key" >/dev/null 2>&1; then
+          echo "host-setup-age-key accepted symlink KEY_PATH" >&2
+          exit 1
+        fi
+        if "$age_work/host-setup-age-key" --status >/dev/null 2>&1; then
+          echo "host-setup-age-key --status accepted symlink KEY_PATH" >&2
+          exit 1
+        fi
       ''
     }
     touch "$out"

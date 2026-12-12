@@ -1,4 +1,6 @@
 # host-setup: Link this host's T3 backend to T3 Connect for desktop and mobile access
+umask 0077
+
 usage() {
   cat <<EOF
 Usage: host-setup-t3-connect [--status] [--headless] [--force]
@@ -49,6 +51,25 @@ if [[ "$mode" == "status" && ( "$force" == "true" || "$headless" == "true" ) ]];
   exit 2
 fi
 
+service_state() {
+  if systemctl --user is-active --quiet t3code.service 2>/dev/null; then
+    printf 'active\n'
+    return 0
+  fi
+  local raw_state=""
+  raw_state="$(systemctl --user is-active t3code.service 2>&1 || true)"
+  raw_state="${raw_state%%$'\n'*}"
+  case "$raw_state" in
+    inactive|failed|activating|deactivating|reloading)
+      printf '%s\n' "$raw_state"
+      ;;
+    *)
+      printf 'unobservable (%s)\n' "${raw_state:-no user bus}"
+      ;;
+  esac
+  return 1
+}
+
 service_active() {
   systemctl --user is-active --quiet t3code.service 2>/dev/null
 }
@@ -86,9 +107,7 @@ print_status() {
   local desired="false" authenticated="false" linked="false" revoked="false"
   local relay_url="not provisioned" relay_client="unknown" reach="none" link_mode="unknown"
 
-  if service_active; then
-    svc_state="active"
-  else
+  if ! svc_state="$(service_state)"; then
     ok=1
   fi
 
@@ -143,7 +162,8 @@ restart_and_wait() {
     fi
     i=$((i + 1))
   done
-  return 0
+  printf 'host-setup-t3-connect: timed out after %ss waiting for t3code.service and T3 Connect to become healthy.\n' "$wait_secs" >&2
+  return 1
 }
 
 if [[ "$mode" == "status" ]]; then

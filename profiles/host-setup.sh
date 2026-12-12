@@ -28,7 +28,8 @@ discover_commands() {
     for target in "$dir"/host-setup-*; do
       [[ -f "$target" && -x "$target" ]] || continue
       name="${target##*/}"
-      [[ -z "${descriptions[$name]:-}" ]] || continue
+      [[ "$name" =~ ^host-setup-[A-Za-z0-9._-]+$ ]] || continue
+      [[ -z "${descriptions["$name"]:-}" ]] || continue
       desc="$(sed -n 's/^[[:space:]]*# host-setup: //p; T; q' "$target" 2>/dev/null || true)"
       if [[ -z "$desc" ]]; then
         desc="(no description)"
@@ -51,7 +52,7 @@ list_commands() {
 
   local name
   for name in "${discovered_names[@]}"; do
-    printf '  %-26s %s\n' "$name" "${descriptions[$name]}"
+    printf '  %-26s %s\n' "$name" "${descriptions["$name"]}"
   done
 }
 
@@ -78,7 +79,7 @@ run_status() {
 
   printf '\nSummary on %s:\n' "$(uname -n)"
   for name in "${discovered_names[@]}"; do
-    printf '  [%s] %s\n' "${results[$name]}" "$name"
+    printf '  [%s] %s\n' "${results["$name"]}" "$name"
   done
 
   if [[ ${#failed_short[@]} -gt 0 ]]; then
@@ -91,7 +92,7 @@ run_status() {
 resolve_command() {
   local raw="$1"
   local short="${raw#host-setup-}"
-  if [[ -z "$short" || "$short" == */* ]]; then
+  if [[ ! "$short" =~ ^[A-Za-z0-9._-]+$ ]]; then
     printf 'host-setup: invalid command name: %s\n' "$raw" >&2
     return 127
   fi

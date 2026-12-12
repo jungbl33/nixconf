@@ -4,9 +4,9 @@
   claudeCodePackage,
   homeManagerModule,
   homeStateVersion,
+  t3StateRel ? ".t3",
 }:
 {
-  config,
   lib,
   pkgs,
   ...
@@ -21,7 +21,8 @@ let
     runtimeEnv = {
       CLAUDE_BIN = lib.getExe claudeCodePackage;
       CODEX_BIN = lib.getExe codexPackage;
-      T3_STATE_REL = if config.networking.hostName == "orion" then ".local/state/t3code/orion" else ".t3";
+      DEFAULT_ANTIGRAVITY_BIN = lib.getExe antigravityPackage;
+      T3_STATE_REL = t3StateRel;
       USER_NAME = "jungblee";
     };
     text = builtins.readFile ./host-setup-ai.sh;

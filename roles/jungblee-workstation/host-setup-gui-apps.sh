@@ -12,8 +12,8 @@ Options:
   -h, --help  Show this help and app list
 
 App names:
-  Core:     t3, zen, obsidian, fastmail (when installed)
-  Optional: flectar, vesktop, steam, ritchie, sober (Neumann)
+  Core:     t3, zen, obsidian
+  Optional: vesktop, steam, ritchie, sober (Neumann)
 EOF
 }
 
@@ -25,8 +25,6 @@ app_is_initialized() {
     t3) [[ -d "$config_home/t3code-v2" ]] ;;
     zen) [[ -d "$config_home/zen" || -d "$HOME/.zen" ]] ;;
     obsidian) [[ -d "$config_home/obsidian" ]] ;;
-    fastmail) [[ -d "$config_home/com.fastmail.Fastmail" || -d "$config_home/Fastmail" ]] ;;
-    flectar) [[ -d "$data_home/flectar-mail" || -d "$config_home/flectar-mail" ]] ;;
     vesktop) [[ -d "$config_home/vesktop" ]] ;;
     steam) [[ -d "$data_home/Steam" ]] ;;
     ritchie) [[ -d "$config_home/Moonlight Game Streaming Project" || -d "$data_home/remmina" ]] ;;
@@ -40,8 +38,6 @@ app_note() {
     t3) printf 'Sign in to T3 Connect; keep Local environment OFF when t3code.service runs' ;;
     zen) printf 'Sign in / sync Zen profile and enable 1Password extension' ;;
     obsidian) printf 'Sign in to Obsidian Sync and open SecondBrain' ;;
-    fastmail) printf 'Sign in to Fastmail Desktop and disable in-app notifications (Noctalia owns alerts)' ;;
-    flectar) printf 'Optional JMAP GUI; keep notifications off' ;;
     vesktop) printf 'Sign in to Discord account' ;;
     steam) printf 'Sign in to Steam' ;;
     ritchie) printf 'Pair Moonlight PIN or save Ritchie RDP credentials in Remmina (ritchie-rdp)' ;;
@@ -55,14 +51,37 @@ app_launch_cmd() {
     t3) printf 't3code-desktop' ;;
     zen) printf 'zen' ;;
     obsidian) printf 'obsidian' ;;
-    fastmail) printf 'fastmail' ;;
-    flectar) printf 'flectar-mail' ;;
     vesktop) printf 'vesktop' ;;
     steam) printf 'steam' ;;
     ritchie) printf 'moonlight' ;;
     sober) printf 'flatpak run org.vinegarhq.Sober' ;;
     *) return 1 ;;
   esac
+}
+
+app_process_pattern() {
+  case "$1" in
+    t3) printf 't3code-desktop|t3code/apps/desktop' ;;
+    zen) printf '(/|\\.)zen(-wrapped)?([[:space:]]|$)|/zen-bin' ;;
+    obsidian) printf '(/|\\.)obsidian(-wrapped)?([[:space:]]|$)|/obsidian' ;;
+    vesktop) printf '(/|\\.)vesktop(-wrapped)?([[:space:]]|$)|/vesktop' ;;
+    steam) printf '(/|\\.)steam(-wrapped)?([[:space:]]|$)' ;;
+    ritchie) printf '(/|\\.)moonlight(-wrapped)?([[:space:]]|$)' ;;
+    sober) printf 'org\\.vinegarhq\\.Sober' ;;
+    *) return 1 ;;
+  esac
+}
+
+app_is_running() {
+  local pattern="" pid="" args=""
+  pattern="$(app_process_pattern "$1")"
+  while read -r pid args; do
+    [[ "$pid" == "$$" || "$args" == *host-setup-* ]] && continue
+    if [[ "$args" =~ $pattern ]]; then
+      return 0
+    fi
+  done < <(ps -u "$(id -u)" -o pid=,args= 2>/dev/null || true)
+  return 1
 }
 
 mode="guide"
@@ -113,14 +132,8 @@ if [[ "$mode" != "guide" && ${#target_apps[@]} -gt 0 ]]; then
 fi
 
 core_apps=(t3 zen obsidian)
-if command -v fastmail >/dev/null 2>&1; then
-  core_apps+=(fastmail)
-fi
 
 optional_apps=(vesktop steam ritchie)
-if command -v flectar-mail >/dev/null 2>&1; then
-  optional_apps=(flectar "${optional_apps[@]}")
-fi
 if command -v flatpak >/dev/null 2>&1 && flatpak info --user org.vinegarhq.Sober >/dev/null 2>&1; then
   optional_apps+=(sober)
 fi
@@ -135,12 +148,14 @@ launch_app() {
   fi
   if [[ "$app" == "sober" ]]; then
     if command -v flatpak >/dev/null 2>&1; then
-      nohup flatpak run org.vinegarhq.Sober </dev/null >/dev/null 2>&1 &
+      if ! app_is_running "$app"; then
+        nohup flatpak run org.vinegarhq.Sober </dev/null >/dev/null 2>&1 &
+      fi
     else
       printf '  (flatpak is not on PATH)\n'
     fi
   elif command -v "$cmd" >/dev/null 2>&1; then
-    if ! pgrep -u "$(id -u)" -x "$cmd" >/dev/null 2>&1; then
+    if ! app_is_running "$app"; then
       nohup "$cmd" </dev/null >/dev/null 2>&1 &
     fi
   else

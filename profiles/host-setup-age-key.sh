@@ -62,57 +62,132 @@ done
 
 mode="${mode:-setup}"
 
+age_keygen_bin="$(command -v age-keygen)"
+
+probe_paths() {
+  local out=""
+  # Inspect directory and key in one root call so sudo failure is never
+  # misreported as a missing key.
+  # shellcheck disable=SC2016
+  if ! out="$(run_as_root "$BASH" -euo pipefail -c '
+    dir_state="missing"
+    if [[ -d "$1" ]]; then
+      dir_state="present"
+    fi
+    if [[ -L "$2" ]]; then
+      key_state="symlink"
+    elif [[ ! -e "$2" ]]; then
+      key_state="missing"
+    elif [[ ! -f "$2" ]]; then
+      key_state="non-regular"
+    elif [[ -s "$2" ]]; then
+      key_state="present"
+    else
+      key_state="empty"
+    fi
+    printf "%s %s\n" "$dir_state" "$key_state"
+  ' _ "$KEY_DIR" "$KEY_PATH")"; then
+    printf 'host-setup-age-key: failed to inspect %s as root (sudo cancelled or unavailable).\n' "$KEY_PATH" >&2
+    return 1
+  fi
+  read -r dir_state key_state <<<"$out"
+}
+
 case "$mode" in
   status)
-    if run_as_root test -d "$KEY_DIR"; then
+    dir_state=""
+    key_state=""
+    probe_paths || exit 1
+    if [[ "$dir_state" == "present" ]]; then
       printf 'Identity directory: present (%s)\n' "$KEY_DIR"
     else
       printf 'Identity directory: missing (%s)\n' "$KEY_DIR"
     fi
-    if run_as_root test -s "$KEY_PATH"; then
-      pub_key="$(run_as_root age-keygen -y "$KEY_PATH")"
-      printf 'Host identity key: present (%s)\n' "$KEY_PATH"
-      printf 'Public key: %s\n' "$pub_key"
-      exit 0
-    fi
-    printf 'Host identity key: missing (%s)\n' "$KEY_PATH"
-    printf "Run 'host-setup-age-key' to generate it.\n"
-    exit 1
+    case "$key_state" in
+      present)
+        pub_key="$(run_as_root "$age_keygen_bin" -y "$KEY_PATH")"
+        printf 'Host identity key: present (%s)\n' "$KEY_PATH"
+        printf 'Public key: %s\n' "$pub_key"
+        exit 0
+        ;;
+      symlink|non-regular)
+        printf 'Host identity key: invalid (%s is a %s, expected regular file)\n' "$KEY_PATH" "$key_state" >&2
+        exit 1
+        ;;
+      empty)
+        printf 'Host identity key: empty (%s)\n' "$KEY_PATH"
+        printf "Run 'host-setup-age-key' to replace the empty file with a new identity.\n"
+        exit 1
+        ;;
+      *)
+        printf 'Host identity key: missing (%s)\n' "$KEY_PATH"
+        printf "Run 'host-setup-age-key' to generate it.\n"
+        exit 1
+        ;;
+    esac
     ;;
   public-key)
-    if ! run_as_root test -s "$KEY_PATH"; then
-      printf "host-setup-age-key: missing %s (run 'host-setup-age-key' first).\n" "$KEY_PATH" >&2
+    dir_state=""
+    key_state=""
+    probe_paths || exit 1
+    if [[ "$key_state" != "present" ]]; then
+      printf "host-setup-age-key: %s is %s (run 'host-setup-age-key' first).\n" "$KEY_PATH" "$key_state" >&2
       exit 1
     fi
-    run_as_root age-keygen -y "$KEY_PATH"
+    run_as_root "$age_keygen_bin" -y "$KEY_PATH"
     ;;
   setup)
     run_as_root install -d -m 0700 -o root -g root "$KEY_DIR"
-    if ! run_as_root test -s "$KEY_PATH"; then
-      tmp_key=""
-      trap '[[ -n "${tmp_key:-}" ]] && run_as_root rm -f -- "$tmp_key"' EXIT
-      tmp_key="$(run_as_root mktemp "$KEY_DIR/.host.key.XXXXXX")"
-      # shellcheck disable=SC2016
-      run_as_root "$BASH" -euo pipefail -c '"$1" > "$2" 2>/dev/null' _ "$(command -v age-keygen)" "$tmp_key"
-      run_as_root chmod 0400 "$tmp_key"
-      run_as_root mv -n -- "$tmp_key" "$KEY_PATH"
-      if ! run_as_root test -s "$KEY_PATH"; then
-        printf 'host-setup-age-key: failed to create non-empty identity at %s\n' "$KEY_PATH" >&2
+    dir_state=""
+    key_state=""
+    probe_paths || exit 1
+    case "$key_state" in
+      symlink|non-regular)
+        printf 'host-setup-age-key: refusing to touch %s (%s is not a regular file).\n' "$KEY_PATH" "$key_state" >&2
         exit 1
-      fi
-      if run_as_root test -e "$tmp_key"; then
-        run_as_root rm -f -- "$tmp_key"
+        ;;
+      present)
+        run_as_root chmod 0400 "$KEY_PATH"
         printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
-      else
-        printf 'Created new host age identity at %s\n' "$KEY_PATH"
-      fi
-      tmp_key=""
-      trap - EXIT
-    else
-      run_as_root chmod 0400 "$KEY_PATH"
-      printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
-    fi
-    pub_key="$(run_as_root age-keygen -y "$KEY_PATH")"
+        ;;
+      missing|empty)
+        # Generate into a private sibling file, clear any 0-byte leftover, and
+        # move into place without clobbering a concurrent non-empty identity.
+        # shellcheck disable=SC2016
+        install_state="$(run_as_root "$BASH" -euo pipefail -c '
+          umask 0077
+          age_keygen="$1"
+          key_dir="$2"
+          key_path="$3"
+          tmp_key="$(mktemp "$key_dir/.host.key.XXXXXX")"
+          trap '\''rm -f -- "$tmp_key"'\'' EXIT
+          "$age_keygen" > "$tmp_key" 2>/dev/null
+          chmod 0400 "$tmp_key"
+          if [[ -L "$key_path" ]] || { [[ -e "$key_path" ]] && [[ ! -f "$key_path" ]]; }; then
+            printf "invalid\n"
+            exit 1
+          fi
+          if [[ -f "$key_path" && ! -s "$key_path" ]]; then
+            rm -f -- "$key_path"
+          fi
+          mv -n -- "$tmp_key" "$key_path"
+          if [[ -e "$tmp_key" ]]; then
+            rm -f -- "$tmp_key"
+            chmod 0400 "$key_path"
+            printf "kept\n"
+          else
+            printf "created\n"
+          fi
+          trap - EXIT
+        ' _ "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH")"
+        if [[ "$install_state" == "created" ]]; then
+          printf 'Created new host age identity at %s\n' "$KEY_PATH"
+        else
+          printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
+        fi
+        ;;
+    esac
+    pub_key="$(run_as_root "$age_keygen_bin" -y "$KEY_PATH")"
     printf 'Public key: %s\n' "$pub_key"
     printf 'Next: update hosts/%s/tailscale-agenix-rules.nix (and any other host agenix rules) and rekey secrets before nh os switch.\n' "$HOST_NAME"
     ;;

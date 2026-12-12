@@ -106,33 +106,44 @@ test_cli_flags() {
     env HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup-fingerprint --verify --force
   expect_exit 2 "torvalds: host-setup-fingerprint -f (empty)" \
     env HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup-fingerprint -f ""
+  expect_exit 2 "torvalds: host-setup-gh --status --" \
+    env HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup-gh --status --
   expect_exit 2 "orion: host-setup-onepassword --bogus-flag" \
-    env HOME="$home_dir" PATH="$TORVALDS_BIN" "$ORION_BIN/host-setup-onepassword" --bogus-flag
+    env HOME="$home_dir" PATH="$ORION_BIN" "$ORION_BIN/host-setup-onepassword" --bogus-flag
   expect_exit 2 "orion: host-setup-onepassword --status --force" \
-    env HOME="$home_dir" PATH="$TORVALDS_BIN" "$ORION_BIN/host-setup-onepassword" --status --force
+    env HOME="$home_dir" PATH="$ORION_BIN" "$ORION_BIN/host-setup-onepassword" --status --force
   expect_exit 2 "orion: host-setup-t3-pair --ttl 5m --status" \
-    env HOME="$home_dir" PATH="$TORVALDS_BIN" "$ORION_BIN/host-setup-t3-pair" --ttl 5m --status
+    env HOME="$home_dir" PATH="$ORION_BIN" "$ORION_BIN/host-setup-t3-pair" --ttl 5m --status
   expect_exit 2 "orion: host-setup-obsidian-sync --status --force" \
-    env HOME="$home_dir" PATH="$TORVALDS_BIN" "$ORION_BIN/host-setup-obsidian-sync" --status --force
+    env HOME="$home_dir" PATH="$ORION_BIN" "$ORION_BIN/host-setup-obsidian-sync" --status --force
   expect_exit 2 "orion: host-setup-obsidian-sync --vault (empty)" \
-    env HOME="$home_dir" PATH="$TORVALDS_BIN" "$ORION_BIN/host-setup-obsidian-sync" --vault ""
+    env HOME="$home_dir" PATH="$ORION_BIN" "$ORION_BIN/host-setup-obsidian-sync" --vault ""
   expect_exit 2 "neumann: host-setup-sober --status --update" \
-    env HOME="$home_dir" PATH="$TORVALDS_BIN" "$NEUMANN_BIN/host-setup-sober" --status --update
+    env HOME="$home_dir" PATH="$NEUMANN_BIN" "$NEUMANN_BIN/host-setup-sober" --status --update
   expect_exit 2 "neumann: host-setup-sober --update --force" \
-    env HOME="$home_dir" PATH="$TORVALDS_BIN" "$NEUMANN_BIN/host-setup-sober" --update --force
+    env HOME="$home_dir" PATH="$NEUMANN_BIN" "$NEUMANN_BIN/host-setup-sober" --update --force
 }
 
 test_ai_and_gh() {
+  # Verify DEFAULT_ANTIGRAVITY_BIN is embedded and points to an executable store binary.
+  local default_agy=""
+  default_agy="$(grep -m1 -E '^(export )?DEFAULT_ANTIGRAVITY_BIN=' "$TORVALDS_BIN/host-setup-ai" | cut -d= -f2- | tr -d "'\"")"
+  test -n "$default_agy"
+  test -x "$default_agy"
+
   local agy_home="$PWD/agy-torvalds"
   mkdir -p "$agy_home/home" "$agy_home/bin"
+  printf '#!%s\nexit 1\n' "$RUNTIME_SHELL" > "$agy_home/bin/agy-unauth"
+  chmod +x "$agy_home/bin/agy-unauth"
   expect_exit 1 "torvalds: host-setup-ai --agy --status (unauthenticated)" \
-    env HOME="$agy_home/home" PATH="$TORVALDS_BIN" host-setup-ai --agy --status
+    env HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/agy-unauth" \
+    host-setup-ai --agy --status
   printf '#!%s\n[ "$1" = "usage" ] && exit 0\nexit 1\n' \
     "$RUNTIME_SHELL" > "$agy_home/bin/agy"
   chmod +x "$agy_home/bin/agy"
   mkdir -p "$agy_home/home/.t3/userdata/providers/antigravity/inst1/antigravity-acp"
   printf 'tok\n' > "$agy_home/home/.t3/userdata/providers/antigravity/inst1/antigravity-acp/antigravity-oauth-token"
-  HOME="$agy_home/home" PATH="$agy_home/bin:$TORVALDS_BIN" \
+  HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/agy" \
     host-setup-ai --agy --status >/dev/null
   rm -rf "$agy_home"
 
@@ -225,14 +236,6 @@ test_gui_apps() {
     "$gui_home/config/zen" \
     "$gui_home/config/obsidian"
   HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps --status >/dev/null
-  printf '#!%s\nexit 0\n' "$RUNTIME_SHELL" > "$gui_home/bin/fastmail"
-  chmod +x "$gui_home/bin/fastmail"
-  expect_exit 1 "torvalds: host-setup-gui-apps --status (fastmail installed, uninitialized)" \
-    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" \
-    PATH="$gui_home/bin:$TORVALDS_BIN" host-setup-gui-apps --status
-  mkdir -p "$gui_home/config/com.fastmail.Fastmail"
-  HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$gui_home/bin:$TORVALDS_BIN" \
-    host-setup-gui-apps --status >/dev/null
   HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" PATH="$TORVALDS_BIN" \
     host-setup-gui-apps zen >/dev/null
   expect_exit 2 "torvalds: host-setup-gui-apps bogus-app" \

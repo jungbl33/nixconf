@@ -91,7 +91,9 @@ let
     exit 1
   '';
 
-  torvaldsSubcommands = builtins.filter (name: name != "host-setup") hostSetupNamesByHost.torvalds;
+  torvaldsSubcommands = lib.sort builtins.lessThan (
+    builtins.filter (name: name != "host-setup") hostSetupNamesByHost.torvalds
+  );
   firstCmd = builtins.head torvaldsSubcommands;
   firstShort = lib.removePrefix "host-setup-" firstCmd;
 

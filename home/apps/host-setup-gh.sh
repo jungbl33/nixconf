@@ -14,6 +14,7 @@ EOF
 
 mode="setup"
 force=false
+saw_double_dash=false
 extra_args=()
 
 while [[ $# -gt 0 ]]; do
@@ -31,6 +32,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --)
+      saw_double_dash=true
       shift
       extra_args+=("$@")
       break
@@ -43,7 +45,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$mode" == "status" && ( "$force" == "true" || ${#extra_args[@]} -gt 0 ) ]]; then
+if [[ "$mode" == "status" && ( "$force" == "true" || "$saw_double_dash" == "true" ) ]]; then
   printf 'host-setup-gh: --status cannot be combined with --force or extra arguments\n' >&2
   exit 2
 fi

@@ -22,19 +22,9 @@
         ...
       }:
       let
-        hostSetupGrokBot = pkgs.writeShellApplication {
-          name = "host-setup-grok-bot";
-          runtimeInputs = [
-            pkgs.coreutils
-            pkgs.jq
-            pkgs.procps
-          ];
-          runtimeEnv = {
-            GROK_BOT_BIN = lib.getExe grokBotPackage;
-            ROUTING_POLICY = "off";
-            USER_NAME = "jungblee";
-          };
-          text = builtins.readFile ../profiles/host-setup-grok-bot.sh;
+        hostSetupGrokBot = import ../profiles/grok-bot-setup.nix {
+          inherit lib pkgs grokBotPackage;
+          routingPolicy = "off";
         };
       in
       {
