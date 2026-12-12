@@ -68,6 +68,23 @@ if [[ "$(id -un)" != "jungblee" ]]; then
 fi
 
 if [[ "$mode" == "setup" ]]; then
+  restore_server_needed=false
+  # shellcheck disable=SC2329
+  restore_server_on_exit() {
+    local exit_rc=$?
+    trap - EXIT INT TERM
+    if [[ "$restore_server_needed" == "true" ]]; then
+      restore_server_needed=false
+      if ! sudo systemctl start aven-server || ! systemctl is-active --quiet aven-server; then
+        printf 'host-setup-aven: failed to restore aven-server after setup interrupted or failed (exit %s).\n' "$exit_rc" >&2
+      fi
+    fi
+    exit "$exit_rc"
+  }
+  trap restore_server_on_exit EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
   if [[ ! -f "$SERVER_DATA_PATH" || "$force" == "true" ]]; then
     was_active=false
     if [[ "$force" == "true" ]]; then
@@ -79,23 +96,22 @@ if [[ "$mode" == "setup" ]]; then
       fi
       # Stop even when activating so pending restarts cannot race SQLite setup.
       sudo systemctl stop aven-server
-    fi
-    "$AVEN_BIN" server setup --url "https://$SYNC_DOMAIN" --data "$SERVER_DATA_PATH" || {
-      setup_rc=$?
       if [[ "$was_active" == "true" ]]; then
-        if ! sudo systemctl start aven-server || ! systemctl is-active --quiet aven-server; then
-          printf 'host-setup-aven: failed to restore aven-server after setup failed (exit %s).\n' "$setup_rc" >&2
-        fi
+        restore_server_needed=true
       fi
-      exit "$setup_rc"
-    }
+    fi
+    "$AVEN_BIN" server setup --url "https://$SYNC_DOMAIN" --data "$SERVER_DATA_PATH"
   else
     printf 'Aven server database already exists at %s (use --force to re-run setup).\n' "$SERVER_DATA_PATH"
   fi
   if ! systemctl is-active --quiet aven-server; then
     sudo systemctl reset-failed aven-server 2>/dev/null || true
+    restore_server_needed=false
     sudo systemctl start aven-server
+  else
+    restore_server_needed=false
   fi
+  trap - EXIT INT TERM
   # A condition skip also returns success from systemctl start.
   if ! systemctl is-active --quiet aven-server; then
     printf 'host-setup-aven: aven-server did not start. Check systemctl status aven-server.\n' >&2
