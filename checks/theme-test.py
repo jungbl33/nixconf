@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -76,12 +77,21 @@ def _make_receipt_payload(
 class ThemeReceiptHookTests(unittest.TestCase):
     def setUp(self) -> None:
         self.hook_exe = Path(os.environ["THEME_RECEIPT_HOOK"])
+        self.receipt_template = Path(os.environ["THEME_RECEIPT_TEMPLATE"])
         self.inspector_path = Path(os.environ["THEME_COMMUNITY_INSPECTOR"])
         self.adw_share = os.environ["THEME_ADW_SHARE"]
         self.runtime_shell = os.environ["THEME_RUNTIME_SHELL"]
         self.inspector_sha256 = hashlib.sha256(
             self.inspector_path.read_bytes()
         ).hexdigest()
+
+    def _render_receipt_template(self, mode: str) -> str:
+        rendered = self.receipt_template.read_text(encoding="utf-8")
+        rendered = rendered.replace("{{ mode }}", mode)
+        for key, value in _valid_palette().items():
+            rendered = rendered.replace(f"{{{{colors.{key}.default.hex}}}}", value)
+        self.assertNotIn("{{", rendered)
+        return rendered
 
     def _prepare_fixture(self, root: Path, *, mode: str = "dark") -> dict[str, Path]:
         state_home = root / "state"
@@ -111,16 +121,7 @@ class ThemeReceiptHookTests(unittest.TestCase):
         os.chmod(stub_noctalia, 0o700)
 
         staged = noctalia_state / "theme-apply-receipt.json.next"
-        staged.write_text(
-            json.dumps(
-                {
-                    "schema": 1,
-                    "mode": mode,
-                    "palette": _valid_palette(),
-                }
-            ),
-            encoding="utf-8",
-        )
+        staged.write_text(self._render_receipt_template(mode), encoding="utf-8")
         return {
             "state_home": state_home,
             "config_home": config_home,
@@ -155,12 +156,25 @@ class ThemeReceiptHookTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory(prefix="theme-receipt-test-") as tmp:
             paths = self._prepare_fixture(Path(tmp), mode="dark")
+            previous_bytes = (
+                json.dumps(
+                    _make_receipt_payload(
+                        inspector_sha256=self.inspector_sha256,
+                        frontier=[],
+                        mode="light",
+                    ),
+                    indent=2,
+                )
+                + "\n"
+            ).encode("utf-8")
+            paths["final"].write_bytes(previous_bytes)
+            previous_sha = hashlib.sha256(previous_bytes).hexdigest()
             paths["status"].write_text(
                 json.dumps(
                     {
                         "schema": 1,
                         "inspector_sha256": self.inspector_sha256,
-                        "receipt_sha256": "0" * 64,
+                        "receipt_sha256": previous_sha,
                         "frontier": [],
                     }
                 ),
@@ -180,6 +194,7 @@ class ThemeReceiptHookTests(unittest.TestCase):
             expected_receipt_sha = hashlib.sha256(
                 paths["final"].read_bytes()
             ).hexdigest()
+            self.assertNotEqual(expected_receipt_sha, previous_sha)
             updated_status = json.loads(paths["status"].read_text(encoding="utf-8"))
             self.assertEqual(updated_status["receipt_sha256"], expected_receipt_sha)
 
@@ -193,27 +208,54 @@ class ThemeReceiptHookTests(unittest.TestCase):
                     gtk_dir,
                 )
 
-    def test_preserves_stale_bootstrap_status_when_frontier_differs(self) -> None:
+    def test_frontier_change_and_rollback_cannot_revive_bootstrap_status(self) -> None:
         with tempfile.TemporaryDirectory(prefix="theme-receipt-stale-") as tmp:
-            paths = self._prepare_fixture(Path(tmp))
-            stale_sha = "0" * 64
+            paths = self._prepare_fixture(Path(tmp), mode="dark")
+            frontier_a = [f"bat:{'a' * 64}"]
+            receipt_a_bytes = (
+                json.dumps(
+                    _make_receipt_payload(
+                        inspector_sha256=self.inspector_sha256,
+                        frontier=frontier_a,
+                        mode="dark",
+                    ),
+                    indent=2,
+                )
+                + "\n"
+            ).encode("utf-8")
+            paths["final"].write_bytes(receipt_a_bytes)
+            status_a = json.dumps(
+                {
+                    "schema": 1,
+                    "inspector_sha256": self.inspector_sha256,
+                    "receipt_sha256": hashlib.sha256(receipt_a_bytes).hexdigest(),
+                    "frontier": frontier_a,
+                }
+            )
+            paths["status"].write_text(status_a, encoding="utf-8")
+
+            # Frontier shifts from A to empty (B): stale status must be invalidated.
+            self._run_hook(paths, resolved_mode="dark")
+            self.assertTrue(paths["final"].is_file())
+            self.assertFalse(paths["status"].exists())
+
+            # Even if an old status matching frontier [] with an unrelated digest is
+            # present on disk, publishing without a certified preceding receipt cannot
+            # re-certify PASS.
+            paths["staged"].write_text(self._render_receipt_template("light"), encoding="utf-8")
             paths["status"].write_text(
                 json.dumps(
                     {
                         "schema": 1,
                         "inspector_sha256": self.inspector_sha256,
-                        "receipt_sha256": stale_sha,
-                        "frontier": [f"bat:{'a' * 64}"],
+                        "receipt_sha256": "0" * 64,
+                        "frontier": [],
                     }
                 ),
                 encoding="utf-8",
             )
-
-            self._run_hook(paths)
-
-            self.assertTrue(paths["final"].is_file())
-            status_after = json.loads(paths["status"].read_text(encoding="utf-8"))
-            self.assertEqual(status_after["receipt_sha256"], stale_sha)
+            self._run_hook(paths, resolved_mode="light")
+            self.assertFalse(paths["status"].exists())
 
 
 class FakeClock:
@@ -422,19 +464,18 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             receipt_path = state_dir / "theme-apply-receipt.json"
             status_path = state_dir / "theme-bootstrap-status.json"
 
-            calls = 0
+            calls: list[float] = []
 
             def apply_fn(_timeout: float) -> None:
-                nonlocal calls
-                calls += 1
-                if calls == 1:
+                calls.append(clock.now)
+                if len(calls) == 1:
                     # Simulate a deduplicated/dropped first apply that never updates the receipt.
                     return
                 payload = _make_receipt_payload(
                     inspector_sha256=inspector_sha,
                     frontier=[bat_entry],
                 )
-                staged = state_dir / f"receipt-retry-{calls}.tmp"
+                staged = state_dir / f"receipt-retry-{len(calls)}.tmp"
                 staged.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
                 os.replace(staged, receipt_path)
 
@@ -451,42 +492,108 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 timeout_seconds=20,
             )
             self.assertEqual(exit_code, 0)
-            self.assertEqual(calls, 2)
+            self.assertEqual(calls, [0.0, float(self.runtime.MAX_PENDING_APPLY_TICKS)])
             status_doc = json.loads(status_path.read_text(encoding="utf-8"))
             self.assertEqual(status_doc["frontier"], [bat_entry])
 
     def test_same_id_replacement_invalidates_completion_even_on_fast_rollback(self):
         a, b = "bat:" + "a" * 64, "bat:" + "b" * 64
-        for samples, expected in (
-            ([a, None, a], [a]),
-            ([a, b, b, a], [a, b, a]),
-            ([a, b, a, a, a], [a, b, a]),
-        ):
-            with self.subTest(samples=samples), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                clock = FakeClock()
-                applied = []
+        # Delayed receipts: tick 0 requests `a`, tick 1 observes `b` while `a` is
+        # still pending, then tick 2 receives `a`'s late receipt while cache rolled
+        # back to `a`. Pending-generation invalidation must prevent the stale
+        # receipt from certifying the post-rollback `a` without a fresh apply.
+        samples = [a, b, a, a, a]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clock = FakeClock()
+            applied: list[tuple[int, str]] = []
+            pending_deliveries: list[tuple[int, list[str]]] = []
 
-                def frontier(_cache, _ids):
-                    sample = samples[int(clock.now)]
-                    return [sample] if sample else []
-
-                def apply(_timeout):
-                    entry = samples[int(clock.now)]
-                    applied.append(entry)
-                    payload = _make_receipt_payload(inspector_sha256="1" * 64, frontier=[entry])
-                    self.runtime.atomic_write_bytes(
-                        root / "theme-apply-receipt.json", json.dumps(payload).encode(), "receipt."
-                    )
-
-                self.runtime.run_bootstrap(
-                    config_home=root / "config", state_dir=root, inspector_sha256="1" * 64,
-                    community_ids=["bat"], frontier_fn=frontier, apply_fn=apply,
-                    sleep_fn=clock.sleep, monotonic=clock.monotonic, timeout_seconds=len(samples),
+            def write_receipt(frontier_items: list[str], seq: int) -> None:
+                payload = _make_receipt_payload(
+                    inspector_sha256="1" * 64,
+                    frontier=frontier_items,
+                    mode="light" if seq % 2 else "dark",
                 )
-                self.assertEqual(applied, expected)
-                status = json.loads((root / "theme-bootstrap-status.json").read_text())
-                self.assertEqual(status["frontier"], [a])
+                self.runtime.atomic_write_bytes(
+                    root / "theme-apply-receipt.json",
+                    (json.dumps(payload, indent=2) + "\n").encode("utf-8"),
+                    "receipt.",
+                )
+
+            def frontier(_cache, _ids):
+                now = int(clock.now)
+                due = [item for item in pending_deliveries if item[0] <= now]
+                pending_deliveries[:] = [item for item in pending_deliveries if item[0] > now]
+                for idx, items in enumerate(due):
+                    write_receipt(items[1], now * 10 + idx)
+                sample = samples[now]
+                return [sample] if sample else []
+
+            def apply(_timeout):
+                now = int(clock.now)
+                entry = samples[now]
+                applied.append((now, entry))
+                if len(applied) == 1:
+                    # Deliver the first `a` receipt two ticks late (after `b` appeared).
+                    pending_deliveries.append((now + 2, [a]))
+                else:
+                    write_receipt([entry], now)
+
+            self.runtime.run_bootstrap(
+                config_home=root / "config",
+                state_dir=root,
+                inspector_sha256="1" * 64,
+                community_ids=["bat"],
+                frontier_fn=frontier,
+                apply_fn=apply,
+                sleep_fn=clock.sleep,
+                monotonic=clock.monotonic,
+                timeout_seconds=len(samples),
+            )
+            self.assertEqual([entry for _, entry in applied], [a, b, a])
+            status = json.loads((root / "theme-bootstrap-status.json").read_text())
+            self.assertEqual(status["frontier"], [a])
+
+    def test_bootstrap_reapplies_when_receipt_frontier_lags_request_generation(self) -> None:
+        a, b = "bat:" + "a" * 64, "bat:" + "b" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clock = FakeClock()
+            applies = 0
+
+            def apply(_timeout: float) -> None:
+                nonlocal applies
+                applies += 1
+                # First apply publishes a receipt stamped with stale frontier `a`
+                # even though `b` was current when requested; intersection must
+                # reject completion and trigger a second apply.
+                receipt_frontier = [a] if applies == 1 else [b]
+                payload = _make_receipt_payload(
+                    inspector_sha256="1" * 64,
+                    frontier=receipt_frontier,
+                    mode="light" if applies == 1 else "dark",
+                )
+                self.runtime.atomic_write_bytes(
+                    root / "theme-apply-receipt.json",
+                    (json.dumps(payload, indent=2) + "\n").encode("utf-8"),
+                    "receipt.",
+                )
+
+            self.runtime.run_bootstrap(
+                config_home=root / "config",
+                state_dir=root,
+                inspector_sha256="1" * 64,
+                community_ids=["bat"],
+                frontier_fn=lambda *_: [b],
+                apply_fn=apply,
+                sleep_fn=clock.sleep,
+                monotonic=clock.monotonic,
+                timeout_seconds=4,
+            )
+            self.assertEqual(applies, 2)
+            status = json.loads((root / "theme-bootstrap-status.json").read_text())
+            self.assertEqual(status["frontier"], [b])
 
     def test_bootstrap_caps_apply_and_sleep_to_the_monotonic_deadline(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -498,6 +605,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             def slow_apply(command, **kwargs):
                 nonlocal attempts
                 attempts += 1
+                self.assertEqual(command, ["noctalia", "msg", "templates-apply"])
                 timeout = kwargs["timeout"]
                 self.assertGreater(timeout, 0)
                 self.assertLessEqual(timeout, 15.0)
@@ -516,42 +624,106 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             self.assertGreater(attempts, 1)
             self.assertIn("templates-apply exited 7", errors.getvalue())
 
-    def test_newer_publisher_or_staged_input_supersedes_slow_gtk_sync(self):
-        for publish_light in (True, False):
-            with self.subTest(publish_light=publish_light), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                staged = root / "theme-apply-receipt.json.next"
-                final = root / "theme-apply-receipt.json"
-                dark = {"schema": 1, "mode": "dark", "palette": _valid_palette()}
-                light = dict(dark, mode="light")
-                staged.write_text(json.dumps(dark))
+    def test_staged_input_supersedes_inflight_gtk_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staged = root / "theme-apply-receipt.json.next"
+            final = root / "theme-apply-receipt.json"
+            dark = {"schema": 1, "mode": "dark", "palette": _valid_palette()}
+            light = dict(dark, mode="light")
+            staged.write_text(json.dumps(dark))
 
-                def publish():
+            def publish() -> None:
+                self.runtime.publish_receipt(
+                    state_dir=root,
+                    noctalia_bin=Path("noctalia"),
+                    gtk_apply_script=Path("gtk"),
+                    inspector_sha256="a" * 64,
+                    community_ids=[],
+                    frontier_fn=lambda *_: [],
+                )
+
+            def supersede_with_staged(*_args) -> None:
+                staged.write_text(json.dumps(light))
+
+            with mock.patch.object(self.runtime, "sync_gtk_appearance", supersede_with_staged):
+                with self.assertRaisesRegex(RuntimeError, "superseded"):
+                    publish()
+            self.assertFalse(final.exists())
+            self.assertEqual(json.loads(staged.read_text()), light)
+
+            with mock.patch.object(self.runtime, "sync_gtk_appearance"):
+                publish()
+            self.assertEqual(json.loads(final.read_text())["mode"], "light")
+            self.assertFalse(staged.exists())
+
+    def test_overlapping_publishers_serialize_gtk_writes_to_match_final_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staged = root / "theme-apply-receipt.json.next"
+            final = root / "theme-apply-receipt.json"
+            dark = {"schema": 1, "mode": "dark", "palette": _valid_palette()}
+            light = dict(dark, mode="light")
+            staged.write_text(json.dumps(dark))
+
+            gtk_writes: list[str] = []
+            dark_in_gtk = threading.Event()
+            light_claimed = threading.Event()
+            light_error: list[BaseException] = []
+
+            def run_publish(mode_label: str) -> None:
+                def fake_sync(_noctalia: Path, _script: Path) -> None:
+                    if mode_label == "dark":
+                        dark_in_gtk.set()
+                        light_claimed.wait(timeout=5.0)
+                    gtk_writes.append(mode_label)
+
+                with mock.patch.object(self.runtime, "sync_gtk_appearance", fake_sync):
                     self.runtime.publish_receipt(
-                        state_dir=root, noctalia_bin=Path("noctalia"), gtk_apply_script=Path("gtk"),
-                        inspector_sha256="a" * 64, community_ids=[], frontier_fn=lambda *_: [],
+                        state_dir=root,
+                        noctalia_bin=Path("noctalia"),
+                        gtk_apply_script=Path("gtk"),
+                        inspector_sha256="a" * 64,
+                        community_ids=[],
+                        frontier_fn=lambda *_: [],
                     )
 
-                def sync_dark(*_args):
+            def light_worker() -> None:
+                try:
+                    dark_in_gtk.wait(timeout=5.0)
                     staged.write_text(json.dumps(light))
-                    if publish_light:
-                        with mock.patch.object(self.runtime, "sync_gtk_appearance"):
-                            publish()
+                    # Poll until light claims staged or run publish directly;
+                    # publish claims staged before waiting on _gtk_sync_lock.
+                    orig_lock = self.runtime._gtk_sync_lock
 
-                with mock.patch.object(self.runtime, "sync_gtk_appearance", sync_dark):
-                    with self.assertRaisesRegex(RuntimeError, "superseded"):
-                        publish()
-                if publish_light:
-                    self.assertEqual(json.loads(final.read_text())["mode"], "light")
-                    self.assertFalse(staged.exists())
-                    staged.write_text(json.dumps(dark))
-                else:
-                    self.assertFalse(final.exists())
-                    self.assertEqual(json.loads(staged.read_text()), light)
-                with mock.patch.object(self.runtime, "sync_gtk_appearance"):
-                    publish()
-                self.assertEqual(json.loads(final.read_text())["mode"], "dark" if publish_light else "light")
-                self.assertFalse(staged.exists())
+                    @contextlib.contextmanager
+                    def signal_before_gtk_lock(state_dir: Path):
+                        light_claimed.set()
+                        with orig_lock(state_dir):
+                            yield
+
+                    with mock.patch.object(
+                        self.runtime, "_gtk_sync_lock", signal_before_gtk_lock
+                    ):
+                        run_publish("light")
+                except BaseException as exc:
+                    light_error.append(exc)
+                    light_claimed.set()
+
+            worker = threading.Thread(target=light_worker)
+            worker.start()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "superseded"):
+                    run_publish("dark")
+            finally:
+                worker.join(timeout=5.0)
+
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(light_error, [])
+            self.assertEqual(gtk_writes, ["dark", "light"])
+            self.assertEqual(json.loads(final.read_text())["mode"], "light")
+            self.assertEqual(gtk_writes[-1], json.loads(final.read_text())["mode"])
+            self.assertFalse(staged.exists())
 
     def test_publish_bootstrap_status_handles_oserror_cleanly(self) -> None:
         inspector_sha = "1" * 64
@@ -640,14 +812,59 @@ class CommunityCacheInspectorTests(unittest.TestCase):
             self.assertTrue(report["ids"][0]["observed"])
             self.assertTrue(report["ids"][0]["rerender_ready"])
             self.assertTrue(report["ids"][0]["current"])
-            self.assertRegex(report["ids"][0]["content_fingerprint"], r"^[0-9a-f]{64}$")
+            first_fp = report["ids"][0]["content_fingerprint"]
+            self.assertRegex(first_fp, r"^[0-9a-f]{64}$")
             self.assertFalse(report["ids"][1]["observed"])
             self.assertFalse(report["ids"][1]["current"])
 
+            # Unchanged content yields a stable fingerprint.
             self.assertEqual(
                 self.inspector.current_frontier(cache_root, ["fixture", "missing"]),
-                [f"fixture:{report['ids'][0]['content_fingerprint']}"],
+                [f"fixture:{first_fp}"],
             )
+
+            # Updating the catalog generation for the same ID changes its fingerprint.
+            cache_root_v2 = Path(tmp) / "cache-v2"
+            self._populate_case(
+                cache_root_v2,
+                VALID_MANIFEST + "# generation 2\n",
+            )
+            report_v2 = self._report(cache_root_v2, "fixture")
+            second_fp = report_v2["ids"][0]["content_fingerprint"]
+            self.assertTrue(report_v2["ids"][0]["current"])
+            self.assertNotEqual(first_fp, second_fp)
+
+    def test_corrupt_metadata_in_one_template_does_not_abort_valid_templates(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="community-cache-corrupt-int-") as tmp:
+            cache_root = Path(tmp) / "cache"
+            self._populate_case(cache_root, VALID_MANIFEST)
+
+            # Add a second catalogued template whose metadata JSON contains a 5,000-digit
+            # integer (triggers ValueError under Python's int string conversion limit).
+            bad_dir = cache_root / "broken"
+            bad_dir.mkdir(parents=True)
+            bad_manifest = VALID_MANIFEST.replace("fixture", "broken")
+            bad_files = [
+                {"name": "template.toml", "md5": _md5_hex(bad_manifest)},
+                {"name": "theme.css", "md5": _md5_hex(THEME_TEXT)},
+                {"name": "apply.sh", "md5": _md5_hex(HOOK_TEXT)},
+            ]
+            catalog = json.loads((cache_root / "catalog.json").read_text(encoding="utf-8"))
+            catalog.append({"name": "broken", "files": bad_files})
+            (cache_root / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+            (bad_dir / "template.toml").write_text(bad_manifest, encoding="utf-8")
+            (bad_dir / "theme.css").write_text(THEME_TEXT, encoding="utf-8")
+            (bad_dir / "apply.sh").write_text(HOOK_TEXT, encoding="utf-8")
+            (bad_dir / ".noctalia-cache.json").write_text(
+                '{"files": {"huge": ' + ("9" * 5000) + "}}",
+                encoding="utf-8",
+            )
+
+            report = self._report(cache_root, "broken", "fixture")
+            by_id = {entry["id"]: entry for entry in report["ids"]}
+            self.assertFalse(by_id["broken"]["current"])
+            self.assertEqual(by_id["broken"]["reason"], "metadata_not_current")
+            self.assertTrue(by_id["fixture"]["current"])
 
     def test_byte_drift_invalidates_current_and_clears_frontier(self) -> None:
         with tempfile.TemporaryDirectory(prefix="community-cache-drift-") as tmp:

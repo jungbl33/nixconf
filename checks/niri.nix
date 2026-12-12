@@ -23,6 +23,11 @@ let
   ) torvaldsHome.home.packages;
   torvaldsNiriFloatCtl = builtins.head torvaldsNiriFloatCtlPkgs;
   torvaldsNirius = builtins.head torvaldsNiriusPkgs;
+  torvaldsWpctl = lib.getExe' torvalds.config.services.pipewire.wireplumber.package "wpctl";
+  torvaldsPushToTalkSpawn =
+    (torvaldsHome.wayland.windowManager.niri.settings.binds."Mod+V".press or { }).spawn or [ ];
+  torvaldsPushToTalk =
+    if builtins.length torvaldsPushToTalkSpawn == 2 then builtins.head torvaldsPushToTalkSpawn else "";
 
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
@@ -40,6 +45,7 @@ let
         niriusdStartupEntries = builtins.filter (
           entry: entry != [ ] && lib.hasSuffix "/niriusd" (builtins.head entry)
         ) startup;
+        pttPressSpawn = (home.wayland.windowManager.niri.settings.binds."Mod+V".press or { }).spawn or [ ];
       in
       lib.optional (!(sysCfg.programs.niri.enable or false)) "${name}-niri-disabled"
       ++ lib.optional (sysNiri.outPath != hmNiri.outPath) "${name}-niri-package-mismatch"
@@ -58,9 +64,15 @@ let
         && builtins.length torvaldsNiriusPkgs == 1
         && (builtins.head niriusPkgs).outPath != torvaldsNirius.outPath
       ) "${name}-nirius-package-mismatch"
+      ++ lib.optional (niriusdStartupEntries != [ [ niriusdExe ] ]) "${name}-niriusd-startup-invalid"
       ++ lib.optional (
-        niriusdExe == "" || niriusdStartupEntries != [ [ niriusdExe ] ]
-      ) "${name}-niriusd-startup-invalid"
+        torvaldsPushToTalk == ""
+        ||
+          pttPressSpawn != [
+            torvaldsPushToTalk
+            "press"
+          ]
+      ) "${name}-push-to-talk-package-mismatch"
     ) workstations
   );
 
@@ -83,24 +95,29 @@ in
           ];
         }
         ''
-          python3 - ${lib.escapeShellArgs validatedNiriConfigs} <<'PY'
+          python3 - \
+            ${lib.escapeShellArg (lib.getExe torvaldsNiriFloatCtl)} \
+            ${lib.escapeShellArg torvaldsPushToTalk} \
+            ${lib.escapeShellArgs validatedNiriConfigs} <<'PY'
           import sys
           from pathlib import Path
 
           import kdl
+
+          expected_float_ctl, expected_ptt = sys.argv[1:3]
 
           def child(parent, name):
               nodes = [node for node in parent.nodes if node.name == name]
               assert len(nodes) == 1, (host, name, nodes)
               return nodes[0]
 
-          def check_spawn(binding, executable, *arguments):
+          def check_spawn(binding, expected_executable, *arguments):
               argv = child(binding, "spawn").args
-              assert argv and Path(argv[0]).name == executable and argv[1:] == list(arguments), (
-                  host, binding.name, argv, executable, arguments
+              assert argv == [expected_executable, *arguments], (
+                  host, binding.name, argv, expected_executable, arguments
               )
 
-          for arg in sys.argv[1:]:
+          for arg in sys.argv[3:]:
               host, path = arg.split("=", 1)
               binds = child(kdl.parse(Path(path).read_text(encoding="utf-8")), "binds")
               mod = child(binds, "Mod")
@@ -108,8 +125,9 @@ in
               child(child(mod, "release"), "toggle-overview")
 
               mic = child(binds, "Mod+V")
-              for phase, mute in (("press", "0"), ("release", "1")):
-                  check_spawn(child(mic, phase), "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", mute)
+              assert mic.props.get("allow-when-locked") is True, (host, mic.props)
+              for phase in ("press", "release"):
+                  check_spawn(child(mic, phase), expected_ptt, phase)
 
               for key, action in (
                   ("Mod+Ctrl+I", "float"),
@@ -117,8 +135,45 @@ in
                   ("Mod+Alt+I", "scratchpad-toggle"),
                   ("Mod+Alt+Shift+I", "scratchpad-hide"),
               ):
-                  check_spawn(child(binds, key), "niri-float-ctl", action)
+                  check_spawn(child(binds, key), expected_float_ctl, action)
           PY
+
+          # Exercise push-to-talk across a default-source switch and a vanished source.
+          cat > "$TMPDIR/wpctl-stub" <<'EOF'
+          #!${pkgs.runtimeShell}
+          if [ "$1" = "inspect" ] && [ "$2" = "@DEFAULT_AUDIO_SOURCE@" ]; then
+            printf 'id %s, type PipeWire:Interface:Node\n' "$(cat "$PTT_DEFAULT_SOURCE")"
+            exit 0
+          fi
+          printf '%s\n' "$*" >> "$PTT_LOG"
+          if [ -n "''${PTT_FAIL_TARGET:-}" ] && [ "$1" = "set-mute" ] && [ "$2" = "$PTT_FAIL_TARGET" ]; then
+            exit 1
+          fi
+          EOF
+          chmod +x "$TMPDIR/wpctl-stub"
+          substitute ${lib.escapeShellArg torvaldsPushToTalk} "$TMPDIR/niri-push-to-talk" \
+            --replace-fail ${lib.escapeShellArg torvaldsWpctl} "$TMPDIR/wpctl-stub"
+          chmod +x "$TMPDIR/niri-push-to-talk"
+
+          export XDG_RUNTIME_DIR="$TMPDIR/runtime"
+          mkdir -m 0700 "$XDG_RUNTIME_DIR"
+          export PTT_DEFAULT_SOURCE="$TMPDIR/default-source"
+          export PTT_LOG="$TMPDIR/wpctl.log"
+
+          printf '42\n' > "$PTT_DEFAULT_SOURCE"
+          "$TMPDIR/niri-push-to-talk" press
+          printf '99\n' > "$PTT_DEFAULT_SOURCE"
+          "$TMPDIR/niri-push-to-talk" release
+          printf 'set-mute 42 0\nset-mute 42 1\n' > "$TMPDIR/expected-ptt.log"
+          cmp "$TMPDIR/expected-ptt.log" "$PTT_LOG"
+
+          : > "$PTT_LOG"
+          printf '42\n' > "$PTT_DEFAULT_SOURCE"
+          "$TMPDIR/niri-push-to-talk" press
+          printf '99\n' > "$PTT_DEFAULT_SOURCE"
+          PTT_FAIL_TARGET=42 "$TMPDIR/niri-push-to-talk" release
+          printf 'set-mute 42 0\nset-mute 42 1\nset-mute @DEFAULT_AUDIO_SOURCE@ 1\n' > "$TMPDIR/expected-ptt-fallback.log"
+          cmp "$TMPDIR/expected-ptt-fallback.log" "$PTT_LOG"
 
           nirius scratchpad-toggle --help | grep -Fq -- '--id'
           nirius scratchpad-remove --help | grep -Fq -- '--id'
@@ -129,7 +184,7 @@ in
 
           help_out="$(${lib.escapeShellArg (lib.getExe torvaldsNiriFloatCtl)} --help)"
           for cmd in float float-hide scratchpad-toggle scratchpad-hide; do
-            printf '%s\n' "$help_out" | grep -Fq -- "$cmd"
+            printf '%s\n' "$help_out" | grep -Eq "(^|[^A-Za-z0-9_-])$cmd([^A-Za-z0-9_-]|$)"
           done
 
           touch "$out"

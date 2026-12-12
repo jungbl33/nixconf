@@ -197,13 +197,13 @@ in
           }
           {
             label = "${name}: Noctalia community helper startup";
-            assertion =
-              builtins.length helpers == 1 && builtins.head (builtins.head helpers) == communityThemeHelper;
+            assertion = helpers == [ [ communityThemeHelper ] ];
           }
           {
             label = "${name}: active Noctalia cache inspector";
             assertion =
-              (cacheInspectorProjection.enable or false) && (cacheInspectorProjection.source or null) != null;
+              (cacheInspectorProjection.enable or false)
+              && (cacheInspectorProjection.source or null) == communityCacheInspector;
           }
           {
             label = "${name}: Noctalia apply completion receipt";
@@ -232,6 +232,7 @@ in
       pkgs.runCommand "theme-projection-contract"
         {
           THEME_RECEIPT_HOOK = applyReceiptTemplate.post_hook;
+          THEME_RECEIPT_TEMPLATE = ../home/desktop/theme/apply-receipt.json;
           THEME_GSETTINGS = lib.getExe' pkgs.glib "gsettings";
           GSETTINGS_SCHEMA_DIR = "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}/glib-2.0/schemas";
           THEME_COMMUNITY_INSPECTOR = communityCacheInspector;

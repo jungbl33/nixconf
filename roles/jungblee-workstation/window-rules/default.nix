@@ -1,7 +1,7 @@
 {
   pkgs,
   cosmicSource,
-  niriPackage ? pkgs.niri,
+  niriPackage,
 }:
 let
   python = pkgs.python3.withPackages (ps: [

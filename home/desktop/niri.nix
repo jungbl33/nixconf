@@ -21,6 +21,90 @@ let
   noctalia = lib.getExe config.programs.noctalia.package;
   playerctl = lib.getExe pkgs.playerctl;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
+  pushToTalk = pkgs.writeShellApplication {
+    name = "niri-push-to-talk";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
+    text = ''
+      if [ "$#" -ne 1 ]; then
+        printf 'Usage: niri-push-to-talk <press|release>\n' >&2
+        exit 2
+      fi
+      action="$1"
+      case "$action" in
+        press|release) ;;
+        *)
+          printf 'Usage: niri-push-to-talk <press|release>\n' >&2
+          exit 2
+          ;;
+      esac
+
+      wpctl_bin=${lib.escapeShellArg wpctl}
+      runtime_root="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      state_dir="$runtime_root/niri-push-to-talk"
+
+      resolve_default_source_id() {
+        local first_line=""
+        if ! first_line="$("$wpctl_bin" inspect @DEFAULT_AUDIO_SOURCE@ 2>/dev/null | head -n 1)"; then
+          return 1
+        fi
+        if [[ "$first_line" =~ ^id[[:space:]]+([0-9]+), ]]; then
+          printf '%s\n' "''${BASH_REMATCH[1]}"
+          return 0
+        fi
+        return 1
+      }
+
+      if [ -L "$state_dir" ]; then
+        if [ "$action" = "release" ]; then
+          exec "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 1
+        fi
+        printf 'niri-push-to-talk: refusing symlinked state directory: %s\n' "$state_dir" >&2
+        exit 1
+      fi
+      install -d -m 0700 "$state_dir"
+      state_file="$state_dir/active-source"
+      lock_file="$state_dir/lock"
+
+      exec 9>"$lock_file"
+      flock 9
+
+      recorded=""
+      if [ -f "$state_file" ] && [ ! -L "$state_file" ]; then
+        IFS= read -r recorded < "$state_file" || true
+        if [[ ! "$recorded" =~ ^[0-9]+$ ]]; then
+          recorded=""
+        fi
+      fi
+
+      if [ "$action" = "press" ]; then
+        target=""
+        if target="$(resolve_default_source_id)"; then
+          if [ -n "$recorded" ] && [ "$recorded" != "$target" ]; then
+            "$wpctl_bin" set-mute "$recorded" 1 2>/dev/null || true
+          fi
+          tmp_file="$state_file.tmp.$$"
+          printf '%s\n' "$target" > "$tmp_file"
+          mv -fT "$tmp_file" "$state_file"
+          "$wpctl_bin" set-mute "$target" 0
+        else
+          rm -f "$state_file"
+          "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 0
+        fi
+      else
+        rm -f "$state_file"
+        if [ -n "$recorded" ]; then
+          if ! "$wpctl_bin" set-mute "$recorded" 1; then
+            "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 1
+          fi
+        else
+          "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 1
+        fi
+      fi
+    '';
+  };
 in
 {
   home.packages = [
@@ -329,16 +413,12 @@ in
             hotkey-overlay-title = "Push-to-talk (hold to unmute mic)";
           };
           press.spawn = [
-            wpctl
-            "set-mute"
-            "@DEFAULT_AUDIO_SOURCE@"
-            "0"
+            (lib.getExe pushToTalk)
+            "press"
           ];
           release.spawn = [
-            wpctl
-            "set-mute"
-            "@DEFAULT_AUDIO_SOURCE@"
-            "1"
+            (lib.getExe pushToTalk)
+            "release"
           ];
         };
         XF86MonBrightnessUp = {

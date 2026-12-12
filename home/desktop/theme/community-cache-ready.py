@@ -18,6 +18,7 @@ SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 CONFIG_DIR_TOKEN_RE = re.compile(r"\{\{\s*config_dir\s*\}\}")
 CONFIG_DIR_REFERENCE_RE = re.compile(r"\{\{config_dir\}\}/([A-Za-z0-9_.][A-Za-z0-9_./-]*)")
 COMMAND_FIELDS = ("pre_hook", "post_hook", "input_path_dynamic", "output_path_dynamic")
+MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 
 
 def safe_relative_path(value: object) -> Path:
@@ -72,7 +73,10 @@ def open_cache_file(root: Path, relative: Path) -> Iterator[io.BufferedReader]:
 
 def read_cache_bytes(root: Path, relative: Path) -> bytes:
     with open_cache_file(root, relative) as stream:
-        return stream.read()
+        data = stream.read(MAX_DOCUMENT_BYTES + 1)
+    if len(data) > MAX_DOCUMENT_BYTES:
+        raise ValueError("cache_document_too_large")
+    return data
 
 
 def cache_file_md5(root: Path, relative: Path) -> str:
@@ -137,7 +141,7 @@ def parse_catalog(root: Path) -> Catalog:
         catalog = json.loads(read_cache_bytes(root, Path("catalog.json")))
     except FileNotFoundError:
         return Catalog(observed=False, valid=False, entries={}, duplicates=set())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return Catalog(observed=True, valid=False, entries={}, duplicates=set())
 
     rows = catalog.get("templates") if isinstance(catalog, dict) else catalog
@@ -296,7 +300,7 @@ def metadata_is_current(
         metadata_document = json.loads(
             read_cache_bytes(template_root, Path(".noctalia-cache.json"))
         )
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return False
     if not isinstance(metadata_document, dict):
         return False
@@ -379,7 +383,7 @@ def inspect_id(
     if "template.toml" in catalog_file_names:
         try:
             manifest_bytes = read_cache_bytes(template_root, Path("template.toml"))
-        except OSError:
+        except (OSError, ValueError):
             pass
     manifest_reason = inspect_manifest(
         template_id, template_root, catalog_file_names, manifest_bytes
@@ -434,7 +438,7 @@ def current_frontier(root: Path, ids: Sequence[str]) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--json", action="store_true", required=True, dest="as_json")
     parser.add_argument("root", type=Path)
     parser.add_argument("ids", nargs="*")
     args = parser.parse_args()
@@ -444,20 +448,17 @@ def main() -> int:
     ready_ids = [state.id for state in states if state.rerender_ready]
     current_ids = [state.id for state in states if state.current]
 
-    if args.as_json:
-        report = {
-            "version": 1,
-            "catalog_observed": catalog.observed,
-            "catalog_valid": catalog.valid,
-            "selected_ids": args.ids,
-            "observed_ids": observed_ids,
-            "ready_ids": ready_ids,
-            "current_ids": current_ids,
-            "ids": [state.to_dict() for state in states],
-        }
-        print(json.dumps(report, sort_keys=True, separators=(",", ":")))
-    elif current_ids:
-        print("\n".join(current_ids))
+    report = {
+        "version": 1,
+        "catalog_observed": catalog.observed,
+        "catalog_valid": catalog.valid,
+        "selected_ids": args.ids,
+        "observed_ids": observed_ids,
+        "ready_ids": ready_ids,
+        "current_ids": current_ids,
+        "ids": [state.to_dict() for state in states],
+    }
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
     return 0
 
 

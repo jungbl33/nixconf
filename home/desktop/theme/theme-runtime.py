@@ -36,11 +36,6 @@ PALETTE_KEYS = (
 
 
 @dataclass(frozen=True)
-class ParsedReceipt:
-    frontier: list[str]
-
-
-@dataclass(frozen=True)
 class ReceiptSnapshot:
     identity: str
     frontier: list[str]
@@ -52,6 +47,115 @@ class PendingApply:
     before_receipt_identity: str
     generations: dict[str, str]
     attempts_waited: int = 0
+
+
+@dataclass
+class _BootstrapState:
+    selected_count: int
+    completed: dict[str, str]
+    missing_once: set[str]
+    current_frontier_list: list[str]
+    current: dict[str, str]
+    last_failure: str = ""
+    pending_apply: PendingApply | None = None
+    status_published_frontier: tuple[str, ...] | None = None
+
+    @classmethod
+    def empty(cls, selected_count: int) -> _BootstrapState:
+        return cls(
+            selected_count=selected_count,
+            completed={},
+            missing_once=set(),
+            current_frontier_list=[],
+            current={},
+        )
+
+    @property
+    def has_new_current_frontier(self) -> bool:
+        return not self.current.items() <= self.completed.items()
+
+    def settle_pending_apply(self, receipt_path: Path, inspector_sha256: str) -> None:
+        if self.pending_apply is None:
+            return
+        published = read_valid_receipt(receipt_path, inspector_sha256)
+        if published is not None and published.identity != self.pending_apply.before_receipt_identity:
+            # Complete only generations that were current both when the request
+            # was sent and when the terminal receipt sampled cache state.
+            for entry in published.frontier:
+                template_id, generation = entry.split(":", 1)
+                if self.pending_apply.generations.get(template_id) == generation:
+                    self.completed[template_id] = generation
+            self.last_failure = ""
+            self.pending_apply = None
+            self.status_published_frontier = None
+            return
+        self.pending_apply.attempts_waited += 1
+        if self.pending_apply.attempts_waited >= MAX_PENDING_APPLY_TICKS:
+            self.last_failure = "receipt update timed out"
+            self.pending_apply = None
+
+    def observe_frontier(
+        self,
+        frontier_fn: Callable[[Path, Sequence[str]], list[str]],
+        cache_dir: Path,
+        unique_ids: Sequence[str],
+    ) -> None:
+        try:
+            raw_frontier = frontier_fn(cache_dir, unique_ids)
+        except OSError as exc:
+            self.last_failure = f"cache inspection failed ({exc.strerror or exc})"
+            self.current_frontier_list = []
+            self.current = {}
+            return
+        parsed = parse_frontier(sorted(set(raw_frontier))) if isinstance(raw_frontier, list) else None
+        if parsed is None:
+            self.last_failure = "cache inspection returned an invalid frontier"
+            self.current_frontier_list = []
+            self.current = {}
+            return
+        self.current_frontier_list = parsed
+        self.current = dict(entry.split(":", 1) for entry in parsed)
+
+    def reconcile_completions(self) -> None:
+        # A metadata rewrite can briefly hide a generation. A replacement
+        # generation invalidates completion immediately, even on rollback.
+        for template_id, generation in list(self.completed.items()):
+            if template_id not in self.current and template_id not in self.missing_once:
+                self.missing_once.add(template_id)
+                continue
+            self.missing_once.discard(template_id)
+            if self.current.get(template_id) != generation:
+                del self.completed[template_id]
+
+        if self.pending_apply is not None:
+            # A late receipt for an earlier generation cannot complete a rollback.
+            for template_id, generation in self.current.items():
+                if self.pending_apply.generations.get(template_id) != generation:
+                    self.pending_apply.generations.pop(template_id, None)
+            if not self.pending_apply.generations:
+                self.pending_apply = None
+
+    def maybe_publish_status(
+        self,
+        *,
+        receipt_path: Path,
+        bootstrap_status_path: Path,
+        inspector_sha256: str,
+    ) -> None:
+        current_key = tuple(self.current_frontier_list)
+        if (
+            len(self.current_frontier_list) == self.selected_count
+            and self.pending_apply is None
+            and not self.has_new_current_frontier
+            and self.status_published_frontier != current_key
+        ):
+            if publish_bootstrap_status(
+                receipt_path=receipt_path,
+                bootstrap_status_path=bootstrap_status_path,
+                inspector_sha256=inspector_sha256,
+                expected_frontier=self.current_frontier_list,
+            ):
+                self.status_published_frontier = current_key
 
 
 def _is_schema_v1(value: object) -> bool:
@@ -83,7 +187,7 @@ def _validated_palette(value: object) -> dict[str, str] | None:
     return palette
 
 
-def parse_receipt(document: object, inspector_sha256: str) -> ParsedReceipt | None:
+def parse_receipt(document: object, inspector_sha256: str) -> list[str] | None:
     if SHA256_RE.fullmatch(inspector_sha256) is None:
         return None
     if not isinstance(document, dict):
@@ -99,7 +203,7 @@ def parse_receipt(document: object, inspector_sha256: str) -> ParsedReceipt | No
         return None
     if document.get("inspector_sha256") != inspector_sha256:
         return None
-    return ParsedReceipt(frontier=frontier)
+    return frontier
 
 
 def bootstrap_status_is_valid(
@@ -175,29 +279,52 @@ def read_valid_receipt(
     if loaded is None:
         return None
     document, raw, identity = loaded
-    parsed = parse_receipt(document, inspector_sha256)
-    if parsed is None:
+    frontier = parse_receipt(document, inspector_sha256)
+    if frontier is None:
         return None
     return ReceiptSnapshot(
         identity=identity,
-        frontier=parsed.frontier,
+        frontier=frontier,
         sha256=hashlib.sha256(raw).hexdigest(),
     )
 
 
 @contextlib.contextmanager
-def _theme_state_lock(state_dir: Path) -> Iterator[None]:
+def _lock_file(state_dir: Path, filename: str) -> Iterator[None]:
     state_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = state_dir / ".theme-state.lock"
+    lock_path = state_dir / filename
     flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(lock_path, flags, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError(f"Theme state lock is not a regular file: {lock_path}")
+            raise OSError(f"Theme lock is not a regular file: {lock_path}")
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
     finally:
         os.close(descriptor)
+
+
+def _theme_state_lock(state_dir: Path) -> contextlib.AbstractContextManager[None]:
+    return _lock_file(state_dir, ".theme-state.lock")
+
+
+def _gtk_sync_lock(state_dir: Path) -> contextlib.AbstractContextManager[None]:
+    # Lock ordering is strictly _gtk_sync_lock -> _theme_state_lock so
+    # overlapping publishers serialize GTK appearance writes and receipt
+    # publication without blocking new staged claims during subprocess waits.
+    return _lock_file(state_dir, ".theme-gtk-sync.lock")
+
+
+def _unlink_regular_if_present(path: Path) -> None:
+    try:
+        file_stat = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(file_stat.st_mode):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def atomic_write_bytes(target: Path, payload: bytes, prefix: str) -> None:
@@ -334,37 +461,53 @@ def publish_receipt(
         published_bytes = encode_json(published_doc)
         receipt_sha256 = hashlib.sha256(published_bytes).hexdigest()
 
-        # Run the terminal GTK appearance hook after GTK3/GTK4 leaves have rendered
-        # and before publishing the receipt so consumers observe a coherent apply.
-        sync_gtk_appearance(noctalia_bin, gtk_apply_script)
+        with _gtk_sync_lock(state_dir):
+            with _theme_state_lock(state_dir):
+                if not _owns_claim(claim_path, claim) or os.path.lexists(staged_path):
+                    raise RuntimeError("Theme receipt publication was superseded")
 
-        with _theme_state_lock(state_dir):
-            if not _owns_claim(claim_path, claim) or os.path.lexists(staged_path):
-                raise RuntimeError("Theme receipt publication was superseded")
-            atomic_write_bytes(
-                final_path,
-                published_bytes,
-                prefix=f"{final_path.name}.nixconf-publish.",
-            )
+            # Run the terminal GTK appearance hook after GTK3/GTK4 leaves have rendered
+            # and before publishing the receipt so consumers observe a coherent apply.
+            sync_gtk_appearance(noctalia_bin, gtk_apply_script)
 
-            # Keep an already-valid bootstrap proof correlated with later normal palette
-            # receipts only while the exact cache frontier is unchanged.
-            status_loaded = read_json_regular_file(status_path)
-            if status_loaded is None:
-                return
-            status_doc, _, _ = status_loaded
-            if bootstrap_status_is_valid(status_doc, inspector_sha256, frontier):
-                updated_status = {
-                    "schema": 1,
-                    "frontier": frontier,
-                    "inspector_sha256": inspector_sha256,
-                    "receipt_sha256": receipt_sha256,
-                }
+            with _theme_state_lock(state_dir):
+                if not _owns_claim(claim_path, claim) or os.path.lexists(staged_path):
+                    raise RuntimeError("Theme receipt publication was superseded")
+                previous_receipt = read_valid_receipt(final_path, inspector_sha256)
                 atomic_write_bytes(
-                    status_path,
-                    encode_json(updated_status),
-                    prefix=f"{status_path.name}.nixconf-publish.",
+                    final_path,
+                    published_bytes,
+                    prefix=f"{final_path.name}.nixconf-publish.",
                 )
+
+                # Carry forward bootstrap proof only when it directly certified the
+                # immediately preceding receipt for this exact cache frontier. Any
+                # frontier shift or uncertified status is invalidated so an A->B->A
+                # rollback cannot regain PASS without a fresh bootstrap.
+                status_loaded = read_json_regular_file(status_path)
+                if status_loaded is None:
+                    _unlink_regular_if_present(status_path)
+                    return
+                status_doc, _, _ = status_loaded
+                if (
+                    previous_receipt is not None
+                    and previous_receipt.frontier == frontier
+                    and bootstrap_status_is_valid(status_doc, inspector_sha256, frontier)
+                    and status_doc.get("receipt_sha256") == previous_receipt.sha256
+                ):
+                    updated_status = {
+                        "schema": 1,
+                        "frontier": frontier,
+                        "inspector_sha256": inspector_sha256,
+                        "receipt_sha256": receipt_sha256,
+                    }
+                    atomic_write_bytes(
+                        status_path,
+                        encode_json(updated_status),
+                        prefix=f"{status_path.name}.nixconf-publish.",
+                    )
+                else:
+                    _unlink_regular_if_present(status_path)
 
 
 def ensure_bat_config(config_home: Path) -> None:
@@ -389,9 +532,9 @@ def ensure_bat_config(config_home: Path) -> None:
         os.close(descriptor)
     except FileExistsError:
         pass
-    except OSError:
+    except OSError as exc:
         print(
-            "Bat config could not be initialized; its community hook may be degraded",
+            f"Bat config could not be initialized ({exc}); its community hook may be degraded",
             file=sys.stderr,
         )
         return
@@ -421,9 +564,9 @@ def ensure_bat_config(config_home: Path) -> None:
     if updated != existing:
         try:
             atomic_write_bytes(bat_config, updated.encode("utf-8"), prefix=".nixconf-bat.")
-        except OSError:
+        except OSError as exc:
             print(
-                "Bat config could not be updated; its community hook may be degraded",
+                f"Bat config could not be updated ({exc}); its community hook may be degraded",
                 file=sys.stderr,
             )
 
@@ -461,9 +604,9 @@ def ensure_fastfetch_config(config_home: Path) -> None:
                 "Fastfetch config appeared during initialization; preserving the existing path",
                 file=sys.stderr,
             )
-    except OSError:
+    except OSError as exc:
         print(
-            "Fastfetch config could not be initialized; only its community hook may be degraded",
+            f"Fastfetch config could not be initialized ({exc}); only its community hook may be degraded",
             file=sys.stderr,
         )
     finally:
@@ -536,84 +679,14 @@ def run_bootstrap(
     cache_dir = state_dir / "community-templates"
     receipt_path = state_dir / "theme-apply-receipt.json"
     bootstrap_status_path = state_dir / "theme-bootstrap-status.json"
+    state = _BootstrapState.empty(len(unique_ids))
 
-    completed: dict[str, str] = {}
-    missing_once: set[str] = set()
-    last_failure = ""
-    pending_apply: PendingApply | None = None
-    status_published_frontier: tuple[str, ...] | None = None
-    selected_count = len(unique_ids)
-    current_frontier_list: list[str] = []
-    has_new_current_frontier = False
-
-    def settle_pending_apply() -> None:
-        nonlocal pending_apply, status_published_frontier, last_failure
-        if pending_apply is None:
-            return
-        published = read_valid_receipt(receipt_path, inspector_sha256)
-        if published is not None and published.identity != pending_apply.before_receipt_identity:
-            # Complete only generations that were current both when the request
-            # was sent and when the terminal receipt sampled cache state.
-            for entry in published.frontier:
-                template_id, generation = entry.split(":", 1)
-                if pending_apply.generations.get(template_id) == generation:
-                    completed[template_id] = generation
-            last_failure = ""
-            pending_apply = None
-            status_published_frontier = None
-            return
-        pending_apply.attempts_waited += 1
-        if pending_apply.attempts_waited >= MAX_PENDING_APPLY_TICKS:
-            last_failure = "receipt update timed out"
-            pending_apply = None
-
-    def maybe_publish_status() -> None:
-        nonlocal status_published_frontier
-        current_key = tuple(current_frontier_list)
-        if (
-            len(current_frontier_list) == selected_count
-            and pending_apply is None
-            and not has_new_current_frontier
-            and status_published_frontier != current_key
-        ):
-            if publish_bootstrap_status(
-                receipt_path=receipt_path,
-                bootstrap_status_path=bootstrap_status_path,
-                inspector_sha256=inspector_sha256,
-                expected_frontier=current_frontier_list,
-            ):
-                status_published_frontier = current_key
-
-    current: dict[str, str] = {}
     while monotonic() < deadline:
-        settle_pending_apply()
-        try:
-            current_frontier_list = sorted(set(frontier_fn(cache_dir, unique_ids)))
-        except OSError as exc:
-            last_failure = f"cache inspection failed ({exc.strerror or exc})"
-            current_frontier_list = []
-        current = dict(entry.split(":", 1) for entry in current_frontier_list)
+        state.settle_pending_apply(receipt_path, inspector_sha256)
+        state.observe_frontier(frontier_fn, cache_dir, unique_ids)
+        state.reconcile_completions()
 
-        # A metadata rewrite can briefly hide a generation. A replacement
-        # generation invalidates completion immediately, even on rollback.
-        for template_id, generation in list(completed.items()):
-            if template_id not in current and template_id not in missing_once:
-                missing_once.add(template_id)
-                continue
-            missing_once.discard(template_id)
-            if current.get(template_id) != generation:
-                del completed[template_id]
-
-        has_new_current_frontier = not current.items() <= completed.items()
-        if pending_apply is not None:
-            # A late receipt for an earlier generation cannot complete a rollback.
-            for template_id, generation in current.items():
-                if pending_apply.generations.get(template_id) != generation:
-                    pending_apply.generations.pop(template_id, None)
-            if not pending_apply.generations:
-                pending_apply = None
-
-        if pending_apply is None and has_new_current_frontier:
+        if state.pending_apply is None and state.has_new_current_frontier:
             before = read_valid_receipt(receipt_path, inspector_sha256)
             remaining = deadline - monotonic()
             if remaining <= 0:
@@ -621,40 +694,47 @@ def run_bootstrap(
             try:
                 apply_fn(min(SUBPROCESS_TIMEOUT_SECONDS, remaining))
             except subprocess.TimeoutExpired:
-                last_failure = "templates-apply timed out"
+                state.last_failure = "templates-apply timed out"
             except subprocess.CalledProcessError as exc:
-                last_failure = f"templates-apply exited {exc.returncode}"
+                state.last_failure = f"templates-apply exited {exc.returncode}"
             except OSError as exc:
-                last_failure = f"templates-apply failed ({exc.strerror or exc})"
+                state.last_failure = f"templates-apply failed ({exc.strerror or exc})"
             else:
-                last_failure = "waiting for receipt"
-                pending_apply = PendingApply(
+                state.last_failure = "waiting for receipt"
+                state.pending_apply = PendingApply(
                     before_receipt_identity=before.identity if before else "",
-                    generations=current.copy(),
+                    generations=state.current.copy(),
                 )
 
-        maybe_publish_status()
+        state.maybe_publish_status(
+            receipt_path=receipt_path,
+            bootstrap_status_path=bootstrap_status_path,
+            inspector_sha256=inspector_sha256,
+        )
         remaining = deadline - monotonic()
         if remaining > 0:
             sleep_fn(min(1.0, remaining))
 
-    if pending_apply is not None:
-        settle_pending_apply()
-        has_new_current_frontier = not current.items() <= completed.items()
-        maybe_publish_status()
+    if state.pending_apply is not None:
+        state.settle_pending_apply(receipt_path, inspector_sha256)
+        state.maybe_publish_status(
+            receipt_path=receipt_path,
+            bootstrap_status_path=bootstrap_status_path,
+            inspector_sha256=inspector_sha256,
+        )
 
     if (
-        len(current_frontier_list) != selected_count
-        or pending_apply is not None
-        or has_new_current_frontier
+        len(state.current_frontier_list) != state.selected_count
+        or state.pending_apply is not None
+        or state.has_new_current_frontier
     ):
-        unready_count = selected_count - len(current_frontier_list)
+        unready_count = state.selected_count - len(state.current_frontier_list)
         print(
             "Noctalia community template observation window ended: "
-            f"ready={len(current_frontier_list)} unready={unready_count} "
-            f"pending_apply={pending_apply is not None} "
-            f"unapplied={has_new_current_frontier}"
-            + (f" last_error={last_failure}" if last_failure else ""),
+            f"ready={len(state.current_frontier_list)} unready={unready_count} "
+            f"pending_apply={state.pending_apply is not None} "
+            f"unapplied={state.has_new_current_frontier}"
+            + (f" last_error={state.last_failure}" if state.last_failure else ""),
             file=sys.stderr,
         )
     return 0
