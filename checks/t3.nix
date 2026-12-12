@@ -119,7 +119,8 @@ in
             ${lib.escapeShellArg (findHostT3Exe "t3-orion-unlock-keyring" orion)} \
             ${lib.escapeShellArg orion.config.age.secrets.t3-login-keyring.path} \
             ${lib.escapeShellArg (lib.getExe' orionT3CodePackage.desktop "t3code-desktop")} \
-            ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} <<'PY'
+            ${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} \
+            ${lib.escapeShellArg (findHostT3Exe "aven" orion)} <<'PY'
         import json
         import os
         import shutil
@@ -128,7 +129,7 @@ in
         import tempfile
         from pathlib import Path
 
-        runner_src, old_unlock, expected_secret, old_desktop, python_exe = sys.argv[1:]
+        runner_src, old_unlock, expected_secret, old_desktop, python_exe, expected_aven = sys.argv[1:]
         runner_text = Path(runner_src).read_text(encoding="utf-8")
         assert old_unlock in runner_text, f"unlock-keyring path drifted: {old_unlock}"
         assert os.access(old_unlock, os.X_OK), f"unlock-keyring is not executable: {old_unlock}"
@@ -199,6 +200,9 @@ in
             fontconfig = Path(cenv["FONTCONFIG_FILE"])
             assert fontconfig.is_absolute() and fontconfig.is_file() and os.access(fontconfig, os.R_OK), cenv["FONTCONFIG_FILE"]
             assert shutil.which("tailscale", path=cenv["PATH"]) is not None
+            assert shutil.which("aven", path=cenv["PATH"]) == expected_aven, (
+                f"Orion t3-orion runner PATH resolved aven to {shutil.which('aven', path=cenv['PATH'])!r}, expected {expected_aven!r}"
+            )
             assert "--password-store=gnome-libsecret" in argv
             assert "--no-sandbox" not in argv and "--password-store=basic" not in argv
             print(cenv["SHELL"])
