@@ -185,14 +185,15 @@ in
           printf 'set-mute 42 0\nset-mute 42 1\nset-mute @DEFAULT_AUDIO_SOURCE@ 1\n' > "$TMPDIR/expected-ptt-fallback.log"
           cmp "$TMPDIR/expected-ptt-fallback.log" "$PTT_LOG"
 
-          # A subsequent press when inspect fails must still mute any prior recorded source.
+          # A subsequent press when inspect fails must mute any prior recorded source
+          # and clear state_file so release mutes @DEFAULT_AUDIO_SOURCE@ instead of stale 42.
           : > "$PTT_LOG"
           printf '42\n' > "$PTT_DEFAULT_SOURCE"
           "$TMPDIR/niri-push-to-talk" press
           PTT_INSPECT_FAIL=1 "$TMPDIR/niri-push-to-talk" press
-          printf 'set-mute 42 0\nset-mute 42 1\nset-mute @DEFAULT_AUDIO_SOURCE@ 0\n' > "$TMPDIR/expected-ptt-inspect-fail.log"
-          cmp "$TMPDIR/expected-ptt-inspect-fail.log" "$PTT_LOG"
           "$TMPDIR/niri-push-to-talk" release
+          printf 'set-mute 42 0\nset-mute 42 1\nset-mute @DEFAULT_AUDIO_SOURCE@ 0\nset-mute @DEFAULT_AUDIO_SOURCE@ 1\n' > "$TMPDIR/expected-ptt-inspect-fail.log"
+          cmp "$TMPDIR/expected-ptt-inspect-fail.log" "$PTT_LOG"
 
           nirius scratchpad-toggle --help | grep -Fq -- '--id'
           nirius scratchpad-remove --help | grep -Fq -- '--id'

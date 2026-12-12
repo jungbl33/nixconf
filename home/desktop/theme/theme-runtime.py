@@ -149,7 +149,7 @@ class _BootstrapState:
             and not self.has_new_current_frontier
             and self.status_published_frontier != current_key
         ):
-            outcome, live_frontier = _publish_bootstrap_status(
+            outcome, live_frontier = publish_bootstrap_status(
                 receipt_path=receipt_path,
                 bootstrap_status_path=bootstrap_status_path,
                 inspector_sha256=inspector_sha256,
@@ -632,7 +632,7 @@ def ensure_fastfetch_config(config_home: Path) -> None:
                 pass
 
 
-def _publish_bootstrap_status(
+def publish_bootstrap_status(
     *,
     receipt_path: Path,
     bootstrap_status_path: Path,
@@ -662,22 +662,6 @@ def _publish_bootstrap_status(
         )
         return ("io_error", None)
     return ("published", expected_frontier)
-
-
-def publish_bootstrap_status(
-    *,
-    receipt_path: Path,
-    bootstrap_status_path: Path,
-    inspector_sha256: str,
-    expected_frontier: list[str],
-) -> bool:
-    outcome, _ = _publish_bootstrap_status(
-        receipt_path=receipt_path,
-        bootstrap_status_path=bootstrap_status_path,
-        inspector_sha256=inspector_sha256,
-        expected_frontier=expected_frontier,
-    )
-    return outcome == "published"
 
 
 def run_noctalia_apply(noctalia_bin: Path, timeout: float) -> None:

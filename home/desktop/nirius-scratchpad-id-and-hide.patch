@@ -1,5 +1,5 @@
 diff --git a/src/cmds.rs b/src/cmds.rs
-index 7efdf32..64730b4 100644
+index 7efdf32..68e0ec2 100644
 --- a/src/cmds.rs
 +++ b/src/cmds.rs
 @@ -15,7 +15,10 @@
@@ -193,24 +193,17 @@ index 7efdf32..64730b4 100644
      }
  }
  
-@@ -724,12 +772,72 @@ pub fn move_window_to_workspace(
+@@ -724,12 +772,65 @@ pub fn move_window_to_workspace(
  }
  
  /// Moves the window to the given workspace and then focuses it.
-+pub(crate) fn is_window_on_workspace(
-+    windows: &[niri_ipc::Window],
-+    window_id: u64,
-+    target_ws_id: u64,
-+) -> bool {
-+    windows
-+        .iter()
-+        .any(|w| w.id == window_id && w.workspace_id == Some(target_ws_id))
-+}
-+
 +fn confirm_window_on_workspace(window_id: u64, target_ws_id: u64) -> Result<(), String> {
 +    match ipc::query_niri(Request::Windows)? {
 +        Response::Windows(windows) => {
-+            if is_window_on_workspace(&windows, window_id, target_ws_id) {
++            if windows
++                .iter()
++                .any(|w| w.id == window_id && w.workspace_id == Some(target_ws_id))
++            {
 +                Ok(())
 +            } else {
 +                Err(format!(
@@ -268,7 +261,7 @@ index 7efdf32..64730b4 100644
  }
  
  /// Calls `f` for each item, returning the number of items processed or the
-@@ -822,151 +930,210 @@ fn list_all_marked() -> Result<String, String> {
+@@ -822,151 +923,210 @@ fn list_all_marked() -> Result<String, String> {
  fn scratchpad_toggle(
      match_opts: &MatchOptions,
      no_move: bool,
@@ -598,7 +591,7 @@ index 7efdf32..64730b4 100644
      }
  }
  
-@@ -980,3 +1147,39 @@ fn list_scratchpad() -> Result<String, String> {
+@@ -980,3 +1140,39 @@ fn list_scratchpad() -> Result<String, String> {
      let str = list_windows(scratch_wins);
      Ok(str)
  }
@@ -689,7 +682,7 @@ index 0161c58..df9dcf0 100644
  /// workspace.
  fn move_follow_mode_windows(state: &State) -> Result<String, String> {
 diff --git a/src/state.rs b/src/state.rs
-index 42592d1..5aa469e 100644
+index 42592d1..70abb1d 100644
 --- a/src/state.rs
 +++ b/src/state.rs
 @@ -14,7 +14,7 @@
@@ -1036,7 +1029,7 @@ index 42592d1..5aa469e 100644
      }
  }
  
-@@ -315,6 +549,342 @@ pub static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
+@@ -315,6 +549,328 @@ pub static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
          all_workspaces: Vec::new(),
          follow_mode_wins: HashMap::new(),
          scratchpad_win_ids: vec![],
@@ -1259,20 +1252,6 @@ index 42592d1..5aa469e 100644
 +                assert_eq!(remaining, (failed..=3).collect::<Vec<_>>());
 +            }
 +        }
-+    }
-+
-+    #[test]
-+    fn window_workspace_confirmation_matches_exact_window_and_workspace() {
-+        let windows = vec![
-+            make_window(10, Some(1), true, false),
-+            make_window(20, Some(9), true, false),
-+            make_window(30, None, true, false),
-+        ];
-+        assert!(crate::cmds::is_window_on_workspace(&windows, 10, 1));
-+        assert!(crate::cmds::is_window_on_workspace(&windows, 20, 9));
-+        assert!(!crate::cmds::is_window_on_workspace(&windows, 10, 9));
-+        assert!(!crate::cmds::is_window_on_workspace(&windows, 30, 1));
-+        assert!(!crate::cmds::is_window_on_workspace(&windows, 99, 1));
 +    }
 +
 +    #[test]

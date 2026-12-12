@@ -670,53 +670,55 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             dark_in_gtk = threading.Event()
             light_claimed = threading.Event()
             light_error: list[BaseException] = []
+            orig_lock = self.runtime._gtk_sync_lock
+            worker_thread_id: list[int] = []
+
+            def fake_sync(noctalia: Path, _script: Path) -> None:
+                mode_label = noctalia.name
+                if mode_label == "dark":
+                    dark_in_gtk.set()
+                    light_claimed.wait(timeout=5.0)
+                gtk_writes.append(mode_label)
+
+            @contextlib.contextmanager
+            def coordinated_gtk_lock(state_dir: Path):
+                if worker_thread_id and threading.get_ident() == worker_thread_id[0]:
+                    # Light has already claimed staged before entering _gtk_sync_lock.
+                    light_claimed.set()
+                with orig_lock(state_dir):
+                    yield
 
             def run_publish(mode_label: str) -> None:
-                def fake_sync(_noctalia: Path, _script: Path) -> None:
-                    if mode_label == "dark":
-                        dark_in_gtk.set()
-                        light_claimed.wait(timeout=5.0)
-                    gtk_writes.append(mode_label)
-
-                with mock.patch.object(self.runtime, "sync_gtk_appearance", fake_sync):
-                    self.runtime.publish_receipt(
-                        state_dir=root,
-                        noctalia_bin=Path("noctalia"),
-                        gtk_apply_script=Path("gtk"),
-                        inspector_sha256="a" * 64,
-                        community_ids=[],
-                        frontier_fn=lambda *_: [],
-                    )
+                self.runtime.publish_receipt(
+                    state_dir=root,
+                    noctalia_bin=Path(mode_label),
+                    gtk_apply_script=Path("gtk"),
+                    inspector_sha256="a" * 64,
+                    community_ids=[],
+                    frontier_fn=lambda *_: [],
+                )
 
             def light_worker() -> None:
+                worker_thread_id.append(threading.get_ident())
                 try:
                     dark_in_gtk.wait(timeout=5.0)
                     staged.write_text(json.dumps(light))
-                    # Poll until light claims staged or run publish directly;
-                    # publish claims staged before waiting on _gtk_sync_lock.
-                    orig_lock = self.runtime._gtk_sync_lock
-
-                    @contextlib.contextmanager
-                    def signal_before_gtk_lock(state_dir: Path):
-                        light_claimed.set()
-                        with orig_lock(state_dir):
-                            yield
-
-                    with mock.patch.object(
-                        self.runtime, "_gtk_sync_lock", signal_before_gtk_lock
-                    ):
-                        run_publish("light")
+                    run_publish("light")
                 except BaseException as exc:
                     light_error.append(exc)
                     light_claimed.set()
 
-            worker = threading.Thread(target=light_worker)
-            worker.start()
-            try:
-                with self.assertRaisesRegex(RuntimeError, "superseded"):
-                    run_publish("dark")
-            finally:
-                worker.join(timeout=5.0)
+            with (
+                mock.patch.object(self.runtime, "sync_gtk_appearance", fake_sync),
+                mock.patch.object(self.runtime, "_gtk_sync_lock", coordinated_gtk_lock),
+            ):
+                worker = threading.Thread(target=light_worker)
+                worker.start()
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "superseded"):
+                        run_publish("dark")
+                finally:
+                    worker.join(timeout=5.0)
 
             self.assertFalse(worker.is_alive())
             self.assertEqual(light_error, [])
@@ -724,36 +726,6 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             self.assertEqual(json.loads(final.read_text())["mode"], "light")
             self.assertEqual(gtk_writes[-1], json.loads(final.read_text())["mode"])
             self.assertFalse(staged.exists())
-
-    def test_publish_bootstrap_status_handles_oserror_cleanly(self) -> None:
-        inspector_sha = "1" * 64
-        bat_entry = f"bat:{'a' * 64}"
-        with tempfile.TemporaryDirectory(prefix="theme-status-oserror-") as tmp:
-            state_dir = Path(tmp) / "noctalia"
-            state_dir.mkdir(parents=True)
-            receipt_path = state_dir / "theme-apply-receipt.json"
-            receipt_path.write_text(
-                json.dumps(
-                    _make_receipt_payload(
-                        inspector_sha256=inspector_sha,
-                        frontier=[bat_entry],
-                    )
-                ),
-                encoding="utf-8",
-            )
-            # Locking and staging succeed, but a file cannot replace this directory.
-            status = state_dir / "theme-bootstrap-status.json"
-            status.mkdir()
-            with contextlib.redirect_stderr(io.StringIO()) as errors:
-                ok = self.runtime.publish_bootstrap_status(
-                    receipt_path=receipt_path,
-                    bootstrap_status_path=status,
-                    inspector_sha256=inspector_sha,
-                    expected_frontier=[bat_entry],
-                )
-            self.assertFalse(ok)
-            self.assertIn(str(status), errors.getvalue())
-            self.assertTrue(status.is_dir())
 
     def test_bootstrap_reapplies_after_receipt_drift_before_status_publish(self) -> None:
         inspector_sha = "1" * 64
@@ -770,10 +742,9 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             now = [0.0]
             applies = [0]
             drifted_once = [False]
-            original_publish = self.runtime._publish_bootstrap_status
 
-            def fake_publish(**kwargs):
-                if not drifted_once[0]:
+            def frontier_fn(_cache: Path, _ids: list[str]) -> list[str]:
+                if applies[0] == 1 and not drifted_once[0]:
                     drifted_once[0] = True
                     # Simulate a concurrent receipt rewrite shrinking the frontier right
                     # between settle_pending_apply and publish_bootstrap_status.
@@ -787,7 +758,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                         ),
                         encoding="utf-8",
                     )
-                return original_publish(**kwargs)
+                return list(full_frontier)
 
             def apply_fn(_timeout: float) -> None:
                 applies[0] += 1
@@ -802,22 +773,18 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                     encoding="utf-8",
                 )
 
-            def sleep_fn(seconds: float) -> None:
-                now[0] += seconds
-
-            with mock.patch.object(self.runtime, "_publish_bootstrap_status", side_effect=fake_publish):
-                with contextlib.redirect_stderr(io.StringIO()) as errors:
-                    rc = self.runtime.run_bootstrap(
-                        config_home=config_home,
-                        state_dir=state_dir,
-                        inspector_sha256=inspector_sha,
-                        community_ids=["bat", "zed"],
-                        frontier_fn=lambda _cache, _ids: list(full_frontier),
-                        apply_fn=apply_fn,
-                        sleep_fn=sleep_fn,
-                        monotonic=lambda: now[0],
-                        timeout_seconds=6.0,
-                    )
+            with contextlib.redirect_stderr(io.StringIO()) as errors:
+                rc = self.runtime.run_bootstrap(
+                    config_home=config_home,
+                    state_dir=state_dir,
+                    inspector_sha256=inspector_sha,
+                    community_ids=["bat", "zed"],
+                    frontier_fn=frontier_fn,
+                    apply_fn=apply_fn,
+                    sleep_fn=lambda s: now.__setitem__(0, now[0] + s),
+                    monotonic=lambda: now[0],
+                    timeout_seconds=6.0,
+                )
 
             self.assertEqual(rc, 0)
             self.assertEqual(applies[0], 2)
@@ -834,7 +801,8 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             state_dir.mkdir(parents=True)
             receipt_path = state_dir / "theme-apply-receipt.json"
             # Block theme-bootstrap-status.json with a directory so publish hits OSError.
-            (state_dir / "theme-bootstrap-status.json").mkdir()
+            status = state_dir / "theme-bootstrap-status.json"
+            status.mkdir()
             now = [0.0]
 
             def apply_fn(_timeout: float) -> None:
@@ -862,8 +830,10 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 )
 
             self.assertEqual(rc, 0)
+            self.assertIn(str(status), errors.getvalue())
             self.assertIn("status_published=False", errors.getvalue())
             self.assertIn("failed to write bootstrap status", errors.getvalue())
+            self.assertTrue(status.is_dir())
 
 
 class CommunityCacheInspectorTests(unittest.TestCase):
