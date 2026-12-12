@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -30,11 +31,8 @@ def resolve_executable(candidate: str | None, fallback_name: str) -> str | None:
 def validate_email_id(email_id: str | None) -> str | None:
     if email_id is None:
         return None
-    if (
-        email_id == ""
-        or email_id.startswith("-")
-        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in email_id)
-    ):
+    # aerc expands templates before parsing the quoted IPC arguments.
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", email_id):
         raise ValueError(f"invalid email ID: {email_id!r}")
     return email_id
 
@@ -45,8 +43,10 @@ def send_ipc(sock_path: str, arguments: list[str]) -> tuple[IpcStatus, str | Non
         conn.settimeout(2.0)
         try:
             conn.connect(sock_path)
-        except OSError as exc:
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
             return "unreachable", str(exc)
+        except OSError as exc:
+            return "error", f"IPC connection error: {exc}"
         try:
             conn.sendall(payload)
             with conn.makefile("r", encoding="utf-8") as reader:
@@ -66,10 +66,10 @@ def send_ipc(sock_path: str, arguments: list[str]) -> tuple[IpcStatus, str | Non
         return "error", f"unexpected IPC JSON response type: {type(resp).__name__}"
 
     raw_err = resp.get("error")
-    if raw_err is None or raw_err == "":
-        return "ok", None
     if not isinstance(raw_err, str):
         return "error", f"unexpected IPC error field type: {type(raw_err).__name__}"
+    if raw_err == "":
+        return "ok", None
     if raw_err == "message store not ready":
         return "not_ready", raw_err
     return "error", raw_err
@@ -184,12 +184,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if email_id is None:
         status, detail = send_ipc(sock_path, [])
-        focused = focus_aerc_window(niri_bin)
-        if status == "error" and not focused:
+        if status == "error":
             print(f"aerc-open-mail: {detail}", file=sys.stderr)
             return 1
-        if status != "unreachable" or focused:
+        if focus_aerc_window(niri_bin):
             return 0
+        if status != "unreachable":
+            print("aerc-open-mail: could not focus the running aerc window", file=sys.stderr)
+            return 1
         try:
             launch_aerc(ghostty_bin, aerc_bin)
         except (OSError, RuntimeError) as exc:
@@ -197,7 +199,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
-    ipc_cmd = [":view-uid", "-a", args.account, "-f", args.folder, email_id]
+    if any("{{" in arg or arg.startswith("-") for arg in (args.account, args.folder)):
+        print("aerc-open-mail: invalid account or folder", file=sys.stderr)
+        return 2
+    ipc_cmd = [":view-uid", "-a", args.account, "-f", args.folder, "--", email_id]
     launched = False
     deadline: float | None = None
     last_reason = "socket unavailable"

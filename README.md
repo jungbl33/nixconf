@@ -976,8 +976,9 @@ across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail
   `Email/changes` with `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()`
   catch-up, and persistent `state.json` under `noctalia.pluginDataDir()`.
   Notifications use native clickable `noctalia.notify()` toasts (`plugin_api = 56`)
-  that launch directly into the message via `aerc-open-mail` (`:view-uid`); state
-  advances only after delivery succeeds. Clicking the `jungblee/fastmail-jmap:inbox`
+  that open the message via `aerc-open-mail` (`:view-uid`). The sync cursor advances
+  once Noctalia accepts the notifications for enqueueing. Display and user
+  interaction are unconfirmed. Clicking the `jungblee/fastmail-jmap:inbox`
   bar widget toggles `jungblee/fastmail-jmap:inbox-panel`, an attached popup
   showing unread Inbox mail with inline JMAP text/HTML body previews and direct
   **Open in aerc** handoff.
