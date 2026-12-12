@@ -107,10 +107,6 @@ def parse-community-cache-state [state: any] {
     {
       id: ($state.id | into string)
       observed: ($state.observed == true)
-      rerender_ready: ($state.rerender_ready == true)
-      catalog_current: ($state.catalog_current == true)
-      metadata_current: ($state.metadata_current == true)
-      bytes_current: ($state.bytes_current == true)
       content_fingerprint: ($state.content_fingerprint | into string)
       reason: ($state.reason | into string)
       current: (
@@ -132,10 +128,6 @@ def parse-community-cache-state [state: any] {
     {
       id: ""
       observed: false
-      rerender_ready: false
-      catalog_current: false
-      metadata_current: false
-      bytes_current: false
       content_fingerprint: ""
       current: false
       reason: "invalid_inspector_state"
@@ -585,7 +577,6 @@ def workstation-lazygit-observations [cache_states: list<record>, config_home: s
         "invalid"
       }
     )
-    text: $inspected_theme.raw
   }
 
   let inspected_config = (inspect-guarded-yaml-record $lazygit_config)

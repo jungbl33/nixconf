@@ -118,12 +118,12 @@ def orion-tailscale-exposure-observations [] {
 }
 
 def parse-process-row [line: string] {
-  let parsed = ($line | parse --regex '^\s*(?<pid>\d+)\s+(?<ppid>\d+)\s+(?<command>.*)$')
+  let parsed = ($line | parse --regex '^\s*(?<pid>\d+)\s+(?<command>.*)$')
   if ($parsed | is-empty) {
     null
   } else {
     let row = ($parsed | first)
-    { pid: ($row.pid | into int), ppid: ($row.ppid | into int), command: $row.command }
+    { pid: ($row.pid | into int), command: $row.command }
   }
 }
 
@@ -290,7 +290,7 @@ def orion-obsidian-sync-service-observation [
   )
 
   let process_table = if ($env_ctx.uid | is-not-empty) {
-    probe-command "ps" ["-u" $env_ctx.uid "-o" "pid=,ppid=,args="]
+    probe-command "ps" ["-u" $env_ctx.uid "-o" "pid=,args="]
   } else {
     { exit_code: 127, stdout: "", stderr: "numeric user ID is unavailable" }
   }

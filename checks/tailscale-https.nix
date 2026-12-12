@@ -96,7 +96,6 @@ let
         caddy
         domain
         failures
-        name
         expectedT3Port
         ;
     }
@@ -186,76 +185,56 @@ in
         for recipient in ${lib.escapeShellArgs (lib.unique (torvaldsKeys ++ orionKeys))}; do
           ${lib.getExe pkgs.age} -r "$recipient" </dev/null >/dev/null
         done
-            ${lib.concatMapStringsSep "\n" (entry: ''
-              ${lib.getExe pkgs.python3} - \
-                ${lib.escapeShellArg entry.name} \
-                ${lib.escapeShellArg "${entry.caddy.configFile}"} \
-                ${lib.escapeShellArg entry.domain} \
-                ${lib.escapeShellArg "http://127.0.0.1:${toString entry.expectedT3Port}"} <<'PY'
-              import sys
-              from pathlib import Path
 
-              host_name, config_path, domain, expected_upstream = sys.argv[1:]
-              text = Path(config_path).read_text(encoding="utf-8")
+        check_caddy() {
+          echo "Checking HTTPS routes for $1"
+          ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config "$2" > caddy.json
+          ${lib.getExe pkgs.jq} -e --arg domain "$1" --arg upstream "$3" '
+            def handlers: .. | objects | select(has("handler"));
+            def upstreams:
+              handlers | select(.handler == "reverse_proxy")
+              | if .dynamic_upstreams or .transport.tls
+                then error("expected a static HTTP upstream")
+                else .upstreams[].dial end;
+            def sites:
+              [.routes[] | {match, upstreams: [upstreams]}] | sort_by(.match);
 
-              blocks: dict[str, list[str]] = {}
-              current_header: str | None = None
-              current_lines: list[str] = []
-              depth = 0
-              for raw_line in text.splitlines():
-                  stripped = raw_line.strip()
-                  if depth == 0:
-                      if not stripped or stripped.startswith("#"):
-                          continue
-                      assert stripped.endswith("{"), f"{host_name}: unexpected top-level line: {raw_line!r}"
-                      current_header = stripped[:-1].strip()
-                      current_lines = []
-                      depth = 1
-                  else:
-                      opens = stripped.count("{")
-                      closes = stripped.count("}")
-                      next_depth = depth + opens - closes
-                      if next_depth == 0:
-                          assert current_header is not None
-                          assert current_header not in blocks, f"{host_name}: duplicate Caddy block {current_header!r}"
-                          blocks[current_header] = current_lines
-                          current_header = None
-                          current_lines = []
-                          depth = 0
-                      else:
-                          if depth == 1 and stripped:
-                              line = stripped.rstrip("{").strip() if opens > closes else stripped
-                              if line:
-                                  current_lines.append(line)
-                          depth = next_depth
-              assert depth == 0, f"{host_name}: unclosed Caddyfile block"
+            # Resolve generated certificate tags back to the ACME files.
+            def tls_hosts($tags):
+              [.tls_connection_policies[] | select(.match.sni?)
+                | (.certificate_selection.any_tag // []) as $selected
+                | if $selected == [] or ($selected - $tags != [])
+                  then error("unexpected TLS certificate for " + (.match.sni | join(", ")))
+                  else .match.sni[] end] | sort;
 
-              global_lines = blocks.get("", [])
-              assert global_lines.count("auto_https disable_redirects") == 1, (
-                  f"{host_name}: expected 1 auto_https disable_redirects in global block, got {global_lines!r}"
+            ("t3." + $domain) as $t3
+            | ("/var/lib/acme/" + $domain) as $acme
+            | [.apps.tls.certificates.load_files[]
+                | select(.certificate == ($acme + "/cert.pem") and .key == ($acme + "/key.pem"))
+                | .tags[]] as $tags
+            | .apps.http.servers
+            | length > 0 and all(.[];
+                .automatic_https.disable_redirects == true
+                and (.listen | length > 0 and all(endswith(":443")))
+                and all(handlers | select(.handler == "static_response");
+                  (.status_code // 200 | tonumber) as $code | $code < 300 or $code >= 400)
+                and tls_hosts($tags) == ([$domain, $t3] | sort)
+                and sites == ([
+                  {match: [{host: [$domain]}], upstreams: []},
+                  {match: [{host: [$t3]}], upstreams: [$upstream]}
+                ] | sort_by(.match))
               )
-              assert text.count("auto_https disable_redirects") == 1, (
-                  f"{host_name}: duplicate auto_https disable_redirects outside global block"
-              )
-
-              expected_tls = f"tls /var/lib/acme/{domain}/cert.pem /var/lib/acme/{domain}/key.pem"
-              t3_host = f"t3.{domain}"
-              expected_proxy = f"reverse_proxy {expected_upstream}"
-
-              assert domain in blocks, f"{host_name}: missing Caddy site block for {domain}"
-              assert expected_tls in blocks[domain], (
-                  f"{host_name}: site block {domain} missing ACME TLS directive: {expected_tls}"
-              )
-
-              assert t3_host in blocks, f"{host_name}: missing Caddy site block for {t3_host}"
-              assert expected_tls in blocks[t3_host], (
-                  f"{host_name}: site block {t3_host} missing ACME TLS directive: {expected_tls}"
-              )
-              assert expected_proxy in blocks[t3_host], (
-                  f"{host_name}: site block {t3_host} missing T3 proxy directive: {expected_proxy}"
-              )
-              PY
-            '') hostChecks}
+          ' caddy.json
+        }
+        ${lib.concatMapStringsSep "\n" (entry: ''
+          check_caddy ${
+            lib.escapeShellArgs [
+              entry.domain
+              (toString entry.caddy.configFile)
+              "127.0.0.1:${toString entry.expectedT3Port}"
+            ]
+          }
+        '') hostChecks}
         ${
           let
             ageKeyPkg = lib.findFirst (

@@ -7,37 +7,36 @@
   turing,
 }:
 let
-  hosts = [
-    {
-      name = "Neumann";
-      host = neumann;
-    }
-    {
-      name = "Orion";
-      host = orion;
-    }
-    {
-      name = "Torvalds";
-      host = torvalds;
-    }
-    {
-      name = "Turing";
-      host = turing;
-    }
-  ];
+  hosts = {
+    inherit
+      neumann
+      orion
+      torvalds
+      turing
+      ;
+  };
 
-  hostConfigs = map (
-    entry:
+  hostConfigs = lib.mapAttrsToList (
+    name: host:
     let
-      home = entry.host.config.home-manager.users.jungblee;
+      home = host.config.home-manager.users.jungblee;
       direnv = home.programs.direnv;
     in
     {
-      inherit (entry) name;
-      direnvOwnerOk = !direnv.enableFishIntegration && !direnv.enableZshIntegration;
-      nuConf = home.home.file."${home.xdg.configHome}/nushell/config.nu".source;
+      inherit name;
+      direnvOwnerOk =
+        direnv.enable
+        && direnv.nix-direnv.enable
+        && direnv.enableNushellIntegration
+        && !direnv.enableBashIntegration
+        && !direnv.enableFishIntegration
+        && !direnv.enableZshIntegration;
+      nuConf = home.home.file."${home.programs.nushell.configDir}/config.nu".source;
       bashrc = home.home.file.".bashrc".source;
-      direnvLib = home.home.file."${home.xdg.configHome}/direnv/lib/hm-nix-direnv.sh".source;
+      direnvPackage = direnv.package;
+      direnvFiles = builtins.attrValues (
+        lib.filterAttrs (name: file: file.enable && lib.hasPrefix "direnv/" name) home.xdg.configFile
+      );
     }
   ) hosts;
 
@@ -49,21 +48,36 @@ if direnvOwnerFailures != [ ] then
   throw "Unexpected direnv integration ownership on: ${lib.concatStringsSep ", " direnvOwnerFailures}"
 else
   pkgs.runCommand "project-shell-contract" { } ''
+    cat > .envrc <<'SH'
+    if has nix_direnv_version && has use_flake; then
+      export NIXCONF_PROJECT_SHELL=loaded
+    fi
+    SH
+
     ${lib.concatMapStringsSep "\n" (entry: ''
-      if ! test -s ${lib.escapeShellArg (toString entry.direnvLib)}; then
-        echo "${entry.name} is missing nix-direnv library hook" >&2
-        exit 1
-      fi
-      if ! ${pkgs.gnugrep}/bin/grep -Fq -- '/bin/direnv export json' \
-        ${lib.escapeShellArg (toString entry.nuConf)}; then
-        echo "${entry.name} Nushell config is missing direnv pre_prompt hook" >&2
-        exit 1
-      fi
-      if ${pkgs.gnugrep}/bin/grep -Fq -- 'direnv hook' \
-        ${lib.escapeShellArg (toString entry.bashrc)}; then
-        echo "${entry.name} Bash config unexpectedly enables direnv hook" >&2
-        exit 1
-      fi
+      (
+        echo "Checking direnv integration on ${entry.name}"
+        export HOME="$PWD/${entry.name}"
+        export PATH="${lib.getBin entry.direnvPackage}/bin:$PATH"
+        mkdir -p "$HOME"
+        ${lib.concatMapStringsSep "\n" (file: ''
+          mkdir -p "$HOME"/${lib.escapeShellArg (builtins.dirOf file.target)}
+          ln -s ${lib.escapeShellArg (toString file.source)} "$HOME"/${lib.escapeShellArg file.target}
+        '') entry.direnvFiles}
+        direnv allow .
+
+        ${lib.getExe pkgs.nushell} --no-config-file -c '
+          source ${entry.nuConf}
+          for hook in $env.config.hooks.pre_prompt { do --env $hook }
+          if $env.NIXCONF_PROJECT_SHELL? != "loaded" {
+            error make { msg: "Nushell did not load the project environment with nix-direnv" }
+          }
+        '
+
+        # Interactive Bash runs PROMPT_COMMAND before reading the first line.
+        ${lib.getExe pkgs.bashInteractive} --noprofile --rcfile ${entry.bashrc} -i \
+          <<< '[[ ! -v NIXCONF_PROJECT_SHELL ]] || exit 1'
+      )
     '') hostConfigs}
     touch "$out"
   ''

@@ -21,15 +21,20 @@ def assert-eq [actual: any, expected: any, label: string] {
   }
 }
 
+def named-observation [checks: list<record>, name: string] {
+  let matches = ($checks | where name == $name)
+  assert-eq ($matches | length) 1 $"expected one observation named ($name)"
+  $matches | first
+}
+
 def replace-required [text: string, old: string, new: string] {
   assert-true ($text | str contains $old) $"replace-required missing substring ($old | to nuon)"
   $text | str replace $old $new
 }
 
 def test-process-and-t3-contracts [] {
-  let process = (parse-process-row "   385713    1035 node ob sync --continuous")
+  let process = (parse-process-row "   385713    node ob sync --continuous")
   assert-eq $process.pid 385713 "process pid"
-  assert-eq $process.ppid 1035 "process ppid"
   assert-eq $process.command "node ob sync --continuous" "process command"
   let invalid_processes = (["not a process row"] | each { |line| parse-process-row $line } | compact)
   assert-true ($invalid_processes | is-empty) "invalid process rows filtered"
@@ -269,8 +274,8 @@ echo "$TAILSCALE_FIXTURE"
 exit 1' | save $tailscale
   ^chmod +x $ob $tailscale
   let checks = (with-env { PATH: $bin, TAILSCALE_FIXTURE: '{"BackendState":"Running","Self":{"HostName":"orion"}}' } { tailscale-observations "orion" })
-  assert-eq $checks.1.status "UNPROVEN" "tailscale nonzero overrides Running"
-  assert-eq $checks.2.status "UNPROVEN" "tailscale nonzero cannot establish Self"
+  assert-eq (named-observation $checks "Tailscale backend").status "UNPROVEN" "tailscale nonzero overrides Running"
+  assert-eq (named-observation $checks "Tailscale self hostname").status "UNPROVEN" "tailscale nonzero cannot establish Self"
   let ctx = { home: $tmp, config_home: $tmp, uid: "" }
   let fixture = {
     PATH: $bin
@@ -279,10 +284,15 @@ exit 1' | save $tailscale
     STATUS: ({ vaultId: "v", vaultPath: $alias } | to json)
   }
   let valid = (with-env $fixture { orion-obsidian-observations $ctx })
-  assert-eq ($valid | skip 1 | first 3 | get status) ["PASS" "PASS" "PASS"] "valid lists and canonical vault alias"
+  let vault_checks = ["Obsidian login" "SecondBrain sync mapping" "Obsidian vault status"]
+  for name in $vault_checks {
+    assert-eq (named-observation $valid $name).status "PASS" $"($name) with valid lists and canonical vault alias"
+  }
   for body in ["" "null" "{}" '{"vaults":null}' '{"vaults":[{"id":null}]}'] {
     let invalid = (with-env ($fixture | merge { REMOTE: $body, LOCAL: $body, STATUS: $body }) { orion-obsidian-observations $ctx })
-    assert-eq ($invalid | skip 1 | first 3 | get status) ["UNPROVEN" "UNPROVEN" "UNPROVEN"] "invalid vault lists"
+    for name in $vault_checks {
+      assert-eq (named-observation $invalid $name).status "UNPROVEN" $"($name) with invalid vault lists"
+    }
   }
   for status in [
     null {}
@@ -292,7 +302,7 @@ exit 1' | save $tailscale
     { vaultId: "v", vaultPath: $tmp }
   ] {
     let wrong = (with-env ($fixture | update STATUS ($status | to json)) { orion-obsidian-observations $ctx })
-    assert-eq $wrong.3.status "UNPROVEN" "invalid or mismatched vault status"
+    assert-eq (named-observation $wrong "Obsidian vault status").status "UNPROVEN" "invalid or mismatched vault status"
   }
 
   let noctalia = ($bin | path join "noctalia")
@@ -303,15 +313,19 @@ exit 0' | save $noctalia
   let non_record_cfg = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "lockscreen = \"bad\"\ntheme = \"bad\"\n" } {
     workstation-noctalia-config-observations false
   })
-  assert-eq ($non_record_cfg | get status) ["UNPROVEN" "SKIP"] "non-record lockscreen and theme tables do not crash"
   let non_record_templates = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "[theme]\ntemplates = []\n" } {
     workstation-noctalia-config-observations false
   })
-  assert-eq ($non_record_templates | get status) ["UNPROVEN" "SKIP"] "non-record theme.templates does not crash"
+  for checks in [$non_record_cfg $non_record_templates] {
+    assert-eq (named-observation $checks "Noctalia lock posture").status "UNPROVEN" "non-record lock settings"
+    assert-eq (named-observation $checks "Noctalia community template selection").status "SKIP" "non-record theme settings"
+  }
   let binary_cfg = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "\\377\\376" } {
     workstation-noctalia-config-observations false
   })
-  assert-eq ($binary_cfg | get status) ["FAIL" "FAIL"] "binary noctalia config stdout fails cleanly"
+  for name in ["Noctalia lock posture" "Noctalia community template selection"] {
+    assert-eq (named-observation $binary_cfg $name).status "FAIL" $"($name) with binary config"
+  }
 }
 
 def test-t3-connect-status [tmp: string] {
@@ -322,8 +336,8 @@ def test-t3-connect-status [tmp: string] {
   assert-eq $missing_t3_cli.status "UNPROVEN" "missing t3 cli"
 
   let stub_bin = $env.NIXCONF_DOCTOR_T3_STUB_BIN
-  let argv_log = ($tmp | path join "doctor-t3-argv.log")
-  let t3_dir = ($tmp | path join "doctor-t3-state")
+  let argv_log = ($tmp | path join "doctor-t3-argv.json")
+  let t3_dir = ($tmp | path join "doctor t3 state")
   let run_connect = { |out, err, rc|
     with-env {
       PATH: $"($stub_bin):($env.PATH)"
@@ -369,7 +383,7 @@ def test-t3-connect-status [tmp: string] {
   }
   let connect_reachable = (do $run_connect ($base_status | to json) "" 0)
   assert-eq $connect_reachable.status "PASS" "connect reachable pass"
-  assert-eq (open --raw $argv_log | str trim) $"connect status --base-dir ($t3_dir) --json" "connect argv"
+  assert-eq (open $argv_log) ["connect" "status" "--base-dir" $t3_dir "--json"] "connect argv"
   assert-eq (do $run_connect ($base_status | upsert linkMode "publish_only" | upsert reachability null | to json) "" 0).status "PASS" "connect publish_only pass"
   assert-eq (do $run_connect ($base_status | upsert revoked true | upsert reachability null | to json) "" 0).status "FAIL" "connect revoked fail"
   assert-eq (do $run_connect ($base_status | upsert desired false | upsert reachability null | to json) "" 0).status "FAIL" "connect undesired linked fail"
@@ -493,27 +507,30 @@ def test-community-theme-formats [tmp: string] {
   $lazygit_valid | save --force ($lg_cfg_home | path join "lazygit" "config.yml")
   $lazygit_valid | save --force ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
   let lg_ok = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
-  assert-eq ($lg_ok | first).status "PASS" "lazygit valid root passes"
-  assert-eq ($lg_ok | get 1).status "PASS" "lazygit valid projection passes"
+  assert-eq (named-observation $lg_ok "Lazygit theme root").status "PASS" "lazygit valid root passes"
+  assert-eq (named-observation $lg_ok "Lazygit theme projection").status "PASS" "lazygit valid projection passes"
 
   for invalid in [$lazygit_non_string "7"] {
     $invalid | save --force ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
     let rejected = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
-    assert-eq ($rejected | get status) ["FAIL" "FAIL"] "lazygit rejects non-string colors and scalar themes"
+    for name in ["Lazygit theme root" "Lazygit theme projection"] {
+      assert-eq (named-observation $rejected $name).status "FAIL" $"($name) rejects non-string colors and scalar themes"
+    }
   }
   let lazygit_unresolved = ($lazygit_valid + "# {{ colors.primary.default.hex }}\n")
   $lazygit_unresolved | save --force ($lg_cfg_home | path join "lazygit" "config.yml")
   $lazygit_unresolved | save --force ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
   let lg_unresolved = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
-  assert-eq ($lg_unresolved | first).status "FAIL" "lazygit root rejects unresolved rendered theme even when equal"
-  assert-eq ($lg_unresolved | get 1).status "FAIL" "lazygit projection rejects unresolved theme"
+  assert-eq (named-observation $lg_unresolved "Lazygit theme root").status "FAIL" "lazygit root rejects unresolved rendered theme even when equal"
+  assert-eq (named-observation $lg_unresolved "Lazygit theme projection").status "FAIL" "lazygit projection rejects unresolved theme"
 
   rm ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
   run-external "ln" "-s" ($lg_cfg_home | path join "lazygit" "config.yml") ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
   $lazygit_valid | save --force ($lg_cfg_home | path join "lazygit" "config.yml")
   let lg_symlink = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
-  assert-eq ($lg_symlink | first).status "FAIL" "lazygit symlink theme fails root check"
-  assert-true (($lg_symlink | first).detail | str contains "regular non-symlink") "lazygit symlink theme reports symlink instead of invalid YAML"
+  let lg_root = (named-observation $lg_symlink "Lazygit theme root")
+  assert-eq $lg_root.status "FAIL" "lazygit symlink theme fails root check"
+  assert-true ($lg_root.detail | str contains "regular non-symlink") "lazygit symlink theme reports symlink instead of invalid YAML"
 
   let mutable_cfg_home = ($tmp | path join "mutable-root-symlinks")
   mkdir ($mutable_cfg_home | path join "bat") ($mutable_cfg_home | path join "yazi") ($mutable_cfg_home | path join "zed")
@@ -527,14 +544,17 @@ def test-community-theme-formats [tmp: string] {
   let bat_symlink = (workstation-bat-observations [{ id: "bat", observed: true, current: true }] {
     config_home: $mutable_cfg_home, bat_theme: "", bat_config_path: ""
   })
-  assert-eq ($bat_symlink | first).status "FAIL" "bat symlink config fails"
-  assert-true (($bat_symlink | first).detail | str contains "regular non-symlink") "bat symlink reports non-regular file"
+  let bat_root = (named-observation $bat_symlink "Bat theme selector")
+  assert-eq $bat_root.status "FAIL" "bat symlink config fails"
+  assert-true ($bat_root.detail | str contains "regular non-symlink") "bat symlink reports non-regular file"
   let yazi_symlink = (workstation-yazi-observations [{ id: "yazi", observed: true, current: true }] $mutable_cfg_home)
-  assert-eq ($yazi_symlink | first).status "FAIL" "yazi symlink theme.toml fails"
-  assert-true (($yazi_symlink | first).detail | str contains "regular non-symlink") "yazi symlink reports non-regular file"
+  let yazi_root = (named-observation $yazi_symlink "Yazi flavor selector")
+  assert-eq $yazi_root.status "FAIL" "yazi symlink theme.toml fails"
+  assert-true ($yazi_root.detail | str contains "regular non-symlink") "yazi symlink reports non-regular file"
   let zed_symlink = (workstation-zed-observations [{ id: "zed", observed: true, current: true }] $mutable_cfg_home)
-  assert-eq ($zed_symlink.checks | first).status "FAIL" "zed symlink settings.json fails"
-  assert-true (($zed_symlink.checks | first).detail | str contains "regular non-symlink") "zed symlink reports non-regular file"
+  let zed_root = (named-observation $zed_symlink.checks "Zed theme selector")
+  assert-eq $zed_root.status "FAIL" "zed symlink settings.json fails"
+  assert-true ($zed_root.detail | str contains "regular non-symlink") "zed symlink reports non-regular file"
 }
 
 def test-community-cache-contract [] {
@@ -640,25 +660,21 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-true (qt-theme-valid $qt) "qt valid"
   assert-true (qtct-settings-valid $qt5_settings $qt5_color_path 5) "qt5ct live fixture valid"
   assert-true (qtct-settings-valid $qt6_settings $qt6_color_path 6) "qt6ct live fixture valid"
-  let qt5_base = $"[Appearance]\ncolor_scheme_path=($qt5_color_path)\ncustom_palette=true\nicon_theme=WhiteSur\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\nfixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"\ngeneral=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n"
-  let qt6_base = $"[Appearance]\ncolor_scheme_path=($qt6_color_path)\ncustom_palette=true\nicon_theme=WhiteSur\nstandard_dialogs=xdgdesktopportal\nstyle=Fusion\n\n[Fonts]\nfixed=\"Sarasa Term J,12,-1,5,400,0,0,0,0,0,0,0,0,0,100,1\"\ngeneral=\"Sarasa Gothic J,12,-1,5,400,0,0,0,0,0,0,0,0,0,100,1\"\n"
-  assert-true (qtct-settings-valid $qt5_base $qt5_color_path 5) "qt5ct base fixture valid"
-  assert-true (qtct-settings-valid $qt6_base $qt6_color_path 6) "qt6ct base fixture valid"
-  assert-true (qtct-settings-valid (replace-required $qt6_base "J,12," "J,12.0,") $qt6_color_path 6) "qt6ct decimal font size valid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_base "J,12," "J,10,") $qt6_color_path 6)) "qt6ct wrong font size invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_base "400,0,0,0,0,0,0,0,0,0,100,1" "400,0,0,0,0,0") $qt6_color_path 6)) "qt6ct truncated font tuple invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_base ",400," ",50,") $qt6_color_path 6)) "qt6ct extended tuple rejects legacy weight 50"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_base ",12,-1," ",12,24,") $qt6_color_path 6)) "qt6ct bad pixel size invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_base "100,1\"" "100,1,Bold\"") $qt6_color_path 6)) "qt6ct extra style invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_base ",50," ",400,") $qt5_color_path 5)) "qt5ct rejects OpenType weight 400"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_base "style=Fusion" "style=kvantum") $qt5_color_path 5)) "qt5ct wrong style invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_base "custom_palette=true" "custom_palette=false") $qt5_color_path 5)) "qt5ct custom_palette false invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_base "icon_theme=WhiteSur" "icon_theme=Adwaita") $qt5_color_path 5)) "qt5ct wrong icon_theme invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_base "standard_dialogs=xdgdesktopportal" "standard_dialogs=default") $qt5_color_path 5)) "qt5ct wrong dialogs invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_base "fixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"" "fixed=\"monospace,12,-1,5,50,0,0,0,0,0\"") $qt5_color_path 5)) "qt5ct wrong fixed font invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_base "general=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n" "") $qt5_color_path 5)) "qt5ct missing general font invalid"
-  assert-true (not (qtct-settings-valid $qt5_base $qt6_color_path 5)) "qt5ct cross-version color path invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_base "style=Fusion\n\n[Fonts]" "style=Fusion\nstyle=Fusion\n\n[Fonts]") $qt5_color_path 5)) "qt5ct duplicate key invalid"
+  assert-true (qtct-settings-valid (replace-required $qt6_settings "J,12," "J,12.0,") $qt6_color_path 6) "qt6ct decimal font size valid"
+  assert-true (not (qtct-settings-valid (replace-required $qt6_settings "J,12," "J,10,") $qt6_color_path 6)) "qt6ct wrong font size invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt6_settings "400,0,0,0,0,0,0,0,0,0,100,1" "400,0,0,0,0,0") $qt6_color_path 6)) "qt6ct truncated font tuple invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt6_settings ",400," ",50,") $qt6_color_path 6)) "qt6ct extended tuple rejects legacy weight 50"
+  assert-true (not (qtct-settings-valid (replace-required $qt6_settings ",12,-1," ",12,24,") $qt6_color_path 6)) "qt6ct bad pixel size invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt6_settings "100,1\"" "100,1,Bold\"") $qt6_color_path 6)) "qt6ct extra style invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt5_settings ",50," ",400,") $qt5_color_path 5)) "qt5ct rejects OpenType weight 400"
+  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "style=Fusion" "style=kvantum") $qt5_color_path 5)) "qt5ct wrong style invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "custom_palette=true" "custom_palette=false") $qt5_color_path 5)) "qt5ct custom_palette false invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "icon_theme=WhiteSur" "icon_theme=Adwaita") $qt5_color_path 5)) "qt5ct wrong icon_theme invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "standard_dialogs=xdgdesktopportal" "standard_dialogs=default") $qt5_color_path 5)) "qt5ct wrong dialogs invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "fixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"" "fixed=\"monospace,12,-1,5,50,0,0,0,0,0\"") $qt5_color_path 5)) "qt5ct wrong fixed font invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "general=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n" "") $qt5_color_path 5)) "qt5ct missing general font invalid"
+  assert-true (not (qtct-settings-valid $qt5_settings $qt6_color_path 5)) "qt5ct cross-version color path invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "style=Fusion\n\n[Fonts]" "style=Fusion\nstyle=Fusion\n\n[Fonts]") $qt5_color_path 5)) "qt5ct duplicate key invalid"
 
   assert-true (starship-theme-valid $starship) "starship valid"
   for bad_starship in [7 "x" [] null { palettes: { noctalia: 123 } }] {
@@ -773,7 +789,7 @@ def test-receipt-bootstrap-and-live-projections [tmp: string] {
     state_home: $starship_state
     starship_config: ""
   })
-  assert-eq ($pinned_obs.tail_checks | get 1).status "FAIL" "unresolved placeholder in extra starship key fails"
+  assert-eq (named-observation $pinned_obs.tail_checks "Starship projection structure").status "FAIL" "unresolved placeholder in extra starship key fails"
 }
 
 def test-t3-providers-and-workstation-desktop [tmp: string] {

@@ -29,31 +29,37 @@ let
   orionSystemPackageNames = map packageName orion.config.environment.systemPackages;
   hasPackagePrefix = prefix: names: lib.any (name: lib.hasPrefix prefix name) names;
 
-  workstationConfigs = map (
-    { name, host }:
-    let
-      home = host.config.home-manager.users.jungblee;
-    in
-    {
-      inherit name;
-      nuConf = home.home.file."${home.xdg.configHome}/nushell/config.nu".source;
-      bashrc = home.home.file.".bashrc".source;
-    }
-  ) workstations;
-  orionNuConf = orionHome.home.file."${orionHome.xdg.configHome}/nushell/config.nu".source;
+  # Hosts can share rendered files. Exercise each distinct shell config once.
+  workstationHomes = map (entry: entry.host.config.home-manager.users.jungblee) workstations;
+  nuConfig = home: home.home.file."${home.programs.nushell.configDir}/config.nu".source;
+  bashrcs = lib.unique (
+    map (home: home.home.file.".bashrc".source) (workstationHomes ++ [ orionHome ])
+  );
 
   workstationResults =
     { name, host }:
     let
       home = host.config.home-manager.users.jungblee;
+      index = home.programs.nix-index;
       homePackageNames = packageNames home;
       systemPackageNames = map packageName host.config.environment.systemPackages;
     in
     [
       {
+        label = "${name} Nushell-only nix-index integration";
+        assertion =
+          index.enable
+          && index.enableNushellIntegration
+          && !index.enableBashIntegration
+          && !index.enableFishIntegration
+          && !index.enableZshIntegration;
+      }
+      {
         label = "${name} database-wrapped package ownership";
         assertion =
-          hasPackagePrefix "nix-index-with-full-db" homePackageNames
+          lib.hasPrefix "nix-index-with-full-db" (packageName index.package)
+          && builtins.elem index.package home.home.packages
+          && home.programs.nix-index-database.comma.enable
           && hasPackagePrefix "comma-with-db" homePackageNames
           && !builtins.elem "nix-index" homePackageNames
           && !builtins.elem "comma" homePackageNames
@@ -69,7 +75,8 @@ let
     {
       label = "Orion package-search exclusion";
       assertion =
-        !hasPackagePrefix "nix-index-with-" orionPackageNames
+        !orionHome.programs.nix-index.enable
+        && !hasPackagePrefix "nix-index-with-" orionPackageNames
         && !hasPackagePrefix "comma-with-db" orionPackageNames
         && !builtins.elem "nix-index" orionPackageNames
         && !builtins.elem "comma" orionPackageNames
@@ -86,22 +93,34 @@ if failed != [ ] then
   throw "Package-search contracts failed: ${lib.concatStringsSep ", " failed}"
 else
   pkgs.runCommand "package-search-contract" { } ''
-    ${lib.concatMapStringsSep "\n" (ws: ''
-      if ! ${pkgs.gnugrep}/bin/grep -Eq 'nix-index-with-full-db.*/etc/profile\.d/command-not-found\.nu' \
-        ${lib.escapeShellArg (toString ws.nuConf)}; then
-        echo "${ws.name} Nushell config must load nix-index command-not-found hook" >&2
-        exit 1
-      fi
-      if ${pkgs.gnugrep}/bin/grep -Fq -- 'command_not_found_handle' \
-        ${lib.escapeShellArg (toString ws.bashrc)}; then
-        echo "${ws.name} Bash config unexpectedly enables nix-index command-not-found" >&2
-        exit 1
-      fi
-    '') workstationConfigs}
-    if ${pkgs.gnugrep}/bin/grep -Eq 'command-not-found\.nu|nix-index' \
-      ${lib.escapeShellArg (toString orionNuConf)}; then
-      echo "Orion Nushell config unexpectedly includes nix-index" >&2
-      exit 1
-    fi
+    export HOME="$PWD/home"
+    mkdir -p "$HOME"
+
+    # Loading .bashrc catches both inline definitions and sourced handlers.
+    for bashrc in ${lib.escapeShellArgs bashrcs}; do
+      ${lib.getExe pkgs.bashInteractive} --noprofile --rcfile "$bashrc" -ic '
+        if declare -F command_not_found_handle; then
+          echo "Bash unexpectedly installed a command-not-found handler" >&2
+          exit 1
+        fi
+      '
+    done
+
+    # An empty HOME has no user index. Exercise the hook against the packaged DB.
+    ${lib.concatMapStringsSep "\n" (config: ''
+      ${lib.getExe pkgs.nushell} --no-config-file -c '
+        source ${config}
+        let suggestion = (do $env.config.hooks.command_not_found "hello")
+        if not ($suggestion | str contains "nixpkgs#hello") {
+          error make { msg: "Nushell could not find hello in the packaged index" }
+        }
+      '
+    '') (lib.unique (map nuConfig workstationHomes))}
+    ${lib.getExe pkgs.nushell} --no-config-file -c '
+      source ${nuConfig orionHome}
+      if $env.config.hooks.command_not_found? != null {
+        error make { msg: "Orion unexpectedly installed a command-not-found hook" }
+      }
+    '
     touch "$out"
   ''

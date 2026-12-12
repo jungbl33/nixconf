@@ -37,11 +37,6 @@ let
   hostSetupNamesByHost = lib.mapAttrs (_: map lib.getName) hostSetupPkgsByHost;
 
   hasCmd = hostName: cmdName: builtins.elem cmdName hostSetupNamesByHost.${hostName};
-  hostSetupPkgOutPath =
-    hostName: cmdName:
-    (lib.findFirst (
-      p: (lib.getName p) == cmdName
-    ) (throw "${hostName}: missing ${cmdName}") hostSetupPkgsByHost.${hostName}).outPath;
 
   hostAssertions =
     assert builtins.all (hostName: hasCmd hostName "host-setup") (builtins.attrNames hosts);
@@ -54,9 +49,6 @@ let
     assert hasCmd "neumann" "host-setup-gui-apps";
     assert hasCmd "torvalds" "host-setup-gui-apps";
     assert hasCmd "turing" "host-setup-gui-apps";
-    assert
-      hostSetupPkgOutPath "orion" "host-setup-onepassword"
-      != hostSetupPkgOutPath "torvalds" "host-setup-onepassword";
     assert hasCmd "torvalds" "host-setup-fingerprint";
     assert !hasCmd "orion" "host-setup-fingerprint";
     assert !hasCmd "neumann" "host-setup-fingerprint";
@@ -82,6 +74,11 @@ let
       paths = hostSetupPkgsByHost.${hostName};
     };
   hostBins = lib.mapAttrs (hostName: _: hostBinFor hostName) hosts;
+
+  homePackage =
+    host: name:
+    lib.findFirst (pkg: lib.getName pkg == name) (throw "Missing ${name} for host-setup probes")
+      host.config.home-manager.users.jungblee.home.packages;
 
   mockOpStub = pkgs.writeShellScriptBin "op" ''
     if [ "''${1:-}" = "account" ]; then
@@ -131,6 +128,16 @@ pkgs.runCommand "host-setup-contract"
       pkgs.gnugrep
       pkgs.python3
     ];
+    PROBE_BINS = builtins.toJSON (
+      lib.mapAttrs (_: pkg: "${lib.getBin pkg}/bin") {
+        inherit (torvalds.pkgs) tailscale openssh fprintd;
+        inherit (neumann.pkgs) flatpak;
+        inherit (orion.pkgs) _1password-cli systemd;
+        claude = homePackage torvalds "claude-code";
+        t3 = homePackage orion "t3code";
+      }
+    );
+    ORION_HOME = orion.config.home-manager.users.jungblee.home.homeDirectory;
   }
   ''
     ${lib.concatMapStringsSep "\n" mkHostCheck [

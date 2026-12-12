@@ -33,7 +33,7 @@ pkgs.runCommand "nixconf-doctor-syntax"
     mkdir -p doctor-no-t3-bin doctor-t3-stub-bin
     cat > doctor-t3-stub-bin/t3 <<'SH'
     #!/bin/sh
-    printf '%s\n' "$*" > "$DOCTOR_T3_ARGV_LOG"
+    "$NIXCONF_JQ_EXE" -cn --args '$ARGS.positional' -- "$@" > "$DOCTOR_T3_ARGV_LOG" || exit 1
     if [ -n "''${DOCTOR_T3_ERR:-}" ]; then
       printf '%s\n' "$DOCTOR_T3_ERR" >&2
     fi

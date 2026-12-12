@@ -41,13 +41,18 @@ test_dispatcher() {
     env HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup status --bogus
 
   # Test aggregate `host-setup status` / `host-setup --status` with isolated stubs.
-  local status_stub_dir="$PWD/status-stubs"
+  local status_stub_dir="$PWD/status-stubs" name
   mkdir -p "$status_stub_dir"
-  printf '#!%s\n# host-setup: Alpha stub\n[ "$1" = "--status" ] && echo "alpha ok"\nexit 0\n' \
-    "$RUNTIME_SHELL" > "$status_stub_dir/host-setup-alpha"
-  printf '#!%s\n# host-setup: Beta stub\n[ "$1" = "--status" ] && echo "beta ok"\nexit 0\n' \
-    "$RUNTIME_SHELL" > "$status_stub_dir/host-setup-beta"
-  chmod +x "$status_stub_dir/host-setup-alpha" "$status_stub_dir/host-setup-beta"
+  for name in alpha beta; do
+    printf '#!%s\n# host-setup: %s stub\n' "$RUNTIME_SHELL" "$name" > "$status_stub_dir/host-setup-$name"
+    cat >> "$status_stub_dir/host-setup-$name" <<'SH'
+if [[ $# != 1 || $1 != --status ]]; then
+  echo "$0 expected exactly --status" >&2
+  exit 99
+fi
+SH
+    chmod +x "$status_stub_dir/host-setup-$name"
+  done
 
   local status_ok_out status_flag_out status_fail_out
   status_ok_out="$(HOME="$home_dir" PATH="$status_stub_dir" "$TORVALDS_BIN/host-setup" status)"
@@ -56,9 +61,7 @@ test_dispatcher() {
   grep -Fq -- '[PASS] host-setup-alpha' <<<"$status_ok_out"
   grep -Fq -- '[PASS] host-setup-beta' <<<"$status_ok_out"
 
-  printf '#!%s\n# host-setup: Alpha failing stub\n[ "$1" = "--status" ] && echo "alpha missing"\nexit 1\n' \
-    "$RUNTIME_SHELL" > "$status_stub_dir/host-setup-alpha"
-  chmod +x "$status_stub_dir/host-setup-alpha"
+  echo 'exit 1' >> "$status_stub_dir/host-setup-alpha"
   if status_fail_out="$(HOME="$home_dir" PATH="$status_stub_dir" "$TORVALDS_BIN/host-setup" status)"; then
     echo "host-setup status succeeded with a failing stub" >&2
     exit 1
@@ -135,16 +138,20 @@ test_ai_and_gh() {
   test "$default_agy_rc" -eq 1
   grep -Fq -- 'agy CLI:   not signed in' <<<"$default_agy_out"
 
-  printf '#!%s\nexit 1\n' "$RUNTIME_SHELL" > "$agy_home/bin/agy-unauth"
-  chmod +x "$agy_home/bin/agy-unauth"
-  expect_exit 1 "torvalds: host-setup-ai --agy --status (unauthenticated)" \
-    env HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/agy-unauth" \
-    host-setup-ai --agy --status
   printf '#!%s\n[ "$1" = "usage" ] && exit 0\nexit 1\n' \
     "$RUNTIME_SHELL" > "$agy_home/bin/agy"
   chmod +x "$agy_home/bin/agy"
+  expect_exit 1 "torvalds: host-setup-ai --agy --status (missing T3 token)" \
+    env HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/agy" \
+    host-setup-ai --agy --status
+
   mkdir -p "$agy_home/home/.t3/userdata/providers/antigravity/inst1/antigravity-acp"
   printf 'tok\n' > "$agy_home/home/.t3/userdata/providers/antigravity/inst1/antigravity-acp/antigravity-oauth-token"
+  printf '#!%s\nexit 1\n' "$RUNTIME_SHELL" > "$agy_home/bin/agy-unauth"
+  chmod +x "$agy_home/bin/agy-unauth"
+  expect_exit 1 "torvalds: host-setup-ai --agy --status (unauthenticated CLI with T3 token)" \
+    env HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/agy-unauth" \
+    host-setup-ai --agy --status
   HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/agy" \
     host-setup-ai --agy --status >/dev/null
   rm -rf "$agy_home"
@@ -203,15 +210,16 @@ test_onepassword_agent() {
 
 test_status_probes() {
   python3 - "$PWD/status-probes" <<'PY'
+import json
 import os
 from pathlib import Path
-import re
-import shlex
 import socket
 import subprocess
 import sys
 
 work = Path(sys.argv[1])
+orion_work = work / "orion"
+probe_bins = json.loads(os.environ["PROBE_BINS"])
 stubs = work / "bin"
 stubs.mkdir(parents=True)
 home = work / "home"
@@ -219,20 +227,25 @@ home = work / "home"
 with socket.socket(socket.AF_UNIX) as agent:
     agent.bind(str(home / ".1password/agent.sock"))
 
-def stub(name, script):
-    path = stubs / name
+def stub(name, script, directory=stubs):
+    path = directory / name
     path.write_text(f"#!{os.environ['RUNTIME_SHELL']}\n{script}\n")
     path.chmod(0o700)
 
-def wrapper(name):
-    host = "NEUMANN_BIN" if name == "sober" else "TORVALDS_BIN"
-    source = (Path(os.environ[host]) / f"host-setup-{name}").read_text()
-    assert 'export PATH="' in source
-    source = source.replace('export PATH="', f'export PATH="{stubs}:', 1)
-    if name == "ai":
-        source, count = re.subn(r"^(?:export )?CLAUDE_BIN=.*$", f"CLAUDE_BIN={shlex.quote(str(stubs / 'claude'))}", source, flags=re.M)
-        assert count == 1
-    path = work / name
+def wrapper(name, *dependencies, host="TORVALDS_BIN"):
+    # Redirect dependencies in the installed application, independent of
+    # how writeShellApplication quotes or exports PATH and runtimeEnv.
+    installed = Path(os.environ[host]) / f"host-setup-{name}"
+    source = installed.read_text()
+    for dependency in dependencies:
+        directory = probe_bins[dependency]
+        assert directory in source, f"cannot isolate {dependency} in {installed}"
+        source = source.replace(directory, str(stubs))
+    root = work
+    if host == "ORION_BIN":
+        root = orion_work
+        source = source.replace(os.environ["ORION_HOME"], str(root))
+    path = root / installed.name
     path.write_text(source)
     path.chmod(0o700)
     return path
@@ -245,7 +258,7 @@ def check(exe, args, expected, **flags):
 
 stub("tailscale", """echo '{"BackendState":"Running","Self":{"HostName":"torvalds"}}'
 exit "$STATUS_RC" """)
-tailscale = wrapper("tailscale")
+tailscale = wrapper("tailscale", "tailscale")
 check(tailscale, ["--status"], 0, STATUS_RC="0")
 assert "Unavailable" in check(tailscale, ["--status"], 1, STATUS_RC="1")
 
@@ -253,7 +266,7 @@ stub("claude", """
 if [ "$2" = login ]; then touch "$HOME/login"; exit 0; fi
 echo "$CLAUDE_STATUS"
 exit "$STATUS_RC" """)
-ai = wrapper("ai")
+ai = wrapper("ai", "claude")
 signed_in = '{"loggedIn":true,"authMethod":"fixture"}'
 check(ai, ["--claude", "--status"], 0, STATUS_RC="0", CLAUDE_STATUS=signed_in)
 check(ai, ["--claude"], 0, STATUS_RC="0", CLAUDE_STATUS=signed_in)
@@ -265,14 +278,14 @@ for rc, payload in [("1", signed_in), ("0", '{"loggedIn":"true"}')]:
 
 stub("ssh-add", 'echo "$EXPECTED_SIGNING_KEY"; exit "$SSH_RC"')
 stub("op", """echo '[{"shorthand":"fixture"}]'; exit "$OP_RC" """)
-onepassword = wrapper("onepassword")
+onepassword = wrapper("onepassword", "openssh")
 check(onepassword, ["--status"], 0, SSH_RC="0", OP_RC="0")
 assert "unknown" in check(onepassword, ["--status"], 1, SSH_RC="1", OP_RC="0")
 assert "not connected" in check(onepassword, ["--status"], 1, SSH_RC="0", OP_RC="1")
 
 stub("fprintd-list", 'test -f "$HOME/enrolled" || exit 1; echo "- #0: right-index-finger"')
 stub("fprintd-enroll", 'touch "$HOME/enrolled"')
-fingerprint = wrapper("fingerprint")
+fingerprint = wrapper("fingerprint", "fprintd")
 check(fingerprint, [], 1)
 assert not (home / "enrolled").exists()
 check(fingerprint, ["--force"], 0)
@@ -284,40 +297,34 @@ case "$1" in
   info) exit "$INFO_RC" ;;
   *) exit 99 ;;
 esac""")
-sober = wrapper("sober")
+sober = wrapper("sober", "flatpak", host="NEUMANN_BIN")
 check(sober, ["--status"], 0, REMOTE="flathub", REMOTE_RC="0", INFO_RC="0")
 check(sober, ["--status"], 1, REMOTE="flathub", REMOTE_RC="0", INFO_RC="1")
 assert "missing" in check(sober, ["--status"], 1, REMOTE="other", REMOTE_RC="0", INFO_RC="0")
 assert "unobservable" in check(sober, ["--status"], 1, REMOTE="flathub", REMOTE_RC="1", INFO_RC="0")
 
 # Exercise built Orion host-setup wrappers (obsidian-sync, onepassword, t3-pair).
-orion_work = work / "orion"
-orion_stubs = orion_work / "bin"
-orion_stubs.mkdir(parents=True)
+orion_bin = orion_work / ".local/bin"
+orion_bin.mkdir(parents=True)
 orion_calls = orion_work / "calls"
-orion_auth = orion_work / "auth-token"
+orion_auth = orion_work / ".config/obsidian-headless/auth_token"
+orion_auth.parent.mkdir(parents=True)
 orion_auth.write_text("fixture\n")
 orion_enrolled = orion_work / "op-enrolled"
 
-def orion_stub(name, script):
-    path = orion_stubs / name
-    path.write_text(f"#!{os.environ['RUNTIME_SHELL']}\n{script}\n")
-    path.chmod(0o700)
-    return path
-
-ob_stub = orion_stub("ob", """
+stub("ob", """
 echo "$1" >> "$ORION_CALLS"
 case "$1" in
   sync-status) exit "$STATUS_RC" ;;
   sync-list-remote|sync-setup) exit 0 ;;
   *) exit 99 ;;
-esac""")
-t3_stub = orion_stub("t3", 'if [ "$1 $2" = "connect status" ]; then exit 19; fi; exit 0')
-orion_stub("systemctl", """
+esac""", orion_bin)
+stub("t3", 'if [ "$1 $2" = "connect status" ]; then exit 19; fi; exit 0')
+stub("systemctl", """
 echo "$2" >> "$ORION_CALLS"
 if [ "$2" = "$FAIL_STEP" ]; then exit 17; fi
 exit 0""")
-orion_stub("op", """
+stub("op", """
 case "$1 $2" in
   "account add") touch "$ORION_ENROLLED" ;;
   "account list")
@@ -328,18 +335,6 @@ case "$1 $2" in
     fi ;;
   *) exit 99 ;;
 esac""")
-
-def orion_wrapper(name, env_overrides):
-    source = (Path(os.environ["ORION_BIN"]) / f"host-setup-{name}").read_text()
-    assert 'export PATH="' in source
-    source = source.replace('export PATH="', f'export PATH="{orion_stubs}:', 1)
-    for key, val in env_overrides.items():
-        source, count = re.subn(rf"^(?:export )?{key}=.*$", f"export {key}={shlex.quote(str(val))}", source, flags=re.M)
-        assert count == 1, (name, key, count)
-    path = orion_work / f"host-setup-{name}"
-    path.write_text(source)
-    path.chmod(0o700)
-    return path
 
 def run_orion(exe, args, expected, stdin_text="", **flags):
     env = {
@@ -354,12 +349,7 @@ def run_orion(exe, args, expected, stdin_text="", **flags):
     assert result.returncode == expected, (exe, args, flags, result)
     return result
 
-obs_sync = orion_wrapper("obsidian-sync", {
-    "HOME_DIR": orion_work,
-    "OB_BIN": ob_stub,
-    "AUTH_TOKEN": orion_auth,
-    "VAULT_PATH": orion_work / "vault",
-})
+obs_sync = wrapper("obsidian-sync", "systemd", host="ORION_BIN")
 for err_rc in ("1", "2", "70"):
     orion_calls.write_text("")
     run_orion(obs_sync, [], int(err_rc), STATUS_RC=err_rc)
@@ -374,13 +364,13 @@ for step in ("cat", "reset-failed", "restart", "status"):
     run_orion(obs_sync, [], 17, STATUS_RC="0", FAIL_STEP=step)
     assert "sync-setup" not in orion_calls.read_text().splitlines()
 
-orion_op = orion_wrapper("onepassword", {})
+orion_op = wrapper("onepassword", "_1password-cli", host="ORION_BIN")
 run_orion(orion_op, [], 1, SHORTHAND="other")
 assert orion_enrolled.exists()
 orion_enrolled.unlink()
 run_orion(orion_op, [], 0, SHORTHAND="my")
 
-orion_pair = orion_wrapper("t3-pair", {"T3_BIN": t3_stub, "T3_STATE": orion_work / "t3"})
+orion_pair = wrapper("t3-pair", "systemd", "t3", host="ORION_BIN")
 run_orion(orion_pair, ["--status"], 19)
 PY
 }
