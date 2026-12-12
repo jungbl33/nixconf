@@ -186,7 +186,7 @@ run_status() {
   local notify_age="$3"
   local mail_age="$4"
 
-  local live_enrolled="$HOST_ENROLLED"
+  local live_enrolled="unknown"
   if [[ -f "$enrollment_file" ]] && command -v nix-instantiate >/dev/null 2>&1; then
     local hosts_json=""
     if hosts_json="$(eval_enrollment_hosts_json "$enrollment_file")"; then
@@ -195,8 +195,6 @@ run_status() {
       else
         live_enrolled="false"
       fi
-    else
-      live_enrolled="unknown"
     fi
   fi
 
@@ -236,7 +234,13 @@ run_status() {
     return 0
   fi
 
-  if [[ "$live_enrolled" != "true" ]]; then
+  if [[ ! -d "$rules_dir" ]]; then
+    printf "\nNext: set NH_FLAKE to your nixconf checkout (missing %s) and re-run 'host-setup fastmail --status'.\n" \
+      "$rules_dir"
+  elif [[ "$live_enrolled" == "unknown" ]]; then
+    printf "\nNext: verify %s evaluates cleanly with nix-instantiate, then re-run 'host-setup fastmail --status'.\n" \
+      "$enrollment_file"
+  elif [[ "$live_enrolled" == "false" ]]; then
     printf "\nNext: run 'host-setup age-key' on %s, add '%s = \"age1...\";' to %s, then rekey and nh os switch.\n" \
       "$HOST_NAME" "$HOST_NAME" "$enrollment_file"
   elif [[ ! -s "$notify_age" || ! -s "$mail_age" ]]; then

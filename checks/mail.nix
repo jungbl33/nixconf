@@ -39,17 +39,63 @@ let
     }
   ) workstations;
 
-  rules = import ../roles/jungblee-workstation/fastmail-agenix-rules.nix;
-  enrolledHostKeys = builtins.attrValues (import ../roles/jungblee-workstation/fastmail-enrollment.nix)
-  .hosts;
-  validEnrollmentRecipients =
-    recipients:
-    let
-      ageRecipients = lib.unique (builtins.filter (lib.hasPrefix "age1") recipients);
-    in
-    builtins.all (k: builtins.isString k && lib.hasPrefix "age1" k) enrolledHostKeys
-    && builtins.all (k: builtins.elem k ageRecipients) enrolledHostKeys
-    && builtins.any (k: !(builtins.elem k enrolledHostKeys)) ageRecipients;
+  evalFastmailSecrets =
+    extraArgs:
+    (import ../roles/jungblee-workstation/fastmail-secrets.nix (
+      {
+        agenixNixosModule = { };
+        userName = "jungblee";
+      }
+      // extraArgs
+    ))
+      {
+        config = torvalds.config;
+        inherit lib pkgs;
+      };
+  syntheticHostKey = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq96320k";
+  syntheticRecoveryKey = "age1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz3j2r8w";
+  hasAssertionFailure =
+    needle: evaluated:
+    builtins.any (entry: !entry.assertion && lib.hasInfix needle entry.message) evaluated.assertions;
+  liveSecretsEval = evalFastmailSecrets { };
+  nonAgeRecipientRejected =
+    hasAssertionFailure "independent administrator age recovery recipient"
+      (evalFastmailSecrets {
+        enrollmentData = {
+          hosts.torvalds = syntheticHostKey;
+        };
+        rules = {
+          "fastmail-jmap-notify.age".publicKeys = [
+            syntheticHostKey
+            syntheticRecoveryKey
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
+          ];
+          "fastmail-jmap-mail.age".publicKeys = [
+            syntheticHostKey
+            syntheticRecoveryKey
+          ];
+        };
+      });
+  missingRecoveryRejected =
+    hasAssertionFailure "independent administrator age recovery recipient"
+      (evalFastmailSecrets {
+        enrollmentData = {
+          hosts.torvalds = syntheticHostKey;
+        };
+        rules = {
+          "fastmail-jmap-notify.age".publicKeys = [ syntheticHostKey ];
+          "fastmail-jmap-mail.age".publicKeys = [
+            syntheticHostKey
+            syntheticRecoveryKey
+          ];
+        };
+      });
+  halfProvisionedRejected =
+    hasAssertionFailure "requires both fastmail-jmap-notify.age and fastmail-jmap-mail.age"
+      (evalFastmailSecrets {
+        notifyFile = ./mail.nix;
+        mailFile = ./nonexistent-fastmail-mail.age;
+      });
 
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
@@ -110,11 +156,11 @@ let
   failures =
     workstationFailures
     ++ lib.optional (
-      !(validEnrollmentRecipients (rules."fastmail-jmap-notify.age".publicKeys or [ ]))
-    ) "fastmail-notify-rules-missing-host-or-recovery-key"
-    ++ lib.optional (
-      !(validEnrollmentRecipients (rules."fastmail-jmap-mail.age".publicKeys or [ ]))
-    ) "fastmail-mail-rules-missing-host-or-recovery-key";
+      !builtins.all (entry: entry.assertion) liveSecretsEval.assertions
+    ) "fastmail-secrets-live-assertions-failed"
+    ++ lib.optional (!nonAgeRecipientRejected) "fastmail-secrets-accepted-non-age1-recipient"
+    ++ lib.optional (!missingRecoveryRejected) "fastmail-secrets-accepted-missing-recovery-key"
+    ++ lib.optional (!halfProvisionedRejected) "fastmail-secrets-accepted-half-provisioned-age-pair";
 
   validatedNoctaliaConfig =
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
@@ -152,13 +198,15 @@ in
             rc=$?
             test "$rc" -eq 2
           fi
-          if HOME="$TMPDIR/fastmail-home" NH_FLAKE="$TMPDIR/missing" "$fastmail_setup" --status >/dev/null 2>&1; then
+          if HOME="$TMPDIR/fastmail-home" NH_FLAKE="$TMPDIR/missing" "$fastmail_setup" --status >"$TMPDIR/fastmail-status.out" 2>&1; then
             echo "host-setup-fastmail --status succeeded without tokens" >&2
             exit 1
           else
             rc=$?
             test "$rc" -eq 1
           fi
+          grep -Fq 'repo enrollment: unknown' "$TMPDIR/fastmail-status.out"
+          grep -Fq 'set NH_FLAKE to your nixconf checkout' "$TMPDIR/fastmail-status.out"
 
           # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
           grep -Fq 'jungblee/fastmail-jmap' ${validatedNoctaliaConfig}
