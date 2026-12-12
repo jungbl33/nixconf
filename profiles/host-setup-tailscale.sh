@@ -81,9 +81,9 @@ if [[ "$mode" == "status" && ( "$force" == "true" || "$saw_double_dash" == "true
   exit 2
 fi
 
-status_json="$(tailscale status --json 2>/dev/null || true)"
 backend_state="Unavailable"
-if [[ -n "$status_json" ]] && parsed_state="$(printf '%s\n' "$status_json" | jq -er '.BackendState // "Unknown"' 2>/dev/null)"; then
+if status_json="$(tailscale status --json 2>/dev/null)" \
+  && parsed_state="$(jq -ers 'select(length == 1) | .[0].BackendState | strings' 2>/dev/null <<<"$status_json")"; then
   backend_state="$parsed_state"
 else
   status_json=""

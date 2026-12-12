@@ -68,17 +68,23 @@ if [[ "$(id -u)" -eq 0 ]]; then
 fi
 
 if [[ "$mode" == "status" ]]; then
-  if flatpak remotes --user --columns=name 2>/dev/null | grep -qx 'flathub'; then
+  rc=0
+  if ! remotes="$(flatpak remotes --user --columns=name 2>/dev/null)"; then
+    printf 'Flathub user remote: unobservable (remote enumeration failed)\n'
+    rc=1
+  elif grep -qx 'flathub' <<<"$remotes"; then
     printf 'Flathub user remote: configured\n'
   else
     printf 'Flathub user remote: missing\n'
+    rc=1
   fi
-  if flatpak info --user "$app_id" >/dev/null 2>&1; then
-    flatpak info --user "$app_id"
-    exit 0
+  if info="$(flatpak info --user "$app_id" 2>/dev/null)"; then
+    printf '%s\n' "$info"
+  else
+    printf '%s: not installed\n' "$app_id"
+    rc=1
   fi
-  printf '%s: not installed\n' "$app_id"
-  exit 1
+  exit "$rc"
 fi
 
 if [[ "$mode" == "update" ]]; then

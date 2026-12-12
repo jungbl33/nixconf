@@ -77,10 +77,10 @@ codex_ok() {
   "$CODEX_BIN" login status </dev/null >/dev/null 2>&1
 }
 
-claude_ok() {
+claude_auth_method() {
   local json=""
-  json="$("$CLAUDE_BIN" auth status </dev/null 2>/dev/null || true)"
-  [[ -n "$json" ]] && jq -e '.loggedIn == true' >/dev/null 2>&1 <<<"$json"
+  json="$("$CLAUDE_BIN" auth status </dev/null 2>/dev/null)" || return 1
+  jq -ers 'select(length == 1 and .[0].loggedIn == true) | .[0].authMethod // "none"' 2>/dev/null <<<"$json"
 }
 
 agy_cli_ok() {
@@ -116,16 +116,11 @@ report_status() {
     fi
   fi
   if [[ "$want_claude" == "true" ]]; then
-    local claude_json="" logged_in="false" auth_method="none"
-    claude_json="$("$CLAUDE_BIN" auth status </dev/null 2>/dev/null || true)"
-    if [[ -n "$claude_json" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$claude_json"; then
-      logged_in="$(jq -r '.loggedIn // false' <<<"$claude_json")"
-      auth_method="$(jq -r '.authMethod // "none"' <<<"$claude_json")"
-    fi
-    if [[ "$logged_in" == "true" ]]; then
+    local auth_method=""
+    if auth_method="$(claude_auth_method)"; then
       printf 'claude:    logged in (authMethod=%s)\n' "$auth_method"
     else
-      printf 'claude:    not logged in (authMethod=%s)\n' "$auth_method"
+      printf 'claude:    login unconfirmed\n'
       ok=1
     fi
   fi
@@ -166,7 +161,7 @@ if [[ "$want_codex" == "true" ]] && { [[ "$force" == "true" ]] || ! codex_ok; };
   "$CODEX_BIN" login
 fi
 
-if [[ "$want_claude" == "true" ]] && { [[ "$force" == "true" ]] || ! claude_ok; }; then
+if [[ "$want_claude" == "true" ]] && { [[ "$force" == "true" ]] || ! claude_auth_method >/dev/null; }; then
   "$CLAUDE_BIN" auth login
 fi
 

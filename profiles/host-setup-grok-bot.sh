@@ -62,25 +62,30 @@ settings_file="$data_dir/settings.json"
 secrets_file="$config_dir/sand-secrets.json"
 
 check_status() {
-  local signed_in=false
-  if [[ -r "$status_file" ]] && jq -e '.signedIn == true' >/dev/null 2>&1 <"$status_file"; then
-    signed_in=true
-  elif [[ -r "$settings_file" && -s "$secrets_file" ]] \
-    && jq -e '(.activeAccountScope | type == "string") and (.activeAccountScope | length > 0)' >/dev/null 2>&1 <"$settings_file"; then
-    signed_in=true
+  local signed_in=absent
+  if [[ -e "$status_file" || -L "$status_file" ]]; then
+    signed_in="$(jq -ers '
+      select(length == 1) | .[0] | objects
+      | if has("signedIn") then (.signedIn == true | tostring) else "absent" end
+    ' "$status_file" 2>/dev/null)" || signed_in=false
   fi
 
-  local egress_state="unknown"
-  local settings_state="absent"
-  if [[ -e "$settings_file" ]]; then
-    if [[ -r "$settings_file" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <"$settings_file"; then
-      settings_state="valid"
-      egress_state="$(jq -r 'if has("egressTunnelEnabled") and (.egressTunnelEnabled != null) then (.egressTunnelEnabled | tostring) else "false" end' <"$settings_file")"
+  local egress_state="false (default; settings.json absent)"
+  if [[ -e "$settings_file" || -L "$settings_file" ]]; then
+    local settings=""
+    if settings="$(jq -ces 'select(length == 1) | .[0] | objects' "$settings_file" 2>/dev/null)"; then
+      if [[ "$signed_in" == absent && -s "$secrets_file" ]] \
+        && jq -e '.activeAccountScope | type == "string" and length > 0' >/dev/null <<<"$settings"; then
+        signed_in=true
+      fi
+      egress_state="$(jq -r '
+        if (has("egressTunnelEnabled") | not) or .egressTunnelEnabled == false then "false"
+        elif .egressTunnelEnabled == true then "true"
+        else "invalid" end
+      ' <<<"$settings")"
     else
-      settings_state="invalid"
+      egress_state="invalid"
     fi
-  else
-    egress_state="false (default; settings.json absent)"
   fi
 
   if [[ "$signed_in" == "true" ]]; then
@@ -93,15 +98,13 @@ check_status() {
   if [[ "$signed_in" != "true" ]]; then
     return 1
   fi
-  if [[ "$ROUTING_POLICY" == "off" ]]; then
-    if [[ "$settings_state" == "invalid" ]]; then
-      printf 'Warning: %s exists but is unreadable or not a JSON object; routing policy cannot be verified.\n' "$settings_file" >&2
-      return 1
-    fi
-    if [[ "$settings_state" == "valid" && "$egress_state" != "false" ]]; then
-      printf 'Warning: workstation Grok Bot routing must remain OFF (Settings -> Computer -> Your computer).\n'
-      return 1
-    fi
+  if [[ "$egress_state" == "invalid" ]]; then
+    printf 'Warning: cannot verify a boolean egressTunnelEnabled setting in %s.\n' "$settings_file" >&2
+    return 1
+  fi
+  if [[ "$ROUTING_POLICY" == "off" && "$egress_state" == "true" ]]; then
+    printf 'Warning: workstation Grok Bot routing must remain OFF (Settings -> Computer -> Your computer).\n'
+    return 1
   fi
   return 0
 }

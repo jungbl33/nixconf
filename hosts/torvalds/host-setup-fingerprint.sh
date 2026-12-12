@@ -126,11 +126,16 @@ case "$mode" in
     exec fprintd-verify -f "$finger" "$USER_NAME"
     ;;
   enroll)
-    enrolled="$(fprintd-list "$USER_NAME" 2>/dev/null || true)"
-    if [[ "$force" == "false" ]] && is_finger_enrolled "$enrolled" "$finger"; then
-      printf "Finger '%s' is already enrolled for %s:\n%s\n" "$finger" "$USER_NAME" "$enrolled"
-      printf 'Use --force to re-enroll or --verify to test.\n'
-      exit 0
+    if [[ "$force" == "false" ]]; then
+      if ! enrolled="$(fprintd-list "$USER_NAME")"; then
+        printf 'host-setup-fingerprint: cannot inspect enrolled fingers. Use --force to enroll anyway.\n' >&2
+        exit 1
+      fi
+      if is_finger_enrolled "$enrolled" "$finger"; then
+        printf "Finger '%s' is already enrolled for %s:\n%s\n" "$finger" "$USER_NAME" "$enrolled"
+        printf 'Use --force to re-enroll or --verify to test.\n'
+        exit 0
+      fi
     fi
     fprintd-enroll -f "$finger" "$USER_NAME"
     fprintd-list "$USER_NAME"

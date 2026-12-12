@@ -199,6 +199,98 @@ test_onepassword_agent() {
   rm -rf "$op_ws"
 }
 
+test_status_probes() {
+  python3 - "$PWD/status-probes" <<'PY'
+import os
+from pathlib import Path
+import re
+import shlex
+import socket
+import subprocess
+import sys
+
+work = Path(sys.argv[1])
+stubs = work / "bin"
+stubs.mkdir(parents=True)
+home = work / "home"
+(home / ".1password").mkdir(parents=True)
+with socket.socket(socket.AF_UNIX) as agent:
+    agent.bind(str(home / ".1password/agent.sock"))
+
+def stub(name, script):
+    path = stubs / name
+    path.write_text(f"#!{os.environ['RUNTIME_SHELL']}\n{script}\n")
+    path.chmod(0o700)
+
+def wrapper(name):
+    host = "NEUMANN_BIN" if name == "sober" else "TORVALDS_BIN"
+    source = (Path(os.environ[host]) / f"host-setup-{name}").read_text()
+    assert 'export PATH="' in source
+    source = source.replace('export PATH="', f'export PATH="{stubs}:', 1)
+    if name == "ai":
+        source, count = re.subn(r"^(?:export )?CLAUDE_BIN=.*$", f"CLAUDE_BIN={shlex.quote(str(stubs / 'claude'))}", source, flags=re.M)
+        assert count == 1
+    path = work / name
+    path.write_text(source)
+    path.chmod(0o700)
+    return path
+
+def check(exe, args, expected, **flags):
+    result = subprocess.run([exe, *args], env={**os.environ, "HOME": str(home), **flags},
+                            text=True, capture_output=True, timeout=10)
+    assert result.returncode == expected, (exe, args, flags, result)
+    return result.stdout
+
+stub("tailscale", """echo '{"BackendState":"Running","Self":{"HostName":"torvalds"}}'
+exit "$STATUS_RC" """)
+tailscale = wrapper("tailscale")
+check(tailscale, ["--status"], 0, STATUS_RC="0")
+assert "Unavailable" in check(tailscale, ["--status"], 1, STATUS_RC="1")
+
+stub("claude", """
+if [ "$2" = login ]; then touch "$HOME/login"; exit 0; fi
+echo "$CLAUDE_STATUS"
+exit "$STATUS_RC" """)
+ai = wrapper("ai")
+signed_in = '{"loggedIn":true,"authMethod":"fixture"}'
+check(ai, ["--claude", "--status"], 0, STATUS_RC="0", CLAUDE_STATUS=signed_in)
+check(ai, ["--claude"], 0, STATUS_RC="0", CLAUDE_STATUS=signed_in)
+assert not (home / "login").exists()
+for rc, payload in [("1", signed_in), ("0", '{"loggedIn":"true"}')]:
+    check(ai, ["--claude", "--status"], 1, STATUS_RC=rc, CLAUDE_STATUS=payload)
+    check(ai, ["--claude"], 1, STATUS_RC=rc, CLAUDE_STATUS=payload)
+    (home / "login").unlink()
+
+stub("ssh-add", 'echo "$EXPECTED_SIGNING_KEY"; exit "$SSH_RC"')
+stub("op", """echo '[{"shorthand":"fixture"}]'; exit "$OP_RC" """)
+onepassword = wrapper("onepassword")
+check(onepassword, ["--status"], 0, SSH_RC="0", OP_RC="0")
+for rc in ("1", "124"):
+    assert "unknown" in check(onepassword, ["--status"], 1, SSH_RC=rc, OP_RC="0")
+    assert "not connected" in check(onepassword, ["--status"], 1, SSH_RC="0", OP_RC=rc)
+
+stub("fprintd-list", 'test -f "$HOME/enrolled" || exit 1; echo "- #0: right-index-finger"')
+stub("fprintd-enroll", 'touch "$HOME/enrolled"')
+fingerprint = wrapper("fingerprint")
+check(fingerprint, [], 1)
+assert not (home / "enrolled").exists()
+check(fingerprint, ["--force"], 0)
+assert (home / "enrolled").exists()
+
+stub("flatpak", """
+case "$1" in
+  remotes) echo "$REMOTE"; exit "$REMOTE_RC" ;;
+  info) exit "$INFO_RC" ;;
+  *) exit 99 ;;
+esac""")
+sober = wrapper("sober")
+check(sober, ["--status"], 0, REMOTE="flathub", REMOTE_RC="0", INFO_RC="0")
+check(sober, ["--status"], 1, REMOTE="flathub", REMOTE_RC="0", INFO_RC="1")
+assert "missing" in check(sober, ["--status"], 1, REMOTE="other", REMOTE_RC="0", INFO_RC="0")
+assert "unobservable" in check(sober, ["--status"], 1, REMOTE="flathub", REMOTE_RC="1", INFO_RC="0")
+PY
+}
+
 test_grok_bot() {
   local grok_ws="$PWD/grok-torvalds"
   mkdir -p "$grok_ws/config/Grok Bot" "$grok_ws/home/.grokbot"
@@ -212,6 +304,20 @@ test_grok_bot() {
   printf '{"egressTunnelEnabled":true}\n' > "$grok_ws/home/.grokbot/settings.json"
   expect_exit 1 "torvalds: host-setup-grok-bot --status (egressTunnelEnabled=true)" \
     env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
+  printf '{"egressTunnelEnabled":"false"}\n' > "$grok_ws/home/.grokbot/settings.json"
+  expect_exit 1 "Grok Bot routing must be boolean" \
+    env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
+
+  printf '{"activeAccountScope":"fixture","egressTunnelEnabled":false}\n' > "$grok_ws/home/.grokbot/settings.json"
+  printf '{}\n' > "$grok_ws/config/Grok Bot/sand-secrets.json"
+  printf '{}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
+  HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status >/dev/null
+  for primary in false null '"true"'; do
+    printf '{"signedIn":%s}\n' "$primary" > "$grok_ws/config/Grok Bot/desktop-status.json"
+    expect_exit 1 "Grok Bot fallback cannot override signedIn=$primary" \
+      env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
+  done
+  printf '{"signedIn":true}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
   # Existing but malformed settings.json must fail closed under policy=off.
   printf '{invalid json\n' > "$grok_ws/home/.grokbot/settings.json"
   expect_exit 1 "torvalds: host-setup-grok-bot --status (malformed settings.json)" \
@@ -237,15 +343,21 @@ test_gui_apps() {
     "$gui_home/config/t3code-v2" \
     "$gui_home/config/zen" \
     "$gui_home/config/obsidian" \
-    "$gui_home/data/remmina"
+    "$gui_home/data/remmina" \
+    "$gui_home/config/vesktop/settings"
+  touch "$gui_home/config/vesktop/settings.json" "$gui_home/config/vesktop/settings/settings.json"
   local status_out=""
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
   # Activation-seeded $XDG_DATA_HOME/remmina must not mark ritchie initialized.
   grep -qE 'ritchie[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
+  grep -qE 'vesktop[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
+  touch "$gui_home/config/vesktop/state.json"
   mkdir -p "$gui_home/config/remmina"
   : > "$gui_home/config/remmina/remmina.pref"
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
   grep -qE 'ritchie[[:space:]]+\[INIT\]' <<<"$status_out"
+
+  grep -qE 'vesktop[[:space:]]+\[INIT\]' <<<"$status_out"
 
   HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" PATH="$TORVALDS_BIN" \
     host-setup-gui-apps zen >/dev/null
@@ -263,6 +375,7 @@ main() {
   test_cli_flags
   test_ai_and_gh
   test_onepassword_agent
+  test_status_probes
   test_grok_bot
   test_gui_apps
 }

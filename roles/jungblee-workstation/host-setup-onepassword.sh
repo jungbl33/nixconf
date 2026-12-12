@@ -54,13 +54,13 @@ expected_key_blob=""
 read -r expected_key_type expected_key_blob _ <<<"$EXPECTED_SIGNING_KEY" || true
 
 agent_has_signing_key() {
-  local agent_socket="$1"
+  local keys="$1"
   local key_type="" key_blob=""
   while read -r key_type key_blob _; do
     if [[ -n "$expected_key_type" && -n "$expected_key_blob" && "$key_type" == "$expected_key_type" && "$key_blob" == "$expected_key_blob" ]]; then
       return 0
     fi
-  done < <(SSH_AUTH_SOCK="$agent_socket" timeout 5 ssh-add -L </dev/null 2>/dev/null || true)
+  done <<<"$keys"
   return 1
 }
 
@@ -69,8 +69,12 @@ check_status() {
   local agent_socket="${HOME}/.1password/agent.sock"
 
   if [[ -S "$agent_socket" ]]; then
-    printf 'SSH agent socket: live (%s)\n' "$agent_socket"
-    if agent_has_signing_key "$agent_socket"; then
+    local keys=""
+    printf 'SSH agent socket: present (%s)\n' "$agent_socket"
+    if ! keys="$(SSH_AUTH_SOCK="$agent_socket" timeout 5 ssh-add -L </dev/null 2>/dev/null)"; then
+      printf 'JJ signing key:   unknown (agent query failed or timed out)\n'
+      ok=1
+    elif agent_has_signing_key "$keys"; then
       printf 'JJ signing key:   exposed\n'
     else
       printf 'JJ signing key:   not exposed by 1Password agent\n'
@@ -90,12 +94,9 @@ check_status() {
   local accounts_json=""
   local account_count=0
   if command -v op >/dev/null 2>&1; then
-    if accounts_json="$(timeout 5 op account list --format=json </dev/null 2>/dev/null || true)" \
-      && [[ -n "$accounts_json" ]] \
-      && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$accounts_json"; then
-      account_count="$(jq 'length' <<<"$accounts_json")"
-    fi
-    if [[ "$account_count" -gt 0 ]]; then
+    if accounts_json="$(timeout 5 op account list --format=json </dev/null 2>/dev/null)" \
+      && account_count="$(jq -es 'select(length == 1 and (.[0] | type == "array")) | .[0] | length' 2>/dev/null <<<"$accounts_json")" \
+      && [[ "$account_count" -gt 0 ]]; then
       printf '1Password CLI:    connected (%s account(s))\n' "$account_count"
       jq -r '.[] | "  - \(.shorthand // "-") (\(.url // "-"), \(.email // "-"))"' <<<"$accounts_json"
     else
