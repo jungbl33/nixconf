@@ -19,6 +19,10 @@
     (import ./activity-capture/activity-capture-runtime.nix { inherit codexPackage; })
     (import ./t3/t3-runtime.nix {
       inherit codexPackage t3CodePackage agenixNixosModule;
+      keyringEnrollment = {
+        file = ./t3/login-keyring.age;
+        recipients = (import ./t3/agenix-rules.nix)."login-keyring.age".publicKeys;
+      };
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix

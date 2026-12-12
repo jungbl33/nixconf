@@ -62,3 +62,17 @@ DB migration 뒤 이전 세대로 돌아갈 때는 그 세대와 호환되는 �
 T3와 독립된 외부 SSH를 확보한 뒤 수행한다.
 
 [exporter]: ../hosts/orion/activity-capture/activity-capture-runtime.nix
+
+## Orion의 키링 등록
+
+Orion의 호스트 선언은 기존 영속 키링을 열기 위해 `login-keyring.age`를 선택한다.
+복구 키는 운영 호스트와 독립적으로 보관한다. 호스트 키가 바뀌면
+`hosts/orion/t3/agenix-rules.nix`의 수신자를 갱신하고, 해당 디렉터리에서
+관리자 복구 키로 다시 암호화한다.
+
+```sh
+RULES=./agenix-rules.nix nix run ../../..#agenix -- --rekey -i /path/to/recovery.agekey
+```
+
+이 키는 기존 키링 암호문의 복구 권한을 가지며 저장소에 두지 않는다. 등록을 복구한
+뒤의 재시작은 독립된 SSH 세션에서 수행한다.
