@@ -18,6 +18,8 @@ let
   orionAvenPackages = builtins.filter (
     pkg: (pkg.pname or null) == "aven"
   ) orion.config.home-manager.users.jungblee.home.packages;
+  orionAvenBin =
+    if orionAvenPackages == [ ] then null else lib.getExe (builtins.head orionAvenPackages);
   workstationAvenPackages = lib.mapAttrs (
     _: host:
     builtins.filter (
@@ -60,6 +62,14 @@ let
     tokenFile = ../hosts/orion/aven-mcp-token.age;
     tunnelTokenFile = ../hosts/orion/aven-mcp-tunnel-token.age;
   };
+  fixtureTokenFiles = {
+    tokenFile = builtins.toFile "aven-mcp-token.age" "fixture-mcp-token\n";
+    tunnelTokenFile = builtins.toFile "aven-mcp-tunnel-token.age" "fixture-mcp-tunnel-token\n";
+  };
+  rotatedFixtureTokenFiles = {
+    tokenFile = builtins.toFile "aven-mcp-token.age" "fixture-mcp-token-rotated\n";
+    tunnelTokenFile = builtins.toFile "aven-mcp-tunnel-token.age" "fixture-mcp-tunnel-token-rotated\n";
+  };
   evalMcpModule =
     {
       mcpEnrollment ? tokenFiles,
@@ -79,8 +89,14 @@ let
       };
   enrolled = evalMcpModule { };
   enrolledUnits = enrolled.systemd.services;
+  enrolledWithFixtures = evalMcpModule { mcpEnrollment = fixtureTokenFiles; };
+  enrolledWithRotatedFixtures = evalMcpModule { mcpEnrollment = rotatedFixtureTokenFiles; };
   enrolledPreflight = lib.removeSuffix " aven-mcp" enrolledUnits.aven-mcp.serviceConfig.ExecCondition;
   acceptsEnrollment = args: builtins.all (entry: entry.assertion) (evalMcpModule args).assertions;
+  hasStartLimit =
+    unit:
+    (unit.unitConfig.StartLimitIntervalSec or null) == 60
+    && (unit.unitConfig.StartLimitBurst or null) == 5;
   orionT3Unit =
     orion.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
   dnsSecret = orion.config.age.secrets.tailscale-cloudflare-dns or null;
@@ -135,18 +151,27 @@ let
       ]) serverExec
     ) "aven-server-bind-or-storage-drifted"
     ++ lib.optional (
+      serverUnit != null && !(hasStartLimit serverUnit)
+    ) "aven-server-start-limit-drifted"
+    ++ lib.optional (
       (syncUnit.wantedBy or [ ]) != [ "multi-user.target" ]
+      || (syncUnit.restartIfChanged or null) != true
       || (syncUnit.unitConfig.ConditionPathExists or null) != expectedClientDataPath
+      || (syncUnit.unitConfig.RefuseManualStart or null) != false
+      || !(hasStartLimit syncUnit)
       || !(builtins.elem "aven-mcp.service" (syncUnit.conflicts or [ ]))
       || !(builtins.elem "aven-mcp.service" (syncUnit.after or [ ]))
       || (syncSvc.User or null) != "jungblee"
-      ||
-        (syncSvc.ExecStart or "") != lib.escapeShellArgs [
-          (lib.getExe (builtins.head orionAvenPackages))
-          "--db"
-          expectedClientDataPath
-          "daemon"
-        ]
+      || (
+        orionAvenBin != null
+        &&
+          (syncSvc.ExecStart or "") != lib.escapeShellArgs [
+            orionAvenBin
+            "--db"
+            expectedClientDataPath
+            "daemon"
+          ]
+      )
     ) "aven-sync-foreground-worker-drifted"
     ++ lib.optional (
       syncPreflight == ""
@@ -180,7 +205,15 @@ let
         "--sync"
       ]) mcpExec
     ) "aven-mcp-not-loopback-http-sync"
-    ++ lib.optional (mcpUnit != null && (mcpUnit.wantedBy or [ ]) != [ ]) "aven-mcp-unenrolled-wanted"
+    ++ lib.optional (
+      mcpUnit != null
+      && (
+        (mcpUnit.wantedBy or [ ]) != [ ]
+        || (mcpUnit.restartIfChanged or null) != false
+        || (mcpUnit.unitConfig.RefuseManualStart or null) != true
+        || !(hasStartLimit mcpUnit)
+      )
+    ) "aven-mcp-unenrolled-wanted"
     ++ lib.optional (
       mcpUnit != null && (!(mcpSvc.NoNewPrivileges or false) || !(mcpSvc.RestrictSUIDSGID or false))
     ) "aven-mcp-hardening-drifted"
@@ -194,7 +227,13 @@ let
       ]
     ) "aven-mcp-tunnel-lifecycle-drifted"
     ++ lib.optional (
-      tunnelUnit != null && (tunnelUnit.wantedBy or [ ]) != [ ]
+      tunnelUnit != null
+      && (
+        (tunnelUnit.wantedBy or [ ]) != [ ]
+        || (tunnelUnit.restartIfChanged or null) != false
+        || (tunnelUnit.unitConfig.RefuseManualStart or null) != true
+        || !(hasStartLimit tunnelUnit)
+      )
     ) "aven-mcp-tunnel-unenrolled-wanted"
     ++ lib.optional (
       tunnelUnit != null
@@ -260,16 +299,37 @@ let
       ) "enrolled-aven-mcp-secrets-drifted"
       ++ lib.optional (
         enrolledUnits.aven-sync.wantedBy != [ ]
+        || enrolledUnits.aven-sync.restartIfChanged != false
+        || enrolledUnits.aven-sync.unitConfig.RefuseManualStart != true
         || enrolledUnits.aven-mcp.wantedBy != [ "multi-user.target" ]
+        || enrolledUnits.aven-mcp.restartIfChanged != true
+        || enrolledUnits.aven-mcp.unitConfig.RefuseManualStart != false
         || enrolledUnits.aven-mcp-tunnel.wantedBy != [ "multi-user.target" ]
+        || enrolledUnits.aven-mcp-tunnel.restartIfChanged != true
+        || enrolledUnits.aven-mcp-tunnel.unitConfig.RefuseManualStart != false
         || !(builtins.elem "aven-mcp-tunnel.service" enrolledUnits.aven-mcp.wants)
         || enrolledUnits.aven-sync.serviceConfig.ExecCondition != "${enrolledPreflight} aven-sync"
       ) "enrolled-aven-mcp-handoff-drifted"
       ++ lib.optional (
-        enrolledUnits.aven-mcp.restartTriggers != [ tokenFiles.tokenFile ]
-        || enrolledUnits.aven-mcp-tunnel.restartTriggers != [ tokenFiles.tunnelTokenFile ]
+        let
+          mcpTrigger = enrolledWithFixtures.systemd.services.aven-mcp.restartTriggers;
+          tunnelTrigger = enrolledWithFixtures.systemd.services.aven-mcp-tunnel.restartTriggers;
+          rotatedMcpTrigger = enrolledWithRotatedFixtures.systemd.services.aven-mcp.restartTriggers;
+          rotatedTunnelTrigger = enrolledWithRotatedFixtures.systemd.services.aven-mcp-tunnel.restartTriggers;
+        in
+        mcpTrigger != [ (builtins.hashFile "sha256" fixtureTokenFiles.tokenFile) ]
+        || tunnelTrigger != [ (builtins.hashFile "sha256" fixtureTokenFiles.tunnelTokenFile) ]
+        || mcpTrigger == rotatedMcpTrigger
+        || tunnelTrigger == rotatedTunnelTrigger
+        || lib.hasInfix "/nix/store/" (builtins.head mcpTrigger)
+        || lib.hasInfix "/nix/store/" (builtins.head tunnelTrigger)
       ) "enrolled-aven-mcp-restart-triggers-drifted"
       ++ lib.optional (!(acceptsEnrollment { })) "rejected-valid-mcp-enrollment"
+      ++ lib.optional (acceptsEnrollment { mcpEnrollment = "bad"; }) "accepted-non-attrset-mcp-enrollment"
+      ++ lib.optional (acceptsKeys "aven-mcp-token.age" [
+        123
+        (builtins.elemAt avenRules."aven-mcp-token.age".publicKeys 1)
+      ]) "accepted-non-string-host-key"
       ++ lib.optional (acceptsFiles {
         tunnelTokenFile = tokenFiles.tokenFile;
       }) "accepted-duplicate-mcp-files"
@@ -315,7 +375,6 @@ in
       neumannSetupPkgs = hmSetupPkgs neumann;
       torvaldsSetupPkgs = hmSetupPkgs torvalds;
       turingSetupPkgs = hmSetupPkgs turing;
-      orionAvenBin = lib.getExe (builtins.head orionAvenPackages);
     in
     assert builtins.length orionSetupPkgs == 1;
     assert builtins.length neumannSetupPkgs == 1;
@@ -444,7 +503,11 @@ in
               echo "cannot read client database" >&2
               exit 23
             fi ;;
-          "config get sync.enabled") echo "''${ENABLED:-true}" ;;
+          "config get sync.enabled")
+            if [[ -n "''${CONFIG_GET_RC:-}" ]]; then
+              exit "$CONFIG_GET_RC"
+            fi
+            echo "''${ENABLED:-true}" ;;
           "daemon status --json") echo "$DAEMON" ;;
           "daemon install"*) exit "''${INSTALL_RC:-0}" ;;
           "server setup"*) exit "''${SETUP_RC:-0}" ;;
@@ -454,7 +517,7 @@ in
         #!${pkgs.runtimeShell}
         case "$1" in
           -un) echo "''${OPERATOR:-jungblee}" ;;
-          -u) echo 1000 ;;
+          -u) echo "''${UID_STUB:-1000}" ;;
         esac
         SH
         cat > stubs/sudo <<'SH'
@@ -469,11 +532,25 @@ in
         case "$1" in
           is-active)
             case "$unit" in
-              aven-server) exit "''${SERVER_RC:-0}" ;;
+              aven-server)
+                if [[ -f "$PWD/server-started" ]]; then
+                  exit 0
+                fi
+                exit "''${SERVER_RC:-0}" ;;
               caddy) exit "''${CADDY_RC:-0}" ;;
               *) exit "''${WORKER_RC:-0}" ;;
             esac ;;
-          start) exit "''${START_RC:-0}" ;;
+          start)
+            rc="''${START_RC:-0}"
+            if [[ "$rc" -eq 0 && "$unit" == "aven-server" && -z "''${SERVER_STAYS_INACTIVE:-}" ]]; then
+              touch "$PWD/server-started"
+            fi
+            exit "$rc" ;;
+          stop)
+            if [[ "$unit" == "aven-server" ]]; then
+              rm -f "$PWD/server-started"
+            fi
+            exit 0 ;;
           show)
             [[ -z "$SHOW_ERROR" ]] || exit 1
             case "$unit" in
@@ -488,6 +565,7 @@ in
         SH
         chmod +x stubs/*
         substitute ${lib.escapeShellArg (lib.getExe torvaldsSetupPkg)} workstation \
+          --replace-fail 'export PATH="' 'export PATH="'"$PWD/stubs:" \
           --replace-fail ${lib.escapeShellArg (lib.getExe (builtins.head workstationAvenPackages.torvalds))} "$PWD/stubs/aven"
         stub_orion() {
           substitute "$1" "$2" \
@@ -533,6 +611,7 @@ in
 
         def run(command, expected=0, *, report=ready, diagnostic=None, **env):
             log.write_text("")
+            (root / "server-started").unlink(missing_ok=True)
             status = report if isinstance(report, str) else json.dumps(report)
             result = subprocess.run(
                 ["./" + command.split()[0], *command.split()[1:]],
@@ -584,9 +663,11 @@ in
             ):
                 assert len(calls) == 1 and calls[0].endswith(" sync status --json"), calls
 
+        run("workstation --status", 1, UID_STUB="0", diagnostic="without sudo")
         run("workstation --status", 1, report=local)
         run("workstation --status", DAEMON=json.dumps(healthy))
-        run("workstation --status", 1, DAEMON=json.dumps(dict(healthy, running=False)))
+        for bad_daemon in (dict(healthy, running=False), None, [], 42, dict(healthy, paths="bad")):
+            run("workstation --status", 1, DAEMON=json.dumps(bad_daemon))
         for command, report, action in (
             ("workstation", local, "setup"),
             ("workstation", setting_up, "setup"),
@@ -594,8 +675,9 @@ in
             ("workstation --join", local, "join"),
             ("workstation --join", joining, "join"),
         ):
-            calls = run(command, report=report)
+            calls = run(command, report=report, CONFIG_GET_RC="1")
             assert calls[-3:] == [f"aven sync {action}", "aven config set sync.enabled true", install], calls
+            assert "aven config get sync.enabled" not in calls, calls
         assert run("workstation --daemon-only") == ["aven config set sync.enabled true", install]
         for command, report in (("workstation", joining), ("workstation --join", setting_up),
                                 ("workstation --force", joining), ("orion --join", setting_up)):
@@ -624,7 +706,13 @@ in
         (root / "server.sqlite").touch()
         setup = f"aven server setup --url {server} --data {root}/server.sqlite"
         calls = run("orion --force", SERVER_RC="3")
-        assert calls.index("sudo systemctl stop aven-server") < calls.index(setup) < calls.index("sudo systemctl start aven-server")
+        assert (
+            calls.index("sudo systemctl stop aven-server")
+            < calls.index(setup)
+            < calls.index("sudo systemctl reset-failed aven-server")
+            < calls.index("sudo systemctl start aven-server")
+        )
+        run("orion --force", 1, SERVER_RC="3", SERVER_STAYS_INACTIVE="1", diagnostic="aven-server did not start")
         calls = run("orion --force", 17, SETUP_RC="17")
         assert calls.index("systemctl is-active --quiet aven-server") < calls.index("sudo systemctl stop aven-server")
         assert calls.index("systemctl stop aven-server") < calls.index(setup) < calls.index("sudo systemctl start aven-server")

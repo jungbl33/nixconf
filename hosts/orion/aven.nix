@@ -27,6 +27,7 @@ let
     in
     toString file == toString (./. + "/${rule}")
     && builtins.length keys >= 2
+    && builtins.isString (builtins.head keys)
     && builtins.match "ssh-ed25519 [A-Za-z0-9+/]{68}( .*)?" (builtins.head keys) != null
     && builtins.all isRecoveryKey (builtins.tail keys);
   mcpTokenSecretPath =
@@ -121,10 +122,12 @@ in
       assertion =
         mcpEnrollment == null
         || (
-          builtins.attrNames mcpEnrollment == [
-            "tokenFile"
-            "tunnelTokenFile"
-          ]
+          builtins.isAttrs mcpEnrollment
+          &&
+            builtins.attrNames mcpEnrollment == [
+              "tokenFile"
+              "tunnelTokenFile"
+            ]
           && validSecret "aven-mcp-token.age" mcpEnrollment.tokenFile
           && validSecret "aven-mcp-tunnel-token.age" mcpEnrollment.tunnelTokenFile
           && mcpTokenSecretPath != mcpTunnelSecretPath
@@ -140,7 +143,11 @@ in
       description = "Aven end-to-end encrypted sync server";
       after = [ "network.target" ];
       wantedBy = [ "multi-user.target" ];
-      unitConfig.ConditionPathExists = serverDataPath;
+      unitConfig = {
+        ConditionPathExists = serverDataPath;
+        StartLimitIntervalSec = 60;
+        StartLimitBurst = 5;
+      };
       serviceConfig = {
         Type = "simple";
         User = "jungblee";
@@ -160,14 +167,22 @@ in
     };
 
     # Only one process should host this client database. Order the conflict so
-    # the previous worker stops before the replacement starts.
+    # the previous worker stops before the replacement starts, and refuse manual
+    # starts/restarts on the inactive mode so Conflicts= cannot stop the live
+    # worker before ExecCondition runs.
     aven-sync = {
       description = "Aven background sync for Orion clients";
       after = clientAfter ++ [ "aven-mcp.service" ];
       conflicts = [ "aven-mcp.service" ];
       wants = [ "network-online.target" ];
       wantedBy = lib.optionals (mcpEnrollment == null) [ "multi-user.target" ];
-      unitConfig.ConditionPathExists = clientDataPath;
+      restartIfChanged = mcpEnrollment == null;
+      unitConfig = {
+        ConditionPathExists = clientDataPath;
+        RefuseManualStart = mcpEnrollment != null;
+        StartLimitIntervalSec = 60;
+        StartLimitBurst = 5;
+      };
       serviceConfig = clientService "aven-sync" // {
         ExecStart = lib.escapeShellArgs (client ++ [ "daemon" ]);
       };
@@ -181,11 +196,19 @@ in
       ]
       ++ lib.optional (mcpEnrollment != null) "aven-mcp-tunnel.service";
       wantedBy = lib.optionals (mcpEnrollment != null) [ "multi-user.target" ];
-      restartTriggers = lib.optional (mcpEnrollment != null) mcpEnrollment.tokenFile;
-      unitConfig.ConditionPathExists = [
-        mcpTokenSecretPath
-        clientDataPath
-      ];
+      restartIfChanged = mcpEnrollment != null;
+      restartTriggers = lib.optional (mcpEnrollment != null) (
+        builtins.hashFile "sha256" mcpEnrollment.tokenFile
+      );
+      unitConfig = {
+        ConditionPathExists = [
+          mcpTokenSecretPath
+          clientDataPath
+        ];
+        RefuseManualStart = mcpEnrollment == null;
+        StartLimitIntervalSec = 60;
+        StartLimitBurst = 5;
+      };
       serviceConfig = clientService "aven-mcp" // {
         EnvironmentFile = mcpTokenSecretPath;
         ExecStart = lib.escapeShellArgs (
@@ -213,12 +236,20 @@ in
       bindsTo = [ "aven-mcp.service" ];
       partOf = [ "aven-mcp.service" ];
       wantedBy = lib.optionals (mcpEnrollment != null) [ "multi-user.target" ];
-      restartTriggers = lib.optional (mcpEnrollment != null) mcpEnrollment.tunnelTokenFile;
-      unitConfig.ConditionPathExists = [
-        mcpTunnelSecretPath
-        mcpTokenSecretPath
-        clientDataPath
-      ];
+      restartIfChanged = mcpEnrollment != null;
+      restartTriggers = lib.optional (mcpEnrollment != null) (
+        builtins.hashFile "sha256" mcpEnrollment.tunnelTokenFile
+      );
+      unitConfig = {
+        ConditionPathExists = [
+          mcpTunnelSecretPath
+          mcpTokenSecretPath
+          clientDataPath
+        ];
+        RefuseManualStart = mcpEnrollment == null;
+        StartLimitIntervalSec = 60;
+        StartLimitBurst = 5;
+      };
       serviceConfig = {
         Type = "simple";
         DynamicUser = true;

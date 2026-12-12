@@ -71,7 +71,7 @@ if [[ "$force" == "true" && "$mode" != "setup" ]]; then
   exit 2
 fi
 
-if [[ "$mode" != "status" && "$(id -u)" -eq 0 ]]; then
+if [[ "$(id -u)" -eq 0 ]]; then
   printf 'host-setup-aven: run as %s without sudo so Aven config and daemon state stay user-owned.\n' "$USER_NAME" >&2
   exit 1
 fi
@@ -85,9 +85,10 @@ daemon_running() {
   local report
   report="$("$AVEN_BIN" daemon status --json)" || return 1
   jq -es --arg program "$DAEMON_PROGRAM" '
-    length == 1 and (.[0] |
-      .version == 1 and .installed == true and .loaded == true and .running == true
-      and .paths.program == $program and .executable_matches == true
+    length == 1 and (.[0] | type == "object"
+      and .version == 1 and .installed == true and .loaded == true and .running == true
+      and ((.paths | type) == "object" and .paths.program == $program)
+      and .executable_matches == true
       and (.state == "healthy" or .state == "waiting"))
   ' <<<"$report" >/dev/null
 }
@@ -95,9 +96,9 @@ daemon_running() {
 if [[ "$mode" != "daemon-only" ]]; then
   status_json="$("$AVEN_BIN" sync status --json)" || exit 1
   state="$(jq -ersf "$SYNC_JOINED_JQ_FILE" <<<"$status_json")" || exit 1
-  sync_enabled="$("$AVEN_BIN" config get sync.enabled | tr -d '[:space:]')"
 
   if [[ "$mode" == "status" ]]; then
+    sync_enabled="$("$AVEN_BIN" config get sync.enabled | tr -d '[:space:]')"
     printf 'sync.enabled: %s\n' "${sync_enabled:-unset}"
     "$AVEN_BIN" sync status
     [[ "$state" == "ready" && "$sync_enabled" == "true" ]] || exit 1
@@ -112,9 +113,12 @@ if [[ "$mode" != "daemon-only" ]]; then
     ready)
       if [[ "$force" == "true" ]]; then
         "$AVEN_BIN" sync setup
-      elif [[ "$sync_enabled" == "true" ]] && daemon_running; then
-        printf 'Aven client sync is already configured and its daemon is running.\n'
-        exit 0
+      else
+        sync_enabled="$("$AVEN_BIN" config get sync.enabled | tr -d '[:space:]')"
+        if [[ "$sync_enabled" == "true" ]] && daemon_running; then
+          printf 'Aven client sync is already configured and its daemon is running.\n'
+          exit 0
+        fi
       fi
       ;;
     not-set-up|"$mode"-incomplete)

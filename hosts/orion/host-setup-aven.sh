@@ -93,7 +93,13 @@ if [[ "$mode" == "setup" ]]; then
     printf 'Aven server database already exists at %s (use --force to re-run setup).\n' "$SERVER_DATA_PATH"
   fi
   if ! systemctl is-active --quiet aven-server; then
+    sudo systemctl reset-failed aven-server 2>/dev/null || true
     sudo systemctl start aven-server
+  fi
+  # A condition skip also returns success from systemctl start.
+  if ! systemctl is-active --quiet aven-server; then
+    printf 'host-setup-aven: aven-server did not start. Check systemctl status aven-server.\n' >&2
+    exit 1
   fi
   systemctl status "acme-$SYNC_DOMAIN" caddy aven-server --no-pager || true
   printf '\nNext on your first workstation:\n  host-setup-aven\n'
