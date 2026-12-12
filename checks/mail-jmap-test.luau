@@ -14,6 +14,15 @@ local function assertEq(actual, expected, msg)
 	end
 end
 
+local function findAuthHeader(headers)
+	for _, hdr in ipairs(headers or {}) do
+		if string.sub(hdr, 1, 15) == "Authorization: " then
+			return hdr
+		end
+	end
+	return nil
+end
+
 local DEFAULT_SESSION_JSON = json.encode({
 	apiUrl = "https://api.fastmail.com/jmap/api/",
 	eventSourceUrl = "https://api.fastmail.com/jmap/event/?types={types}&closeafter={closeafter}&ping={ping}",
@@ -610,15 +619,16 @@ end)
 
 -- Test 6: Token rotation re-reads agenix file after 401 without restarting service
 runTest("token-rotation-reloads-after-401", function()
-	local env = makeMockHost({})
+	local env = makeMockHost({}, { tokenFileContent = "fmu1-secret-token\n" })
 	local seenAuth = {}
 
 	env.setHttpHandler(function(req)
-		table.insert(seenAuth, req.headers[1])
-		if req.headers[1] == "Authorization: Bearer fmu1-secret-token" then
+		local authHdr = findAuthHeader(req.headers)
+		table.insert(seenAuth, authHdr)
+		if authHdr == "Authorization: Bearer fmu1-secret-token" then
 			return { ok = true, status = 401, body = "" }
 		end
-		assertEq(req.headers[1], "Authorization: Bearer fmu1-rotated-token", "uses rotated bearer token")
+		assertEq(authHdr, "Authorization: Bearer fmu1-rotated-token", "uses rotated bearer token")
 		if req.method == "GET" then
 			return nil
 		end
@@ -1317,10 +1327,9 @@ runTest("body-request-401-recovery", function()
 	local lastAuthHeader = nil
 	local rejectBodyAuth = true
 	env.setHttpHandler(function(req)
-		for _, hdr in ipairs(req.headers or {}) do
-			if string.sub(hdr, 1, 15) == "Authorization: " then
-				lastAuthHeader = hdr
-			end
+		local authHdr = findAuthHeader(req.headers)
+		if authHdr ~= nil then
+			lastAuthHeader = authHdr
 		end
 		if req.method == "GET" then
 			return nil
@@ -1522,6 +1531,231 @@ runTest("state-store-retries-after-save-failure", function()
 	svc.onIpc("sync")
 	local savedAfterRetry = json.decode(env.files["/mock-data/state.json"])
 	assertEq(savedAfterRetry.emailState, "s601", "dirty flag preserved across failed save and flushed on next sync")
+end)
+
+-- Test 24: onResume cancels in-flight body_request and onExit invalidates in-flight sync callbacks
+runTest("on-resume-cancels-body-and-on-exit-invalidates-inflight", function()
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s700"),
+	}, { deferHttp = true })
+
+	env.setJmapHandler(function(firstMethod)
+		if firstMethod == "Email/changes" then
+			return jmapOk({
+				{ "Email/changes", { newState = "s701", hasMoreChanges = false, created = { "m-exit" } }, "c" },
+				{
+					"Email/get",
+					{
+						list = {
+							makeEmail({ id = "m-exit", subject = "Should not notify", from = { { name = "Late" } } }),
+						},
+					},
+					"g",
+				},
+				{ "Email/query", { ids = { "m-exit" }, total = 1 }, "u" },
+				{ "Email/get", { list = {} }, "ug" },
+			})
+		elseif firstMethod == "Email/get" then
+			return jmapOk({
+				{ "Email/get", { list = { { id = "m-resume", preview = "stale body" } } }, "body" },
+			})
+		end
+		error("unexpected method in test 24: " .. tostring(firstMethod))
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+	env.flushNextHttp() -- session
+	env.flushNextHttp(emptyChangesOk("s700")) -- startup sync
+
+	-- In-flight body fetch must transition to error on onResume instead of stranding "loading".
+	env.host.state.set("body_request", { id = "m-resume", requestedAt = 1 })
+	assertEq(env.sharedState.email_body.status, "loading", "body request starts loading")
+	svc.onResume()
+	assertEq(env.sharedState.email_body.id, "m-resume", "onResume cancels in-flight email body")
+	assertEq(env.sharedState.email_body.status, "error", "onResume moves in-flight body out of loading")
+	assertEq(env.sharedState.email_body.error, "service resuming", "onResume publishes resume cancel reason")
+	env.flushNextHttp() -- stale body response arrives after onResume
+	assertEq(env.sharedState.email_body.status, "error", "stale body response after onResume stays dropped")
+
+	-- Pending resume sync is now in flight; calling onExit must prevent state writes, notifications, and SSE reopen.
+	assertEq(env.pendingHttpCount(), 1, "resume sync is in flight before onExit")
+	svc.onExit()
+	env.flushNextHttp() -- late sync response arrives during teardown
+	assertEq(#env.notifications, 0, "onExit drops late sync notifications")
+	local saved = json.decode(env.files["/mock-data/state.json"])
+	assertEq(saved.emailState, "s700", "onExit prevents late sync from writing state.json")
+	assert(env.getStream() == nil, "onExit prevents late sync from opening SSE stream")
+end)
+
+-- Test 25: body_request accepts distinct email IDs within the same millisecond and deduplicates exact repeats
+runTest("body-request-same-timestamp-distinct-id", function()
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s710"),
+	}, { deferHttp = true })
+
+	env.setJmapHandler(function(firstMethod, payload)
+		if firstMethod == "Email/changes" then
+			return emptyChangesOk("s710")
+		elseif firstMethod == "Email/get" then
+			local id = payload.methodCalls[1][2].ids[1]
+			return jmapOk({
+				{ "Email/get", { list = { { id = id, preview = "body-" .. id } } }, "body" },
+			})
+		end
+		error("unexpected method in test 25: " .. tostring(firstMethod))
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+	env.flushNextHttp() -- session
+	env.flushNextHttp() -- startup sync
+
+	local callsBefore = env.httpCalls()
+	env.host.state.set("body_request", { id = "m-1", requestedAt = 500 })
+	env.host.state.set("body_request", { id = "m-2", requestedAt = 500 })
+	assertEq(env.httpCalls(), callsBefore + 2, "distinct email id at identical timestamp is not dropped")
+
+	env.host.state.set("body_request", { id = "m-2", requestedAt = 500 })
+	assertEq(env.httpCalls(), callsBefore + 2, "exact duplicate id+timestamp is deduplicated")
+
+	env.flushNextHttp() -- stale m-1 dropped
+	env.flushNextHttp() -- active m-2 accepted
+	assertEq(env.sharedState.email_body.id, "m-2", "second same-ms email wins")
+	assertEq(env.sharedState.email_body.status, "ready", "second same-ms email finishes loading")
+	assertEq(env.sharedState.email_body.text, "body-m-2", "second same-ms email body published")
+end)
+
+-- Test 26: Switching auth config or JMAP account clears prior account unread state and body cache
+runTest("account-and-config-switch-clears-stale-unread-state", function()
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s720"),
+	}, { deferHttp = true })
+
+	local activeAccount = "u1234"
+	local failBootstrap = false
+	env.setHttpHandler(function(req)
+		if req.method == "GET" then
+			return {
+				ok = true,
+				status = 200,
+				body = json.encode({
+					apiUrl = "https://api.fastmail.com/jmap/api/",
+					eventSourceUrl = "https://api.fastmail.com/jmap/event/?types={types}&closeafter={closeafter}&ping={ping}",
+					primaryAccounts = {
+						["urn:ietf:params:jmap:mail"] = activeAccount,
+					},
+				}),
+			}
+		end
+		local payload = json.decode(req.body)
+		local firstMethod = payload.methodCalls[1][1]
+		if firstMethod == "Email/changes" then
+			return jmapOk({
+				{ "Email/changes", { newState = "s720", hasMoreChanges = false, created = {} }, "c" },
+				{ "Email/get", { list = {} }, "g" },
+				{ "Email/query", { ids = { "m-acct-a" }, total = 3 }, "u" },
+				{
+					"Email/get",
+					{
+						list = {
+							makeEmail({ id = "m-acct-a", subject = "Account A secret", from = { { name = "A" } } }),
+						},
+					},
+					"ug",
+				},
+			})
+		elseif firstMethod == "Email/get" then
+			return jmapOk({
+				{ "Email/get", { list = { { id = "m-acct-a", preview = "secret body A" } } }, "body" },
+			})
+		elseif firstMethod == "Mailbox/get" then
+			if failBootstrap then
+				return { ok = false, status = 500, body = "" }
+			end
+			return jmapOk({
+				{ "Mailbox/get", { list = { { id = "mb-b", name = "Inbox", role = "inbox" } } }, "mb" },
+			})
+		end
+		error("unexpected method in test 26: " .. tostring(firstMethod))
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+	env.flushNextHttp() -- session A
+	env.flushNextHttp() -- changes A
+	env.host.state.set("body_request", { id = "m-acct-a", requestedAt = 1 })
+	env.flushNextHttp() -- body A
+	assertEq(env.sharedState.unread_count, 3, "Account A unread count populated")
+	assertEq(#env.sharedState.unread_emails, 1, "Account A unread list populated")
+	assertEq(env.sharedState.email_body.id, "m-acct-a", "Account A body cached")
+
+	-- Case 1: Changing token_file via onConfigChanged immediately clears Account A UI state.
+	env.files["/run/agenix/fastmail-jmap-notify-b"] = "fmu1-acct-b\n"
+	env.setConfigValue("token_file", "/run/agenix/fastmail-jmap-notify-b")
+	svc.onConfigChanged()
+	assertEq(env.sharedState.unread_count, 0, "onConfigChanged clears previous unread_count")
+	assertEq(#env.sharedState.unread_emails, 0, "onConfigChanged clears previous unread_emails")
+	assertEq(env.sharedState.last_sync_ms, 0, "onConfigChanged clears previous last_sync_ms")
+	assertEq(env.sharedState.email_body.id, "", "onConfigChanged clears previous ready email_body")
+
+	-- Re-sync as Account A so we can test Case 2 (in-place account switch without config change).
+	env.flushNextHttp() -- session A
+	env.flushNextHttp() -- changes A
+	assertEq(env.sharedState.unread_count, 3, "Account A restored before in-place switch")
+	assertEq(#env.sharedState.unread_emails, 1, "Account A list restored before in-place switch")
+
+	-- Case 2: 401 reloads token in-place and discovers a different primary accountId whose bootstrap fails.
+	activeAccount = "u9999"
+	failBootstrap = true
+	env.getStream().close({ ok = true, status = 401 })
+	env.advanceMs(2500)
+	svc.update()
+	env.flushNextHttp() -- session returns u9999 -> runJmapSync detects account switch
+	assertEq(env.sharedState.unread_count, 0, "accountId switch clears previous account unread_count")
+	assertEq(#env.sharedState.unread_emails, 0, "accountId switch clears previous account unread_emails")
+	assertEq(env.sharedState.last_sync_ms, 0, "accountId switch clears previous account last_sync_ms")
+	env.flushNextHttp() -- Mailbox/get fails; previous account data must stay cleared
+	assertEq(env.sharedState.unread_count, 0, "failed bootstrap on new account keeps unread_count cleared")
+	assertEq(#env.sharedState.unread_emails, 0, "failed bootstrap on new account keeps unread_emails cleared")
+end)
+
+-- Test 27: Protocol parsers reject empty state strings and malformed JMAP responses
+runTest("protocol-rejects-empty-state-and-malformed-responses", function()
+	local emptyChanges, emptyChangesErr = protocol.parseEmailChangesResponse({
+		{ "Email/changes", { newState = "", hasMoreChanges = false, created = {} }, "c" },
+		{ "Email/get", { list = {} }, "g" },
+	})
+	assertEq(emptyChanges, nil, "parseEmailChangesResponse rejects empty newState")
+	assert(emptyChangesErr ~= nil, "parseEmailChangesResponse returns error on empty newState")
+
+	local q1, g1, err1 = protocol.parseUnreadEmailsResponse({
+		{ "Email/query", { ids = {}, total = 0 }, "q" },
+		{ "Email/get", { state = "", list = {} }, "g" },
+	})
+	assertEq(q1, nil, "parseUnreadEmailsResponse rejects empty state")
+	assertEq(g1, nil, "parseUnreadEmailsResponse returns nil gData on empty state")
+	assert(err1 ~= nil, "parseUnreadEmailsResponse returns error on empty state")
+
+	local q2, _, err2 = protocol.parseUnreadEmailsResponse({
+		{ "Email/query", "not-a-table", "q" },
+		{ "Email/get", { state = "s1", list = {} }, "g" },
+	})
+	assertEq(q2, nil, "parseUnreadEmailsResponse rejects non-table Email/query data")
+	assert(err2 ~= nil, "parseUnreadEmailsResponse returns error on non-table Email/query data")
+
+	local q3, _, err3 = protocol.parseUnreadEmailsResponse({
+		{ "Email/query", { ids = {}, total = 0 }, "q" },
+		{ "Email/get", { state = "s1" }, "g" },
+	})
+	assertEq(q3, nil, "parseUnreadEmailsResponse rejects missing Email/get list")
+	assert(err3 ~= nil, "parseUnreadEmailsResponse returns error on missing Email/get list")
+
+	local mbId, mbErr = protocol.parseMailboxInboxResponse({
+		{ "Mailbox/get", { list = { { id = "mb-sent", name = "Sent", role = "sent" } } }, "mb" },
+	})
+	assertEq(mbId, nil, "parseMailboxInboxResponse rejects missing inbox")
+	assertEq(mbErr, "inbox mailbox not found", "parseMailboxInboxResponse reports missing inbox")
 end)
 
 print("FASTMAIL_JMAP_LUAU_TESTS_PASSED")
