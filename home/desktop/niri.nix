@@ -12,16 +12,46 @@ let
   brightnessctl = lib.getExe pkgs.brightnessctl;
   ghostty = lib.getExe config.programs.ghostty.package;
   luciole = lib.getExe config.programs.luciole.package;
+  niriusPackage = pkgs.nirius.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./nirius-scratchpad-id-and-hide.patch ];
+  });
+  niriusd = lib.getExe' niriusPackage "niriusd";
+  niriFloatCtl =
+    pkgs.runCommand "niri-float-ctl"
+      {
+        nativeBuildInputs = [
+          pkgs.gcc
+          pkgs.pkg-config
+        ];
+        buildInputs = [ pkgs.jansson ];
+      }
+      ''
+        mkdir -p "$out/bin"
+        cc -O2 -std=c11 -Wall -Wextra -Werror \
+          -I${./niri-float-ctl} \
+          ${./niri-float-ctl/main.c} \
+          ${./niri-float-ctl/ipc.c} \
+          ${./niri-float-ctl/state.c} \
+          $(pkg-config --cflags --libs jansson) -lm \
+          -o "$out/bin/niri-float-ctl"
+      '';
+  niriFloatCtlBin = lib.getExe' niriFloatCtl "niri-float-ctl";
   noctalia = lib.getExe config.programs.noctalia.package;
   playerctl = lib.getExe pkgs.playerctl;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
 in
 {
+  home.packages = [
+    niriFloatCtl
+    niriusPackage
+  ];
+
   wayland.windowManager.niri = {
     enable = true;
     package = niriPackage;
 
     settings = {
+      spawn-at-startup = [ [ niriusd ] ];
       cursor = {
         xcursor-theme = appearance.cursor.name;
         xcursor-size = appearance.cursor.size;
@@ -468,8 +498,44 @@ in
           move-window-to-tiling = [ ];
         };
         "Mod+Ctrl+I" = {
-          _props.repeat = false;
-          move-window-to-floating = [ ];
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Float window with default size and cascade";
+          };
+          spawn = [
+            niriFloatCtlBin
+            "float"
+          ];
+        };
+        "Mod+Shift+I" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Hide or restore floating windows on this workspace";
+          };
+          spawn = [
+            niriFloatCtlBin
+            "float-hide"
+          ];
+        };
+        "Mod+Alt+I" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Add or remove window from scratchpad";
+          };
+          spawn = [
+            niriFloatCtlBin
+            "scratchpad-toggle"
+          ];
+        };
+        "Mod+Alt+Shift+I" = {
+          _props = {
+            repeat = false;
+            hotkey-overlay-title = "Show or hide global scratchpad windows";
+          };
+          spawn = [
+            niriFloatCtlBin
+            "scratchpad-hide"
+          ];
         };
         "Mod+Ctrl+Left".move-column-to-monitor-left = [ ];
         "Mod+Ctrl+Right".move-column-to-monitor-right = [ ];

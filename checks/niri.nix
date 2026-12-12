@@ -23,6 +23,13 @@ let
         sysNiri = sysCfg.programs.niri.package;
         hmNiri = home.wayland.windowManager.niri.package;
         portal = sysCfg.xdg.portal.config.niri or { };
+        niriFloatCtlPkgs = builtins.filter (pkg: (lib.getName pkg) == "niri-float-ctl") home.home.packages;
+        niriusPkgs = builtins.filter (pkg: (pkg.pname or null) == "nirius") home.home.packages;
+        startup = home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
+        niriusdExe = if niriusPkgs == [ ] then "" else lib.getExe' (builtins.head niriusPkgs) "niriusd";
+        niriusdStartupEntries = builtins.filter (
+          entry: entry != [ ] && lib.hasSuffix "/niriusd" (builtins.head entry)
+        ) startup;
       in
       lib.optional (!(sysCfg.programs.niri.enable or false)) "${name}-niri-disabled"
       ++ lib.optional (sysNiri.outPath != hmNiri.outPath) "${name}-niri-package-mismatch"
@@ -30,17 +37,33 @@ let
       ++ lib.optional (
         (portal."org.freedesktop.impl.portal.GlobalShortcuts" or null) != "gnome"
       ) "${name}-global-shortcuts-portal-missing"
+      ++ lib.optional (niriFloatCtlPkgs == [ ]) "${name}-niri-float-ctl-missing"
+      ++ lib.optional (builtins.length niriusPkgs != 1) "${name}-nirius-count-invalid"
+      ++ lib.optional (
+        niriusdExe == "" || niriusdStartupEntries != [ [ niriusdExe ] ]
+      ) "${name}-niriusd-startup-invalid"
     ) workstations
   );
 
   torvaldsHome = torvalds.config.home-manager.users.jungblee;
   validatedNiriConfig = torvaldsHome.xdg.configFile."niri/config.kdl".source;
+  torvaldsNiriFloatCtl = builtins.head (
+    builtins.filter (pkg: (lib.getName pkg) == "niri-float-ctl") torvaldsHome.home.packages
+  );
+  torvaldsNirius = builtins.head (
+    builtins.filter (pkg: (pkg.pname or null) == "nirius") torvaldsHome.home.packages
+  );
+
 in
 {
   niri-contract =
     pkgs.runCommand "niri-contract"
       {
-        nativeBuildInputs = [ pkgs.python3 ];
+        nativeBuildInputs = [
+          pkgs.gnugrep
+          pkgs.python3
+          torvaldsNirius
+        ];
       }
       ''
         ${
@@ -94,11 +117,24 @@ in
         assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"0"', v_press), v_press
         assert re.search(r'wpctl"\s+"set-mute"\s+"@DEFAULT_AUDIO_SOURCE@"\s+"1"', v_release), v_release
 
-        tiling_bind = extract_block(binds, r"^\s*Mod\+Ctrl\+U\b[^\{]*\{")
-        floating_bind = extract_block(binds, r"^\s*Mod\+Ctrl\+I\b[^\{]*\{")
-        assert re.search(r"\bmove-window-to-tiling\b", tiling_bind), tiling_bind
-        assert re.search(r"\bmove-window-to-floating\b", floating_bind), floating_bind
+        float_bind = extract_block(binds, r"^\s*Mod\+Ctrl\+I\b[^\{]*\{")
+        float_hide_bind = extract_block(binds, r"^\s*Mod\+Shift\+I\b[^\{]*\{")
+        scratchpad_toggle_bind = extract_block(binds, r"^\s*Mod\+Alt\+I\b[^\{]*\{")
+        scratchpad_hide_bind = extract_block(binds, r"^\s*Mod\+Alt\+Shift\+I\b[^\{]*\{")
+        assert re.search(r'niri-float-ctl"\s+"float"', float_bind), float_bind
+        assert re.search(r'niri-float-ctl"\s+"float-hide"', float_hide_bind), float_hide_bind
+        assert re.search(r'niri-float-ctl"\s+"scratchpad-toggle"', scratchpad_toggle_bind), scratchpad_toggle_bind
+        assert re.search(r'niri-float-ctl"\s+"scratchpad-hide"', scratchpad_hide_bind), scratchpad_hide_bind
         PY
+
+        nirius scratchpad-toggle --help | grep -Fq -- '--id'
+        nirius scratchpad-hide-all --help >/dev/null
+        nirius float-park --help | grep -Fq -- '--home-ws-id'
+        nirius float-restore --help | grep -Fq -- '--ws-id'
+        nirius list-parked-floats --help >/dev/null
+
+        python3 ${./niri-float-ctl-test.py} ${lib.escapeShellArg (lib.getExe' torvaldsNiriFloatCtl "niri-float-ctl")} \
+          | grep -Fqx "NIRI_FLOAT_CTL_TESTS_PASSED"
 
         touch "$out"
       '';

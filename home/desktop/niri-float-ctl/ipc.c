@@ -1,0 +1,732 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "ipc.h"
+
+#include <errno.h>
+#include <jansson.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static const char *const MATCH_OPTS_JSON =
+    "{\"app_id\":null,\"title\":null,\"pid\":null,\"focused_workspace\":false,"
+    "\"active_workspace\":false,\"workspace_id\":null,\"workspace_index\":null,"
+    "\"workspace_name\":null,\"urgent\":false,\"floating\":false,"
+    "\"tiled\":false,\"marked\":null,\"scratchpad\":false}";
+
+/* --- Domain containers --- */
+
+void id_list_free(id_list_t *list) {
+    free(list->items);
+    list->items = NULL;
+    list->len = 0;
+    list->cap = 0;
+}
+
+bool id_list_contains(const id_list_t *list, uint64_t id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool id_list_push(id_list_t *list, uint64_t id) {
+    if (id_list_contains(list, id)) {
+        return true;
+    }
+    if (list->len == list->cap) {
+        size_t next_cap = list->cap ? list->cap * 2 : 16;
+        uint64_t *next = realloc(list->items, next_cap * sizeof(uint64_t));
+        if (!next) {
+            return false;
+        }
+        list->items = next;
+        list->cap = next_cap;
+    }
+    list->items[list->len++] = id;
+    return true;
+}
+
+void id_list_remove(id_list_t *list, uint64_t id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i] == id) {
+            if (i + 1 < list->len) {
+                memmove(&list->items[i], &list->items[i + 1], (list->len - i - 1) * sizeof(list->items[0]));
+            }
+            list->len--;
+            return;
+        }
+    }
+}
+
+void parked_list_free(parked_list_t *list) {
+    free(list->items);
+    list->items = NULL;
+    list->len = 0;
+    list->cap = 0;
+}
+
+bool parked_list_set(parked_list_t *list, uint64_t id, uint64_t ws_id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i].id == id) {
+            list->items[i].ws_id = ws_id;
+            return true;
+        }
+    }
+    if (list->len == list->cap) {
+        size_t next_cap = list->cap ? list->cap * 2 : 16;
+        parked_entry_t *next = realloc(list->items, next_cap * sizeof(parked_entry_t));
+        if (!next) {
+            return false;
+        }
+        list->items = next;
+        list->cap = next_cap;
+    }
+    list->items[list->len++] = (parked_entry_t){.id = id, .ws_id = ws_id};
+    return true;
+}
+
+void parked_list_remove(parked_list_t *list, uint64_t id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i].id == id) {
+            if (i + 1 < list->len) {
+                memmove(&list->items[i], &list->items[i + 1], (list->len - i - 1) * sizeof(list->items[0]));
+            }
+            list->len--;
+            return;
+        }
+    }
+}
+
+void win_list_free(win_list_t *list) {
+    free(list->items);
+    list->items = NULL;
+    list->len = 0;
+    list->cap = 0;
+}
+
+static bool win_list_push(win_list_t *list, win_info_t win) {
+    if (list->len == list->cap) {
+        size_t next_cap = list->cap ? list->cap * 2 : 16;
+        win_info_t *next = realloc(list->items, next_cap * sizeof(win_info_t));
+        if (!next) {
+            return false;
+        }
+        list->items = next;
+        list->cap = next_cap;
+    }
+    list->items[list->len++] = win;
+    return true;
+}
+
+const win_info_t *win_list_find(const win_list_t *list, uint64_t id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i].id == id) {
+            return &list->items[i];
+        }
+    }
+    return NULL;
+}
+
+void ws_list_free(ws_list_t *list) {
+    free(list->items);
+    list->items = NULL;
+    list->len = 0;
+    list->cap = 0;
+}
+
+static bool ws_list_push(ws_list_t *list, ws_info_t ws) {
+    if (list->len == list->cap) {
+        size_t next_cap = list->cap ? list->cap * 2 : 16;
+        ws_info_t *next = realloc(list->items, next_cap * sizeof(ws_info_t));
+        if (!next) {
+            return false;
+        }
+        list->items = next;
+        list->cap = next_cap;
+    }
+    list->items[list->len++] = ws;
+    return true;
+}
+
+bool ws_list_contains(const ws_list_t *list, uint64_t id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i].id == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* --- Low-level UNIX socket framing --- */
+
+static int connect_unix_socket(const char *path, int timeout_sec) {
+    if (!path || path[0] == '\0') {
+        return -1;
+    }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    struct timeval tv = {.tv_sec = timeout_sec, .tv_usec = 0};
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    addr.sun_family = AF_UNIX;
+    strcpy(addr.sun_path, path);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static bool write_all(int fd, const char *buf, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = write(fd, buf + sent, len - sent);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        sent += (size_t)n;
+    }
+    return true;
+}
+
+static char *conn_read_line(niri_conn_t *c) {
+    static const size_t MAX_LINE = 16u * 1024u * 1024u;
+    for (;;) {
+        void *nl = c->len > 0 ? memchr(c->buf, '\n', c->len) : NULL;
+        if (nl) {
+            size_t line_len = (size_t)((char *)nl - c->buf);
+            char *line = malloc(line_len + 1);
+            if (!line) {
+                return NULL;
+            }
+            memcpy(line, c->buf, line_len);
+            line[line_len] = '\0';
+            size_t rest = c->len - (line_len + 1);
+            if (rest > 0) {
+                memmove(c->buf, c->buf + line_len + 1, rest);
+            }
+            c->len = rest;
+            return line;
+        }
+        if (c->len >= MAX_LINE) {
+            return NULL;
+        }
+        if (c->cap - c->len < 4096) {
+            size_t next_cap = c->cap ? c->cap * 2 : 8192;
+            if (next_cap > MAX_LINE) {
+                next_cap = MAX_LINE;
+            }
+            char *next = realloc(c->buf, next_cap);
+            if (!next) {
+                return NULL;
+            }
+            c->buf = next;
+            c->cap = next_cap;
+        }
+        ssize_t n = read(c->fd, c->buf + c->len, c->cap - c->len);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return NULL;
+        }
+        if (n == 0) {
+            return NULL;
+        }
+        c->len += (size_t)n;
+    }
+}
+
+static char *read_until_eof(int fd) {
+    static const size_t MAX_RESP = 4u * 1024u * 1024u;
+    size_t cap = 4096;
+    size_t len = 0;
+    char *buf = malloc(cap);
+    if (!buf) {
+        return NULL;
+    }
+    for (;;) {
+        if (cap - len < 1024) {
+            if (cap >= MAX_RESP) {
+                free(buf);
+                return NULL;
+            }
+            size_t next_cap = cap * 2;
+            char *next = realloc(buf, next_cap);
+            if (!next) {
+                free(buf);
+                return NULL;
+            }
+            buf = next;
+            cap = next_cap;
+        }
+        ssize_t n = read(fd, buf + len, cap - len - 1);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            free(buf);
+            return NULL;
+        }
+        if (n == 0) {
+            break;
+        }
+        len += (size_t)n;
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
+/* --- Niri JSON wire parsing & actions --- */
+
+static bool ends_with(const char *s, const char *suffix) {
+    if (!s || !suffix) {
+        return false;
+    }
+    size_t slen = strlen(s);
+    size_t suflen = strlen(suffix);
+    return slen >= suflen && strcmp(s + slen - suflen, suffix) == 0;
+}
+
+static bool wire_window_is_pip(json_t *win) {
+    const char *app_id = json_string_value(json_object_get(win, "app_id"));
+    const char *title = json_string_value(json_object_get(win, "title"));
+    if (!app_id || !title) {
+        return false;
+    }
+    if (!ends_with(app_id, "firefox") && !ends_with(app_id, "zen")) {
+        return false;
+    }
+    return strcmp(title, "Picture-in-Picture") == 0 || strcmp(title, "화면 속 화면") == 0;
+}
+
+static bool parse_window(json_t *win, win_info_t *out) {
+    memset(out, 0, sizeof(*out));
+    json_t *jid = json_object_get(win, "id");
+    if (!json_is_integer(jid) || json_integer_value(jid) < 0) {
+        return false;
+    }
+    out->id = (uint64_t)json_integer_value(jid);
+
+    json_t *jws = json_object_get(win, "workspace_id");
+    if (json_is_integer(jws) && json_integer_value(jws) >= 0) {
+        out->has_ws = true;
+        out->ws_id = (uint64_t)json_integer_value(jws);
+    }
+
+    out->is_floating = json_is_true(json_object_get(win, "is_floating"));
+    out->is_pip = wire_window_is_pip(win);
+
+    json_t *layout = json_object_get(win, "layout");
+    json_t *pos = json_is_object(layout) ? json_object_get(layout, "tile_pos_in_workspace_view") : NULL;
+    if (json_is_array(pos) && json_array_size(pos) >= 2) {
+        json_t *jx = json_array_get(pos, 0);
+        json_t *jy = json_array_get(pos, 1);
+        if (json_is_number(jx) && json_is_number(jy)) {
+            out->has_pos = true;
+            out->pos.x = json_number_value(jx);
+            out->pos.y = json_number_value(jy);
+        }
+    }
+    return true;
+}
+
+static bool parse_workspace(json_t *ws, ws_info_t *out) {
+    memset(out, 0, sizeof(*out));
+    json_t *jid = json_object_get(ws, "id");
+    json_t *jidx = json_object_get(ws, "idx");
+    if (!json_is_integer(jid) || json_integer_value(jid) < 0 || !json_is_integer(jidx)) {
+        return false;
+    }
+    out->id = (uint64_t)json_integer_value(jid);
+    out->idx = (int64_t)json_integer_value(jidx);
+    out->is_focused = json_is_true(json_object_get(ws, "is_focused"));
+
+    const char *output = json_string_value(json_object_get(ws, "output"));
+    if (output) {
+        snprintf(out->output, sizeof(out->output), "%s", output);
+        out->has_output = true;
+    }
+    return true;
+}
+
+static json_t *niri_request(niri_conn_t *c, const char *json_payload) {
+    size_t plen = strlen(json_payload);
+    char *wire = malloc(plen + 2);
+    if (!wire) {
+        return NULL;
+    }
+    memcpy(wire, json_payload, plen);
+    wire[plen] = '\n';
+    wire[plen + 1] = '\0';
+    bool ok = write_all(c->fd, wire, plen + 1);
+    free(wire);
+    if (!ok) {
+        return NULL;
+    }
+
+    char *line = conn_read_line(c);
+    if (!line) {
+        return NULL;
+    }
+    json_error_t jerr;
+    json_t *root = json_loads(line, 0, &jerr);
+    free(line);
+    if (!root) {
+        return NULL;
+    }
+    json_t *ok_val = json_object_get(root, "Ok");
+    if (!ok_val) {
+        json_decref(root);
+        return NULL;
+    }
+    json_incref(ok_val);
+    json_decref(root);
+    return ok_val;
+}
+
+static bool niri_action(niri_conn_t *c, const char *json_payload) {
+    json_t *res = niri_request(c, json_payload);
+    if (!res) {
+        return false;
+    }
+    json_decref(res);
+    return true;
+}
+
+bool niri_connect(const char *sock_path, niri_conn_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->fd = connect_unix_socket(sock_path, 2);
+    return out->fd >= 0;
+}
+
+void niri_close(niri_conn_t *c) {
+    if (c->fd >= 0) {
+        close(c->fd);
+        c->fd = -1;
+    }
+    free(c->buf);
+    c->buf = NULL;
+    c->len = 0;
+    c->cap = 0;
+}
+
+focused_win_status_t niri_query_focused_window(niri_conn_t *c, win_info_t *out) {
+    memset(out, 0, sizeof(*out));
+    json_t *resp = niri_request(c, "\"FocusedWindow\"");
+    if (!resp) {
+        return FOCUSED_WIN_ERR;
+    }
+    json_t *fw = json_object_get(resp, "FocusedWindow");
+    focused_win_status_t status;
+    if (!json_is_object(fw)) {
+        status = FOCUSED_WIN_NONE;
+    } else if (!parse_window(fw, out)) {
+        status = FOCUSED_WIN_INVALID;
+    } else {
+        status = FOCUSED_WIN_OK;
+    }
+    json_decref(resp);
+    return status;
+}
+
+bool niri_query_windows(niri_conn_t *c, win_list_t *out) {
+    memset(out, 0, sizeof(*out));
+    json_t *resp = niri_request(c, "\"Windows\"");
+    if (!resp) {
+        return false;
+    }
+    json_t *arr = json_object_get(resp, "Windows");
+    if (!json_is_array(arr)) {
+        json_decref(resp);
+        return false;
+    }
+    size_t idx;
+    json_t *elem;
+    json_array_foreach(arr, idx, elem) {
+        win_info_t w;
+        if (parse_window(elem, &w)) {
+            (void)win_list_push(out, w);
+        }
+    }
+    json_decref(resp);
+    return true;
+}
+
+bool niri_query_workspaces(niri_conn_t *c, ws_list_t *out) {
+    memset(out, 0, sizeof(*out));
+    json_t *resp = niri_request(c, "\"Workspaces\"");
+    if (!resp) {
+        return false;
+    }
+    json_t *arr = json_object_get(resp, "Workspaces");
+    if (!json_is_array(arr)) {
+        json_decref(resp);
+        return false;
+    }
+    size_t idx;
+    json_t *elem;
+    json_array_foreach(arr, idx, elem) {
+        ws_info_t ws;
+        if (parse_workspace(elem, &ws)) {
+            (void)ws_list_push(out, ws);
+        }
+    }
+    json_decref(resp);
+    return true;
+}
+
+dims_t niri_query_focused_output_size(niri_conn_t *c) {
+    dims_t out = {.w = 1920.0, .h = 1080.0};
+    json_t *resp = niri_request(c, "\"FocusedOutput\"");
+    if (!resp) {
+        return out;
+    }
+    json_t *fout = json_object_get(resp, "FocusedOutput");
+    json_t *logical = json_is_object(fout) ? json_object_get(fout, "logical") : NULL;
+    if (json_is_object(logical)) {
+        double lw = json_number_value(json_object_get(logical, "width"));
+        double lh = json_number_value(json_object_get(logical, "height"));
+        if (lw > 0.0 && lh > 0.0) {
+            out.w = lw;
+            out.h = lh;
+        }
+    }
+    json_decref(resp);
+    return out;
+}
+
+bool niri_focus_tiling(niri_conn_t *c) {
+    return niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}");
+}
+
+bool niri_move_window_to_floating(niri_conn_t *c, uint64_t win_id) {
+    char cmd[256];
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"MoveWindowToFloating\":{\"id\":%llu}}}",
+        (unsigned long long)win_id
+    );
+    return niri_action(c, cmd);
+}
+
+bool niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uint64_t ws_id, bool focus) {
+    char cmd[256];
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"MoveWindowToWorkspace\":{\"window_id\":%llu,\"reference\":{\"Id\":%llu},\"focus\":%s}}}",
+        (unsigned long long)win_id,
+        (unsigned long long)ws_id,
+        focus ? "true" : "false"
+    );
+    return niri_action(c, cmd);
+}
+
+bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta) {
+    char cmd[256];
+    int n = snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"AdjustFixed\":%.3f},\"y\":{\"AdjustFixed\":%.3f}}}}",
+        (unsigned long long)win_id,
+        delta.x,
+        delta.y
+    );
+    if (n <= 0 || (size_t)n >= sizeof(cmd)) {
+        return false;
+    }
+    return niri_action(c, cmd);
+}
+
+void niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct) {
+    char cmd[256];
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"SetWindowWidth\":{\"id\":%llu,\"change\":{\"SetProportion\":%.3f}}}}",
+        (unsigned long long)win_id,
+        size_pct.w
+    );
+    (void)niri_action(c, cmd);
+
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"SetWindowHeight\":{\"id\":%llu,\"change\":{\"SetProportion\":%.3f}}}}",
+        (unsigned long long)win_id,
+        size_pct.h
+    );
+    (void)niri_action(c, cmd);
+
+    snprintf(
+        cmd,
+        sizeof(cmd),
+        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"SetProportion\":%.3f},\"y\":{\"SetProportion\":%.3f}}}}",
+        (unsigned long long)win_id,
+        pos_pct.x,
+        pos_pct.y
+    );
+    (void)niri_action(c, cmd);
+}
+
+/* --- Nirius IPC --- */
+
+static bool nirius_request(const char *sock_path, const char *json_payload, char **ok_text_out) {
+    if (ok_text_out) {
+        *ok_text_out = NULL;
+    }
+    int fd = connect_unix_socket(sock_path, 1);
+    if (fd < 0) {
+        return false;
+    }
+    if (!write_all(fd, json_payload, strlen(json_payload))) {
+        close(fd);
+        return false;
+    }
+    (void)shutdown(fd, SHUT_WR);
+    char *raw = read_until_eof(fd);
+    close(fd);
+    if (!raw) {
+        return false;
+    }
+
+    json_error_t jerr;
+    json_t *root = json_loads(raw, 0, &jerr);
+    free(raw);
+    if (!root) {
+        return false;
+    }
+    json_t *ok_val = json_object_get(root, "Ok");
+    if (!ok_val || !json_is_string(ok_val)) {
+        json_decref(root);
+        return false;
+    }
+    if (ok_text_out) {
+        const char *s = json_string_value(ok_val);
+        size_t slen = strlen(s);
+        *ok_text_out = malloc(slen + 1);
+        if (!*ok_text_out) {
+            json_decref(root);
+            return false;
+        }
+        memcpy(*ok_text_out, s, slen + 1);
+    }
+    json_decref(root);
+    return true;
+}
+
+bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move) {
+    char payload[512];
+    int n = snprintf(
+        payload,
+        sizeof(payload),
+        "{\"ScratchpadToggle\":{\"match_opts\":%s,\"no_move\":%s,\"id\":%llu}}",
+        MATCH_OPTS_JSON,
+        no_move ? "true" : "false",
+        (unsigned long long)id
+    );
+    if (n <= 0 || (size_t)n >= sizeof(payload)) {
+        return false;
+    }
+    return nirius_request(sock_path, payload, NULL);
+}
+
+bool nirius_list_scratchpad(const char *sock_path, id_list_t *ids_out) {
+    char *text = NULL;
+    if (!nirius_request(sock_path, "\"ListScratchpad\"", &text)) {
+        return false;
+    }
+
+    const char *p = text;
+    while (p && *p != '\0') {
+        if (strncmp(p, "id: ", 4) == 0) {
+            char *end = NULL;
+            unsigned long long id = strtoull(p + 4, &end, 10);
+            if (end != p + 4) {
+                (void)id_list_push(ids_out, (uint64_t)id);
+            }
+        }
+        const char *nl = strchr(p, '\n');
+        p = nl ? nl + 1 : NULL;
+    }
+    free(text);
+    return true;
+}
+
+bool nirius_scratchpad_hide_all(const char *sock_path) {
+    return nirius_request(sock_path, "\"ScratchpadHideAll\"", NULL);
+}
+
+bool nirius_scratchpad_show_all(const char *sock_path) {
+    return nirius_request(sock_path, "\"ScratchpadShowAll\"", NULL);
+}
+
+bool nirius_float_park(const char *sock_path, uint64_t home_ws_id, const id_list_t *ids) {
+    json_t *root = json_object();
+    json_t *inner = json_object();
+    json_t *arr = json_array();
+    json_t *jhome = json_integer((json_int_t)home_ws_id);
+    if (!root || !inner || !arr || !jhome) {
+        if (root) json_decref(root);
+        if (inner) json_decref(inner);
+        if (arr) json_decref(arr);
+        if (jhome) json_decref(jhome);
+        return false;
+    }
+    for (size_t i = 0; i < ids->len; i++) {
+        json_t *jid = json_integer((json_int_t)ids->items[i]);
+        if (!jid || json_array_append_new(arr, jid) != 0) {
+            json_decref(root);
+            json_decref(inner);
+            json_decref(arr);
+            json_decref(jhome);
+            return false;
+        }
+    }
+    json_object_set_new(inner, "home_ws_id", jhome);
+    json_object_set_new(inner, "ids", arr);
+    json_object_set_new(root, "FloatPark", inner);
+    char *payload = json_dumps(root, JSON_COMPACT);
+    json_decref(root);
+    if (!payload) {
+        return false;
+    }
+    bool ok = nirius_request(sock_path, payload, NULL);
+    free(payload);
+    return ok;
+}
+
+bool nirius_float_restore(const char *sock_path, uint64_t ws_id) {
+    char payload[128];
+    int n = snprintf(
+        payload,
+        sizeof(payload),
+        "{\"FloatRestore\":{\"ws_id\":%llu}}",
+        (unsigned long long)ws_id
+    );
+    if (n <= 0 || (size_t)n >= sizeof(payload)) {
+        return false;
+    }
+    return nirius_request(sock_path, payload, NULL);
+}
