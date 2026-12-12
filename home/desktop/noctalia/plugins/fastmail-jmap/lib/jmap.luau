@@ -140,16 +140,13 @@ local function createStateStore(host, log, protocol)
 
 	function store.recordDelivered(accountIdSnapshot, ids)
 		if state.accountId ~= nil and state.accountId ~= accountIdSnapshot then
-			return 0
+			return
 		end
-		local count = 0
 		for _, id in ipairs(ids) do
 			if rememberNotified(id) then
 				dirty = true
 			end
-			count = count + 1
 		end
-		return count
 	end
 
 	function store.commitSyncState(newEmailState)
@@ -318,8 +315,9 @@ local function createBodyReader(host, protocol, ensureSession, postJmap, getAcco
 end
 
 function M.createService(host, protocol)
+	assert(type(host) == "table", "host adapter is required")
 	assert(type(protocol) == "table", "protocol module is required")
-	local h = host or noctalia
+	local h = host
 
 	local cfg = {
 		account = DEFAULT_CONFIG.account,
@@ -366,7 +364,7 @@ function M.createService(host, protocol)
 		if runtime.resuming then
 			return "resuming"
 		end
-		if runtime.lastSyncAtMs > 0 then
+		if runtime.lastSyncAtMs > 0 and runtime.token ~= nil and runtime.session ~= nil then
 			return "connected"
 		end
 		return "starting"
@@ -634,6 +632,11 @@ function M.createService(host, protocol)
 				local authErr = "auth rejected (" .. tostring(res.status) .. ")"
 				invalidateAuth(authErr)
 				onDone(false, nil, authErr)
+				-- Non-sync callers (such as bodyReader) do not run finishSyncFailure,
+				-- so ensure auth invalidation always schedules token/session recovery.
+				if not runtime.suspended and runtime.syncRetry.nextAtMs == 0 then
+					scheduleSyncRetry(authErr)
+				end
 				return
 			end
 			if res.status < 200 or res.status >= 300 then

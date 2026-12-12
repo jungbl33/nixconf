@@ -110,10 +110,10 @@ def main() -> int:
         try:
             env1 = dict(
                 os.environ,
-                AERC_OPEN_MAIL_SOCK=str(sock1),
+                XDG_RUNTIME_DIR=str(live_dir),
+                PATH=f"{live_dir}:{os.environ.get('PATH', '')}",
                 AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
                 AERC_OPEN_MAIL_AERC="/bin/sh",
-                AERC_OPEN_MAIL_NIRI=str(niri_stub),
                 AERC_OPEN_MAIL_WAIT_SECONDS="2.0",
             )
             res1 = run_cmd(["M123"], env1)
@@ -157,10 +157,10 @@ def main() -> int:
         try:
             env2 = dict(
                 os.environ,
-                AERC_OPEN_MAIL_SOCK=str(sock2),
+                XDG_RUNTIME_DIR=str(cold_dir),
+                PATH="",
                 AERC_OPEN_MAIL_GHOSTTY=str(ghostty_cold),
                 AERC_OPEN_MAIL_AERC="/bin/sh",
-                AERC_OPEN_MAIL_NIRI="/nonexistent-niri",
                 AERC_OPEN_MAIL_WAIT_SECONDS="3.0",
             )
             res2 = run_cmd(["M456"], env2)
@@ -193,10 +193,10 @@ def main() -> int:
         try:
             env3 = dict(
                 os.environ,
-                AERC_OPEN_MAIL_SOCK=str(sock3),
+                XDG_RUNTIME_DIR=str(eof_dir),
+                PATH="",
                 AERC_OPEN_MAIL_GHOSTTY=str(ghostty_eof),
                 AERC_OPEN_MAIL_AERC="/bin/sh",
-                AERC_OPEN_MAIL_NIRI="/nonexistent-niri",
                 AERC_OPEN_MAIL_WAIT_SECONDS="2.0",
             )
             res3 = run_cmd(["M789"], env3)
@@ -207,11 +207,14 @@ def main() -> int:
         finally:
             stop_mock_ipc(stop3, srv3, th3)
 
-        # Case 4: Validation rejects whitespace/control chars & bogus flags with exit 2.
+        # Case 4: Validation rejects whitespace/control chars, bogus flags, and invalid wait seconds with exit 2.
         res_bad_id = run_cmd(["bad id"], env2)
         assert res_bad_id.returncode == 2, res_bad_id.returncode
         res_bad_flag = run_cmd(["--bogus-flag"], env2)
         assert res_bad_flag.returncode == 2, res_bad_flag.returncode
+        for bad_wait in ("not-a-number", "-1", "nan", "inf"):
+            res_bad_wait = run_cmd(["M1"], dict(env2, AERC_OPEN_MAIL_WAIT_SECONDS=bad_wait))
+            assert res_bad_wait.returncode == 2, (bad_wait, res_bad_wait.returncode)
     return 0
 
 

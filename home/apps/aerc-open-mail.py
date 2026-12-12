@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import socket
@@ -154,15 +155,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"aerc-open-mail: {exc}", file=sys.stderr)
         return 2
 
-    sock_path = os.environ.get("AERC_OPEN_MAIL_SOCK") or default_sock_path()
+    sock_path = default_sock_path()
     ghostty_bin = resolve_executable(os.environ.get("AERC_OPEN_MAIL_GHOSTTY"), "ghostty")
     aerc_bin = resolve_executable(os.environ.get("AERC_OPEN_MAIL_AERC"), "aerc")
-    niri_bin = resolve_executable(os.environ.get("AERC_OPEN_MAIL_NIRI"), "niri")
+    niri_bin = shutil.which("niri")
 
+    raw_wait = os.environ.get("AERC_OPEN_MAIL_WAIT_SECONDS", "12.0")
     try:
-        wait_seconds = float(os.environ.get("AERC_OPEN_MAIL_WAIT_SECONDS", "12.0"))
+        wait_seconds = float(raw_wait)
     except ValueError:
-        wait_seconds = 12.0
+        print(f"aerc-open-mail: invalid AERC_OPEN_MAIL_WAIT_SECONDS: {raw_wait!r}", file=sys.stderr)
+        return 2
+    if not math.isfinite(wait_seconds) or wait_seconds < 0:
+        print(f"aerc-open-mail: AERC_OPEN_MAIL_WAIT_SECONDS must be a non-negative finite number: {raw_wait!r}", file=sys.stderr)
+        return 2
 
     if email_id is None:
         status, _ = send_ipc(sock_path, [])

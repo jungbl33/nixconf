@@ -202,10 +202,12 @@ run_rekey() {
     local tmp_out=""
     tmp_out="$(mktemp "$rules_dir/.$local_file.XXXXXX")"
     staged_files+=("$tmp_out")
+    local age_bin=""
+    age_bin="$(command -v age)"
     if [[ -n "$identity_path" ]]; then
-      age -d -i "$identity_path" "$target_path" | age "${encrypt_args[@]}" -o "$tmp_out"
+      "$age_bin" -d -i "$identity_path" "$target_path" | "$age_bin" "${encrypt_args[@]}" -o "$tmp_out"
     else
-      run_as_root age -d -i "$AGE_IDENTITY_PATH" "$target_path" | age "${encrypt_args[@]}" -o "$tmp_out"
+      run_as_root "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$target_path" | "$age_bin" "${encrypt_args[@]}" -o "$tmp_out"
     fi
     chmod 0644 "$tmp_out"
     rekey_staged+=("$tmp_out")
@@ -246,10 +248,19 @@ run_setup() {
       return 0
     fi
     if [[ -s "$notify_age" && -s "$mail_age" ]]; then
-      printf 'Encrypted Fastmail JMAP secrets already exist for enrolled host %s:\n  %s\n  %s\n' \
-        "$HOST_NAME" "$notify_age" "$mail_age"
-      printf "Run 'nh os switch' to decrypt them (or re-run with --force to overwrite tokens).\n"
-      return 0
+      local age_bin=""
+      age_bin="$(command -v age)"
+      if run_as_root "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$notify_age" >/dev/null 2>&1 \
+        && run_as_root "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$mail_age" >/dev/null 2>&1; then
+        printf 'Encrypted Fastmail JMAP secrets are decryptable by %s:\n  %s\n  %s\n' \
+          "$HOST_NAME" "$notify_age" "$mail_age"
+        printf "Run 'nh os switch' to decrypt them (or re-run with --force to overwrite tokens).\n"
+        return 0
+      fi
+      printf 'host-setup-fastmail: existing .age files cannot be decrypted by %s (%s).\n' \
+        "$HOST_NAME" "$AGE_IDENTITY_PATH" >&2
+      printf "Run 'host-setup fastmail --rekey -i <recovery.key>' (or rekey from an already-enrolled workstation), or pass --force to overwrite tokens.\n" >&2
+      return 1
     fi
   fi
 
