@@ -102,11 +102,17 @@ if [[ "$mode" == "join" ]]; then
     "$AVEN_BIN" sync join
   fi
   "$AVEN_BIN" config set sync.enabled true
-  if [[ "$(systemctl show -p ConditionResult --value aven-mcp 2>/dev/null || true)" == "yes" ]]; then
-    sudo systemctl restart aven-mcp
-  fi
-  if [[ "$(systemctl show -p ConditionResult --value aven-mcp-tunnel 2>/dev/null || true)" == "yes" ]]; then
-    sudo systemctl restart aven-mcp-tunnel
+  # Re-evaluate the actual condition paths rather than systemd's cached
+  # ConditionResult (which stays "no" from boot before CLIENT_DATA_PATH existed).
+  if [[ "$MCP_ENROLLED" == "true" && -f "$CLIENT_DATA_PATH" ]]; then
+    if sudo test -f "$MCP_TOKEN_SECRET_PATH"; then
+      sudo systemctl reset-failed aven-mcp 2>/dev/null || true
+      sudo systemctl restart aven-mcp
+      if sudo test -f "$MCP_TUNNEL_SECRET_PATH"; then
+        sudo systemctl reset-failed aven-mcp-tunnel 2>/dev/null || true
+        sudo systemctl restart aven-mcp-tunnel
+      fi
+    fi
   fi
   systemctl status aven-mcp aven-mcp-tunnel --no-pager || true
   exit 0
