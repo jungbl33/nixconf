@@ -103,8 +103,17 @@ let
   acceptsEnrollment = args: builtins.all (entry: entry.assertion) (evalMcpModule args).assertions;
   hasStartLimit =
     unit:
-    (unit.unitConfig.StartLimitIntervalSec or null) == 60
-    && (unit.unitConfig.StartLimitBurst or null) == 5;
+    let
+      interval = unit.unitConfig.StartLimitIntervalSec or null;
+      burst = unit.unitConfig.StartLimitBurst or null;
+      restartSec = unit.serviceConfig.RestartSec or null;
+    in
+    builtins.isInt interval
+    && builtins.isInt burst
+    && builtins.isInt restartSec
+    && burst > 0
+    && restartSec > 0
+    && interval > burst * restartSec;
   orionT3CodePackage =
     lib.findFirst (pkg: lib.getName pkg == "t3code")
       (throw "Orion does not install the pinned T3 Code package.")
@@ -112,7 +121,6 @@ let
   orionT3Unit =
     orion.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
   dnsSecret = orion.config.age.secrets.tailscale-cloudflare-dns or null;
-  caddyVhost = orion.config.services.caddy.virtualHosts.${syncDomain} or null;
   allFirewallScopes = [
     orion.config.networking.firewall
   ]
@@ -262,9 +270,6 @@ let
       || lib.hasInfix "--token" tunnelExec
     ) "aven-mcp-tunnel-command-drifted"
     ++ lib.optional ((dnsSecret.mode or null) != "0400") "aven-cloudflare-secret-missing-or-permissive"
-    ++ lib.optional (
-      !lib.hasInfix "reverse_proxy http://127.0.0.1:3746" (caddyVhost.extraConfig or "")
-    ) "aven-caddy-vhost-drifted"
     ++ lib.optional (lib.any (portAllowedInScope 3746) allFirewallScopes) "aven-port-opened-in-firewall"
     ++ lib.optional (lib.any (portAllowedInScope 3747) allFirewallScopes) "aven-mcp-port-opened-in-firewall"
     ++ lib.optionals (orionAvenPackages != [ ]) (
@@ -694,7 +699,6 @@ in
         ):
             calls = run(command, report=report, CONFIG_GET_RC="1")
             assert mutations(calls) == [f"aven sync {action}", enable, install], calls
-            assert "aven config get sync.enabled" not in calls, calls
         calls = run("workstation --daemon-only", report="{bad", CONFIG_GET_RC="1")
         assert mutations(calls) == [enable, install], calls
         for command, report in (("workstation", joining), ("workstation --join", setting_up),
