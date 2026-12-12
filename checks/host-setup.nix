@@ -106,12 +106,15 @@ let
 
         list_out="$(host-setup)"
         ${lib.concatMapStringsSep "\n" (cmdName: ''
-          ${pkgs.gnugrep}/bin/grep -qE '(^|[[:space:]])${lib.escapeShellArg cmdName}([[:space:]]|$)' <<<"$list_out"
-          if ${pkgs.gnugrep}/bin/grep -qF "(no description)" <<<"$(${pkgs.gnugrep}/bin/grep -F ${lib.escapeShellArg cmdName} <<<"$list_out")"; then
+          cmd_row="$(${pkgs.gnugrep}/bin/grep -E '^[[:space:]]*${lib.escapeShellArg cmdName}[[:space:]]+[^[:space:]].*$' <<<"$list_out")"
+          if ${pkgs.gnugrep}/bin/grep -qF "(no description)" <<<"$cmd_row"; then
             echo "${hostName}: missing # host-setup description for ${cmdName}" >&2
             exit 1
           fi
-          host-setup ${lib.escapeShellArg (lib.removePrefix "host-setup-" cmdName)} --help >/dev/null
+          short_help="$(host-setup ${lib.escapeShellArg (lib.removePrefix "host-setup-" cmdName)} --help)"
+          direct_help="$(${lib.escapeShellArg cmdName} --help)"
+          test -n "$direct_help"
+          test "$short_help" = "$direct_help"
         '') subcommands}
       )
     '';

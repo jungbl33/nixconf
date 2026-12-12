@@ -26,9 +26,13 @@ test_dispatcher() {
   test "$list_sub_out" = "$list_out"
   test "$help_sub_out" = "$help_out"
 
-  HOME="$home_dir" PATH="$TORVALDS_BIN" "$FIRST_CMD" --help >/dev/null
-  HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup "$FIRST_CMD" --help >/dev/null
-  HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup help "$FIRST_SHORT" >/dev/null
+  local direct_help="" full_help="" help_short=""
+  direct_help="$(HOME="$home_dir" PATH="$TORVALDS_BIN" "$FIRST_CMD" --help)"
+  full_help="$(HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup "$FIRST_CMD" --help)"
+  help_short="$(HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup help "$FIRST_SHORT")"
+  test -n "$direct_help"
+  test "$full_help" = "$direct_help"
+  test "$help_short" = "$direct_help"
   help_flag_out="$(HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup help --help)"
   test "$help_flag_out" = "$help_out"
 
@@ -110,6 +114,8 @@ test_cli_flags() {
     env HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup-fingerprint --verify --force
   expect_exit 2 "torvalds: host-setup-fingerprint -f (empty)" \
     env HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup-fingerprint -f ""
+  expect_exit 2 "torvalds: host-setup-fingerprint -f --status" \
+    env HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup-fingerprint -f --status
   expect_exit 2 "torvalds: host-setup-gh --status --" \
     env HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup-gh --status --
   expect_exit 2 "orion: host-setup-onepassword --bogus-flag" \
@@ -252,8 +258,33 @@ def check(exe, args, expected, **flags):
     assert result.returncode == expected, (exe, args, flags, result)
     return result.stdout
 
-stub("tailscale", """echo '{"BackendState":"Running","Self":{"HostName":"torvalds"}}'
-exit "$STATUS_RC" """)
+stub("sudo", 'exec "$@"')
+stub("tailscale", """
+if [ -n "${TAILSCALE_LOG:-}" ]; then
+  printf '%s\\n' "$*" >> "$TAILSCALE_LOG"
+fi
+case "$1" in
+  status)
+    if [ -n "${TAILSCALE_ENROLLED_FLAG:-}" ] && [ ! -f "$TAILSCALE_ENROLLED_FLAG" ]; then
+      echo '{"BackendState":"NeedsLogin"}'
+      exit 0
+    fi
+    echo '{"BackendState":"Running","Self":{"HostName":"torvalds"}}'
+    exit "${STATUS_RC:-0}"
+    ;;
+  up)
+    if [ -n "${TAILSCALE_ENROLLED_FLAG:-}" ]; then
+      touch "$TAILSCALE_ENROLLED_FLAG"
+    fi
+    exit 0
+    ;;
+  set)
+    exit "${SET_RC:-0}"
+    ;;
+  *)
+    exit 99
+    ;;
+esac""")
 tailscale = wrapper("tailscale", "tailscale")
 check(tailscale, ["--status"], 0, STATUS_RC="0")
 assert "Unavailable" in check(tailscale, ["--status"], 1, STATUS_RC="1")
@@ -269,21 +300,41 @@ check(ai, ["--claude"], 0, STATUS_RC="0", CLAUDE_STATUS=signed_in)
 assert not (home / "login").exists()
 for rc, payload in [("1", signed_in), ("0", '{"loggedIn":"true"}')]:
     check(ai, ["--claude", "--status"], 1, STATUS_RC=rc, CLAUDE_STATUS=payload)
+    assert not (home / "login").exists()
     check(ai, ["--claude"], 1, STATUS_RC=rc, CLAUDE_STATUS=payload)
     (home / "login").unlink()
 
 stub("ssh-add", 'echo "$EXPECTED_SIGNING_KEY"; exit "$SSH_RC"')
-stub("op", """echo '[{"shorthand":"fixture"}]'; exit "$OP_RC" """)
+stub("op", """
+if [ -n "${OP_PAYLOAD:-}" ]; then
+  printf '%s\\n' "$OP_PAYLOAD"
+else
+  echo '[{"shorthand":"fixture"}]'
+fi
+exit "$OP_RC" """)
 onepassword = wrapper("onepassword", "openssh")
-check(onepassword, ["--status"], 0, SSH_RC="0", OP_RC="0")
+assert "account list reachable" in check(onepassword, ["--status"], 0, SSH_RC="0", OP_RC="0")
 assert "unknown" in check(onepassword, ["--status"], 1, SSH_RC="1", OP_RC="0")
 assert "not connected" in check(onepassword, ["--status"], 1, SSH_RC="0", OP_RC="1")
+for bad_op in ("[null]", "[{}]"):
+    assert "not connected" in check(
+        onepassword, ["--status"], 1, SSH_RC="0", OP_RC="0", OP_PAYLOAD=bad_op
+    )
 
-stub("fprintd-list", 'test -f "$HOME/enrolled" || exit 1; echo "- #0: right-index-finger"')
+stub("fprintd-list", """
+if [ -n "${FPRINT_LIST_OUT:-}" ]; then
+  printf '%s\\n' "$FPRINT_LIST_OUT"
+  exit 0
+fi
+test -f "$HOME/enrolled" || exit 1
+echo "- #0: right-index-finger" """)
 stub("fprintd-enroll", 'touch "$HOME/enrolled"')
 fingerprint = wrapper("fingerprint", "fprintd")
 check(fingerprint, [], 1)
 assert not (home / "enrolled").exists()
+check(fingerprint, ["--status"], 1, FPRINT_LIST_OUT="- unexpected")
+check(fingerprint, ["--force"], 1, FPRINT_LIST_OUT="- #0: left-index-finger")
+(home / "enrolled").unlink()
 check(fingerprint, ["--force"], 0)
 assert (home / "enrolled").exists()
 
@@ -330,9 +381,40 @@ def run_orion(exe, args, expected, stdin_text="", **flags):
 
 orion_op = wrapper("onepassword", "_1password-cli", host="ORION_BIN")
 run_orion(orion_op, [], 1, SHORTHAND="other")
-assert orion_enrolled.exists()
 orion_enrolled.unlink()
 run_orion(orion_op, [], 0, SHORTHAND="my")
+
+orion_tailscale = wrapper("tailscale", "tailscale", host="ORION_BIN")
+ts_log = orion_work / "tailscale.log"
+ts_flag = orion_work / "tailscale-enrolled"
+run_orion(
+    orion_tailscale,
+    [],
+    7,
+    PATH=f"{stubs}:{os.environ['PATH']}",
+    TAILSCALE_LOG=str(ts_log),
+    TAILSCALE_ENROLLED_FLAG=str(ts_flag),
+    SET_RC="7",
+)
+assert ts_log.read_text().splitlines() == [
+    "status --json",
+    "up --qr",
+    "set --advertise-exit-node",
+]
+ts_log.unlink()
+run_orion(
+    orion_tailscale,
+    [],
+    0,
+    PATH=f"{stubs}:{os.environ['PATH']}",
+    TAILSCALE_LOG=str(ts_log),
+    TAILSCALE_ENROLLED_FLAG=str(ts_flag),
+    SET_RC="0",
+)
+assert ts_log.read_text().splitlines() == [
+    "status --json",
+    "set --advertise-exit-node",
+]
 
 orion_pair = wrapper("t3-pair", "systemd", "t3", host="ORION_BIN")
 run_orion(orion_pair, ["--status"], 19)
@@ -359,7 +441,12 @@ test_grok_bot() {
   printf '{"activeAccountScope":"fixture","egressTunnelEnabled":false}\n' > "$grok_ws/home/.grokbot/settings.json"
   printf '{}\n' > "$grok_ws/config/Grok Bot/sand-secrets.json"
   printf '{}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
-  HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status >/dev/null
+  expect_exit 1 "Grok Bot fallback rejects empty sand-secrets.json" \
+    env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
+  printf '{"token":"fixture"}\n' > "$grok_ws/config/Grok Bot/sand-secrets.json"
+  local fallback_out=""
+  fallback_out="$(HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status)"
+  grep -Fq -- 'Grok Bot login:   local account markers present' <<<"$fallback_out"
   for primary in false null '"true"'; do
     printf '{"signedIn":%s}\n' "$primary" > "$grok_ws/config/Grok Bot/desktop-status.json"
     expect_exit 1 "Grok Bot fallback cannot override signedIn=$primary" \
@@ -400,11 +487,13 @@ test_gui_apps() {
   grep -qE 'ritchie[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
   grep -qE 'vesktop[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
   touch "$gui_home/config/vesktop/state.json"
+  status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
+  grep -qE 'vesktop[[:space:]]+\[INIT\]' <<<"$status_out"
+  grep -qE 'ritchie[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
   mkdir -p "$gui_home/config/remmina"
   : > "$gui_home/config/remmina/remmina.pref"
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
   grep -qE 'ritchie[[:space:]]+\[INIT\]' <<<"$status_out"
-
   grep -qE 'vesktop[[:space:]]+\[INIT\]' <<<"$status_out"
 
   HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" PATH="$TORVALDS_BIN" \
@@ -413,6 +502,8 @@ test_gui_apps() {
     env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps sober
   HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" PATH="$NEUMANN_BIN" \
     "$NEUMANN_BIN/host-setup-gui-apps" sober >/dev/null
+  expect_exit 2 "torvalds: host-setup-gui-apps unknown" \
+    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps unknown
   expect_exit 2 "torvalds: host-setup-gui-apps bogus-app" \
     env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps bogus-app
   expect_exit 2 "torvalds: host-setup-gui-apps empty app name" \

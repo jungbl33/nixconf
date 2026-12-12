@@ -21,6 +21,19 @@ let
   fleetPublicKeys = sortedUnique (
     lib.concatMap (host: host.config.nix.settings.extra-trusted-public-keys or [ ]) hosts
   );
+  workstations = [
+    neumann
+    torvalds
+    turing
+  ];
+  numtideCache = "https://cache.numtide.com";
+  numtideKey = "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g=";
+  noctaliaCache = "https://noctalia.cachix.org";
+  noctaliaKey = "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4=";
+  trustsCache =
+    cache: key: host:
+    builtins.elem cache (host.config.nix.settings.extra-substituters or [ ])
+    && builtins.elem key (host.config.nix.settings.extra-trusted-public-keys or [ ]);
 in
 # Cache hints must reach the daemon on the operator's first build, with no
 # grant to whole groups or a per-command acceptance flag, and flake.nix hints
@@ -35,6 +48,8 @@ assert builtins.all (
     "root"
   ]
 ) hosts;
+assert builtins.all (trustsCache numtideCache numtideKey) hosts;
+assert builtins.all (trustsCache noctaliaCache noctaliaKey) workstations;
 assert sortedUnique flakeNixConfig.extra-substituters == fleetSubstituters;
 assert sortedUnique flakeNixConfig.extra-trusted-public-keys == fleetPublicKeys;
 pkgs.runCommand "nix-cache-trust-contract" { } ''

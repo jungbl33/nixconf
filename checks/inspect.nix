@@ -3,7 +3,13 @@ let
   home = {
     config = {
       programs.helix.enable = true;
-      home.packages = [ ];
+      home.packages = [
+        {
+          name = "home-pkg-1";
+          version = "1";
+          outPath = "/nix/store/home-pkg";
+        }
+      ];
     };
     options.programs.helix.enable.definitionsWithLocations = [
       {
@@ -11,6 +17,13 @@ let
         value = true;
       }
     ];
+  };
+  emptyHomeHost = {
+    config.networking.hostName = "empty-home";
+    options.home-manager.users.valueMeta.attrs.jungblee.configuration = {
+      config.home.packages = [ ];
+      options = { };
+    };
   };
   configuration = {
     config = {
@@ -60,6 +73,7 @@ let
   view = import ../inspect.nix {
     configurations = {
       test = configuration;
+      empty-home = emptyHomeHost;
       unselected = throw "Listing hosts must not evaluate them";
       system-only = {
         config.networking.hostName = "system-only";
@@ -81,6 +95,7 @@ assert
   && realView.hosts.torvalds.options.home.programs.helix.enable.definitionsWithLocations != [ ];
 assert
   builtins.attrNames view.hosts == [
+    "empty-home"
     "system-only"
     "test"
     "unselected"
@@ -124,7 +139,9 @@ assert (builtins.head packages.other).version == null;
 assert (builtins.head packages."string-package").path == "/opt/string-package";
 assert (builtins.head packages."path-package").path == "/path-package";
 assert (builtins.head packages.lazy).name == "lazy";
-assert view.hosts.test.packages.home == { };
+assert builtins.attrNames view.hosts.test.packages.home == [ "home-pkg-1" ];
+assert (builtins.head view.hosts.test.packages.home."home-pkg-1").path == "/nix/store/home-pkg";
+assert view.hosts.empty-home.packages.home == { };
 pkgs.runCommand "inspect-contract" { } ''
   touch "$out"
 ''

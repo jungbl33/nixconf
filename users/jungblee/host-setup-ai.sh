@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-agy_bin="${ANTIGRAVITY_BIN:-${DEFAULT_ANTIGRAVITY_BIN:-$(command -v agy 2>/dev/null || true)}}"
+agy_bin="${ANTIGRAVITY_BIN:-$DEFAULT_ANTIGRAVITY_BIN}"
 
 if [[ "$want_codex" == "false" && "$want_claude" == "false" && "$want_agy" == "false" ]]; then
   want_codex=true
@@ -72,10 +72,6 @@ if [[ "$mode" == "status" && "$force" == "true" ]]; then
 fi
 
 t3_state_dir="$HOME/$T3_STATE_REL"
-
-codex_ok() {
-  "$CODEX_BIN" login status </dev/null >/dev/null 2>&1
-}
 
 claude_auth_method() {
   local json=""
@@ -157,7 +153,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
   exit 1
 fi
 
-if [[ "$want_codex" == "true" ]] && { [[ "$force" == "true" ]] || ! codex_ok; }; then
+if [[ "$want_codex" == "true" ]] && { [[ "$force" == "true" ]] || ! "$CODEX_BIN" login status </dev/null >/dev/null 2>&1; }; then
   "$CODEX_BIN" login
 fi
 

@@ -103,22 +103,26 @@ if [[ "$mode" == "status" ]]; then
   fi
 fi
 
+if ! jq -e 'type == "array" and all(type == "string")' "$TAILSCALE_SET_FLAGS_FILE" >/dev/null; then
+  printf 'host-setup-tailscale: invalid flags file: %s\n' "$TAILSCALE_SET_FLAGS_FILE" >&2
+  exit 1
+fi
+mapfile -t extra_set_flags < <(jq -r '.[]' "$TAILSCALE_SET_FLAGS_FILE")
+
 if [[ "$backend_state" == "Running" && "$force" == "false" && ${#extra_args[@]} -eq 0 ]]; then
   printf 'Tailscale is already enrolled and Running on %s.\n' "$(uname -n)"
   printf '%s\n' "$status_json" | jq -r '"Self: \(.Self.HostName // "-") (\(.Self.DNSName // "-")) IPs: \((.TailscaleIPs // []) | join(", "))"'
+  if [[ ${#extra_set_flags[@]} -gt 0 ]]; then
+    # Reconcile declared tailscale set flags even when already Running so a
+    # retry after a failed second step completes without re-running QR login.
+    run_as_root tailscale set "${extra_set_flags[@]}"
+  fi
   printf 'Re-run with --force to invoke tailscale up --qr again.\n'
   print_exit_node_note
   exit 0
 fi
 
-if ! jq -e '(.up | type == "array") and (.set | type == "array")' "$TAILSCALE_FLAGS_FILE" >/dev/null; then
-  printf 'host-setup-tailscale: invalid flags file: %s\n' "$TAILSCALE_FLAGS_FILE" >&2
-  exit 1
-fi
-mapfile -t extra_up_flags < <(jq -r '.up[]' "$TAILSCALE_FLAGS_FILE")
-mapfile -t extra_set_flags < <(jq -r '.set[]' "$TAILSCALE_FLAGS_FILE")
-
-run_as_root tailscale up --qr "${extra_up_flags[@]}" "${extra_args[@]}"
+run_as_root tailscale up --qr "${extra_args[@]}"
 if [[ ${#extra_set_flags[@]} -gt 0 ]]; then
   run_as_root tailscale set "${extra_set_flags[@]}"
 fi

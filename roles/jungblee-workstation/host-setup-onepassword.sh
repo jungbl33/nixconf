@@ -95,9 +95,18 @@ check_status() {
   local account_count=0
   if command -v op >/dev/null 2>&1; then
     if accounts_json="$(timeout 5 op account list --format=json </dev/null 2>/dev/null)" \
-      && account_count="$(jq -es 'select(length == 1 and (.[0] | type == "array")) | .[0] | length' 2>/dev/null <<<"$accounts_json")" \
+      && account_count="$(jq -es '
+        select(length == 1 and (.[0] | type == "array"))
+        | .[0]
+        | select(all(type == "object" and (
+            ((.shorthand? // "") | type == "string" and length > 0)
+            or ((.url? // "") | type == "string" and length > 0)
+            or ((.email? // "") | type == "string" and length > 0)
+          )))
+        | length
+      ' 2>/dev/null <<<"$accounts_json")" \
       && [[ "$account_count" -gt 0 ]]; then
-      printf '1Password CLI:    connected (%s account(s))\n' "$account_count"
+      printf '1Password CLI:    account list reachable (%s account(s); interactive approval requires desktop unlock)\n' "$account_count"
       jq -r '.[] | "  - \(.shorthand // "-") (\(.url // "-"), \(.email // "-"))"' <<<"$accounts_json"
     else
       printf '1Password CLI:    not connected or locked\n'
@@ -123,7 +132,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
 fi
 
 if [[ "$force" == "false" ]] && check_status; then
-  printf '\n1Password desktop integration is already configured.\n'
+  printf '\n1Password SSH agent and CLI account list are active (verify desktop approval interactively).\n'
   exit 0
 fi
 

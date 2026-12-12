@@ -73,7 +73,7 @@ probe_paths() {
     key_dir="$2"
     key_path="$3"
     if [[ -L "$key_dir" ]]; then
-      printf "symlink\ninvalid-directory\n\n\n"
+      printf "symlink\ninvalid-directory\n\n\nend\n"
       exit 0
     fi
     dir_state="missing"
@@ -99,22 +99,49 @@ probe_paths() {
     else
       key_state="empty"
     fi
-    printf "%s\n%s\n%s\n%s\n" "$dir_state" "$key_state" "$pub_key" "$key_detail"
+    printf "%s\n%s\n%s\n%s\nend\n" "$dir_state" "$key_state" "$pub_key" "$key_detail"
   ' _ "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH"; then
     printf 'host-setup-age-key: failed to inspect %s as root (sudo cancelled or unavailable).\n' "$KEY_PATH" >&2
     return 1
   fi
 }
 
+read_probe_paths() {
+  local probe_out="" sentinel=""
+  probe_out="$(probe_paths)" || return 1
+  dir_state=""
+  key_state=""
+  pub_key=""
+  key_detail=""
+  if ! {
+    IFS= read -r dir_state
+    IFS= read -r key_state
+    IFS= read -r pub_key
+    IFS= read -r key_detail
+    IFS= read -r sentinel
+  } <<<"$probe_out" || [[ "$sentinel" != "end" ]]; then
+    printf 'host-setup-age-key: incomplete root probe output for %s.\n' "$KEY_PATH" >&2
+    return 1
+  fi
+  case "$dir_state" in
+    present|missing|symlink) ;;
+    *)
+      printf 'host-setup-age-key: invalid root probe directory state: %s\n' "$dir_state" >&2
+      return 1
+      ;;
+  esac
+  case "$key_state" in
+    present|missing|empty|corrupt|symlink|non-regular|invalid-directory) ;;
+    *)
+      printf 'host-setup-age-key: invalid root probe key state: %s\n' "$key_state" >&2
+      return 1
+      ;;
+  esac
+}
+
 case "$mode" in
   status)
-    probe_out="$(probe_paths)" || exit 1
-    {
-      IFS= read -r dir_state || true
-      IFS= read -r key_state || true
-      IFS= read -r pub_key || true
-      IFS= read -r key_detail || true
-    } <<<"$probe_out"
+    read_probe_paths || exit 1
     if [[ "$dir_state" == "symlink" ]]; then
       printf 'Identity directory: invalid (%s is a symlink)\n' "$KEY_DIR" >&2
       exit 1
@@ -150,13 +177,7 @@ case "$mode" in
     esac
     ;;
   public-key)
-    probe_out="$(probe_paths)" || exit 1
-    {
-      IFS= read -r dir_state || true
-      IFS= read -r key_state || true
-      IFS= read -r pub_key || true
-      IFS= read -r key_detail || true
-    } <<<"$probe_out"
+    read_probe_paths || exit 1
     case "$key_state" in
       present)
         printf '%s\n' "$pub_key"

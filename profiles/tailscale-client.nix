@@ -5,9 +5,7 @@
   ...
 }:
 let
-  advertisesExitNode =
-    lib.elem "--advertise-exit-node" config.services.tailscale.extraSetFlags
-    || lib.elem "--advertise-exit-node" config.services.tailscale.extraUpFlags;
+  advertisesExitNode = lib.elem "--advertise-exit-node" config.services.tailscale.extraSetFlags;
   routingMode = config.services.tailscale.useRoutingFeatures;
   hostSetupTailscale = pkgs.writeShellApplication {
     name = "host-setup-tailscale";
@@ -19,11 +17,8 @@ let
     runtimeEnv = {
       ROUTING_MODE = routingMode;
       ADVERTISES_EXIT_NODE = if advertisesExitNode then "true" else "false";
-      TAILSCALE_FLAGS_FILE = pkgs.writeText "tailscale-flags.json" (
-        builtins.toJSON {
-          up = config.services.tailscale.extraUpFlags;
-          set = config.services.tailscale.extraSetFlags;
-        }
+      TAILSCALE_SET_FLAGS_FILE = pkgs.writeText "tailscale-set-flags.json" (
+        builtins.toJSON config.services.tailscale.extraSetFlags
       );
     };
     text = builtins.readFile ./host-setup-tailscale.sh;
@@ -54,6 +49,10 @@ in
       assertion =
         !(builtins.elem config.services.tailscale.interfaceName config.networking.firewall.trustedInterfaces);
       message = "The Tailscale interface must not bypass the host firewall as a globally trusted interface.";
+    }
+    {
+      assertion = config.services.tailscale.extraUpFlags == [ ];
+      message = "Fleet Tailscale client must use extraSetFlags rather than extraUpFlags so host-setup-tailscale stays aligned with declarative settings.";
     }
   ];
 }

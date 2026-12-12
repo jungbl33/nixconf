@@ -22,23 +22,47 @@ First-time reader firmware steps (reboot/power-off may be required):
 EOF
 }
 
-is_finger_enrolled() {
-  local listed="$1" target="$2" line=""
-  while IFS= read -r line; do
-    if [[ "$line" =~ ^[[:space:]]*-[[:space:]]+(#[0-9]+:[[:space:]]+)?(.+)$ && "${BASH_REMATCH[2]}" == "$target" ]]; then
+valid_finger() {
+  case "$1" in
+    left-thumb|left-index-finger|left-middle-finger|left-ring-finger|left-little-finger|\
+    right-thumb|right-index-finger|right-middle-finger|right-ring-finger|right-little-finger)
       return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+list_enrolled_fingers() {
+  local listed="$1" line="" candidate=""
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*-[[:space:]]+(#[0-9]+:[[:space:]]+)?([A-Za-z-]+)[[:space:]]*$ ]]; then
+      candidate="${BASH_REMATCH[2],,}"
+      if valid_finger "$candidate"; then
+        printf '%s\n' "$candidate"
+      fi
     fi
   done <<< "$listed"
+}
+
+is_finger_enrolled() {
+  local listed="$1" target="$2" slot=""
+  while IFS= read -r slot; do
+    if [[ "$slot" == "$target" ]]; then
+      return 0
+    fi
+  done < <(list_enrolled_fingers "$listed")
   return 1
 }
 
 has_any_enrolled_finger() {
-  local listed="$1" line=""
-  while IFS= read -r line; do
-    if [[ "$line" =~ ^[[:space:]]*-[[:space:]]+(#[0-9]+:[[:space:]]+)?(.+)$ && "${BASH_REMATCH[2]}" != "None" ]]; then
+  local listed="$1" slot=""
+  while IFS= read -r slot; do
+    if [[ -n "$slot" ]]; then
       return 0
     fi
-  done <<< "$listed"
+  done < <(list_enrolled_fingers "$listed")
   return 1
 }
 
@@ -79,8 +103,8 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -f|--finger)
-      if [[ $# -lt 2 || -z "$2" ]]; then
-        printf 'host-setup-fingerprint: missing or empty value for %s\n' "$1" >&2
+      if [[ $# -lt 2 || -z "$2" ]] || ! valid_finger "$2"; then
+        printf 'host-setup-fingerprint: invalid finger name for %s: %s\n' "$1" "${2:-<empty>}" >&2
         exit 2
       fi
       finger="$2"
@@ -138,7 +162,12 @@ case "$mode" in
       fi
     fi
     fprintd-enroll -f "$finger" "$USER_NAME"
-    fprintd-list "$USER_NAME"
+    enrolled="$(fprintd-list "$USER_NAME")"
+    printf '%s\n' "$enrolled"
+    if ! is_finger_enrolled "$enrolled" "$finger"; then
+      printf "host-setup-fingerprint: enrollment did not confirm slot '%s' for %s.\n" "$finger" "$USER_NAME" >&2
+      exit 1
+    fi
     printf "Run 'host-setup-fingerprint --verify -f %s' to confirm.\n" "$finger"
     ;;
 esac

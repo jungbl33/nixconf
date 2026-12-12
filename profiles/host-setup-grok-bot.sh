@@ -74,9 +74,10 @@ check_status() {
   if [[ -e "$settings_file" || -L "$settings_file" ]]; then
     local settings=""
     if settings="$(jq -ces 'select(length == 1) | .[0] | objects' "$settings_file" 2>/dev/null)"; then
-      if [[ "$signed_in" == absent && -s "$secrets_file" ]] \
+      if [[ "$signed_in" == absent && -f "$secrets_file" && -s "$secrets_file" ]] \
+        && jq -es 'length == 1 and (.[0] | type == "object" and length > 0)' "$secrets_file" >/dev/null 2>&1 \
         && jq -e '.activeAccountScope | type == "string" and length > 0' >/dev/null <<<"$settings"; then
-        signed_in=true
+        signed_in=fallback
       fi
       egress_state="$(jq -r '
         if (has("egressTunnelEnabled") | not) or .egressTunnelEnabled == false then "false"
@@ -90,12 +91,14 @@ check_status() {
 
   if [[ "$signed_in" == "true" ]]; then
     printf 'Grok Bot login:   signed in\n'
+  elif [[ "$signed_in" == "fallback" ]]; then
+    printf 'Grok Bot login:   local account markers present (desktop-status.json lacks signedIn)\n'
   else
     printf 'Grok Bot login:   not signed in\n'
   fi
   printf 'Traffic routing:  %s (egressTunnelEnabled, policy: %s)\n' "$egress_state" "$ROUTING_POLICY"
 
-  if [[ "$signed_in" != "true" ]]; then
+  if [[ "$signed_in" != "true" && "$signed_in" != "fallback" ]]; then
     return 1
   fi
   if [[ "$egress_state" == "invalid" ]]; then

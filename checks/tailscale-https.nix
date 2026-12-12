@@ -157,7 +157,7 @@ let
     ++ lib.optional (
       !(workstationRejects [
         hostKey
-        "age1bad"
+        (builtins.substring 0 61 (builtins.elemAt torvaldsKeys 1))
       ])
     ) "accepted-short-recovery"
     ++ lib.optional (
@@ -191,6 +191,7 @@ in
           ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config "$2" > caddy.json
           ${lib.getExe pkgs.jq} -e --arg domain "$1" --arg upstream "$3" '
             def handlers: .. | objects | select(has("handler"));
+            def leaf_handlers: [handlers | select(.handler != "subroute")];
             def upstreams:
               handlers | select(.handler == "reverse_proxy")
               | if .dynamic_upstreams or .transport.tls
@@ -198,6 +199,16 @@ in
                 else .upstreams[].dial end;
             def sites:
               [.routes[] | {match, upstreams: [upstreams]}] | sort_by(.match);
+            def root_ok($domain):
+              [ .routes[] | select(.match == [{host: [$domain]}]) ] as $roots
+              | ($roots | length) == 1
+              and ($roots[0] | leaf_handlers | any(.handler == "static_response" and ((.status_code // 200 | tonumber) == 200)));
+            def t3_ok($t3):
+              [ .routes[] | select(.match == [{host: [$t3]}]) ] as $t3_routes
+              | ($t3_routes | length) == 1
+              and ($t3_routes[0] | leaf_handlers | map(.handler) as $seq
+                | ($seq | index("reverse_proxy")) as $idx
+                | $idx != null and ($seq[0:$idx] | index("static_response") == null));
 
             # Resolve generated certificate tags back to the ACME files.
             def tls_hosts($tags):
@@ -219,6 +230,8 @@ in
                 and all(handlers | select(.handler == "static_response");
                   (.status_code // 200 | tonumber) as $code | $code < 300 or $code >= 400)
                 and tls_hosts($tags) == ([$domain, $t3] | sort)
+                and root_ok($domain)
+                and t3_ok($t3)
                 and sites == ([
                   {match: [{host: [$domain]}], upstreams: []},
                   {match: [{host: [$t3]}], upstreams: [$upstream]}
@@ -289,6 +302,12 @@ in
 
             src, stubs, key_dir, out = sys.argv[1:]
             text = Path(src).read_text(encoding="utf-8")
+            assert re.search(r"^(?:export )?KEY_PATH=['\"]?/etc/age/host\.key['\"]?$", text, flags=re.M), (
+                f"unexpected packaged KEY_PATH in {src}"
+            )
+            assert re.search(r"^(?:export )?KEY_DIR=['\"]?/etc/age['\"]?$", text, flags=re.M), (
+                f"unexpected packaged KEY_DIR in {src}"
+            )
             text, n1 = re.subn(
                 r"^(?:export )?KEY_PATH=.*$",
                 f"export KEY_PATH={shlex.quote(f'{key_dir}/host.key')}",
@@ -376,9 +395,12 @@ in
             fi
             ${pkgs.gnugrep}/bin/grep -Fq "corrupt" "$age_work/corrupt-pub.log"
 
-            # 6. Symlink at KEY_PATH is rejected in setup, --status, and --public-key.
+            # 6. Symlink at KEY_PATH targeting a valid age key is rejected without altering target.
             rm -f "$age_work/etc-age/host.key"
-            ln -s /dev/null "$age_work/etc-age/host.key"
+            ${pkgs.age}/bin/age-keygen > "$age_work/symlink-target.key" 2>/dev/null
+            chmod 0644 "$age_work/symlink-target.key"
+            cp "$age_work/symlink-target.key" "$age_work/symlink-target.orig"
+            ln -s "$age_work/symlink-target.key" "$age_work/etc-age/host.key"
             if "$age_work/host-setup-age-key" >/dev/null 2>&1; then
               echo "host-setup-age-key accepted symlink KEY_PATH" >&2
               exit 1
@@ -396,6 +418,8 @@ in
               echo "host-setup-age-key --public-key suggested running setup for symlink KEY_PATH" >&2
               exit 1
             fi
+            test "$(stat -c '%a' "$age_work/symlink-target.key")" = 644
+            cmp -s "$age_work/symlink-target.orig" "$age_work/symlink-target.key"
 
             # A symlinked parent must not redirect install, chmod, or public-key derivation.
             mv "$age_work/etc-age" "$age_work/original"
