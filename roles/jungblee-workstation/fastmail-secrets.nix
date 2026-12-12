@@ -18,6 +18,7 @@ let
     if builtins.pathExists notifyFile && builtins.pathExists mailFile then
       {
         hosts = builtins.attrNames enrollmentData.hosts;
+        hostKeys = builtins.attrValues enrollmentData.hosts;
         inherit notifyFile mailFile;
         notifyRecipients = rules."fastmail-jmap-notify.age".publicKeys;
         mailRecipients = rules."fastmail-jmap-mail.age".publicKeys;
@@ -32,9 +33,13 @@ let
     mode = "0400";
   };
   hasIndependentRecovery =
-    hosts: recipients:
-    builtins.length (lib.unique (builtins.filter (lib.hasPrefix "age1") recipients))
-    > builtins.length hosts;
+    hostKeys: recipients:
+    let
+      ageRecipients = lib.unique (builtins.filter (lib.hasPrefix "age1") recipients);
+    in
+    builtins.all (k: builtins.isString k && lib.hasPrefix "age1" k) hostKeys
+    && builtins.all (k: builtins.elem k ageRecipients) hostKeys
+    && builtins.any (k: !(builtins.elem k hostKeys)) ageRecipients;
   hostSetupFastmail = pkgs.writeShellApplication {
     name = "host-setup-fastmail";
     runtimeInputs = [
@@ -79,10 +84,10 @@ in
       assertion =
         autoEnrollment == null
         || (
-          hasIndependentRecovery autoEnrollment.hosts autoEnrollment.notifyRecipients
-          && hasIndependentRecovery autoEnrollment.hosts autoEnrollment.mailRecipients
+          hasIndependentRecovery autoEnrollment.hostKeys autoEnrollment.notifyRecipients
+          && hasIndependentRecovery autoEnrollment.hostKeys autoEnrollment.mailRecipients
         );
-      message = "Fastmail JMAP agenix enrollment requires an independent administrator age recovery recipient in addition to enrolled host keys.";
+      message = "Fastmail JMAP agenix enrollment requires every enrolled host key plus an independent administrator age recovery recipient.";
     }
   ];
 }

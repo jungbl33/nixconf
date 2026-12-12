@@ -1,45 +1,19 @@
 --!nonstrict
 
+local protocol = require("./lib/protocol.luau")
+
 local unreadEmails = noctalia.state.get("unread_emails")
 local unreadCount = noctalia.state.get("unread_count")
 local status = noctalia.state.get("status") or "starting"
-local account = noctalia.state.get("account") or noctalia.getConfig("account") or "me@jungbl33.com"
+local account = noctalia.state.get("account") or noctalia.getConfig("account") or protocol.DEFAULT_ACCOUNT
 local emailBody = noctalia.state.get("email_body")
 
 local isOpen = false
 local selectedEmail = nil
 local hoveredId = nil
 
-local function parseIsoTimestamp(iso)
-	if type(iso) ~= "string" then
-		return nil
-	end
-	local y, m, d, hh, mm, ss, rest = string.match(iso, "^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(.*)$")
-	if y == nil then
-		return nil
-	end
-	local base = os.time({
-		year = tonumber(y),
-		month = tonumber(m),
-		day = tonumber(d),
-		hour = tonumber(hh),
-		min = tonumber(mm),
-		sec = tonumber(ss),
-	})
-	if type(base) ~= "number" then
-		return nil
-	end
-	local suffix = string.gsub(rest or "", "^%.%d+", "")
-	local sign, zh, zm = string.match(suffix, "^([%+%-])(%d%d):?(%d%d)$")
-	if sign ~= nil then
-		local offsetSec = (tonumber(zh) * 3600 + tonumber(zm) * 60) * (sign == "+" and 1 or -1)
-		return base - offsetSec
-	end
-	return base
-end
-
 local function formatShortTimestamp(iso)
-	local ts = parseIsoTimestamp(iso)
+	local ts = protocol.parseIsoTimestamp(iso)
 	if ts == nil then
 		return type(iso) == "string" and string.sub(iso, 1, 10) or ""
 	end
@@ -50,7 +24,7 @@ local function formatShortTimestamp(iso)
 end
 
 local function formatDetailTimestamp(iso)
-	local ts = parseIsoTimestamp(iso)
+	local ts = protocol.parseIsoTimestamp(iso)
 	if ts == nil then
 		return type(iso) == "string" and iso or ""
 	end
@@ -58,9 +32,9 @@ local function formatDetailTimestamp(iso)
 end
 
 local function openInAerc(emailId)
-	local cmd = noctalia.getConfig("open_command")
-	if type(cmd) ~= "string" or cmd == "" then
-		cmd = "aerc-open-mail"
+	local cmd = protocol.trim(noctalia.getConfig("open_command"))
+	if cmd == "" then
+		cmd = protocol.DEFAULT_OPEN_COMMAND
 	end
 	if type(emailId) == "string" and emailId ~= "" then
 		noctalia.runAsync({ cmd, emailId })
@@ -75,6 +49,11 @@ local render
 local function selectEmail(email)
 	selectedEmail = email
 	hoveredId = nil
+	-- Clear a stale error state for this email so the detail view shows loading
+	-- immediately while the fresh body request is in flight.
+	if type(emailBody) == "table" and emailBody.id == email.id and emailBody.status == "error" then
+		emailBody = nil
+	end
 	noctalia.state.set("body_request", {
 		id = email.id,
 		requestedAt = noctalia.nowMs(),
@@ -83,7 +62,11 @@ local function selectEmail(email)
 end
 
 function onRowHover(state, key)
-	hoveredId = (state == "true") and key or nil
+	if state == "true" then
+		hoveredId = key
+	elseif hoveredId == key then
+		hoveredId = nil
+	end
 	if isOpen and selectedEmail == nil then
 		render()
 	end
@@ -104,8 +87,10 @@ function onBackClicked()
 end
 
 local function statusSubtitle()
-	local count = type(unreadCount) == "number" and unreadCount or 0
-	local base = if count > 0 then tostring(count) .. " unread" else "All caught up"
+	local base = if type(unreadCount) ~= "number"
+		then "Syncing…"
+		elseif unreadCount > 0 then tostring(unreadCount) .. " unread"
+		else "All caught up"
 	if status == "connected" then
 		return base
 	end
@@ -141,13 +126,24 @@ local function renderListView()
 	})
 
 	if #list == 0 then
+		local emptyGlyph = "mail-check"
+		local emptyTitle = "No unread mail"
+		local emptySubtitle = tostring(account)
+		if type(unreadCount) ~= "number" then
+			emptyGlyph = "refresh"
+			emptyTitle = "Syncing inbox…"
+		elseif unreadCount > 0 then
+			emptyGlyph = "mail"
+			emptyTitle = tostring(unreadCount) .. " unread in Inbox"
+			emptySubtitle = "Sync or open aerc to view messages"
+		end
 		return ui.column({ gap = 10, padding = 4 }, {
 			header,
 			ui.separator({}),
 			ui.column({ gap = 6, padding = 20, align = "center" }, {
-				ui.glyph({ name = "mail-check", size = 28, color = "on_surface_variant" }),
-				ui.label({ text = "No unread mail", fontSize = 14, fontWeight = "semibold", color = "on_surface" }),
-				ui.label({ text = tostring(account), fontSize = 12, color = "on_surface_variant" }),
+				ui.glyph({ name = emptyGlyph, size = 28, color = "on_surface_variant" }),
+				ui.label({ text = emptyTitle, fontSize = 14, fontWeight = "semibold", color = "on_surface" }),
+				ui.label({ text = emptySubtitle, fontSize = 12, color = "on_surface_variant" }),
 			}),
 		})
 	end

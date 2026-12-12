@@ -8,14 +8,10 @@ local MAX_BODY_CACHE = 12
 local MAX_FOLLOW_UP_SYNCS = 10
 local BACKOFF_SECONDS = { 2, 5, 15, 30, 60 }
 
-local DEFAULT_CONFIG = {
-	account = "me@jungbl33.com",
-	sessionUrl = "https://api.fastmail.com/jmap/session",
-	tokenFile = "/run/agenix/fastmail-jmap-notify",
-	openCommand = "aerc-open-mail",
-	pollFallbackMs = 300000,
-	maxNotificationsPerSync = 25,
-}
+local DEFAULT_SESSION_URL = "https://api.fastmail.com/jmap/session"
+local DEFAULT_TOKEN_FILE = "/run/agenix/fastmail-jmap-notify"
+local DEFAULT_POLL_FALLBACK_MS = 300000
+local DEFAULT_MAX_NOTIFICATIONS_PER_SYNC = 25
 
 local function createStateStore(host, log, protocol)
 	local state = {
@@ -55,7 +51,7 @@ local function createStateStore(host, log, protocol)
 	local function save()
 		local path = stateFilePath()
 		if path == nil then
-			return
+			return true
 		end
 		local payload = {
 			version = STATE_VERSION,
@@ -70,18 +66,20 @@ local function createStateStore(host, log, protocol)
 		local encoded, err = host.json.encode(payload)
 		if encoded == nil then
 			log("failed to encode state: " .. tostring(err))
-			return
+			return false
 		end
 		local tmpPath = path .. ".tmp"
 		local ok, writeErr = host.writeFile(tmpPath, encoded)
 		if not ok then
 			log("failed to write temp state: " .. tostring(writeErr))
-			return
+			return false
 		end
 		local renamed, renameErr = host.renameFile(tmpPath, path)
 		if not renamed then
 			log("failed to atomically replace state: " .. tostring(renameErr))
+			return false
 		end
+		return true
 	end
 
 	function store.load()
@@ -155,8 +153,7 @@ local function createStateStore(host, log, protocol)
 			state.emailState = newEmailState
 			dirty = true
 		end
-		if dirty then
-			save()
+		if dirty and save() then
 			dirty = false
 		end
 		return stateAdvanced
@@ -171,8 +168,10 @@ local function createStateStore(host, log, protocol)
 				rememberNotified(id)
 			end
 		end
-		save()
-		dirty = false
+		dirty = true
+		if save() then
+			dirty = false
+		end
 	end
 
 	return store
@@ -388,12 +387,12 @@ function M.createService(host, protocol)
 	local h = host
 
 	local cfg = {
-		account = DEFAULT_CONFIG.account,
-		sessionUrl = DEFAULT_CONFIG.sessionUrl,
-		tokenFile = DEFAULT_CONFIG.tokenFile,
-		openCommand = DEFAULT_CONFIG.openCommand,
-		pollFallbackMs = DEFAULT_CONFIG.pollFallbackMs,
-		maxNotificationsPerSync = DEFAULT_CONFIG.maxNotificationsPerSync,
+		account = protocol.DEFAULT_ACCOUNT,
+		sessionUrl = DEFAULT_SESSION_URL,
+		tokenFile = DEFAULT_TOKEN_FILE,
+		openCommand = protocol.DEFAULT_OPEN_COMMAND,
+		pollFallbackMs = DEFAULT_POLL_FALLBACK_MS,
+		maxNotificationsPerSync = DEFAULT_MAX_NOTIFICATIONS_PER_SYNC,
 	}
 
 	local runtime = {
@@ -492,12 +491,17 @@ function M.createService(host, protocol)
 			end
 			return fallback
 		end
-		cfg.account = strCfg("account", DEFAULT_CONFIG.account)
-		cfg.sessionUrl = strCfg("session_url", DEFAULT_CONFIG.sessionUrl)
-		cfg.tokenFile = strCfg("token_file", DEFAULT_CONFIG.tokenFile)
-		cfg.openCommand = strCfg("open_command", DEFAULT_CONFIG.openCommand)
+		cfg.account = strCfg("account", protocol.DEFAULT_ACCOUNT)
+		cfg.sessionUrl = strCfg("session_url", DEFAULT_SESSION_URL)
+		cfg.tokenFile = strCfg("token_file", DEFAULT_TOKEN_FILE)
+		cfg.openCommand = strCfg("open_command", protocol.DEFAULT_OPEN_COMMAND)
 		cfg.pollFallbackMs = intCfg("poll_fallback_seconds", 300, 30, 3600) * 1000
-		cfg.maxNotificationsPerSync = intCfg("max_notifications_per_sync", DEFAULT_CONFIG.maxNotificationsPerSync, 1, 100)
+		cfg.maxNotificationsPerSync = intCfg(
+			"max_notifications_per_sync",
+			DEFAULT_MAX_NOTIFICATIONS_PER_SYNC,
+			1,
+			100
+		)
 	end
 
 	local function resetRetry(retryState)
@@ -1024,7 +1028,17 @@ function M.createService(host, protocol)
 				runtime.sseRetry.nextAtMs = 0
 				sseStream.open()
 			end
-			if runtime.lastSyncAtMs > 0 and (now - runtime.lastSyncAtMs) >= cfg.pollFallbackMs then
+			-- Re-check phase/auth/retry/idle because sseStream.open() may synchronously
+			-- reject auth (401/403) or suspend, and a slow sync must not queue poll-fallback.
+			if
+				runtime.phase ~= "suspended"
+				and runtime.token ~= nil
+				and runtime.session ~= nil
+				and runtime.syncRetry.nextAtMs == 0
+				and runtime.syncState == "idle"
+				and runtime.lastSyncAtMs > 0
+				and (now - runtime.lastSyncAtMs) >= cfg.pollFallbackMs
+			then
 				requestSync("poll-fallback")
 			end
 		end
@@ -1071,7 +1085,7 @@ function M.createService(host, protocol)
 	function controller.onNotificationAction(_actionId, context)
 		if context == "__inbox__" then
 			if type(h.togglePanel) == "function" then
-				h.togglePanel("jungblee/fastmail-jmap:inbox-panel")
+				h.togglePanel(protocol.PANEL_ID)
 			else
 				openEmailInClient(nil)
 			end

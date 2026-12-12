@@ -24,30 +24,35 @@ def default_sock_path() -> str:
 
 
 def resolve_executable(candidate: str | None, fallback_name: str) -> str | None:
-    if candidate:
-        return candidate
-    return shutil.which(fallback_name)
+    return shutil.which(candidate or fallback_name)
 
 
 def validate_email_id(email_id: str | None) -> str | None:
     if email_id is None:
         return None
-    if email_id == "" or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in email_id):
+    if (
+        email_id == ""
+        or email_id.startswith("-")
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in email_id)
+    ):
         raise ValueError(f"invalid email ID: {email_id!r}")
     return email_id
 
 
 def send_ipc(sock_path: str, arguments: list[str]) -> tuple[IpcStatus, str | None]:
     payload = (json.dumps({"arguments": arguments}) + "\n").encode("utf-8")
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(2.0)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(2.0)
+        try:
             conn.connect(sock_path)
+        except OSError as exc:
+            return "unreachable", str(exc)
+        try:
             conn.sendall(payload)
             with conn.makefile("r", encoding="utf-8") as reader:
                 line = reader.readline()
-    except OSError as exc:
-        return "unreachable", str(exc)
+        except (OSError, UnicodeDecodeError) as exc:
+            return "error", f"IPC read/write error: {exc}"
 
     if not line:
         return "error", "empty IPC response"
@@ -122,10 +127,10 @@ def focus_aerc_window(niri_bin: str | None) -> bool:
 
 
 def launch_aerc(ghostty_bin: str | None, aerc_bin: str | None) -> None:
-    if not ghostty_bin or not os.path.exists(ghostty_bin):
-        raise RuntimeError(f"ghostty executable not found: {ghostty_bin!r}")
-    if not aerc_bin or not os.path.exists(aerc_bin):
-        raise RuntimeError(f"aerc executable not found: {aerc_bin!r}")
+    if not ghostty_bin:
+        raise RuntimeError("ghostty executable not found")
+    if not aerc_bin:
+        raise RuntimeError("aerc executable not found")
 
     subprocess.Popen(
         [
