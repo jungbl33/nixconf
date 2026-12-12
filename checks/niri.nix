@@ -144,6 +144,7 @@ in
           nirius scratchpad-hide-all --help >/dev/null
           nirius float-park --help | grep -Fq -- '--home-ws-id'
           nirius float-restore --help | grep -Fq -- '--ws-id'
+          nirius float-restore --help | tr '\n' ' ' | grep -Fq 'Only if none match'
           nirius list-parked-floats --help >/dev/null
 
           python3 ${./niri-float-ctl-test.py} ${lib.escapeShellArg (lib.getExe' torvaldsNiriFloatCtl "niri-float-ctl")} \

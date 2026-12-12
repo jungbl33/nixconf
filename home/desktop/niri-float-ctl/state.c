@@ -97,7 +97,7 @@ static bool load_id_array(json_t *obj, const char *key, id_list_t *out) {
     size_t idx;
     json_t *val;
     json_array_foreach(arr, idx, val) {
-        if (!json_is_integer(val) || json_integer_value(val) < 0) {
+        if (!json_is_integer(val) || json_integer_value(val) <= 0) {
             return false;
         }
         if (!id_list_push(out, (uint64_t)json_integer_value(val))) {
@@ -128,7 +128,7 @@ static bool load_parked_array(json_t *obj, parked_list_t *out) {
         }
         json_int_t idv = json_integer_value(jid);
         json_int_t wsv = json_integer_value(jws);
-        if (idv < 0 || wsv < 0) {
+        if (idv <= 0 || wsv <= 0) {
             return false;
         }
         if (!parked_list_set(out, (uint64_t)idv, (uint64_t)wsv)) {
@@ -150,7 +150,7 @@ state_load_status_t local_state_load(const char *path, local_state_t *st) {
     }
 
     json_error_t jerr;
-    json_t *root = json_loadf(fp, 0, &jerr);
+    json_t *root = json_loadf(fp, JSON_REJECT_DUPLICATES, &jerr);
     (void)fclose(fp);
     if (!root) {
         fprintf(stderr, "niri-float-ctl: corrupt state file %s: %s\n", path, jerr.text);
@@ -161,7 +161,10 @@ state_load_status_t local_state_load(const char *path, local_state_t *st) {
         fprintf(stderr, "niri-float-ctl: invalid state file %s: expected JSON object\n", path);
         return STATE_LOAD_ERR;
     }
-    if (!load_id_array(root, "floated_ids", &st->floated_ids) ||
+    json_t *owner = json_object_get(root, "nirius_owned");
+    st->nirius_owned = json_is_true(owner);
+    if ((owner && !json_is_boolean(owner)) ||
+        !load_id_array(root, "floated_ids", &st->floated_ids) ||
         !load_id_array(root, "hidden_ids", &st->hidden_ids) ||
         !load_parked_array(root, &st->parked_floats)) {
         json_decref(root);
@@ -173,61 +176,36 @@ state_load_status_t local_state_load(const char *path, local_state_t *st) {
     return STATE_LOAD_OK;
 }
 
-static json_t *build_pruned_id_array(const id_list_t *src, const win_list_t *live_wins) {
-    json_t *arr = json_array();
-    if (!arr) {
-        return NULL;
-    }
-    for (size_t i = 0; i < src->len; i++) {
-        if (!live_wins || win_list_find(live_wins, src->items[i]) != NULL) {
-            json_t *num = json_integer((json_int_t)src->items[i]);
-            if (!num || json_array_append_new(arr, num) != 0) {
-                json_decref(arr);
-                return NULL;
-            }
+static bool append_ids(json_t *array, const id_list_t *ids) {
+    for (size_t i = 0; i < ids->len; i++) {
+        if (json_array_append_new(array, json_integer((json_int_t)ids->items[i])) != 0) {
+            return false;
         }
     }
-    return arr;
+    return true;
 }
 
-static json_t *build_pruned_parked_array(const parked_list_t *src, const win_list_t *live_wins) {
-    json_t *arr = json_array();
-    if (!arr) {
+static json_t *encode_state(const local_state_t *st) {
+    json_t *root = json_pack("{s:b,s:[],s:[],s:[]}",
+        "nirius_owned", st->nirius_owned, "floated_ids", "hidden_ids", "parked_floats");
+    if (!root || !append_ids(json_object_get(root, "floated_ids"), &st->floated_ids) ||
+        !append_ids(json_object_get(root, "hidden_ids"), &st->hidden_ids)) {
+        json_decref(root);
         return NULL;
     }
-    for (size_t i = 0; i < src->len; i++) {
-        if (!live_wins || win_list_find(live_wins, src->items[i].id) != NULL) {
-            json_t *entry = json_object();
-            json_t *jid = json_integer((json_int_t)src->items[i].id);
-            json_t *jws = json_integer((json_int_t)src->items[i].ws_id);
-            if (!entry || !jid || !jws) {
-                if (entry) json_decref(entry);
-                if (jid) json_decref(jid);
-                if (jws) json_decref(jws);
-                json_decref(arr);
-                return NULL;
-            }
-            if (json_object_set_new(entry, "id", jid) != 0) {
-                json_decref(jws);
-                json_decref(entry);
-                json_decref(arr);
-                return NULL;
-            }
-            if (json_object_set_new(entry, "ws", jws) != 0) {
-                json_decref(entry);
-                json_decref(arr);
-                return NULL;
-            }
-            if (json_array_append_new(arr, entry) != 0) {
-                json_decref(arr);
-                return NULL;
-            }
+    json_t *parked = json_object_get(root, "parked_floats");
+    for (size_t i = 0; i < st->parked_floats.len; i++) {
+        parked_entry_t entry = st->parked_floats.items[i];
+        json_t *record = json_pack("{s:I,s:I}", "id", (json_int_t)entry.id, "ws", (json_int_t)entry.ws_id);
+        if (!record || json_array_append_new(parked, record) != 0) {
+            json_decref(root);
+            return NULL;
         }
     }
-    return arr;
+    return root;
 }
 
-bool local_state_save(const char *path, const local_state_t *st, const win_list_t *live_wins) {
+bool local_state_save(const char *path, const local_state_t *st) {
     char tmp_path[PATH_MAX];
     int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", path);
     if (n <= 0 || (size_t)n >= sizeof(tmp_path)) {
@@ -235,31 +213,9 @@ bool local_state_save(const char *path, const local_state_t *st, const win_list_
         return false;
     }
 
-    json_t *root = json_object();
-    json_t *jfloated = build_pruned_id_array(&st->floated_ids, live_wins);
-    json_t *jhidden = build_pruned_id_array(&st->hidden_ids, live_wins);
-    json_t *jparked = build_pruned_parked_array(&st->parked_floats, live_wins);
-    if (!root || !jfloated || !jhidden || !jparked) {
-        if (root) json_decref(root);
-        if (jfloated) json_decref(jfloated);
-        if (jhidden) json_decref(jhidden);
-        if (jparked) json_decref(jparked);
-        return false;
-    }
-
-    if (json_object_set_new(root, "floated_ids", jfloated) != 0) {
-        json_decref(jhidden);
-        json_decref(jparked);
-        json_decref(root);
-        return false;
-    }
-    if (json_object_set_new(root, "hidden_ids", jhidden) != 0) {
-        json_decref(jparked);
-        json_decref(root);
-        return false;
-    }
-    if (json_object_set_new(root, "parked_floats", jparked) != 0) {
-        json_decref(root);
+    json_t *root = encode_state(st);
+    if (!root) {
+        fprintf(stderr, "niri-float-ctl: failed to encode state file %s\n", path);
         return false;
     }
 
@@ -269,7 +225,6 @@ bool local_state_save(const char *path, const local_state_t *st, const win_list_
         json_decref(root);
         return false;
     }
-    (void)fchmod(fd, 0600);
     FILE *fp = fdopen(fd, "w");
     if (!fp) {
         fprintf(stderr, "niri-float-ctl: failed to open staged state file: %s\n", strerror(errno));
@@ -286,6 +241,19 @@ bool local_state_save(const char *path, const local_state_t *st, const win_list_
     json_decref(root);
     if (rc == 0 && flush_rc == 0 && sync_rc == 0 && close_rc == 0) {
         if (rename(tmp_path, path) == 0) {
+            // Persist the directory entry before parking a window.
+            char *slash = strrchr(tmp_path, '/');
+            if (slash) {
+                *slash = '\0';
+            }
+            const char *dir = !slash ? "." : (slash == tmp_path ? "/" : tmp_path);
+            int dir_fd = open(dir, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+            if (dir_fd < 0 || fsync(dir_fd) != 0) {
+                fprintf(stderr, "niri-float-ctl: failed to sync directory %s: %s\n", dir, strerror(errno));
+                if (dir_fd >= 0) close(dir_fd);
+                return false;
+            }
+            close(dir_fd);
             return true;
         }
         fprintf(stderr, "niri-float-ctl: failed to commit state file %s: %s\n", path, strerror(errno));

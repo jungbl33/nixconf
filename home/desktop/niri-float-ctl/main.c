@@ -36,17 +36,9 @@ typedef struct {
 typedef struct {
     win_list_t wins;
     ws_list_t wss;
-    focused_win_status_t fw_status;
-    win_info_t fw;
-    bool has_focused_ws;
-    ws_info_t focused_ws;
+    const win_info_t *fw;
+    const ws_info_t *focused_ws;
 } desktop_snapshot_t;
-
-typedef enum {
-    FLOAT_INIT_ERROR,
-    FLOAT_INIT_REUSED,
-    FLOAT_INIT_NEW,
-} float_init_t;
 
 /* --- Snapshot, geometry & shared domain rules --- */
 
@@ -57,40 +49,6 @@ static bool is_eligible_float(const win_info_t *w) {
     return w != NULL && w->is_floating && !w->is_pip;
 }
 
-static bool apply_default_float_geometry(niri_conn_t *c, uint64_t win_id) {
-    return niri_set_float_geometry_pct(c, win_id, DEFAULT_FLOAT_SIZE_PCT, DEFAULT_FLOAT_POS_PCT);
-}
-
-static nirius_status_t reconcile_nirius_scratchpad(
-    const ctl_config_t *cfg,
-    const win_list_t *wins,
-    id_list_t *live_sp_out
-) {
-    if (!cfg->has_nirius_sock) {
-        return NIRIUS_UNAVAILABLE;
-    }
-    id_list_t raw_sp = {0};
-    nirius_status_t st = nirius_list_scratchpad(cfg->nirius_sock, &raw_sp);
-    if (st != NIRIUS_OK) {
-        return st;
-    }
-    for (size_t i = 0; i < raw_sp.len; i++) {
-        uint64_t id = raw_sp.items[i];
-        const win_info_t *w = win_list_find(wins, id);
-        if (!is_eligible_float(w)) {
-            if (!nirius_scratchpad_remove(cfg->nirius_sock, id)) {
-                id_list_free(&raw_sp);
-                id_list_free(live_sp_out);
-                return NIRIUS_ERR;
-            }
-        } else {
-            (void)id_list_push(live_sp_out, id);
-        }
-    }
-    id_list_free(&raw_sp);
-    return NIRIUS_OK;
-}
-
 static void desktop_snapshot_free(desktop_snapshot_t *snap) {
     win_list_free(&snap->wins);
     ws_list_free(&snap->wss);
@@ -98,26 +56,32 @@ static void desktop_snapshot_free(desktop_snapshot_t *snap) {
 }
 
 static bool desktop_snapshot_load(niri_conn_t *c, desktop_snapshot_t *snap) {
-    memset(snap, 0, sizeof(*snap));
-    if (!niri_query_windows(c, &snap->wins) ||
-        !niri_query_workspaces(c, &snap->wss)) {
-        desktop_snapshot_free(snap);
-        return false;
-    }
-    snap->fw_status = niri_query_focused_window(c, &snap->fw);
-    if (snap->fw_status == FOCUSED_WIN_ERR || snap->fw_status == FOCUSED_WIN_INVALID) {
-        desktop_snapshot_free(snap);
-        return false;
-    }
-
-    for (size_t i = 0; i < snap->wss.len; i++) {
-        if (snap->wss.items[i].is_focused) {
-            snap->focused_ws = snap->wss.items[i];
-            snap->has_focused_ws = true;
-            break;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (!niri_query_windows(c, &snap->wins) || !niri_query_workspaces(c, &snap->wss)) {
+            return false;
         }
+        for (size_t i = 0; i < snap->wins.len; i++) {
+            if (snap->wins.items[i].is_focused) {
+                snap->fw = &snap->wins.items[i];
+                break;
+            }
+        }
+        for (size_t i = 0; i < snap->wss.len; i++) {
+            if (snap->wss.items[i].is_focused) {
+                snap->focused_ws = &snap->wss.items[i];
+                break;
+            }
+        }
+        const ws_info_t *ws = snap->focused_ws;
+        const win_info_t *fw = snap->fw;
+        if (!fw || (ws && fw->has_ws && fw->ws_id == ws->id &&
+                    (!ws->has_active_window || ws->active_window_id == fw->id))) {
+            return true;
+        }
+        desktop_snapshot_free(snap);
     }
-    return true;
+    fprintf(stderr, "niri-float-ctl: window and workspace focus disagree\n");
+    return false;
 }
 
 static bool find_bottom_workspace(
@@ -236,22 +200,26 @@ static point_t choose_cascade_offset(point_t base, dims_t out, const point_list_
     return (point_t){fmin(fb, lim_x), fmin(fb, lim_y)};
 }
 
-static point_t nudge_window_away_from_peers(
+static bool nudge_window_away_from_peers(
     niri_conn_t *c,
     uint64_t win_id,
-    point_t pos,
+    point_t *pos,
     dims_t out,
     const point_list_t *peers
 ) {
-    point_t delta = choose_cascade_offset(pos, out, peers);
-    if ((fabs(delta.x) > 0.5 || fabs(delta.y) > 0.5) &&
-        niri_adjust_floating_pos(c, win_id, delta)) {
-        return (point_t){pos.x + delta.x, pos.y + delta.y};
+    point_t delta = choose_cascade_offset(*pos, out, peers);
+    if (fabs(delta.x) <= 0.5 && fabs(delta.y) <= 0.5) {
+        return true;
     }
-    return pos;
+    if (!niri_adjust_floating_pos(c, win_id, delta)) {
+        return false;
+    }
+    pos->x += delta.x;
+    pos->y += delta.y;
+    return true;
 }
 
-static void deoverlap_floating_windows_in(
+static bool deoverlap_floating_windows_in(
     niri_conn_t *c,
     const win_list_t *wins,
     uint64_t focused_ws_id,
@@ -259,17 +227,18 @@ static void deoverlap_floating_windows_in(
 ) {
     dims_t out;
     if (!niri_query_focused_output_size(c, &out)) {
-        return;
+        return false;
     }
     point_list_t peers = {0};
+    bool ok = false;
 
     /* Collect positions of remaining floating peers on the target workspace. */
     for (size_t i = 0; i < wins->len; i++) {
         const win_info_t *w = &wins->items[i];
         if (w->has_ws && w->ws_id == focused_ws_id &&
             is_eligible_float(w) && w->has_pos &&
-            !id_list_contains(target_ids, w->id)) {
-            (void)point_list_push(&peers, w->pos);
+            !id_list_contains(target_ids, w->id) && !point_list_push(&peers, w->pos)) {
+            goto cleanup;
         }
     }
 
@@ -281,635 +250,439 @@ static void deoverlap_floating_windows_in(
             !id_list_contains(target_ids, w->id)) {
             continue;
         }
-        point_t pos = nudge_window_away_from_peers(c, w->id, w->pos, out, &peers);
-        if (c->fd < 0) {
-            break;
+        point_t pos = w->pos;
+        if (!nudge_window_away_from_peers(c, w->id, &pos, out, &peers) ||
+            !point_list_push(&peers, pos)) {
+            goto cleanup;
         }
-        (void)point_list_push(&peers, pos);
     }
+    ok = true;
 
+cleanup:
     point_list_free(&peers);
+    return ok;
 }
 
-static void deoverlap_floating_windows(
+static bool deoverlap_floating_windows(
     niri_conn_t *c,
     uint64_t focused_ws_id,
     const id_list_t *target_ids
 ) {
     win_list_t wins = {0};
-    if (!niri_query_windows(c, &wins)) {
-        return;
-    }
-    deoverlap_floating_windows_in(c, &wins, focused_ws_id, target_ids);
+    bool ok = niri_query_windows(c, &wins) &&
+        deoverlap_floating_windows_in(c, &wins, focused_ws_id, target_ids);
     win_list_free(&wins);
+    return ok;
 }
 
-static void collect_visible_ordinary_floats(
+static bool collect_visible_ordinary_floats(
     const win_list_t *wins,
-    const id_list_t *excluded_ids,
-    uint64_t focused_ws_id,
+    const id_list_t *scratchpad,
+    uint64_t ws_id,
     id_list_t *out
 ) {
     for (size_t i = 0; i < wins->len; i++) {
         const win_info_t *w = &wins->items[i];
-        if (!is_eligible_float(w) || !w->has_ws || w->ws_id != focused_ws_id) {
-            continue;
-        }
-        if (excluded_ids && id_list_contains(excluded_ids, w->id)) {
-            continue;
-        }
-        (void)id_list_push(out, w->id);
-    }
-}
-
-static void select_parked_floats_to_restore(
-    const parked_list_t *parked,
-    const win_list_t *wins,
-    const id_list_t *excluded_ids,
-    const ws_list_t *wss,
-    uint64_t focused_ws_id,
-    parked_list_t *live_parked_out,
-    id_list_t *to_restore_out
-) {
-    id_list_t matching = {0};
-    id_list_t orphans = {0};
-    for (size_t i = 0; i < parked->len; i++) {
-        uint64_t eid = parked->items[i].id;
-        uint64_t ews = parked->items[i].ws_id;
-        const win_info_t *w = win_list_find(wins, eid);
-        if (!is_eligible_float(w) ||
-            (excluded_ids && id_list_contains(excluded_ids, eid))) {
-            continue;
-        }
-        (void)parked_list_set(live_parked_out, eid, ews);
-        if (ews == focused_ws_id) {
-            (void)id_list_push(&matching, eid);
-        } else if (!ws_list_contains(wss, ews)) {
-            (void)id_list_push(&orphans, eid);
+        if (is_eligible_float(w) && w->has_ws && w->ws_id == ws_id &&
+            !id_list_contains(scratchpad, w->id) && !id_list_push(out, w->id)) {
+            return false;
         }
     }
-    if (matching.len > 0) {
-        *to_restore_out = matching;
-        id_list_free(&orphans);
-    } else {
-        *to_restore_out = orphans;
-        id_list_free(&matching);
-    }
-}
-
-static float_init_t float_for_scratchpad(niri_conn_t *c, uint64_t win_id, id_list_t *floated_ids) {
-    if (!niri_move_window_to_floating(c, win_id)) {
-        return FLOAT_INIT_ERROR;
-    }
-    if (!id_list_contains(floated_ids, win_id)) {
-        if (!apply_default_float_geometry(c, win_id)) {
-            return FLOAT_INIT_ERROR;
-        }
-        (void)id_list_push(floated_ids, win_id);
-        return FLOAT_INIT_NEW;
-    }
-    return FLOAT_INIT_REUSED;
+    return true;
 }
 
 /* --- Command implementations --- */
 
-static int cmd_float(niri_conn_t *c, const ctl_config_t *cfg) {
-    win_info_t fw;
-    focused_win_status_t fw_status = niri_query_focused_window(c, &fw);
-    if (fw_status == FOCUSED_WIN_ERR || fw_status == FOCUSED_WIN_INVALID) {
-        return 1;
+static bool float_window(
+    niri_conn_t *c,
+    const ctl_config_t *cfg,
+    local_state_t *st,
+    uint64_t id
+) {
+    bool first = !id_list_contains(&st->floated_ids, id);
+    if (first && !id_list_push(&st->floated_ids, id)) {
+        return false;
     }
-    if (fw_status == FOCUSED_WIN_NONE || fw.is_floating) {
-        return 0;
+    if (!niri_move_window_to_floating(c, id)) {
+        return false;
     }
-    if (fw.is_pip) {
-        return niri_move_window_to_floating(c, fw.id) ? 0 : 1;
+    if (!first) {
+        return true;
     }
+    return niri_set_float_geometry_pct(c, id, DEFAULT_FLOAT_SIZE_PCT, DEFAULT_FLOAT_POS_PCT) &&
+        (!cfg->has_state_path || local_state_save(cfg->state_path, st));
+}
 
-    win_list_t wins = {0};
-    if (!niri_query_windows(c, &wins)) {
-        return 1;
+static bool cmd_float(
+    niri_conn_t *c,
+    const ctl_config_t *cfg,
+    const desktop_snapshot_t *snap,
+    local_state_t *st
+) {
+    const win_info_t *fw = snap->fw;
+    if (!fw || fw->is_floating) {
+        return true;
+    }
+    if (fw->is_pip) {
+        return niri_move_window_to_floating(c, fw->id);
     }
     dims_t out;
     if (!niri_query_focused_output_size(c, &out)) {
-        win_list_free(&wins);
-        return 1;
+        return false;
     }
-
     point_list_t peers = {0};
-    for (size_t i = 0; i < wins.len; i++) {
-        const win_info_t *p = &wins.items[i];
-        if (p->id == fw.id || !is_eligible_float(p) || !p->has_pos) {
-            continue;
-        }
-        if (fw.has_ws && (!p->has_ws || p->ws_id != fw.ws_id)) {
-            continue;
-        }
-        (void)point_list_push(&peers, p->pos);
-    }
-
-    int lock_fd = -1;
-    local_state_t st = {0};
-    state_load_status_t state_st = STATE_LOAD_MISSING;
-    if (cfg->has_state_path) {
-        lock_fd = local_state_lock(cfg->state_path);
-        state_st = (lock_fd >= 0) ? local_state_load(cfg->state_path, &st) : STATE_LOAD_ERR;
-    }
-    bool already_floated = id_list_contains(&st.floated_ids, fw.id);
-
-    int rc = 0;
-    if (!niri_move_window_to_floating(c, fw.id)) {
-        rc = 1;
-        goto cleanup;
-    }
-
-    if (!already_floated) {
-        if (!apply_default_float_geometry(c, fw.id)) {
-            rc = 1;
+    bool ok = false;
+    for (size_t i = 0; i < snap->wins.len; i++) {
+        const win_info_t *p = &snap->wins.items[i];
+        if (is_eligible_float(p) && p->has_pos && p->has_ws && p->ws_id == fw->ws_id &&
+            !point_list_push(&peers, p->pos)) {
             goto cleanup;
         }
-
+    }
+    bool first = !id_list_contains(&st->floated_ids, fw->id);
+    if (!float_window(c, cfg, st, fw->id)) {
+        goto cleanup;
+    }
+    win_info_t after;
+    focused_win_status_t status = niri_query_focused_window(c, &after);
+    if (status == FOCUSED_WIN_ERR || status == FOCUSED_WIN_INVALID) {
+        goto cleanup;
+    }
+    if (status == FOCUSED_WIN_OK && after.id == fw->id && after.has_pos) {
+        ok = nudge_window_away_from_peers(c, fw->id, &after.pos, out, &peers);
+    } else if (first) {
         point_t pos = {
             .x = out.w * (DEFAULT_FLOAT_POS_PCT.x / 100.0),
             .y = out.h * (DEFAULT_FLOAT_POS_PCT.y / 100.0),
         };
-        win_info_t fw_after;
-        if (niri_query_focused_window(c, &fw_after) == FOCUSED_WIN_OK &&
-            fw_after.id == fw.id &&
-            fw_after.has_pos) {
-            pos = fw_after.pos;
-        }
-        (void)nudge_window_away_from_peers(c, fw.id, pos, out, &peers);
-
-        (void)id_list_push(&st.floated_ids, fw.id);
-        if (cfg->has_state_path && state_st != STATE_LOAD_ERR) {
-            (void)local_state_save(cfg->state_path, &st, &wins);
-        }
+        ok = nudge_window_away_from_peers(c, fw->id, &pos, out, &peers);
     } else {
-        win_info_t fw_after;
-        if (niri_query_focused_window(c, &fw_after) == FOCUSED_WIN_OK &&
-            fw_after.id == fw.id &&
-            fw_after.has_pos) {
-            (void)nudge_window_away_from_peers(c, fw.id, fw_after.pos, out, &peers);
-        }
+        ok = true;
     }
 
 cleanup:
-    local_state_free(&st);
-    local_state_unlock(lock_fd);
     point_list_free(&peers);
-    win_list_free(&wins);
-    return rc;
-}
-
-static bool float_hide_via_nirius(
-    niri_conn_t *c,
-    const ctl_config_t *cfg,
-    const desktop_snapshot_t *snap,
-    const id_list_t *live_sp
-) {
-    bool ok = false;
-    id_list_t visible_ordinary = {0};
-    collect_visible_ordinary_floats(&snap->wins, live_sp, snap->focused_ws.id, &visible_ordinary);
-
-    if (visible_ordinary.len > 0) {
-        bool focused_was_ordinary =
-            snap->fw_status == FOCUSED_WIN_OK && id_list_contains(&visible_ordinary, snap->fw.id);
-        if (nirius_float_park(cfg->nirius_sock, snap->focused_ws.id, &visible_ordinary)) {
-            ok = true;
-            if (focused_was_ordinary) {
-                (void)niri_focus_tiling(c);
-            }
-        }
-    } else if (nirius_float_restore(cfg->nirius_sock, snap->focused_ws.id)) {
-        ok = true;
-        win_list_t after_wins = {0};
-        if (niri_query_windows(c, &after_wins)) {
-            id_list_t restored = {0};
-            collect_visible_ordinary_floats(&after_wins, live_sp, snap->focused_ws.id, &restored);
-            if (restored.len > 0) {
-                deoverlap_floating_windows_in(c, &after_wins, snap->focused_ws.id, &restored);
-            }
-            id_list_free(&restored);
-            win_list_free(&after_wins);
-        }
-    }
-
-    id_list_free(&visible_ordinary);
     return ok;
 }
 
-static bool float_hide_via_state(
-    niri_conn_t *c,
-    const ctl_config_t *cfg,
-    const desktop_snapshot_t *snap
-) {
-    int lock_fd = local_state_lock(cfg->state_path);
-    if (lock_fd < 0) {
-        return false;
+static uint64_t parked_home(const parked_list_t *parked, uint64_t id) {
+    for (size_t i = 0; i < parked->len; i++) {
+        if (parked->items[i].id == id) {
+            return parked->items[i].ws_id;
+        }
     }
-    local_state_t st = {0};
-    if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
-        local_state_unlock(lock_fd);
-        return false;
-    }
-
-    bool ok = true;
-    id_list_t visible_ordinary = {0};
-    collect_visible_ordinary_floats(&snap->wins, &st.hidden_ids, snap->focused_ws.id, &visible_ordinary);
-
-    if (visible_ordinary.len > 0) {
-        bool focused_was_ordinary =
-            snap->fw_status == FOCUSED_WIN_OK && id_list_contains(&visible_ordinary, snap->fw.id);
-        uint64_t bottom_ws_id = 0;
-        if (find_bottom_workspace(&snap->wss, &snap->focused_ws, &bottom_ws_id)) {
-            bool moved_any = false;
-            for (size_t i = 0; i < visible_ordinary.len; i++) {
-                uint64_t wid = visible_ordinary.items[i];
-                if (niri_move_window_to_workspace(c, wid, bottom_ws_id, false)) {
-                    moved_any = true;
-                    (void)parked_list_set(&st.parked_floats, wid, snap->focused_ws.id);
-                } else {
-                    ok = false;
-                    if (c->fd < 0) {
-                        break;
-                    }
-                }
-            }
-            if (moved_any) {
-                if (!local_state_save(cfg->state_path, &st, &snap->wins)) {
-                    ok = false;
-                }
-                if (focused_was_ordinary) {
-                    (void)niri_focus_tiling(c);
-                }
-            }
-        }
-    } else {
-        parked_list_t live_parked = {0};
-        id_list_t to_restore = {0};
-        id_list_t restored = {0};
-        select_parked_floats_to_restore(
-            &st.parked_floats,
-            &snap->wins,
-            &st.hidden_ids,
-            &snap->wss,
-            snap->focused_ws.id,
-            &live_parked,
-            &to_restore
-        );
-        bool dirty = (live_parked.len != st.parked_floats.len);
-        for (size_t i = 0; i < to_restore.len; i++) {
-            uint64_t wid = to_restore.items[i];
-            bool focus_last = (i + 1 == to_restore.len);
-            if (niri_move_window_to_workspace(c, wid, snap->focused_ws.id, focus_last)) {
-                parked_list_remove(&live_parked, wid);
-                (void)id_list_push(&restored, wid);
-                dirty = true;
-            } else {
-                ok = false;
-                if (c->fd < 0) {
-                    break;
-                }
-            }
-        }
-        if (dirty) {
-            parked_list_free(&st.parked_floats);
-            st.parked_floats = live_parked;
-            if (!local_state_save(cfg->state_path, &st, &snap->wins)) {
-                ok = false;
-            }
-        } else {
-            parked_list_free(&live_parked);
-        }
-        if (restored.len > 0) {
-            deoverlap_floating_windows(c, snap->focused_ws.id, &restored);
-        }
-        id_list_free(&restored);
-        id_list_free(&to_restore);
-    }
-
-    id_list_free(&visible_ordinary);
-    local_state_free(&st);
-    local_state_unlock(lock_fd);
-    return ok;
+    return 0;
 }
 
-static int cmd_float_hide(niri_conn_t *c, const ctl_config_t *cfg) {
-    desktop_snapshot_t snap;
-    if (!desktop_snapshot_load(c, &snap)) {
-        return 1;
-    }
-    int rc = 0;
-    if (snap.has_focused_ws) {
-        id_list_t live_sp = {0};
-        nirius_status_t st = reconcile_nirius_scratchpad(cfg, &snap.wins, &live_sp);
-        if (st == NIRIUS_OK) {
-            rc = float_hide_via_nirius(c, cfg, &snap, &live_sp) ? 0 : 1;
-        } else if (st == NIRIUS_ERR) {
-            rc = 1;
-        } else if (cfg->has_state_path) {
-            rc = float_hide_via_state(c, cfg, &snap) ? 0 : 1;
-        } else {
-            fprintf(
-                stderr,
-                "niri-float-ctl: nirius is unavailable and no local state path is configured\n"
-            );
-            rc = 1;
-        }
-        id_list_free(&live_sp);
-    }
-    desktop_snapshot_free(&snap);
-    return rc;
-}
-
-static bool scratchpad_toggle_via_nirius(
+/* Reserve one recovery record before each move. A lost reply is ambiguous:
+ * only an explicit compositor rejection allows undoing the reservation. */
+static bool stash_window(
     niri_conn_t *c,
-    const ctl_config_t *cfg,
-    const desktop_snapshot_t *snap,
-    const id_list_t *live_sp
+    const char *path,
+    local_state_t *st,
+    uint64_t id,
+    uint64_t bottom,
+    uint64_t home,
+    bool scratchpad
 ) {
-    uint64_t win_id = snap->fw.id;
-    if (id_list_contains(live_sp, win_id)) {
-        return nirius_toggle_id(cfg->nirius_sock, win_id, true);
-    }
-
-    if (!snap->fw.is_floating) {
-        int lock_fd = -1;
-        local_state_t st = {0};
-        state_load_status_t state_st = STATE_LOAD_MISSING;
-        if (cfg->has_state_path) {
-            lock_fd = local_state_lock(cfg->state_path);
-            state_st = (lock_fd >= 0) ? local_state_load(cfg->state_path, &st) : STATE_LOAD_ERR;
-        }
-        float_init_t init = float_for_scratchpad(c, win_id, &st.floated_ids);
-        if (init == FLOAT_INIT_ERROR) {
-            local_state_free(&st);
-            local_state_unlock(lock_fd);
+    uint64_t previous = parked_home(&st->parked_floats, id);
+    if (scratchpad) {
+        if (!id_list_push(&st->hidden_ids, id)) {
             return false;
         }
-        if (init == FLOAT_INIT_NEW && cfg->has_state_path && state_st != STATE_LOAD_ERR) {
-            (void)local_state_save(cfg->state_path, &st, &snap->wins);
-        }
-        local_state_free(&st);
-        local_state_unlock(lock_fd);
-    }
-
-    if (!nirius_toggle_id(cfg->nirius_sock, win_id, false)) {
+        parked_list_remove(&st->parked_floats, id);
+    } else if (!parked_list_set(&st->parked_floats, id, home)) {
         return false;
     }
-    (void)niri_focus_tiling(c);
-    return true;
+    if (!local_state_save(path, st)) {
+        return false;
+    }
+    move_result_t result = niri_move_window_to_workspace(c, id, bottom, false);
+    if (result == MOVE_REJECTED) {
+        id_list_remove(&st->hidden_ids, id);
+        parked_list_remove(&st->parked_floats, id);
+        if ((previous && !parked_list_set(&st->parked_floats, id, previous)) ||
+            !local_state_save(path, st)) {
+            fprintf(stderr, "niri-float-ctl: failed to roll back recovery record\n");
+        }
+    }
+    return result == MOVE_HANDLED;
 }
 
-static bool scratchpad_toggle_via_state(
+static bool restore_local_floats(
+    niri_conn_t *c,
+    const char *path,
+    const desktop_snapshot_t *snap,
+    local_state_t *st
+) {
+    uint64_t ws_id = snap->focused_ws->id;
+    parked_list_t *parked = &st->parked_floats;
+    id_list_t targets = {0};
+    bool ok = false;
+    bool matching = false;
+    for (size_t i = 0; i < parked->len; i++) {
+        if (parked->items[i].ws_id == ws_id) {
+            matching = true;
+            break;
+        }
+    }
+    for (size_t i = 0; i < parked->len; i++) {
+        parked_entry_t entry = parked->items[i];
+        bool restore = matching ? entry.ws_id == ws_id : !ws_list_contains(&snap->wss, entry.ws_id);
+        if (restore && !id_list_push(&targets, entry.id)) {
+            goto cleanup;
+        }
+    }
+    for (size_t i = 0; i < targets.len; i++) {
+        uint64_t id = targets.items[i];
+        if (niri_move_window_to_workspace(c, id, ws_id, i + 1 == targets.len) != MOVE_HANDLED) {
+            goto cleanup;
+        }
+        parked_list_remove(parked, id);
+        if (!local_state_save(path, st)) {
+            goto cleanup;
+        }
+    }
+    ok = !targets.len || deoverlap_floating_windows(c, ws_id, &targets);
+
+cleanup:
+    id_list_free(&targets);
+    return ok;
+}
+
+static bool cmd_float_hide(
     niri_conn_t *c,
     const ctl_config_t *cfg,
-    const desktop_snapshot_t *snap
+    const desktop_snapshot_t *snap,
+    local_state_t *st,
+    const id_list_t *scratchpad
 ) {
-    int lock_fd = local_state_lock(cfg->state_path);
-    if (lock_fd < 0) {
-        return false;
-    }
-    local_state_t st = {0};
-    if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
-        local_state_unlock(lock_fd);
-        return false;
-    }
-
-    bool ok = true;
-    uint64_t win_id = snap->fw.id;
-    if (id_list_contains(&st.hidden_ids, win_id)) {
-        id_list_remove(&st.hidden_ids, win_id);
-        parked_list_remove(&st.parked_floats, win_id);
-        ok = local_state_save(cfg->state_path, &st, &snap->wins);
+    uint64_t ws_id = snap->focused_ws->id;
+    id_list_t visible = {0};
+    bool ok = collect_visible_ordinary_floats(&snap->wins, scratchpad, ws_id, &visible);
+    if (!ok) {
         goto cleanup;
     }
+    if (visible.len) {
+        if (st->nirius_owned) {
+            ok = nirius_float_park(cfg->nirius_sock, ws_id, &visible);
+        } else {
+            uint64_t bottom;
+            if (!find_bottom_workspace(&snap->wss, snap->focused_ws, &bottom)) {
+                goto cleanup;
+            }
+            for (size_t i = 0; i < visible.len; i++) {
+                if (!stash_window(c, cfg->state_path, st, visible.items[i], bottom, ws_id, false)) {
+                    ok = false;
+                    goto cleanup;
+                }
+            }
+        }
+        if (ok && snap->fw && id_list_contains(&visible, snap->fw->id)) {
+            ok = niri_focus_tiling(c);
+        }
+    } else if (!st->nirius_owned) {
+        ok = restore_local_floats(c, cfg->state_path, snap, st);
+    } else {
+        win_list_t after = {0};
+        ok = nirius_float_restore(cfg->nirius_sock, ws_id) &&
+            niri_query_windows(c, &after) &&
+            collect_visible_ordinary_floats(&after, scratchpad, ws_id, &visible);
+        if (ok && visible.len) {
+            ok = deoverlap_floating_windows_in(c, &after, ws_id, &visible);
+        }
+        win_list_free(&after);
+    }
 
-    bool floated_dirty = false;
-    if (!snap->fw.is_floating) {
-        float_init_t init = float_for_scratchpad(c, win_id, &st.floated_ids);
-        if (init == FLOAT_INIT_ERROR) {
+cleanup:
+    id_list_free(&visible);
+    return ok;
+}
+
+static bool cmd_scratchpad_toggle(
+    niri_conn_t *c,
+    const ctl_config_t *cfg,
+    const desktop_snapshot_t *snap,
+    local_state_t *st,
+    const id_list_t *scratchpad
+) {
+    uint64_t id = snap->fw->id;
+    if (id_list_contains(scratchpad, id)) {
+        if (st->nirius_owned) {
+            return nirius_toggle_id(cfg->nirius_sock, id, true);
+        }
+        id_list_remove(&st->hidden_ids, id);
+        return local_state_save(cfg->state_path, st);
+    }
+
+    if (!snap->fw->is_floating && !float_window(c, cfg, st, id)) {
+        return false;
+    }
+    if (st->nirius_owned) {
+        return nirius_toggle_id(cfg->nirius_sock, id, false) && niri_focus_tiling(c);
+    }
+    uint64_t bottom;
+    if (!find_bottom_workspace(&snap->wss, snap->focused_ws, &bottom)) {
+        return true;
+    }
+    return stash_window(c, cfg->state_path, st, id, bottom, snap->focused_ws->id, true) &&
+        niri_focus_tiling(c);
+}
+
+static bool cmd_scratchpad_hide(
+    niri_conn_t *c,
+    const ctl_config_t *cfg,
+    const desktop_snapshot_t *snap,
+    const local_state_t *st,
+    const id_list_t *scratchpad
+) {
+    if (!scratchpad->len) {
+        return true;
+    }
+    uint64_t ws_id = snap->focused_ws->id;
+    id_list_t visible = {0};
+    bool ok = true;
+    for (size_t i = 0; i < scratchpad->len; i++) {
+        const win_info_t *w = win_list_find(&snap->wins, scratchpad->items[i]);
+        if (w && w->has_ws && w->ws_id == ws_id && !id_list_push(&visible, w->id)) {
             ok = false;
             goto cleanup;
         }
-        floated_dirty = (init == FLOAT_INIT_NEW);
     }
 
-    uint64_t bottom_ws_id = 0;
-    if (snap->has_focused_ws &&
-        find_bottom_workspace(&snap->wss, &snap->focused_ws, &bottom_ws_id)) {
-        if (niri_move_window_to_workspace(c, win_id, bottom_ws_id, false)) {
-            (void)id_list_push(&st.hidden_ids, win_id);
-            parked_list_remove(&st.parked_floats, win_id);
-            ok = local_state_save(cfg->state_path, &st, &snap->wins);
-            (void)niri_focus_tiling(c);
-        } else {
-            if (floated_dirty) {
-                (void)local_state_save(cfg->state_path, &st, &snap->wins);
-            }
-            ok = false;
+    if (st->nirius_owned) {
+        ok = visible.len ? nirius_scratchpad_hide_all(cfg->nirius_sock)
+                         : nirius_scratchpad_show_all(cfg->nirius_sock);
+    } else {
+        uint64_t destination = ws_id;
+        if (visible.len && !find_bottom_workspace(&snap->wss, snap->focused_ws, &destination)) {
+            goto cleanup;
         }
-    } else if (floated_dirty) {
-        ok = local_state_save(cfg->state_path, &st, &snap->wins);
+        /* Membership is already durable and survives both hide and show. */
+        const id_list_t *targets = visible.len ? &visible : scratchpad;
+        for (size_t i = 0; i < targets->len; i++) {
+            bool focus = !visible.len && i + 1 == targets->len;
+            if (niri_move_window_to_workspace(c, targets->items[i], destination, focus) != MOVE_HANDLED) {
+                ok = false;
+                goto cleanup;
+            }
+        }
+    }
+    if (ok && !visible.len) {
+        ok = deoverlap_floating_windows(c, ws_id, scratchpad);
+    } else if (ok && snap->fw && id_list_contains(&visible, snap->fw->id)) {
+        ok = niri_focus_tiling(c);
     }
 
 cleanup:
-    local_state_free(&st);
-    local_state_unlock(lock_fd);
+    id_list_free(&visible);
     return ok;
 }
 
-static int cmd_scratchpad_toggle(niri_conn_t *c, const ctl_config_t *cfg) {
-    desktop_snapshot_t snap;
-    if (!desktop_snapshot_load(c, &snap)) {
-        return 1;
+/* Only a complete desktop snapshot can retire stale recovery records. */
+static bool prune_local_state(local_state_t *st, const win_list_t *wins) {
+    bool changed = false;
+    for (size_t i = st->floated_ids.len; i > 0; i--) {
+        uint64_t id = st->floated_ids.items[i - 1];
+        if (!win_list_find(wins, id)) {
+            id_list_remove(&st->floated_ids, id);
+            changed = true;
+        }
     }
-
-    int rc = 0;
-    if (snap.fw_status == FOCUSED_WIN_NONE || snap.fw.is_pip) {
-        goto cleanup;
+    for (size_t i = st->hidden_ids.len; i > 0; i--) {
+        uint64_t id = st->hidden_ids.items[i - 1];
+        if (!is_eligible_float(win_list_find(wins, id))) {
+            id_list_remove(&st->hidden_ids, id);
+            changed = true;
+        }
     }
-
-    id_list_t live_sp = {0};
-    nirius_status_t st = reconcile_nirius_scratchpad(cfg, &snap.wins, &live_sp);
-    if (st == NIRIUS_OK) {
-        rc = scratchpad_toggle_via_nirius(c, cfg, &snap, &live_sp) ? 0 : 1;
-    } else if (st == NIRIUS_ERR) {
-        rc = 1;
-    } else if (cfg->has_state_path) {
-        rc = scratchpad_toggle_via_state(c, cfg, &snap) ? 0 : 1;
-    } else {
-        fprintf(
-            stderr,
-            "niri-float-ctl: nirius is unavailable and no local state path is configured\n"
-        );
-        rc = 1;
+    for (size_t i = st->parked_floats.len; i > 0; i--) {
+        uint64_t id = st->parked_floats.items[i - 1].id;
+        if (!is_eligible_float(win_list_find(wins, id)) || id_list_contains(&st->hidden_ids, id)) {
+            parked_list_remove(&st->parked_floats, id);
+            changed = true;
+        }
     }
-    id_list_free(&live_sp);
-
-cleanup:
-    desktop_snapshot_free(&snap);
-    return rc;
+    return changed;
 }
 
-static bool scratchpad_hide_via_nirius(
+static bool run_command(
+    ctl_command_t cmd,
     niri_conn_t *c,
     const ctl_config_t *cfg,
     const desktop_snapshot_t *snap,
-    const id_list_t *live_sp
+    local_state_t *st
 ) {
-    id_list_t visible_sp = {0};
-    for (size_t i = 0; i < live_sp->len; i++) {
-        const win_info_t *w = win_list_find(&snap->wins, live_sp->items[i]);
-        if (w && w->has_ws && w->ws_id == snap->focused_ws.id) {
-            (void)id_list_push(&visible_sp, w->id);
-        }
+    if (cmd == CMD_FLOAT) {
+        prune_local_state(st, &snap->wins);
+        return cmd_float(c, cfg, snap, st);
     }
-    bool focused_was_sp =
-        snap->fw_status == FOCUSED_WIN_OK && id_list_contains(&visible_sp, snap->fw.id);
+    if (!snap->focused_ws ||
+        (cmd == CMD_SCRATCHPAD_TOGGLE && (!snap->fw || snap->fw->is_pip))) {
+        return true;
+    }
 
     bool ok = false;
-    if (visible_sp.len > 0) {
-        if (nirius_scratchpad_hide_all(cfg->nirius_sock)) {
-            ok = true;
-            if (focused_was_sp) {
-                (void)niri_focus_tiling(c);
-            }
-        }
-    } else if (live_sp->len > 0) {
-        if (nirius_scratchpad_show_all(cfg->nirius_sock)) {
-            ok = true;
-            deoverlap_floating_windows(c, snap->focused_ws.id, live_sp);
-        }
+    bool dirty = prune_local_state(st, &snap->wins);
+    id_list_t daemon_ids = {0};
+    if (st->hidden_ids.len || st->parked_floats.len) {
+        /* An arriving daemon has no knowledge of local windows. */
+        st->nirius_owned = false;
     } else {
-        ok = true;
+        nirius_status_t status = cfg->has_nirius_sock
+            ? nirius_list_scratchpad(cfg->nirius_sock, &daemon_ids) : NIRIUS_UNAVAILABLE;
+        if (status == NIRIUS_ERR) {
+            goto cleanup;
+        }
+        if (status == NIRIUS_UNAVAILABLE && st->nirius_owned) {
+            fprintf(stderr, "niri-float-ctl: nirius is unavailable; cannot recover daemon-owned windows\n");
+            goto cleanup;
+        }
+        if (status == NIRIUS_OK && !st->nirius_owned) {
+            st->nirius_owned = true;
+            dirty = true;
+        }
+    }
+    if (!st->nirius_owned && !cfg->has_state_path) {
+        fprintf(stderr, "niri-float-ctl: nirius is unavailable and no local state path is configured\n");
+        goto cleanup;
+    }
+    if (dirty && cfg->has_state_path && !local_state_save(cfg->state_path, st)) {
+        goto cleanup;
     }
 
-    id_list_free(&visible_sp);
+    for (size_t i = daemon_ids.len; i > 0; i--) {
+        uint64_t id = daemon_ids.items[i - 1];
+        if (!is_eligible_float(win_list_find(&snap->wins, id))) {
+            if (!nirius_scratchpad_remove(cfg->nirius_sock, id)) {
+                goto cleanup;
+            }
+            id_list_remove(&daemon_ids, id);
+        }
+    }
+    const id_list_t *scratchpad = st->nirius_owned ? &daemon_ids : &st->hidden_ids;
+    switch (cmd) {
+        case CMD_FLOAT_HIDE:
+            ok = cmd_float_hide(c, cfg, snap, st, scratchpad);
+            break;
+        case CMD_SCRATCHPAD_TOGGLE:
+            ok = cmd_scratchpad_toggle(c, cfg, snap, st, scratchpad);
+            break;
+        case CMD_SCRATCHPAD_HIDE:
+            ok = cmd_scratchpad_hide(c, cfg, snap, st, scratchpad);
+            break;
+        case CMD_FLOAT:
+            break;
+    }
+cleanup:
+    id_list_free(&daemon_ids);
     return ok;
-}
-
-static bool scratchpad_hide_via_state(
-    niri_conn_t *c,
-    const ctl_config_t *cfg,
-    const desktop_snapshot_t *snap
-) {
-    int lock_fd = local_state_lock(cfg->state_path);
-    if (lock_fd < 0) {
-        return false;
-    }
-    local_state_t st = {0};
-    if (local_state_load(cfg->state_path, &st) == STATE_LOAD_ERR) {
-        local_state_unlock(lock_fd);
-        return false;
-    }
-
-    bool ok = true;
-    id_list_t live_sp = {0};
-    id_list_t visible_sp = {0};
-    id_list_t stashed_sp = {0};
-    for (size_t i = 0; i < st.hidden_ids.len; i++) {
-        const win_info_t *w = win_list_find(&snap->wins, st.hidden_ids.items[i]);
-        if (!is_eligible_float(w)) {
-            continue;
-        }
-        (void)id_list_push(&live_sp, w->id);
-        if (w->has_ws && w->ws_id == snap->focused_ws.id) {
-            (void)id_list_push(&visible_sp, w->id);
-        } else {
-            (void)id_list_push(&stashed_sp, w->id);
-        }
-    }
-    bool focused_was_sp =
-        snap->fw_status == FOCUSED_WIN_OK && id_list_contains(&visible_sp, snap->fw.id);
-
-    if (live_sp.len != st.hidden_ids.len) {
-        id_list_free(&st.hidden_ids);
-        st.hidden_ids = live_sp;
-        live_sp = (id_list_t){0};
-        if (!local_state_save(cfg->state_path, &st, &snap->wins)) {
-            ok = false;
-        }
-    }
-
-    if (visible_sp.len > 0) {
-        uint64_t bottom_ws_id = 0;
-        if (find_bottom_workspace(&snap->wss, &snap->focused_ws, &bottom_ws_id)) {
-            bool moved_any = false;
-            for (size_t i = 0; i < visible_sp.len; i++) {
-                if (niri_move_window_to_workspace(c, visible_sp.items[i], bottom_ws_id, false)) {
-                    moved_any = true;
-                } else {
-                    ok = false;
-                    if (c->fd < 0) {
-                        break;
-                    }
-                }
-            }
-            if (moved_any && focused_was_sp) {
-                (void)niri_focus_tiling(c);
-            }
-        }
-    } else if (stashed_sp.len > 0) {
-        id_list_t restored = {0};
-        for (size_t i = 0; i < stashed_sp.len; i++) {
-            bool focus_last = (i + 1 == stashed_sp.len);
-            if (niri_move_window_to_workspace(c, stashed_sp.items[i], snap->focused_ws.id, focus_last)) {
-                (void)id_list_push(&restored, stashed_sp.items[i]);
-            } else {
-                ok = false;
-                if (c->fd < 0) {
-                    break;
-                }
-            }
-        }
-        if (restored.len > 0) {
-            deoverlap_floating_windows(c, snap->focused_ws.id, &restored);
-        }
-        id_list_free(&restored);
-    }
-
-    id_list_free(&visible_sp);
-    id_list_free(&stashed_sp);
-    id_list_free(&live_sp);
-    local_state_free(&st);
-    local_state_unlock(lock_fd);
-    return ok;
-}
-
-static int cmd_scratchpad_hide(niri_conn_t *c, const ctl_config_t *cfg) {
-    desktop_snapshot_t snap;
-    if (!desktop_snapshot_load(c, &snap)) {
-        return 1;
-    }
-    int rc = 0;
-    if (snap.has_focused_ws) {
-        id_list_t live_sp = {0};
-        nirius_status_t st = reconcile_nirius_scratchpad(cfg, &snap.wins, &live_sp);
-        if (st == NIRIUS_OK) {
-            rc = scratchpad_hide_via_nirius(c, cfg, &snap, &live_sp) ? 0 : 1;
-        } else if (st == NIRIUS_ERR) {
-            rc = 1;
-        } else if (cfg->has_state_path) {
-            rc = scratchpad_hide_via_state(c, cfg, &snap) ? 0 : 1;
-        } else {
-            fprintf(
-                stderr,
-                "niri-float-ctl: nirius is unavailable and no local state path is configured\n"
-            );
-            rc = 1;
-        }
-        id_list_free(&live_sp);
-    }
-    desktop_snapshot_free(&snap);
-    return rc;
 }
 
 /* --- Startup configuration & dispatch --- */
 
 static void print_usage(FILE *stream) {
-    fprintf(stream, "Usage: niri-float-ctl <float | float-hide | scratchpad-toggle | scratchpad-hide>\n");
+    fprintf(stream, "Usage: niri-float-ctl [--state PATH] <float | float-hide | scratchpad-toggle | scratchpad-hide>\n");
 }
 
 static bool parse_command(const char *arg, ctl_command_t *out) {
@@ -931,7 +704,7 @@ static bool parse_command(const char *arg, ctl_command_t *out) {
     return false;
 }
 
-static bool load_config(ctl_config_t *cfg) {
+static bool load_config(ctl_config_t *cfg, const char *state_path) {
     memset(cfg, 0, sizeof(*cfg));
 
     const char *niri_sock = getenv("NIRI_SOCKET");
@@ -974,7 +747,7 @@ static bool load_config(ctl_config_t *cfg) {
             n_nirius > 0 && (size_t)n_nirius < sizeof(cfg->nirius_sock) && (size_t)n_nirius < max_sun_path;
     }
 
-    const char *state_override = getenv("NIRI_FLOAT_CTL_STATE");
+    const char *state_override = state_path ? state_path : getenv("NIRI_FLOAT_CTL_STATE");
     if (state_override && state_override[0] != '\0') {
         size_t len = strlen(state_override);
         if (len >= sizeof(cfg->state_path)) {
@@ -984,60 +757,86 @@ static bool load_config(ctl_config_t *cfg) {
         memcpy(cfg->state_path, state_override, len + 1);
         cfg->has_state_path = true;
     } else if (has_runtime_dir) {
-        int n_state = snprintf(
-            cfg->state_path,
-            sizeof(cfg->state_path),
-            "%s/niri-float-ctl-state.json",
-            runtime_dir
-        );
-        cfg->has_state_path = n_state > 0 && (size_t)n_state < sizeof(cfg->state_path);
+        // Hex encodes the full socket path without path separators or basename collisions.
+        static const char hex[] = "0123456789abcdef";
+        char session[2 * sizeof(((struct sockaddr_un *)0)->sun_path) + 1];
+        size_t len = strlen(niri_sock);
+        if (len >= max_sun_path) {
+            fprintf(stderr, "niri-float-ctl: NIRI_SOCKET exceeds UNIX socket path limit\n");
+            return false;
+        }
+        for (size_t i = 0; i < len; i++) {
+            unsigned char byte = (unsigned char)niri_sock[i];
+            session[2 * i] = hex[byte >> 4];
+            session[2 * i + 1] = hex[byte & 15];
+        }
+        session[2 * len] = '\0';
+        int n = snprintf(cfg->state_path, sizeof(cfg->state_path),
+                         "%s/niri-float-ctl-%s.json", runtime_dir, session);
+        if (n <= 0 || (size_t)n >= sizeof(cfg->state_path)) {
+            fprintf(stderr, "niri-float-ctl: state path exceeds PATH_MAX\n");
+            return false;
+        }
+        cfg->has_state_path = true;
     }
     return true;
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) {
+    const char *state_path = NULL;
+    const char *command = NULL;
+    if (argc == 2) {
+        command = argv[1];
+    } else if (argc == 4 && strcmp(argv[1], "--state") == 0) {
+        state_path = argv[2];
+        command = argv[3];
+    } else if (argc == 4 && strcmp(argv[2], "--state") == 0) {
+        state_path = argv[3];
+        command = argv[1];
+    }
+    if (!command || (state_path && !*state_path)) {
         print_usage(stderr);
         return 2;
     }
-    if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
+    if (strcmp(command, "--help") == 0 || strcmp(command, "-h") == 0) {
         print_usage(stdout);
         return 0;
     }
-
     ctl_command_t cmd;
-    if (!parse_command(argv[1], &cmd)) {
-        fprintf(stderr, "niri-float-ctl: unknown command: %s\n", argv[1]);
+    if (!parse_command(command, &cmd)) {
+        fprintf(stderr, "niri-float-ctl: unknown command: %s\n", command);
         print_usage(stderr);
         return 2;
     }
 
     ctl_config_t cfg;
-    if (!load_config(&cfg)) {
-        return 1;
-    }
-
-    niri_conn_t conn;
-    if (!niri_connect(cfg.niri_sock, &conn)) {
-        fprintf(stderr, "niri-float-ctl: failed to connect to NIRI_SOCKET (%s)\n", cfg.niri_sock);
+    if (!load_config(&cfg, state_path)) {
         return 1;
     }
 
     int rc = 1;
-    switch (cmd) {
-        case CMD_FLOAT:
-            rc = cmd_float(&conn, &cfg);
-            break;
-        case CMD_FLOAT_HIDE:
-            rc = cmd_float_hide(&conn, &cfg);
-            break;
-        case CMD_SCRATCHPAD_TOGGLE:
-            rc = cmd_scratchpad_toggle(&conn, &cfg);
-            break;
-        case CMD_SCRATCHPAD_HIDE:
-            rc = cmd_scratchpad_hide(&conn, &cfg);
-            break;
+    int lock_fd = -1;
+    local_state_t state = {0};
+    desktop_snapshot_t snap = {0};
+    niri_conn_t conn = {.fd = -1};
+    if (cfg.has_state_path) {
+        lock_fd = local_state_lock(cfg.state_path);
+        if (lock_fd < 0 || local_state_load(cfg.state_path, &state) == STATE_LOAD_ERR) {
+            goto cleanup;
+        }
     }
+    if (!niri_connect(cfg.niri_sock, &conn)) {
+        fprintf(stderr, "niri-float-ctl: failed to connect to NIRI_SOCKET (%s)\n", cfg.niri_sock);
+        goto cleanup;
+    }
+    if (desktop_snapshot_load(&conn, &snap) && run_command(cmd, &conn, &cfg, &snap, &state)) {
+        rc = 0;
+    }
+
+cleanup:
     niri_close(&conn);
+    desktop_snapshot_free(&snap);
+    local_state_free(&state);
+    local_state_unlock(lock_fd);
     return rc;
 }

@@ -26,6 +26,7 @@ typedef struct {
     bool has_ws;
     uint64_t ws_id;
     bool is_floating;
+    bool is_focused;
     bool is_pip;
     bool has_pos;
     point_t pos;
@@ -41,6 +42,8 @@ typedef struct {
     uint64_t id;
     int64_t idx;
     bool is_focused;
+    bool has_active_window;
+    uint64_t active_window_id;
     bool has_output;
     char output[128];
 } ws_info_t;
@@ -57,6 +60,12 @@ typedef enum {
     FOCUSED_WIN_INVALID,
     FOCUSED_WIN_OK,
 } focused_win_status_t;
+
+typedef enum {
+    MOVE_HANDLED,
+    MOVE_REJECTED,
+    MOVE_UNKNOWN,
+} move_result_t;
 
 typedef enum {
     NIRIUS_OK,
@@ -92,7 +101,7 @@ bool niri_query_focused_output_size(niri_conn_t *c, dims_t *out);
 
 bool niri_focus_tiling(niri_conn_t *c);
 bool niri_move_window_to_floating(niri_conn_t *c, uint64_t win_id);
-bool niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uint64_t ws_id, bool focus);
+move_result_t niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uint64_t ws_id, bool focus);
 bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta);
 bool niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct);
 

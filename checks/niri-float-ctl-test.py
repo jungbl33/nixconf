@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import pathlib
@@ -35,6 +36,8 @@ class MockDesktop:
         self.fail_list_rpc = False
         self.niri_focused_window_override = None
         self.niri_drop_on_request = None
+        self.niri_override = None
+        self.list_override = None
         self.state = {
             "output_w": 1920.0,
             "output_h": 1080.0,
@@ -96,6 +99,8 @@ class MockDesktop:
         self.fail_list_rpc = fail_list_rpc
         self.niri_focused_window_override = None
         self.niri_drop_on_request = None
+        self.niri_override = None
+        self.list_override = None
         self.state["workspaces"] = list(
             workspaces
             if workspaces is not None
@@ -181,6 +186,11 @@ class MockDesktop:
 
     def _handle_niri_req(self, req):
         self.niri_reqs.append(req)
+        if self.niri_override:
+            key = req if isinstance(req, str) else next(iter(req["Action"]))
+            override = self.niri_override(key)
+            if override is not None:
+                return override
         if req == "FocusedWindow":
             if self.niri_focused_window_override is not None:
                 return self.niri_focused_window_override
@@ -268,6 +278,8 @@ class MockDesktop:
     def _handle_nirius_cmd(self, cmd):
         self.nirius_reqs.append(cmd)
         if cmd == "ListScratchpad":
+            if self.list_override is not None:
+                return self.list_override
             if self.fail_list_rpc:
                 return {"Err": "simulated nirius list rpc failure"}
             text = "\n".join(
@@ -790,7 +802,13 @@ class NiriFloatCtlTests(unittest.TestCase):
             for cmd in (["float-hide"], ["scratchpad-hide"], ["scratchpad-toggle"]):
                 res = run_ctl(cmd, self.env)
                 self.assertEqual(res.returncode, 1, (fail_kwargs, cmd))
-                self.assertFalse(self.state_file.exists(), (fail_kwargs, cmd))
+                if self.desk.fail_list_rpc:
+                    self.assertFalse(self.state_file.exists(), (fail_kwargs, cmd))
+                else:
+                    saved = json.loads(self.state_file.read_text())
+                    self.assertTrue(saved["nirius_owned"])
+                    self.assertEqual(saved["hidden_ids"], [])
+                    self.assertEqual(saved["parked_floats"], [])
                 self.assertEqual(self.desk.workspace_of(10), 1, (fail_kwargs, cmd))
                 self.assertEqual(self.desk.workspace_of(20), 1, (fail_kwargs, cmd))
 
@@ -837,17 +855,229 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.assertFalse(self.state_file.exists())
         self.assertEqual(self.desk.workspace_of(10), 1)
 
-    def test_malformed_focused_window_payload_fails_all_commands(self):
+    def test_malformed_focused_window_payload_fails_post_float_query(self):
         for payload in ({"Ok": {}}, {"Ok": {"FocusedWindow": "not-an-object"}}):
-            self.reset_case([
-                make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
-                make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
-            ])
+            self.reset_case([make_win(10, focused=True)])
             self.desk.niri_focused_window_override = payload
-            for cmd in (["float"], ["float-hide"], ["scratchpad-toggle"], ["scratchpad-hide"]):
-                res = run_ctl(cmd, self.no_nirius_env)
-                self.assertEqual(res.returncode, 1, (payload, cmd))
-                self.assertIn("invalid FocusedWindow payload", res.stderr, (payload, cmd))
+            result = run_ctl(["float"], self.no_nirius_env)
+            self.assertEqual(result.returncode, 1, payload)
+            self.assertIn("invalid FocusedWindow payload", result.stderr, payload)
+
+    def test_queued_commands_snapshot_only_after_lock_and_see_previous_move(self):
+        self.reset_case([make_win(10, focused=True, floating=True)])
+        with open(str(self.state_file) + ".lock", "a") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+            processes = [
+                subprocess.Popen([BIN_PATH, "float-hide"], env=self.no_nirius_env, stderr=subprocess.PIPE)
+                for _ in range(2)
+            ]
+            try:
+                for process in processes:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        process.wait(timeout=0.1)
+                self.assertEqual(self.desk.niri_reqs, [])
+                self.desk.reset([make_win(20, focused=True, floating=True)])
+            finally:
+                fcntl.lockf(lock, fcntl.LOCK_UN)
+                for process in processes:
+                    _, stderr = process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, 0, stderr)
+        moves = [a["MoveWindowToWorkspace"] for a in self.desk.niri_actions() if "MoveWindowToWorkspace" in a]
+        self.assertEqual([(m["window_id"], m["reference"]["Id"]) for m in moves], [(20, 9), (20, 1)])
+        self.assertEqual(json.loads(self.state_file.read_text())["parked_floats"], [])
+
+    def test_default_state_and_lock_are_scoped_to_the_full_niri_socket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            other = MockDesktop(root / "niri.sock", root / "nirius.sock")
+            self.addCleanup(other.close)
+            self.reset_case([make_win(10, focused=True, floating=True)])
+            other.reset([make_win(10, ws=9, floating=True)])
+            env = dict(self.no_nirius_env, XDG_RUNTIME_DIR=tmp)
+            del env["NIRI_FLOAT_CTL_STATE"]
+            self.assertEqual(run_ctl(["float-hide"], env).returncode, 0)
+            self.assertEqual(self.desk.workspace_of(10), 9)
+            other_env = dict(env, NIRI_SOCKET=other.niri_sock)
+            self.assertEqual(run_ctl(["float-hide"], other_env).returncode, 0)
+            self.assertEqual(other.workspace_of(10), 9)
+            self.assertEqual(len(list(root.glob("*.lock"))), 2)
+            self.assertEqual(run_ctl(["float-hide"], env).returncode, 0)
+            self.assertEqual(self.desk.workspace_of(10), 1)
+
+    def test_state_argument_overrides_environment(self):
+        self.reset_case([make_win(10, focused=True, floating=True)])
+        with tempfile.TemporaryDirectory() as tmp:
+            state = pathlib.Path(tmp) / "override"
+            res = run_ctl(["--state", str(state), "float-hide"], self.no_nirius_env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(json.loads(state.read_text())["parked_floats"], [{"id": 10, "ws": 1}])
+            self.assertFalse(self.state_file.exists())
+
+    def test_focus_comes_from_windows_and_retries_only_bounded_workspace_disagreement(self):
+        self.reset_case([make_win(10, focused=True, floating=True)])
+        wrong = [dict(ws, is_focused=ws["id"] == 2) for ws in self.desk.state["workspaces"]]
+        self.desk.niri_override = lambda key: (
+            {"Ok": {"Workspaces": wrong}}
+            if key == "Workspaces" and self.desk.niri_reqs.count("Workspaces") == 1 else None
+        )
+        res = run_ctl(["scratchpad-toggle"], self.no_nirius_env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("FocusedWindow", self.desk.niri_reqs)
+        self.assertEqual(self.desk.niri_reqs.count("Windows"), 2)
+        self.assertEqual(self.desk.workspace_of(10), 9)
+
+        self.reset_case([make_win(10, focused=True, floating=True)])
+        self.desk.state["workspaces"][0]["active_window_id"] = 11
+        res = run_ctl(["float-hide"], self.no_nirius_env)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("focus disagree", res.stderr)
+        self.assertEqual(self.desk.niri_reqs.count("Windows"), 3)
+        self.assertEqual(self.desk.niri_actions(), [])
+        self.assertFalse(self.state_file.exists())
+
+    def test_fallback_recovers_parked_floats_before_handoff_to_arriving_daemon(self):
+        self.reset_case([make_win(10, focused=True, floating=True)])
+        self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 0)
+        self.assertEqual(self.desk.workspace_of(10), 9)
+        self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(self.desk.nirius_reqs, [])
+        self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
+        self.assertEqual(self.desk.parked_floats, {10: 1})
+
+    def test_fallback_keeps_scratchpad_membership_until_explicit_release(self):
+        self.reset_case([make_win(10, focused=True, floating=True)])
+        self.assertEqual(run_ctl(["scratchpad-toggle"], self.no_nirius_env).returncode, 0)
+        self.assertEqual(run_ctl(["scratchpad-hide"], self.env).returncode, 0)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(run_ctl(["scratchpad-toggle"], self.env).returncode, 0)
+        self.assertEqual(self.desk.nirius_reqs, [])
+        self.assertEqual(json.loads(self.state_file.read_text())["hidden_ids"], [])
+        self.assertEqual(run_ctl(["scratchpad-toggle"], self.env).returncode, 0)
+        self.assertEqual(self.desk.scratchpad_ids, [10])
+
+    def test_missing_daemon_does_not_enter_empty_fallback(self):
+        for hide, recover in (("float-hide", "float-hide"), ("scratchpad-toggle", "scratchpad-hide")):
+            with self.subTest(hide=hide):
+                self.reset_case([make_win(10, focused=True, floating=True)])
+                self.assertEqual(run_ctl([hide], self.env).returncode, 0)
+                self.assertEqual(self.desk.workspace_of(10), 9)
+                before = self.state_file.read_bytes()
+                result = run_ctl([recover], self.no_nirius_env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("cannot recover daemon-owned windows", result.stderr)
+                self.assertEqual(self.state_file.read_bytes(), before)
+                self.assertEqual(run_ctl([recover], self.env).returncode, 0)
+                self.assertEqual(self.desk.workspace_of(10), 1)
+
+    def test_malformed_desktop_collections_never_prune_or_issue_actions(self):
+        missing_floating = make_win(20)
+        del missing_floating["is_floating"]
+        for query, bad_item in (
+            ("Windows", None),
+            ("Windows", missing_floating),
+            ("Windows", make_win(20, floating="false")),
+            ("Windows", make_win(20, ws=-1)),
+            ("Windows", make_win(20, focused="yes")),
+            ("Windows", make_win(-1)),
+            ("Windows", make_win(0)),
+            ("Windows", make_win(10)),
+            ("Workspaces", "broken"),
+            ("Workspaces", {"id": 20, "idx": 2, "output": "eDP-1", "is_focused": 0}),
+            ("Workspaces", {"id": -1, "idx": 2, "output": "eDP-1", "is_focused": False}),
+            ("Workspaces", {"id": 20, "idx": "2", "output": "eDP-1", "is_focused": False}),
+        ):
+            with self.subTest(query=query, bad_item=bad_item):
+                self.reset_case([make_win(10, focused=True, floating=True)])
+                self.desk.state[query.lower()].append(bad_item)
+                original = b'{"hidden_ids":[20,999],"parked_floats":[{"id":30,"ws":1}]}'
+                self.state_file.write_bytes(original)
+                for command in ("float", "float-hide", "scratchpad-toggle", "scratchpad-hide"):
+                    result = run_ctl([command], self.env)
+                    self.assertEqual(result.returncode, 1, (command, result.stderr))
+                self.assertEqual(self.state_file.read_bytes(), original)
+                self.assertEqual(self.desk.niri_actions(), [])
+                self.assertEqual(self.desk.nirius_reqs, [])
+
+    def test_malformed_scratchpad_rows_cannot_authorize_removals(self):
+        row = 'id: 999, app-id: Some("app"), title: Some("t"), on workspace: Some(1)'
+        for bad in ("bad row", "id: 20", "20oops", "-20", "0", "18446744073709551616", "999"):
+            with self.subTest(bad=bad):
+                self.reset_case([make_win(10, focused=True, floating=True)])
+                self.desk.list_override = {"Ok": row + "\n" + (
+                    bad if bad in ("bad row", "id: 20") else row.replace("999", bad)
+                )}
+                result = run_ctl(["float-hide"], self.env)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(self.desk.nirius_reqs, ["ListScratchpad"])
+                self.assertEqual(self.desk.niri_actions(), [])
+                self.assertFalse(self.state_file.exists())
+
+    def test_unexpected_ok_variants_do_not_count_as_success(self):
+        for key in ("Windows", "Workspaces", "FocusedOutput", "MoveWindowToFloating"):
+            with self.subTest(key=key):
+                self.reset_case([make_win(10, focused=True)])
+                self.desk.niri_override = lambda name: {"Ok": {"Version": "x"}} if name == key else None
+                result = run_ctl(["float"], self.no_nirius_env)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(self.desk.is_floating(10))
+                self.assertFalse(self.state_file.exists())
+
+    def test_save_failure_blocks_stashing_and_fails_regular_float(self):
+        for command in ("float-hide", "scratchpad-toggle", "float"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                self.reset_case([make_win(10, focused=True, floating=command != "float")])
+                # The lock name fits NAME_MAX but the staged save name does not.
+                path = pathlib.Path(tmp) / ("s" * 248)
+                result = run_ctl([command, "--state", str(path)], self.no_nirius_env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("failed to stage state", result.stderr)
+                self.assertNotIn("MoveWindowToWorkspace", self.desk.niri_action_names())
+                self.assertFalse(path.exists())
+
+    def test_explicit_rejection_rolls_back_only_the_failed_reservation(self):
+        self.reset_case([make_win(10, floating=True), make_win(20, floating=True), make_win(30, floating=True)])
+        reservations = []
+
+        def reject_second(key):
+            if key == "MoveWindowToWorkspace":
+                reservations.append(json.loads(self.state_file.read_text())["parked_floats"])
+                if len(reservations) == 2:
+                    return {"Err": "move rejected"}
+
+        self.desk.niri_override = reject_second
+        self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 1)
+        first = {"id": 10, "ws": 1}
+        self.assertEqual(reservations, [[first], [first, {"id": 20, "ws": 1}]])
+        self.assertEqual(json.loads(self.state_file.read_text())["parked_floats"], [first])
+        self.assertEqual([self.desk.workspace_of(w) for w in (10, 20, 30)], [9, 1, 1])
+
+        self.reset_case([make_win(10, focused=True, floating=True)])
+        self.desk.niri_override = lambda key: {"Err": "move rejected"} if key == "MoveWindowToWorkspace" else None
+        self.assertEqual(run_ctl(["scratchpad-toggle"], self.no_nirius_env).returncode, 1)
+        self.assertEqual(json.loads(self.state_file.read_text())["hidden_ids"], [])
+
+    def test_uncertain_move_keeps_recovery_even_if_reply_is_lost_or_malformed(self):
+        for command in ("float-hide", "scratchpad-toggle"):
+            for disconnect in (True, False):
+                with self.subTest(command=command, disconnect=disconnect):
+                    self.reset_case([make_win(10, focused=True, floating=True)])
+                    if disconnect:
+                        self.desk.niri_drop_on_request = lambda req: (
+                            isinstance(req, dict) and "MoveWindowToWorkspace" in req.get("Action", {})
+                        )
+                    else:
+                        self.desk.niri_override = lambda key: (
+                            {"Ok": {"Windows": []}} if key == "MoveWindowToWorkspace" else None
+                        )
+                    result = run_ctl([command], self.no_nirius_env)
+                    self.assertEqual(result.returncode, 1)
+                    saved = json.loads(self.state_file.read_text())
+                    if command == "float-hide":
+                        self.assertEqual(saved["parked_floats"], [{"id": 10, "ws": 1}])
+                    else:
+                        self.assertEqual(saved["hidden_ids"], [10])
+                    self.assertEqual(self.desk.niri_action_names(), ["MoveWindowToWorkspace"])
 
     def test_transport_disconnect_closes_connection_and_halts_follow_up_actions(self):
         self.reset_case([make_win(10, ws=1, focused=True, floating=False)])
