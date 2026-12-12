@@ -21,7 +21,6 @@ let
 
   aercOpenMail = pkgs.writeShellApplication {
     name = "aerc-open-mail";
-    runtimeInputs = [ pkgs.python3 ];
     text = ''
       if [[ -z "''${AERC_OPEN_MAIL_GHOSTTY:-}" ]]; then
         export AERC_OPEN_MAIL_GHOSTTY=${lib.escapeShellArg (lib.getExe config.programs.ghostty.package)}

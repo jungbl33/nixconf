@@ -38,12 +38,14 @@ pkgs.appimageTools.wrapType2 {
       fi
     done
 
-    if [ -n "$desktop_src" ]; then
-      install -Dm644 "$desktop_src" "$out/share/applications/com.flectar.mail.desktop"
-      substituteInPlace "$out/share/applications/com.flectar.mail.desktop" \
-        --replace-fail "Exec=flectar-mail" "Exec=$out/bin/flectar-mail"
-      sed -i '/^X-AppImage-/d' "$out/share/applications/com.flectar.mail.desktop"
+    if [ -z "$desktop_src" ]; then
+      echo "flectar-mail: expected com.flectar.mail.desktop inside extracted AppImage" >&2
+      exit 1
     fi
+    install -Dm644 "$desktop_src" "$out/share/applications/com.flectar.mail.desktop"
+    substituteInPlace "$out/share/applications/com.flectar.mail.desktop" \
+      --replace-fail "Exec=flectar-mail" "Exec=$out/bin/flectar-mail"
+    sed -i '/^X-AppImage-/d' "$out/share/applications/com.flectar.mail.desktop"
 
     if [ -d "${appimageContents}/usr/share/icons" ]; then
       mkdir -p "$out/share"
