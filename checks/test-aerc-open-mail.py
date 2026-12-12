@@ -295,7 +295,20 @@ def test_post_connect_ipc_io_error(root: pathlib.Path) -> None:
 def test_ipc_failures_do_not_launch(root: pathlib.Path) -> None:
     runtime = root / "unusable"
     runtime.mkdir()
-    env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), PATH="", AERC_OPEN_MAIL_WAIT_SECONDS="0")
+    # Keep the stub and its log accessible even when the socket directory is inaccessible.
+    ghostty_log = root / "ghostty.log"
+    ghostty_stub = write_stub(
+        root / "ghostty",
+        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(ghostty_log))}\nexit 0',
+    )
+    env = dict(
+        os.environ,
+        XDG_RUNTIME_DIR=str(runtime),
+        PATH="",
+        AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
+        AERC_OPEN_MAIL_AERC=RUNTIME_SHELL,
+        AERC_OPEN_MAIL_WAIT_SECONDS="0",
+    )
     with mock_ipc(runtime / "aerc.sock", [{}, {"error": None}, {"error": False}]) as reqs:
         for _ in range(3):
             res = run_cmd(["M1"], env)
@@ -303,6 +316,7 @@ def test_ipc_failures_do_not_launch(root: pathlib.Path) -> None:
         res = run_cmd([], env)
         assert res.returncode == 1 and "could not focus" in res.stderr, res
         assert len(reqs) == 4, reqs
+    assert not ghostty_log.exists(), "malformed IPC replies or failed focus must not launch Ghostty"
     if os.geteuid() != 0:
         runtime.chmod(0o600)
         try:
@@ -311,6 +325,7 @@ def test_ipc_failures_do_not_launch(root: pathlib.Path) -> None:
             assert "Permission denied" in res.stderr, res
         finally:
             runtime.chmod(0o700)
+        assert not ghostty_log.exists(), "IPC permission errors must not launch Ghostty"
 
 
 def test_arg_and_env_validation(root: pathlib.Path) -> None:

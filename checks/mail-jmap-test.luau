@@ -106,7 +106,6 @@ local function makeMockHost(initialFiles, opts)
 	local httpHandler = nil
 	local streamFactory = nil
 	local writeFileBehavior = nil
-	local renameFileBehavior = nil
 	local streamOpens = 0
 	local streamStops = 0
 	local httpCount = 0
@@ -168,12 +167,6 @@ local function makeMockHost(initialFiles, opts)
 			return true
 		end,
 		renameFile = function(from, to)
-			if renameFileBehavior ~= nil then
-				local ok, err = renameFileBehavior(from, to)
-				if not ok then
-					return false, err
-				end
-			end
 			files[to] = files[from]
 			files[from] = nil
 			return true
@@ -281,9 +274,6 @@ local function makeMockHost(initialFiles, opts)
 		setWriteFileBehavior = function(fn)
 			writeFileBehavior = fn
 		end,
-		setRenameFileBehavior = function(fn)
-			renameFileBehavior = fn
-		end,
 		flushNextHttp = function(overrideRes)
 			local item = table.remove(pendingHttp, 1)
 			assert(item ~= nil, "expected pending http request")
@@ -305,6 +295,13 @@ local function makeMockHost(initialFiles, opts)
 	}
 end
 
+local function clickNotification(svc, notification)
+	local options = notification.options
+	assertEq(options.actions[1].id, "default", "clickable toast default action")
+	assertEq(options.onAction, "onNotificationAction", "toast action callback")
+	svc.onNotificationAction("default", options.context)
+end
+
 local function runTest(name, fn)
 	local ok, err = pcall(fn)
 	if not ok then
@@ -315,7 +312,6 @@ end
 -- Pure protocol tests (UTF-8 truncation, RFC 6570 eventSourceUrl templates, and SSE frame byte cap)
 runTest("protocol-utilities-and-sse-cap", function()
 	local koSender = protocol.truncate(string.rep("가", 90), 80)
-	assert(utf8.len(koSender) ~= nil, "truncated Korean text is valid UTF-8")
 	assertEq(utf8.len(koSender), 80, "Korean text capped at 80 codepoints")
 
 	local badUtf8 = protocol.truncate("ok \xff invalid utf8 byte tail " .. string.rep("🔥", 200), 180)
@@ -333,11 +329,17 @@ runTest("protocol-utilities-and-sse-cap", function()
 		"expands RFC 6570 query template"
 	)
 
-	-- Oversized SSE events drop their buffered payload cleanly without breaking subsequent frames.
-	local parseSse = protocol.createSseFrameParser(64)
+	-- The newline joining two data lines counts toward the 64 KiB limit.
+	local parseSse = protocol.createSseFrameParser()
+	local half = string.rep("x", 32768)
+	parseSse("data: " .. half)
+	parseSse("data: " .. string.rep("y", 32767))
+	local atLimit = parseSse("")
+	assertEq(atLimit and #atLimit.rawData, 65536, "SSE accepts exactly 64 KiB")
+
 	parseSse("event: state")
-	parseSse("data: " .. string.rep("x", 40))
-	parseSse("data: " .. string.rep("y", 40))
+	parseSse("data: " .. half)
+	parseSse("data: " .. half)
 	local droppedFrame, sawDropped = parseSse("")
 	assertEq(droppedFrame, nil, "oversized SSE event is dropped instead of emitted")
 	assertEq(sawDropped, true, "blank line after dropped oversized frame still counts as stream activity")
@@ -362,7 +364,6 @@ runTest("protocol-utilities-and-sse-cap", function()
 
 	-- Surrogate HTML entities must not emit invalid UTF-8.
 	local strippedSurrogate = protocol.stripHtmlToText("ok &#55296; &#xDFFF; end")
-	assert(utf8.len(strippedSurrogate) ~= nil, "surrogate HTML entities keep output valid UTF-8")
 	assertEq(strippedSurrogate, "ok &#55296; &#xDFFF; end", "surrogate entities stay literal instead of invalid UTF-8")
 end)
 
@@ -457,9 +458,9 @@ runTest("bootstrap-and-sse-realtime-notifications", function()
 	assertEq(#env.notifications, 1, "only unread Inbox mail notified")
 	assertEq(env.notifications[1].summary, "Alice", "sender summary")
 	assertEq(env.notifications[1].body, "Welcome to Fastmail\nHello from JMAP", "subject + preview body")
-	assertEq(env.notifications[1].options.actions[1].id, "default", "clickable toast default action")
-	assertEq(env.notifications[1].options.onAction, "onNotificationAction", "toast action callback")
-	assertEq(env.notifications[1].options.context, "1:email:m-new", "toast action context holds email id")
+	clickNotification(svc, env.notifications[1])
+	assertEq(#env.ranAsync, 1, "email click action runs open_command once")
+	assertEq(json.encode(env.ranAsync[1]), '["aerc-open-mail","m-new"]', "opens the notified email in aerc")
 	assertEq(env.sharedState.inbox.count, 2, "updated unread count")
 	local savedAfterSse = json.decode(env.files["/mock-data/state.json"])
 	assertEq(savedAfterSse.emailState, "s11", "persisted emailState after notify succeeded")
@@ -610,11 +611,13 @@ runTest("missing-or-whitespace-token-retries", function()
 	local svc = createService(env.host)
 	svc.init()
 	assertEq(env.sharedState.status, "retrying", "retries when token file missing")
+	assertEq(env.httpCalls(), 0, "missing token prevents HTTP requests")
 
 	local blankEnv = makeMockHost({ ["/run/agenix/fastmail-jmap-notify"] = "  \t\n" })
 	local blankSvc = createService(blankEnv.host)
 	blankSvc.init()
 	assertEq(blankEnv.sharedState.status, "retrying", "retries when token file whitespace")
+	assertEq(blankEnv.httpCalls(), 0, "whitespace-only token prevents HTTP requests")
 end)
 
 -- Test 6: Token rotation re-reads agenix file after 401 without restarting service
@@ -656,7 +659,8 @@ runTest("token-rotation-reloads-after-401", function()
 	svc.update()
 
 	assertEq(seenAuth[2], "Authorization: Bearer fmu1-rotated-token", "reloads rotated token after backoff")
-	assertEq(env.sharedState.inbox.count, 0, "completes sync with rotated token")
+	assertEq(env.sharedState.status, "connected", "reconnects with rotated token")
+	assertEq(json.decode(env.files["/mock-data/state.json"]).emailState, "s-rot", "persists the recovered cursor")
 	for _, entry in ipairs(env.logs) do
 		assert(not string.find(entry, "fmu1-secret-token", 1, true), "old secret must never appear in logs")
 		assert(not string.find(entry, "fmu1-rotated-token", 1, true), "new secret must never appear in logs")
@@ -849,7 +853,9 @@ runTest("max-notifications-per-sync-summary", function()
 
 	assertEq(#env.notifications, 1, "maxPerSync = 1 emits 1 summary notification, not 2")
 	assertEq(env.notifications[1].body, "2 unread emails in Inbox", "maxPerSync = 1 summary text")
-	assertEq(env.notifications[1].options.context, "1:inbox", "summary notification targets inbox panel")
+	clickNotification(svc, env.notifications[1])
+	assertEq(#env.toggledPanels, 1, "summary toast opens inbox panel")
+	assertEq(env.toggledPanels[1], "jungblee/fastmail-jmap:inbox-panel", "targets exact inbox-panel ID")
 	local saved = json.decode(env.files["/mock-data/state.json"])
 	assertEq(#saved.notifiedIds, 2, "summary marks all email ids")
 end)
@@ -943,8 +949,9 @@ runTest("sync-success-preserves-sse-retrying-status", function()
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s90"),
 	})
+	local nextState = "s90"
 	env.setJmapHandler(function()
-		return emptyChangesOk("s90")
+		return emptyChangesOk(nextState)
 	end)
 	local failSse = true
 	env.setStreamFactory(function(stream)
@@ -958,7 +965,9 @@ runTest("sync-success-preserves-sse-retrying-status", function()
 	assertEq(env.sharedState.status, "retrying", "SSE failure sets status to retrying")
 
 	env.advanceMs(500)
+	nextState = "s91"
 	svc.onIpc("sync")
+	assertEq(json.decode(env.files["/mock-data/state.json"]).emailState, "s91", "manual sync saves the new cursor")
 	assertEq(env.sharedState.status, "retrying", "successful JMAP sync keeps retrying while SSE backoff is pending")
 
 	failSse = false
@@ -1276,28 +1285,6 @@ runTest("body-request-suspend-cancellation-and-guard", function()
 	assertEq(env.sharedState.email_body.error, "service suspended", "suspended body_request explains reason")
 end)
 
--- Test 18: onNotificationAction dispatches aerc-open-mail or opens inbox panel
-runTest("notification-action-dispatch", function()
-	local env = makeMockHost({
-		["/mock-data/state.json"] = makePersistedState("s210"),
-	})
-	env.setJmapHandler(function()
-		return emptyChangesOk("s210")
-	end)
-
-	local svc = createService(env.host)
-	svc.init()
-
-	svc.onNotificationAction("default", "1:email:m-clicked-1")
-	assertEq(#env.ranAsync, 1, "email click action runs open_command")
-	assertEq(env.ranAsync[1][1], "aerc-open-mail", "uses configured default aerc-open-mail command")
-	assertEq(env.ranAsync[1][2], "m-clicked-1", "passes JMAP email ID to aerc-open-mail")
-
-	svc.onNotificationAction("default", "1:inbox")
-	assertEq(#env.toggledPanels, 1, "summary toast opens inbox panel")
-	assertEq(env.toggledPanels[1], "jungblee/fastmail-jmap:inbox-panel", "targets exact inbox-panel ID")
-end)
-
 -- Test 19: HTTP 401/403 during body_request leaves "connected" and schedules token/session recovery
 runTest("body-request-401-recovery", function()
 	local env = makeMockHost({
@@ -1352,16 +1339,20 @@ runTest("body-request-401-recovery", function()
 	assert(env.getStream() ~= nil, "SSE stream reopens after auth recovery")
 end)
 
--- Test 20: Synchronous SSE 401 during finishSyncSuccess(hasMoreChanges=true) aborts follow-up sync
+-- Test 20: Synchronous SSE 401 between changes pages aborts pagination until the first retry.
 runTest("sync-sse-401-aborts-followup", function()
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s300"),
 	})
 
 	local changesCalls = 0
-	env.setJmapHandler(function(firstMethod)
+	env.setJmapHandler(function(firstMethod, payload)
 		if firstMethod == "Email/changes" then
 			changesCalls = changesCalls + 1
+			assertEq(payload.methodCalls[1][2].sinceState, "s300", "retry starts from the last committed cursor")
+			if changesCalls > 1 then
+				return emptyChangesOk("s302")
+			end
 			return jmapOk({
 				{ "Email/changes", { newState = "s301", hasMoreChanges = true, created = {} }, "c" },
 				{ "Email/get", { list = {} }, "g" },
@@ -1379,9 +1370,21 @@ runTest("sync-sse-401-aborts-followup", function()
 	local svc = createService(env.host)
 	svc.init()
 
+	assertEq(env.streamStats(), 1, "one SSE open attempted between pages")
 	assertEq(changesCalls, 1, "synchronous SSE 401 must abort hasMoreChanges follow-up instead of bypassing backoff")
 	assertEq(env.sharedState.status, "retrying", "service enters retrying after synchronous SSE 401")
-	assert(env.getStream() == nil, "SSE stream remains closed after 401")
+
+	env.setStreamFactory(nil)
+	local callsAfter401 = env.httpCalls()
+	env.advanceMs(1999)
+	svc.update()
+	assertEq(env.httpCalls(), callsAfter401, "no retry before the first backoff expires")
+	env.advanceMs(1)
+	svc.update()
+	assertEq(changesCalls, 2, "a single 401 must allow recovery after 2s")
+	assertEq(env.sharedState.status, "connected", "sync recovers on the first retry")
+	assert(env.getStream() ~= nil, "SSE reopens after auth recovery")
+	assertEq(json.decode(env.files["/mock-data/state.json"]).emailState, "s302", "recovery saves the new cursor")
 end)
 
 -- Test 21: Partial bootstrap (persisted emailState without inboxId) chains directly into Email/changes
@@ -1395,13 +1398,14 @@ runTest("partial-bootstrap-chains-changes-sync", function()
 	})
 
 	local methodsSeen = {}
-	env.setJmapHandler(function(firstMethod)
+	env.setJmapHandler(function(firstMethod, payload)
 		table.insert(methodsSeen, firstMethod)
 		if firstMethod == "Mailbox/get" then
 			return jmapOk({
 				{ "Mailbox/get", { list = { { id = "mb-inbox", name = "Inbox", role = "inbox" } } }, "mb" },
 			})
 		elseif firstMethod == "Email/changes" then
+			assertEq(payload.methodCalls[1][2].sinceState, "s400", "uses the saved cursor after inbox discovery")
 			return jmapOk({
 				{ "Email/changes", { newState = "s401", hasMoreChanges = false, created = { "m-partial" } }, "c" },
 				{
@@ -1654,7 +1658,7 @@ runTest("config-switch-clears-stale-unread-state", function()
 	env.flushNextHttp() -- body A
 	assertEq(env.sharedState.inbox.count, 3, "Account A unread count populated")
 	assertEq(#env.sharedState.inbox.emails, 1, "Account A unread list populated")
-	assertEq(env.sharedState.email_body.id, "m-acct-a", "Account A body cached")
+	assertEq(env.sharedState.email_body.text, "secret body A", "Account A body loaded before switching")
 
 	-- Changing token_file via onConfigChanged immediately clears Account A UI state.
 	env.files["/run/agenix/fastmail-jmap-notify-b"] = "fmu1-acct-b\n"
@@ -1662,8 +1666,11 @@ runTest("config-switch-clears-stale-unread-state", function()
 	svc.onConfigChanged()
 	assertEq(env.sharedState.inbox.count, 0, "onConfigChanged clears previous unread_count")
 	assertEq(#env.sharedState.inbox.emails, 0, "onConfigChanged clears previous unread_emails")
-	assertEq(env.sharedState.last_sync_ms, 0, "onConfigChanged clears previous last_sync_ms")
 	assertEq(env.sharedState.email_body.id, "", "onConfigChanged clears previous ready email_body")
+
+	env.host.state.set("body_request", { generation = env.sharedState.inbox.generation, id = "m-acct-a", requestedAt = 2 })
+	assertEq(env.sharedState.email_body.status, "loading", "same email ID requires a fresh read under the new config")
+	assertEq(env.sharedState.email_body.text, nil, "loading must not expose Account A's cached body")
 end)
 
 -- Test 27: Protocol parsers reject empty state strings and malformed JMAP responses
@@ -1862,18 +1869,19 @@ runTest("fallback-scans-every-page-then-reconciles-from-before-the-query", funct
 			assertEq(calls[3][2].position, 0)
 			assertEq(calls[3][2].limit, 50)
 			table.insert(steps, "scan")
-			return scanPage({ ids = first, total = 51, position = 0, queryState = "stable" }, "before")
+			return scanPage({ ids = first, total = 52, position = 0, queryState = "stable" }, "before")
 		end
 		assertEq(calls[1][2].position, 50)
 		table.insert(steps, "more")
-		return scanPage({ ids = { "page2" }, total = 51, position = 50, queryState = "stable" })
+		return scanPage({ ids = { "page2", "scan-only" }, total = 52, position = 50, queryState = "stable" })
 	end)
 	createService(env.host).init()
 	assertEq(table.concat(steps, ","), "stale,scan,more,before")
-	assertEq(#env.notifications, 2)
+	assertEq(#env.notifications, 3, "scan and changes overlap on page2, which must notify once")
 	assertEq(env.notifications[1].body, "late")
 	assertEq(env.notifications[2].body, "page2")
-	assertEq(env.sharedState.inbox.count, 51)
+	assertEq(env.notifications[3].body, "scan-only")
+	assertEq(env.sharedState.inbox.count, 52)
 	assertEq(#env.sharedState.inbox.emails, 25)
 	assertEq(json.decode(env.files["/mock-data/state.json"]).emailState, "caught-up")
 end)
@@ -1892,9 +1900,11 @@ runTest("bootstrap-suppresses-history-but-not-mail-created-during-the-scan", fun
 			{ "Email/get", { list = { makeEmail({ id = "new" }) } }, "g" },
 		})
 	end)
-	createService(env.host).init()
+	local svc = createService(env.host)
+	svc.init()
 	assertEq(#env.notifications, 1)
-	assertEq(env.notifications[1].options.context, "1:email:new")
+	clickNotification(svc, env.notifications[1])
+	assertEq(env.ranAsync[1][2], "new", "the notification opens the arrival during the scan")
 	local saved = json.decode(env.files["/mock-data/state.json"])
 	assertEq(saved.emailState, "after")
 	assertEq(table.concat(saved.notifiedIds, ","), "old,new")
@@ -1968,9 +1978,9 @@ runTest("single-notification-budget-across-changes-pages", function()
 	assertEq(page, 12)
 	assertEq(#env.notifications, 2)
 	assertEq(env.notifications[2].body, "11 more unread emails in Inbox")
-	svc.onNotificationAction("default", env.notifications[1].options.context)
+	clickNotification(svc, env.notifications[1])
 	assertEq(env.ranAsync[1][2], "__inbox__", "sentinel-looking id is still an email")
-	svc.onNotificationAction("default", env.notifications[2].options.context)
+	clickNotification(svc, env.notifications[2])
 	assertEq(#env.toggledPanels, 1)
 	assertEq(json.decode(env.files["/mock-data/state.json"]).emailState, "s12")
 end)
@@ -2185,7 +2195,7 @@ runTest("panel-account-switch-invalidates-same-id-bodies-and-captured-actions", 
 	openOld()
 	selectOld()
 	openDetail()
-	svc.onNotificationAction("default", env.notifications[1].options.context)
+	clickNotification(svc, env.notifications[1])
 	assertEq(#env.ranAsync, 0)
 	assertEq(env.pendingHttpCount(), 0)
 	screen.clicks.same()
@@ -2350,6 +2360,11 @@ runTest("full-scan-caps-at-max-notified-ids-and-page-limit", function()
 	assertEq(pagesFetched, 10, "bootstrap stops at 500 ids (10 pages of 50)")
 	assertEq(env.sharedState.inbox.count, totalUnread, "preserves true unread total above 500")
 	assertEq(#env.notifications, 0)
+	local saved = json.decode(env.files["/mock-data/state.json"])
+	assertEq(#saved.notifiedIds, 500, "bootstrap retains exactly the newest 500 IDs")
+	assert(table.find(saved.notifiedIds, "m-1"), "retains the newest email")
+	assert(table.find(saved.notifiedIds, "m-500"), "retains the last email within the cap")
+	assertEq(table.find(saved.notifiedIds, "m-501"), nil, "excludes the first email beyond the cap")
 
 	pagesFetched = 0
 	phase = "fallback"

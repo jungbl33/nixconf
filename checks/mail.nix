@@ -75,6 +75,9 @@ let
     syntheticHostKey
     syntheticRecoveryKey
   ];
+  keysWithExtraRecipient = validKeys ++ [
+    "age1qga4y57av5klc60z6wtftynyf4uchj9jk6zxljrml8zqvc52hv8q36z4lp"
+  ];
   invalidRecoveryRejected = builtins.all (key: rejectsRecipients [ key ] [ syntheticHostKey key ]) [
     syntheticHostKey
     "${syntheticHostKey}\n"
@@ -115,7 +118,9 @@ let
       ++ lib.optional (
         !lib.hasInfix "html-inline-images = true" aercConf
       ) "${name}-aerc-html-inline-images-missing"
-      ++ lib.optional (!lib.hasInfix "text/html = " aercConf) "${name}-aerc-html-filter-missing"
+      ++ lib.optional (
+        !lib.hasInfix "/bin/w3m " (aercFilters."text/html" or "")
+      ) "${name}-aerc-html-filter-missing"
       ++ lib.optional (
         builtins.hasAttr "image/*" aercFilters || builtins.hasAttr "application/octet-stream" aercFilters
       ) "${name}-aerc-image-filter-overrides-vaxis"
@@ -155,7 +160,7 @@ let
       !rejectsRecipients [ syntheticRecoveryKey ] [ syntheticHostKey ]
     ) "fastmail-secrets-accepted-missing-recovery-key"
     ++ lib.optional (
-      !rejectsRecipients [ syntheticRecoveryKey ] (validKeys ++ [ "${syntheticHostKey}\n" ])
+      !rejectsRecipients [ syntheticRecoveryKey ] keysWithExtraRecipient
     ) "fastmail-secrets-accepted-extra-recipient"
     ++ lib.optional (!halfProvisionedRejected) "fastmail-secrets-accepted-half-provisioned-age-pair";
 
@@ -208,7 +213,7 @@ in
           grep -Fq 'repo enrollment: unknown' "$TMPDIR/fastmail-status.out"
           grep -Fq 'set NH_FLAKE to your nixconf checkout' "$TMPDIR/fastmail-status.out"
 
-          for key in ${lib.escapeShellArgs (validKeys ++ enrolledKeys)}; do
+          for key in ${lib.escapeShellArgs (keysWithExtraRecipient ++ enrolledKeys)}; do
             age -r "$key" </dev/null >/dev/null
           done
 
@@ -315,8 +320,8 @@ in
           assert manifest.get("dependencies") == ["aerc-open-mail"], manifest.get("dependencies")
 
           settings = {entry["key"]: entry for entry in manifest.get("setting", [])}
-          assert "token_file" in settings, settings.keys()
-          assert settings["token_file"]["default"] == "/run/agenix/fastmail-jmap-notify", settings["token_file"]
+          token_file = settings.get("token_file", {}).get("default")
+          assert token_file == "/run/agenix/fastmail-jmap-notify", f"Expected token_file default /run/agenix/fastmail-jmap-notify, got {token_file!r}"
           assert settings["open_command"]["default"] == "aerc-open-mail", settings["open_command"]
 
           panels = {entry["id"]: entry for entry in manifest.get("panel", [])}
@@ -337,7 +342,7 @@ in
             echo 'return function(noctalia, ui, panel)'
             echo 'local onOpen, onClose, onRowHover, onSyncClicked, onOpenAercClicked, onBackClicked'
             sed 's|require("./lib/protocol.luau")|require("./lib/protocol")|' "$tmpdir/panel.luau"
-            echo 'return { open = onOpen, back = onBackClicked, openAerc = onOpenAercClicked } end'
+            echo 'return { open = onOpen } end'
           } > "$tmpdir/test_panel.luau"
           (cd "$tmpdir" && luau ./test.luau) | grep -Fqx "FASTMAIL_JMAP_LUAU_TESTS_PASSED"
 
