@@ -376,9 +376,8 @@ in
   ];
 
   # Build targets consumed by contract tests (checks/t3.nix) to verify session
-  # scripts and keyring unlock without building Orion's full system toplevel.
+  # scripts without building Orion's full system toplevel.
   system.build.t3OrionSessionDesktop = t3CodePackage.desktop;
-  system.build.t3OrionKeyringUnlock = unlockKeyring;
   system.build.t3OrionSession = pkgs.linkFarm "t3-orion-session-preparation" [
     {
       name = "desktop";

@@ -288,6 +288,99 @@ check(sober, ["--status"], 0, REMOTE="flathub", REMOTE_RC="0", INFO_RC="0")
 check(sober, ["--status"], 1, REMOTE="flathub", REMOTE_RC="0", INFO_RC="1")
 assert "missing" in check(sober, ["--status"], 1, REMOTE="other", REMOTE_RC="0", INFO_RC="0")
 assert "unobservable" in check(sober, ["--status"], 1, REMOTE="flathub", REMOTE_RC="1", INFO_RC="0")
+
+# Exercise built Orion host-setup wrappers (obsidian-sync, onepassword, t3-pair).
+orion_work = work / "orion"
+orion_stubs = orion_work / "bin"
+orion_stubs.mkdir(parents=True)
+orion_calls = orion_work / "calls"
+orion_auth = orion_work / "auth-token"
+orion_auth.write_text("fixture\n")
+orion_enrolled = orion_work / "op-enrolled"
+
+def orion_stub(name, script):
+    path = orion_stubs / name
+    path.write_text(f"#!{os.environ['RUNTIME_SHELL']}\n{script}\n")
+    path.chmod(0o700)
+    return path
+
+ob_stub = orion_stub("ob", """
+echo "$1" >> "$ORION_CALLS"
+case "$1" in
+  sync-status) exit "$STATUS_RC" ;;
+  sync-list-remote|sync-setup) exit 0 ;;
+  *) exit 99 ;;
+esac""")
+t3_stub = orion_stub("t3", 'if [ "$1 $2" = "connect status" ]; then exit 19; fi; exit 0')
+orion_stub("systemctl", """
+echo "$2" >> "$ORION_CALLS"
+if [ "$2" = "$FAIL_STEP" ]; then exit 17; fi
+exit 0""")
+orion_stub("op", """
+case "$1 $2" in
+  "account add") touch "$ORION_ENROLLED" ;;
+  "account list")
+    if [ -f "$ORION_ENROLLED" ]; then
+      printf '[{"shorthand":"%s"}]\\n' "$SHORTHAND"
+    else
+      echo '[]'
+    fi ;;
+  *) exit 99 ;;
+esac""")
+
+def orion_wrapper(name, env_overrides):
+    source = (Path(os.environ["ORION_BIN"]) / f"host-setup-{name}").read_text()
+    assert 'export PATH="' in source
+    source = source.replace('export PATH="', f'export PATH="{orion_stubs}:', 1)
+    for key, val in env_overrides.items():
+        source, count = re.subn(rf"^(?:export )?{key}=.*$", f"export {key}={shlex.quote(str(val))}", source, flags=re.M)
+        assert count == 1, (name, key, count)
+    path = orion_work / f"host-setup-{name}"
+    path.write_text(source)
+    path.chmod(0o700)
+    return path
+
+def run_orion(exe, args, expected, stdin_text="", **flags):
+    env = {
+        **os.environ,
+        "HOME": str(orion_work),
+        "ORION_CALLS": str(orion_calls),
+        "ORION_ENROLLED": str(orion_enrolled),
+        "FAIL_STEP": "none",
+        **flags,
+    }
+    result = subprocess.run([exe, *args], input=stdin_text, env=env, text=True, capture_output=True, timeout=10)
+    assert result.returncode == expected, (exe, args, flags, result)
+    return result
+
+obs_sync = orion_wrapper("obsidian-sync", {
+    "HOME_DIR": orion_work,
+    "OB_BIN": ob_stub,
+    "AUTH_TOKEN": orion_auth,
+    "VAULT_PATH": orion_work / "vault",
+})
+for err_rc in ("1", "2", "70"):
+    orion_calls.write_text("")
+    run_orion(obs_sync, [], int(err_rc), STATUS_RC=err_rc)
+    assert orion_calls.read_text().splitlines() == ["sync-status"]
+
+orion_calls.write_text("")
+run_orion(obs_sync, [], 0, stdin_text="remote\n", STATUS_RC="3")
+assert "sync-setup" in orion_calls.read_text().splitlines()
+
+for step in ("cat", "reset-failed", "restart", "status"):
+    orion_calls.write_text("")
+    run_orion(obs_sync, [], 17, STATUS_RC="0", FAIL_STEP=step)
+    assert "sync-setup" not in orion_calls.read_text().splitlines()
+
+orion_op = orion_wrapper("onepassword", {})
+run_orion(orion_op, [], 1, SHORTHAND="other")
+assert orion_enrolled.exists()
+orion_enrolled.unlink()
+run_orion(orion_op, [], 0, SHORTHAND="my")
+
+orion_pair = orion_wrapper("t3-pair", {"T3_BIN": t3_stub, "T3_STATE": orion_work / "t3"})
+run_orion(orion_pair, ["--status"], 19)
 PY
 }
 

@@ -583,10 +583,21 @@ def run_bounded_capture(
 
     while batch_count < max_batches:
         pre_inspection = bridge.prepare_once()
-        capture_needed = pre_inspection.capture_actionable or pre_inspection.more_input
-        if not capture_needed and pre_inspection.post_audit_generation is None:
+        if not pre_inspection.capture_actionable and pre_inspection.post_audit_generation is None:
+            if pre_inspection.more_input:
+                return 75, {
+                    "status": "deferred",
+                    "reason": "manifest capacity full of unacknowledged exchanges",
+                    "batches": batch_count,
+                    "captured_exchanges": captured_total,
+                    "inspection": asdict(pre_inspection),
+                }
             return 0, {
-                "status": "needs-repair" if pre_inspection.quarantine_count else "prepared",
+                "status": (
+                    "needs-repair"
+                    if pre_inspection.quarantine_count
+                    else ("captured" if captured_total > 0 else "prepared")
+                ),
                 "batches": batch_count,
                 "captured_exchanges": captured_total,
                 "inspection": asdict(pre_inspection),
@@ -597,7 +608,7 @@ def run_bounded_capture(
             preflight_done = True
         deferred_reason: str | None = None
         captured_this = 0
-        if capture_needed:
+        if pre_inspection.capture_actionable:
             _ = audit_fn(f"pre-capture-{batch_count}", pre_inspection.source_events)
             try:
                 capture_report = bridge.capture_once(audited_batch=pre_inspection.ready_batch)
@@ -645,7 +656,11 @@ def run_bounded_capture(
             continue
         if not post_inspection.more_input and not post_inspection.capture_actionable:
             return 0, {
-                "status": "needs-repair" if post_inspection.quarantine_count else "captured",
+                "status": (
+                    "needs-repair"
+                    if post_inspection.quarantine_count
+                    else ("captured" if captured_total > 0 else "audited")
+                ),
                 "batches": batch_count,
                 "captured_exchanges": captured_total,
                 "inspection": asdict(post_inspection),
@@ -677,7 +692,11 @@ def run_bounded_capture(
             "inspection": asdict(final_inspection),
         }
     return 0, {
-        "status": "needs-repair" if final_inspection.quarantine_count else "captured",
+        "status": (
+            "needs-repair"
+            if final_inspection.quarantine_count
+            else ("captured" if captured_total > 0 else "audited")
+        ),
         "batches": batch_count,
         "captured_exchanges": captured_total,
         "inspection": asdict(final_inspection),
@@ -711,13 +730,13 @@ class CliNamespace(argparse.Namespace):
         self.surface = "t3"
         self.provider = "codex"
         self.manifest_capacity = MAX_SOURCE_MANIFEST
-        self.mode = "drain"
+        self.mode = ""
         self.audit_phase = None
         self.max_batches = None
         self.preflight_cmd = None
 
 
-LOCAL_ONLY_MODES = frozenset({"has-work", "inspect", "prepare"})
+LOCAL_ONLY_MODES = frozenset({"has-work", "inspect"})
 
 
 def _parse_args(argv: list[str] | None) -> CliNamespace:
@@ -737,16 +756,8 @@ def _parse_args(argv: list[str] | None) -> CliNamespace:
     )
     _ = parser.add_argument(
         "--mode",
-        choices=(
-            "drain",
-            "prepare",
-            "capture",
-            "inspect",
-            "has-work",
-            "audit",
-            "run-capture",
-        ),
-        default="drain",
+        required=True,
+        choices=("has-work", "inspect", "audit", "run-capture"),
     )
     _ = parser.add_argument("--audit-phase", default=None)
     _ = parser.add_argument("--max-batches", type=int, default=None)
@@ -795,82 +806,69 @@ def _run_preflight_cmd(preflight_path: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
-        capture_client: SecondBrainCliCapture | None = None
-        if args.mode not in LOCAL_ONLY_MODES:
-            if (
-                args.secondbrain_cli is None
-                or args.vault_root is None
-                or args.secondbrain_state_root is None
-            ):
-                raise BridgeDataError(
-                    f"--mode {args.mode} requires SecondBrain CLI paths"
-                )
+        if args.mode in LOCAL_ONLY_MODES:
+            bridge = ActivityBridge(
+                inbox=args.inbox,
+                state_path=args.state,
+                lock_path=args.lock,
+                capture=None,
+                surface=args.surface,
+                provider=args.provider,
+                manifest_capacity=args.manifest_capacity,
+            )
+            inspection = bridge.inspect_once()
+            if args.mode == "has-work":
+                return 0 if inspection.has_work else 1
+            payload: JsonObject = asdict(inspection)
+        else:
+            assert args.secondbrain_cli is not None
+            assert args.vault_root is not None
+            assert args.secondbrain_state_root is not None
             capture_client = SecondBrainCliCapture(
                 executable=args.secondbrain_cli,
                 vault_root=args.vault_root,
                 state_root=args.secondbrain_state_root,
                 surface=args.surface,
             )
-        bridge = ActivityBridge(
-            inbox=args.inbox,
-            state_path=args.state,
-            lock_path=args.lock,
-            capture=capture_client,
-            surface=args.surface,
-            provider=args.provider,
-            manifest_capacity=args.manifest_capacity,
-        )
-        if args.mode == "prepare":
-            payload: JsonObject = asdict(bridge.prepare_once())
-        elif args.mode == "capture":
-            inspection = bridge.inspect_once()
-            if capture_client is None:
-                raise BridgeDataError("capture client is required")
-            _ = capture_client.audit("pre-capture", inspection.source_events)
-            payload = asdict(bridge.capture_once(audited_batch=inspection.ready_batch))
-        elif args.mode in {"inspect", "has-work"}:
-            inspection = bridge.inspect_once()
-            if args.mode == "has-work":
-                return 0 if inspection.has_work else 1
-            payload = asdict(inspection)
-        elif args.mode == "audit":
-            if capture_client is None:
-                raise BridgeDataError("--mode audit requires SecondBrain CLI paths")
-            inspection = bridge.inspect_once()
-            payload = capture_client.audit(
-                args.audit_phase or "inspect", inspection.source_events
+            bridge = ActivityBridge(
+                inbox=args.inbox,
+                state_path=args.state,
+                lock_path=args.lock,
+                capture=capture_client,
+                surface=args.surface,
+                provider=args.provider,
+                manifest_capacity=args.manifest_capacity,
             )
-        elif args.mode == "run-capture":
-            if capture_client is None:
-                raise BridgeDataError(
-                    "--mode run-capture requires SecondBrain CLI paths"
+            if args.mode == "audit":
+                inspection = bridge.inspect_once()
+                payload = capture_client.audit(
+                    args.audit_phase or "inspect", inspection.source_events
                 )
-            preflight_fn: Callable[[], None] | None = (
-                (lambda p=args.preflight_cmd: _run_preflight_cmd(p))
-                if args.preflight_cmd is not None
-                else None
-            )
-            exit_code, payload = run_bounded_capture(
-                bridge,
-                audit_fn=capture_client.audit,
-                max_batches=args.max_batches if args.max_batches is not None else 4,
-                preflight_fn=preflight_fn,
-            )
-            stream = sys.stdout if exit_code == 0 else sys.stderr
-            # The journal receives counters only. Audit responses and the
-            # source manifest are private, including on deferred exits.
-            inspection_data = cast(JsonObject, payload["inspection"])
-            summary = {
-                "status": payload["status"],
-                "batches": payload["batches"],
-                "captured_exchanges": payload["captured_exchanges"],
-                "quarantine_count": inspection_data["quarantine_count"],
-                "ready_count": inspection_data["ready_count"],
-            }
-            _ = stream.write(serialize_json(summary))
-            return exit_code
-        else:
-            payload = asdict(bridge.drain_once())
+            else:
+                preflight_fn: Callable[[], None] | None = (
+                    (lambda p=args.preflight_cmd: _run_preflight_cmd(p))
+                    if args.preflight_cmd is not None
+                    else None
+                )
+                exit_code, payload = run_bounded_capture(
+                    bridge,
+                    audit_fn=capture_client.audit,
+                    max_batches=args.max_batches if args.max_batches is not None else 4,
+                    preflight_fn=preflight_fn,
+                )
+                stream = sys.stdout if exit_code == 0 else sys.stderr
+                # The journal receives counters only. Audit responses and the
+                # source manifest are private, including on deferred exits.
+                inspection_data = cast(JsonObject, payload["inspection"])
+                summary = {
+                    "status": payload["status"],
+                    "batches": payload["batches"],
+                    "captured_exchanges": payload["captured_exchanges"],
+                    "quarantine_count": inspection_data["quarantine_count"],
+                    "ready_count": inspection_data["ready_count"],
+                }
+                _ = stream.write(serialize_json(summary))
+                return exit_code
     except PreflightFailedError as error:
         _ = sys.stderr.write(f"t3-activity-bridge: {error}\n")
         return error.exit_code

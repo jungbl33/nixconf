@@ -492,6 +492,51 @@ class WeeklySecretaryTests(unittest.TestCase):
                     runtime_parent=Path(td),
                 )
 
+    def test_call_get_activity_enforces_response_envelope_correlation_and_unique_keys(self) -> None:
+        owner = "Logs/2026/W43.md"
+        purpose = "preflight"
+        expected_req_id = f"secretary-{purpose}-{owner.replace('/', '_')}"
+        base_env = {
+            "schema": "secondbrain.response.v1",
+            "request_id": expected_req_id,
+            "operation": "activity.get",
+            "ok": True,
+            "exit_code": 0,
+            "error": None,
+            "result": {"exists": True, "dirty": False, "event_count": 0, "diagnostics": []},
+        }
+
+        def invoke_with(stdout: str, rc: int = 0):
+            proc = subprocess.CompletedProcess(["sb"], rc, stdout, "")
+            with mock.patch("subprocess.run", return_value=proc):
+                return SECRETARY._call_get_activity(
+                    secondbrain_cli=Path("/sb"),
+                    vault_root=Path("/vault"),
+                    state_root=Path("/state"),
+                    owner=owner,
+                    purpose=purpose,
+                    now="2026-10-22T21:30:00+09:00",
+                )
+
+        rc, response = invoke_with(json.dumps(base_env))
+        self.assertEqual(rc, 0)
+        self.assertEqual(response["request_id"], expected_req_id)
+
+        bad_payloads = [
+            json.dumps({**base_env, "schema": "other.v1"}),
+            json.dumps({**base_env, "operation": "activity.capture"}),
+            json.dumps({**base_env, "request_id": "wrong-id"}),
+            json.dumps({**base_env, "exit_code": 70}),
+            json.dumps({**base_env, "error": {"code": "BAD"}}),
+            json.dumps({k: v for k, v in base_env.items() if k != "error"}),
+            '{"schema":"secondbrain.response.v1","schema":"secondbrain.response.v1","request_id":"'
+            + expected_req_id
+            + '","operation":"activity.get","ok":true,"exit_code":0,"error":null,"result":{}}',
+        ]
+        for payload in bad_payloads:
+            with self.assertRaises(SECRETARY.SecretaryError):
+                invoke_with(payload)
+
 
 if __name__ == "__main__":
     _ = unittest.main()

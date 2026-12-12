@@ -1247,7 +1247,7 @@ class ActivityBridgeTests(unittest.TestCase):
                     "--vault-root", str(root / "vault"),
                     "--secondbrain-state-root", str(root / "sb-state"),
                     "--surface", "bad`surface",
-                    "--mode", "capture",
+                    "--mode", "audit",
                 ])
             self.assertEqual(rc, 65)
             self.assertIn("reserved Markdown token", stderr.getvalue())
@@ -1551,6 +1551,82 @@ class DurableCaptureTests(unittest.TestCase):
             self.assertEqual(BRIDGE.main(args), 75)
         self.assertNotIn("SECRET", output.getvalue())
         self.assertEqual(self.bridge().inspect_once().ready_count, 1)
+
+    def test_saturated_manifest_with_no_actionable_captures_defers_without_auditing(self):
+        self.exchange(sequence=1, text="first")
+        self.exchange(sequence=3, text="second")
+        self.exchange(sequence=5, text="third")
+
+        def transient_fail(_payload):
+            raise BRIDGE.CaptureDeferred("transient outage")
+
+        # Put the first exchange into retry backoff while inbox holds unread files.
+        rc1, _ = BRIDGE.run_bounded_capture(
+            self.bridge(transient_fail, manifest_capacity=1),
+            audit_fn=lambda _p, _m: {"ok": True},
+        )
+        self.assertEqual(rc1, 75)
+
+        preflights = 0
+        audits = []
+
+        def preflight():
+            nonlocal preflights
+            preflights += 1
+
+        def audit(phase, _manifest):
+            audits.append(phase)
+            return {"ok": True}
+
+        rc2, report2 = BRIDGE.run_bounded_capture(
+            self.bridge(manifest_capacity=1),
+            audit_fn=audit,
+            preflight_fn=preflight,
+        )
+        self.assertEqual(rc2, 75)
+        self.assertEqual(report2["status"], "deferred")
+        self.assertEqual(preflights, 0)
+        self.assertEqual(audits, [])
+
+    def test_post_audit_only_recovery_skips_pre_capture_and_reports_audited(self):
+        self.exchange(sequence=1, text="first")
+        self.exchange(sequence=3, text="second")
+        calls = 0
+
+        def fail_second(payload):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise BRIDGE.CaptureDeferred("transient outage")
+            self.sent.append(payload)
+
+        # Acknowledge first exchange, defer second into backoff, and fail post-audit.
+        audit_calls = 0
+
+        def fail_post_audit(phase, _manifest):
+            nonlocal audit_calls
+            audit_calls += 1
+            if phase.startswith("post-capture-"):
+                raise BRIDGE.BridgeError("post-audit down")
+            return {"ok": True}
+
+        rc1, _ = BRIDGE.run_bounded_capture(
+            self.bridge(fail_second),
+            audit_fn=fail_post_audit,
+        )
+        self.assertEqual(rc1, 75)
+        # Immediately retry while second exchange is still backed off: only post-audit runs.
+        phases = []
+
+        def ok_audit(phase, _manifest):
+            phases.append(phase)
+            return {"ok": True}
+
+        rc2, report2 = BRIDGE.run_bounded_capture(self.bridge(), audit_fn=ok_audit)
+        self.assertEqual(rc2, 0)
+        self.assertEqual(report2["status"], "audited")
+        self.assertEqual(report2["captured_exchanges"], 0)
+        self.assertEqual(phases, ["post-capture-0"])
 
 
 if __name__ == "__main__":

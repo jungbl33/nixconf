@@ -24,6 +24,7 @@ from private_io import PrivateIoError, require_private_directory  # noqa: E402
 
 KST = ZoneInfo("Asia/Seoul")
 REQUEST_SCHEMA = "secondbrain.request.v1"
+RESPONSE_SCHEMA = "secondbrain.response.v1"
 ATTENTION_LIMIT = 32
 SUBPROCESS_TIMEOUT_SECONDS = 60
 VALID_STATUSES = {"no-op", "applied", "needs-review"}
@@ -45,6 +46,15 @@ class SecretaryError(RuntimeError):
     def __init__(self, message: str, *, exit_code: int = 1) -> None:
         super().__init__(message)
         self.exit_code = exit_code
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> JsonObject:
+    result: JsonObject = {}
+    for key, value in pairs:
+        if key in result:
+            raise SecretaryError(f"Duplicate JSON field {key!r} in CLI response.")
+        result[key] = value
+    return result
 
 
 def _require_object(value: object, field: str) -> JsonObject:
@@ -403,14 +413,35 @@ def _call_get_activity(
             f"activity.get ({purpose}, {owner}) could not run."
         ) from error
     try:
-        decoded = cast(object, json.loads(proc.stdout))
+        decoded = cast(
+            object, json.loads(proc.stdout, object_pairs_hook=_unique_json_object)
+        )
+    except SecretaryError:
+        raise
     except (ValueError, RecursionError) as error:
         raise SecretaryError(
             f"activity.get ({purpose}, {owner}) returned invalid JSON"
         ) from error
     if not isinstance(decoded, dict):
         raise SecretaryError(f"activity.get ({purpose}, {owner}) returned non-object JSON")
-    return proc.returncode, cast(JsonObject, decoded)
+    response = cast(JsonObject, decoded)
+    exit_code = response.get("exit_code")
+    if (
+        response.get("schema") != RESPONSE_SCHEMA
+        or response.get("operation") != "activity.get"
+        or response.get("request_id") != request["request_id"]
+        or not isinstance(exit_code, int)
+        or isinstance(exit_code, bool)
+        or exit_code != proc.returncode
+        or "result" not in response
+        or "error" not in response
+        or (response.get("ok") is True and response["error"] is not None)
+    ):
+        raise SecretaryError(
+            f"activity.get ({purpose}, {owner}) returned miscorrelated or malformed response envelope",
+            exit_code=proc.returncode if proc.returncode != 0 else 1,
+        )
+    return proc.returncode, response
 
 
 def run_secretary(

@@ -147,7 +147,6 @@ class UserMessageEvent:
 class AssistantMessageEvent:
     thread_id: str
     turn_id: str
-    message_id: str
     text: str
     streaming: bool
     observed_at: dt.datetime
@@ -539,12 +538,10 @@ def parse_inbox_event(
             streaming = payload.get("streaming")
             if not isinstance(text, str) or not isinstance(streaming, bool):
                 raise BridgeDataError("assistant message fields are malformed")
+            _ = require_string(payload.get("messageId"), "payload.messageId")
             return AssistantMessageEvent(
                 thread_id=thread_id,
                 turn_id=turn_id,
-                message_id=require_string(
-                    payload.get("messageId"), "payload.messageId"
-                ),
                 text=text,
                 streaming=streaming,
                 observed_at=_observed_timestamp(event, payload),
