@@ -240,6 +240,16 @@ local function makeMockHost(initialFiles, opts)
 		setHttpHandler = function(fn)
 			httpHandler = fn
 		end,
+		setJmapHandler = function(fn)
+			httpHandler = function(req)
+				if req.method == "GET" then
+					return nil
+				end
+				local payload = json.decode(req.body)
+				local firstMethod = payload and payload.methodCalls and payload.methodCalls[1] and payload.methodCalls[1][1]
+				return fn(firstMethod, payload, req)
+			end
+		end,
 		setStreamFactory = function(fn)
 			streamFactory = fn
 		end,
@@ -264,8 +274,15 @@ local function makeMockHost(initialFiles, opts)
 	}
 end
 
--- Pure protocol tests (UTF-8 truncation and RFC 6570 eventSourceUrl templates)
-do
+local function runTest(name, fn)
+	local ok, err = pcall(fn)
+	if not ok then
+		error("[" .. name .. "] " .. tostring(err))
+	end
+end
+
+-- Pure protocol tests (UTF-8 truncation, RFC 6570 eventSourceUrl templates, and SSE frame byte cap)
+runTest("protocol-utilities-and-sse-cap", function()
 	local koSender = protocol.truncate(string.rep("가", 90), 80)
 	assert(utf8.len(koSender) ~= nil, "truncated Korean text is valid UTF-8")
 	assertEq(utf8.len(koSender), 80, "Korean text capped at 80 codepoints")
@@ -284,7 +301,24 @@ do
 		"https://api.fastmail.com/jmap/event/?types=Email&closeafter=no&ping=300",
 		"expands RFC 6570 query template"
 	)
-end
+
+	-- Oversized SSE events drop their buffered payload cleanly without breaking subsequent frames.
+	local parseSse = protocol.createSseFrameParser(64)
+	parseSse("event: state")
+	parseSse("data: " .. string.rep("x", 40))
+	parseSse("data: " .. string.rep("y", 40))
+	local droppedFrame, sawDropped = parseSse("")
+	assertEq(droppedFrame, nil, "oversized SSE event is dropped instead of emitted")
+	assertEq(sawDropped, true, "blank line after dropped oversized frame still counts as stream activity")
+
+	parseSse("event: state")
+	parseSse('data: {"ok":true}')
+	local nextFrame, sawNext = parseSse("")
+	assertEq(sawNext, true, "next small frame after oversized drop reports activity")
+	assert(nextFrame ~= nil, "parser recovers cleanly for subsequent frames")
+	assertEq(nextFrame.eventType, "state", "subsequent frame eventType preserved")
+	assertEq(nextFrame.rawData, '{"ok":true}', "subsequent frame payload preserved")
+end)
 
 -- Test 1 & 2: First-run bootstrap without spamming old mail and SSE real-time notifications
 do
@@ -1079,26 +1113,17 @@ do
 	assertEq(#env.sharedState.unread_emails, 0, "unread_emails cleared when unread total drops to 0")
 end
 
--- Test 17: body_request extraction, caching, stale drop, error handling, and suspend cancellation
-do
+-- Test 17a: body_request plain/HTML extraction and client-side caching
+runTest("body-request-extraction-and-cache", function()
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s200"),
 	}, { deferHttp = true })
 
-	local failBody = false
-	env.setHttpHandler(function(req)
-		if req.method == "GET" then
-			return nil
-		end
-		local payload = json.decode(req.body)
-		local firstMethod = payload.methodCalls[1][1]
+	env.setJmapHandler(function(firstMethod, payload)
 		if firstMethod == "Email/changes" then
 			return emptyChangesOk("s200")
 		elseif firstMethod == "Email/get" then
 			local targetId = payload.methodCalls[1][2].ids[1]
-			if failBody then
-				return { ok = false, status = 500, body = "" }
-			end
 			if targetId == "m-plain" then
 				return jmapOk({
 					{
@@ -1146,7 +1171,7 @@ do
 				})
 			end
 		end
-		error("unexpected body test request")
+		error("unexpected body test request: " .. tostring(firstMethod))
 	end)
 
 	local svc = createService(env.host)
@@ -1173,52 +1198,109 @@ do
 	env.host.state.set("body_request", { id = "m-plain", requestedAt = 3 })
 	assertEq(env.httpCalls(), callsBeforeCached, "cached m-plain emits no HTTP request")
 	assertEq(env.sharedState.email_body.id, "m-plain", "cached email_body restored")
+end)
 
-	env.host.state.set("body_request", { id = "m-stale", requestedAt = 4 })
-	env.host.state.set("body_request", { id = "m-err", requestedAt = 5 })
-	env.flushNextHttp({
-		ok = true,
-		status = 200,
-		body = json.encode({
-			methodResponses = {
-				{ "Email/get", { list = { { id = "m-stale", preview = "stale" } } }, "body" },
-			},
-		}),
-	})
-	assertEq(env.sharedState.email_body.id, "m-err", "stale response for m-stale dropped while waiting for m-err")
+-- Test 17b: body_request stale drop (including A -> B -> A same-ID race) and HTTP error handling
+runTest("body-request-stale-same-id-and-error", function()
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s200"),
+	}, { deferHttp = true })
+
+	local failBody = false
+	env.setJmapHandler(function(firstMethod)
+		if firstMethod == "Email/changes" then
+			return emptyChangesOk("s200")
+		elseif firstMethod == "Email/get" then
+			if failBody then
+				return { ok = false, status = 500, body = "" }
+			end
+			return jmapOk({
+				{ "Email/get", { list = { { id = "m-a", preview = "default" } } }, "body" },
+			})
+		end
+		error("unexpected method: " .. tostring(firstMethod))
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+	env.flushNextHttp() -- session
+	env.flushNextHttp() -- startup sync
+
+	-- Rapid A -> B -> A navigation must ignore A's earlier stale response even though A is active again.
+	env.host.state.set("body_request", { id = "m-a", requestedAt = 1 })
+	env.host.state.set("body_request", { id = "m-b", requestedAt = 2 })
+	env.host.state.set("body_request", { id = "m-a", requestedAt = 3 })
+
+	env.flushNextHttp(jmapOk({
+		{ "Email/get", { list = { { id = "m-a", preview = "stale-a-v1" } } }, "body" },
+	}))
+	assertEq(env.sharedState.email_body.id, "m-a", "active email stays m-a")
+	assertEq(env.sharedState.email_body.status, "loading", "earlier stale response for same id m-a dropped")
+
+	env.flushNextHttp(jmapOk({
+		{ "Email/get", { list = { { id = "m-b", preview = "stale-b" } } }, "body" },
+	}))
+	assertEq(env.sharedState.email_body.status, "loading", "superseded m-b response dropped")
+
+	env.flushNextHttp(jmapOk({
+		{ "Email/get", { list = { { id = "m-a", preview = "fresh-a-v3" } } }, "body" },
+	}))
+	assertEq(env.sharedState.email_body.status, "ready", "latest m-a response accepted")
+	assertEq(env.sharedState.email_body.text, "fresh-a-v3", "fresh m-a body published")
+
 	failBody = true
+	env.host.state.set("body_request", { id = "m-err", requestedAt = 4 })
 	env.flushNextHttp()
 	assertEq(env.sharedState.email_body.id, "m-err", "error state targets active email")
 	assertEq(env.sharedState.email_body.status, "error", "HTTP failure publishes body error status")
+end)
 
-	-- Suspending while a body request is in flight transitions out of loading cleanly
-	failBody = false
-	env.host.state.set("body_request", { id = "m-suspend", requestedAt = 6 })
+-- Test 17c: body_request cancels on suspend and rejects new requests while suspended
+runTest("body-request-suspend-cancellation-and-guard", function()
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s200"),
+	}, { deferHttp = true })
+
+	env.setJmapHandler(function(firstMethod)
+		if firstMethod == "Email/changes" then
+			return emptyChangesOk("s200")
+		elseif firstMethod == "Email/get" then
+			return jmapOk({
+				{ "Email/get", { list = { { id = "m-suspend", preview = "late" } } }, "body" },
+			})
+		end
+		error("unexpected method: " .. tostring(firstMethod))
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+	env.flushNextHttp() -- session
+	env.flushNextHttp() -- startup sync
+
+	env.host.state.set("body_request", { id = "m-suspend", requestedAt = 1 })
 	assertEq(env.sharedState.email_body.status, "loading", "m-suspend enters loading")
 	svc.onSuspend()
 	assertEq(env.sharedState.email_body.id, "m-suspend", "suspend error targets in-flight email")
 	assertEq(env.sharedState.email_body.status, "error", "suspend cancels in-flight body instead of stranding loading")
-	env.flushNextHttp({
-		ok = true,
-		status = 200,
-		body = json.encode({
-			methodResponses = {
-				{ "Email/get", { list = { { id = "m-suspend", preview = "late" } } }, "body" },
-			},
-		}),
-	})
+	env.flushNextHttp()
 	assertEq(env.sharedState.email_body.status, "error", "late response after suspend stays dropped")
-end
+
+	-- Issuing a fresh body_request while suspended must not enqueue any HTTP call.
+	local callsWhileSuspended = env.httpCalls()
+	env.host.state.set("body_request", { id = "m-new-while-suspended", requestedAt = 2 })
+	assertEq(env.httpCalls(), callsWhileSuspended, "body_request while suspended issues zero HTTP calls")
+	assertEq(env.pendingHttpCount(), 0, "no deferred HTTP request queued while suspended")
+	assertEq(env.sharedState.email_body.id, "m-new-while-suspended", "suspended body error targets requested email")
+	assertEq(env.sharedState.email_body.status, "error", "suspended body_request publishes error immediately")
+	assertEq(env.sharedState.email_body.error, "service suspended", "suspended body_request explains reason")
+end)
 
 -- Test 18: onNotificationAction dispatches aerc-open-mail or opens inbox panel
-do
+runTest("notification-action-dispatch", function()
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s210"),
 	})
-	env.setHttpHandler(function(req)
-		if req.method == "GET" then
-			return nil
-		end
+	env.setJmapHandler(function()
 		return emptyChangesOk("s210")
 	end)
 
@@ -1233,10 +1315,10 @@ do
 	svc.onNotificationAction("default", "__inbox__")
 	assertEq(#env.toggledPanels, 1, "summary toast opens inbox panel")
 	assertEq(env.toggledPanels[1], "jungblee/fastmail-jmap:inbox-panel", "targets exact inbox-panel ID")
-end
+end)
 
 -- Test 19: HTTP 401/403 during body_request leaves "connected" and schedules token/session recovery
-do
+runTest("body-request-401-recovery", function()
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s220"),
 	}, { deferHttp = true })
@@ -1288,6 +1370,91 @@ do
 	assertEq(lastAuthHeader, "Authorization: Bearer fmu1-rotated-token", "recovery sync reloads rotated token")
 	assertEq(env.sharedState.status, "connected", "service recovers to connected after backoff")
 	assert(env.getStream() ~= nil, "SSE stream reopens after auth recovery")
-end
+end)
+
+-- Test 20: Synchronous SSE 401 during finishSyncSuccess(hasMoreChanges=true) aborts follow-up sync
+runTest("sync-sse-401-aborts-followup", function()
+	local env = makeMockHost({
+		["/mock-data/state.json"] = makePersistedState("s300"),
+	})
+
+	local changesCalls = 0
+	env.setJmapHandler(function(firstMethod)
+		if firstMethod == "Email/changes" then
+			changesCalls = changesCalls + 1
+			return jmapOk({
+				{ "Email/changes", { newState = "s301", hasMoreChanges = true, created = {} }, "c" },
+				{ "Email/get", { list = {} }, "g" },
+				{ "Email/query", { ids = {}, total = 0 }, "u" },
+				{ "Email/get", { list = {} }, "ug" },
+			})
+		end
+		error("unexpected method in test 20: " .. tostring(firstMethod))
+	end)
+
+	env.setStreamFactory(function(stream)
+		stream.close({ ok = true, status = 401 })
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+
+	assertEq(changesCalls, 1, "synchronous SSE 401 must abort hasMoreChanges follow-up instead of bypassing backoff")
+	assertEq(env.sharedState.status, "retrying", "service enters retrying after synchronous SSE 401")
+	assert(env.getStream() == nil, "SSE stream remains closed after 401")
+end)
+
+-- Test 21: Partial bootstrap (persisted emailState without inboxId) chains directly into Email/changes
+runTest("partial-bootstrap-chains-changes-sync", function()
+	local env = makeMockHost({
+		["/mock-data/state.json"] = json.encode({
+			version = 1,
+			accountId = "u1234",
+			emailState = "s400",
+		}),
+	})
+
+	local methodsSeen = {}
+	env.setJmapHandler(function(firstMethod)
+		table.insert(methodsSeen, firstMethod)
+		if firstMethod == "Mailbox/get" then
+			return jmapOk({
+				{ "Mailbox/get", { list = { { id = "mb-inbox", name = "Inbox", role = "inbox" } } }, "mb" },
+			})
+		elseif firstMethod == "Email/changes" then
+			return jmapOk({
+				{ "Email/changes", { newState = "s401", hasMoreChanges = false, created = { "m-partial" } }, "c" },
+				{
+					"Email/get",
+					{
+						list = {
+							makeEmail({
+								id = "m-partial",
+								subject = "Recovered after inboxId discovery",
+								from = { { name = "Partial" } },
+							}),
+						},
+					},
+					"g",
+				},
+				{ "Email/query", { ids = { "m-partial" }, total = 1 }, "u" },
+				{ "Email/get", { list = {} }, "ug" },
+			})
+		end
+		error("unexpected method in test 21: " .. tostring(firstMethod))
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+
+	assertEq(#methodsSeen, 2, "runs Mailbox/get then Email/changes directly")
+	assertEq(methodsSeen[1], "Mailbox/get", "discovers inboxId first")
+	assertEq(methodsSeen[2], "Email/changes", "chains directly into Email/changes")
+	assertEq(#env.notifications, 1, "delivers missed mail on chained delta sync")
+	assertEq(env.sharedState.status, "connected", "reaches connected after chained sync completes")
+	local saved = json.decode(env.files["/mock-data/state.json"])
+	assertEq(saved.inboxId, "mb-inbox", "persists discovered inboxId")
+	assertEq(saved.emailState, "s401", "persists advanced emailState")
+end)
 
 print("FASTMAIL_JMAP_LUAU_TESTS_PASSED")

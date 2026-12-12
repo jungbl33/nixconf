@@ -6,6 +6,8 @@ P.JMAP_CORE = "urn:ietf:params:jmap:core"
 P.JMAP_MAIL = "urn:ietf:params:jmap:mail"
 P.MAX_INBOX_ITEMS = 25
 P.MAX_BODY_CHARS = 8000
+P.MAX_BODY_VALUE_BYTES = 65536
+P.MAX_SSE_EVENT_BYTES = 65536
 P.EMAIL_PROPERTIES = { "id", "subject", "from", "preview", "receivedAt", "mailboxIds", "keywords" }
 P.EMAIL_BODY_PROPERTIES = {
 	"id",
@@ -372,6 +374,24 @@ function P.buildNotificationQueue(emails, maxPerSync, account)
 	return queue
 end
 
+function P.buildJmapRequest(methodCalls)
+	return {
+		using = { P.JMAP_CORE, P.JMAP_MAIL },
+		methodCalls = methodCalls,
+	}
+end
+
+function P.mailboxGetCall(accountId, callId)
+	return {
+		"Mailbox/get",
+		{
+			accountId = accountId,
+			properties = { "id", "name", "role" },
+		},
+		callId,
+	}
+end
+
 function P.unreadEmailQueryCall(accountId, inboxId, limit, callId)
 	return {
 		"Email/query",
@@ -391,6 +411,70 @@ function P.unreadEmailQueryCall(accountId, inboxId, limit, callId)
 	}
 end
 
+function P.unreadEmailsFetchCalls(accountId, inboxId, limit, queryCallId, getCallId)
+	return {
+		P.unreadEmailQueryCall(accountId, inboxId, limit, queryCallId),
+		{
+			"Email/get",
+			{
+				accountId = accountId,
+				["#ids"] = {
+					resultOf = queryCallId,
+					name = "Email/query",
+					path = "/ids",
+				},
+				properties = P.EMAIL_PROPERTIES,
+			},
+			getCallId,
+		},
+	}
+end
+
+function P.emailChangesFetchCalls(accountId, inboxId, sinceState, maxChanges)
+	local unreadCalls = P.unreadEmailsFetchCalls(accountId, inboxId, P.MAX_INBOX_ITEMS, "u", "ug")
+	return {
+		{
+			"Email/changes",
+			{
+				accountId = accountId,
+				sinceState = sinceState,
+				maxChanges = maxChanges or 100,
+			},
+			"c",
+		},
+		{
+			"Email/get",
+			{
+				accountId = accountId,
+				["#ids"] = {
+					resultOf = "c",
+					name = "Email/changes",
+					path = "/created",
+				},
+				properties = P.EMAIL_PROPERTIES,
+			},
+			"g",
+		},
+		unreadCalls[1],
+		unreadCalls[2],
+	}
+end
+
+function P.emailBodyGetCall(accountId, emailId, callId)
+	return {
+		"Email/get",
+		{
+			accountId = accountId,
+			ids = { emailId },
+			properties = P.EMAIL_BODY_PROPERTIES,
+			fetchTextBodyValues = true,
+			fetchHTMLBodyValues = true,
+			maxBodyValueBytes = P.MAX_BODY_VALUE_BYTES,
+		},
+		callId or "body",
+	}
+end
+
 function P.findMethodResponse(methodResponses, expectedCallId)
 	if type(methodResponses) ~= "table" then
 		return nil, nil
@@ -401,6 +485,45 @@ function P.findMethodResponse(methodResponses, expectedCallId)
 		end
 	end
 	return nil, nil
+end
+
+function P.parseUnreadEmailsResponse(methodResponses, queryCallId, getCallId, requireList)
+	local qName, qData = P.findMethodResponse(methodResponses, queryCallId or "q")
+	local gName, gData = P.findMethodResponse(methodResponses, getCallId or "g")
+	if
+		qName ~= "Email/query"
+		or gName ~= "Email/get"
+		or type(gData) ~= "table"
+		or type(gData.state) ~= "string"
+		or (requireList and type(gData.list) ~= "table")
+	then
+		return nil, nil, "invalid unread Email/get response"
+	end
+	return qData, gData, nil
+end
+
+function P.parseEmailBodyResponse(methodResponses, emailId, callId)
+	local gName, gData = P.findMethodResponse(methodResponses, callId or "body")
+	if gName ~= "Email/get" or type(gData) ~= "table" or type(gData.list) ~= "table" then
+		return nil, "unexpected Email/get body response"
+	end
+	local emailObj = gData.list[1]
+	if type(emailObj) ~= "table" then
+		return nil, "message not found"
+	end
+	local subject = P.collapseWhitespace(emailObj.subject or "")
+	if subject == "" then
+		subject = "(No subject)"
+	end
+	return {
+		id = emailId,
+		status = "ready",
+		sender = P.formatSender(emailObj),
+		to = P.formatRecipients(emailObj.to),
+		subject = P.truncate(subject, 200),
+		receivedAt = P.nonEmptyString(emailObj.receivedAt) or "",
+		text = P.extractEmailBodyText(emailObj),
+	}, nil
 end
 
 function P.findInboxId(mailboxes)
@@ -475,11 +598,21 @@ function P.parseSseStateChange(eventType, rawData, accountId, decodeJson)
 end
 
 -- Returns (frame, sawActivity):
---   frame: { eventType, rawData } when a blank line completes an event, else nil.
---   sawActivity: true when the line confirms a live stream (comment, event, or completed frame).
-function P.createSseFrameParser()
+--   frame: { eventType, rawData } when a blank line completes an event within maxBytes, else nil.
+--   sawActivity: true when the line confirms a live stream (comment, event, or completed/dropped frame).
+function P.createSseFrameParser(maxBytes)
+	local limit = math.max(1, math.floor(maxBytes or P.MAX_SSE_EVENT_BYTES))
 	local sseEvent = ""
 	local sseData = {}
+	local sseBytes = 0
+	local oversized = false
+
+	local function reset()
+		sseEvent = ""
+		sseData = {}
+		sseBytes = 0
+		oversized = false
+	end
 
 	return function(rawLine)
 		if type(rawLine) ~= "string" then
@@ -487,6 +620,10 @@ function P.createSseFrameParser()
 		end
 		local line = string.gsub(rawLine, "\r$", "")
 		if line == "" then
+			if oversized then
+				reset()
+				return nil, true
+			end
 			if #sseData == 0 then
 				sseEvent = ""
 				return nil, false
@@ -495,8 +632,7 @@ function P.createSseFrameParser()
 				eventType = sseEvent,
 				rawData = table.concat(sseData, "\n"),
 			}
-			sseEvent = ""
-			sseData = {}
+			reset()
 			return frame, true
 		elseif string.sub(line, 1, 1) == ":" then
 			return nil, true
@@ -504,11 +640,22 @@ function P.createSseFrameParser()
 			sseEvent = P.trim(string.sub(line, 7))
 			return nil, true
 		elseif string.sub(line, 1, 5) == "data:" then
+			if oversized then
+				return nil, false
+			end
 			local payload = string.sub(line, 6)
 			if string.sub(payload, 1, 1) == " " then
 				payload = string.sub(payload, 2)
 			end
+			local addedBytes = #payload + (if #sseData > 0 then 1 else 0)
+			if sseBytes + addedBytes > limit then
+				oversized = true
+				sseData = {}
+				sseBytes = 0
+				return nil, false
+			end
 			table.insert(sseData, payload)
+			sseBytes = sseBytes + addedBytes
 		end
 		return nil, false
 	end
