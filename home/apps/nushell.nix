@@ -94,7 +94,7 @@
         }
 
         let fish_completer = {|spans|
-          ${lib.getExe pkgs.fish} --command $"complete '--do-complete=($spans | str replace --all "'" "\\'" | str join ' ')'"
+          ${lib.getExe pkgs.fish} --command $"complete '--do-complete=($spans | str replace --all '\' '\\' | str replace --all "'" "\\'" | str join ' ')'"
           | from tsv --flexible --noheaders --no-infer
           | rename value description
           | update value {|row|
@@ -107,7 +107,7 @@
               '('
               ')'
               ' '
-              '\t'
+              "\t"
               "'"
               '"'
               '`'
@@ -120,7 +120,11 @@
                 $value
               }
 
-              let escaped_path = $expanded_path | str replace --all '"' '\"'
+              let escaped_path = (
+                $expanded_path
+                | str replace --all '\' '\\'
+                | str replace --all '"' '\"'
+              )
               $'"($escaped_path)"'
             } else {
               $value

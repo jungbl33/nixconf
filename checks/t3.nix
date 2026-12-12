@@ -25,29 +25,6 @@ let
       lib.getExe pkg;
 
   activityCaptureSrc = ../hosts/orion/activity-capture;
-
-  patchT3WrapperFn = ''
-    patch_t3_wrapper() {
-      local src="$1"
-      local stubs="$2"
-      local out="$3"
-      ${lib.getExe orion.pkgs.python3} - "$src" "$stubs" "$out" <<'PY'
-    import os
-    import re
-    import sys
-    from pathlib import Path
-
-    src, stubs, out = sys.argv[1:]
-    text = Path(src).read_text(encoding="utf-8")
-    text, bin_count = re.subn(r"^T3_BIN=.*$", f"T3_BIN={stubs}/t3", text, flags=re.M)
-    assert bin_count == 1, f"expected 1 T3_BIN assignment in {src}, replaced {bin_count}"
-    assert 'export PATH="' in text, f"missing export PATH prefix in {src}"
-    text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
-    Path(out).write_text(text, encoding="utf-8")
-    os.chmod(out, 0o700)
-    PY
-    }
-  '';
 in
 {
   t3code-unit-contract =
@@ -514,83 +491,36 @@ in
         fi
       done
 
-      ${lib.getExe orion.pkgs.python3} - \
-        ${lib.escapeShellArg (toString t3CodexConfig)} \
-        ${lib.escapeShellArg (toString secretaryCodexProfile)} \
-        ${lib.escapeShellArg orionCodexBin} <<'PY'
-      import json
-      import os
-      import subprocess
-      import sys
-      import tempfile
-      import tomllib
-      from pathlib import Path
-
-      base_cfg, profile_cfg, codex_bin = sys.argv[1:]
-      profile = tomllib.loads(Path(profile_cfg).read_text(encoding="utf-8"))
-      assert profile["approval_policy"] == "never", profile
-      assert profile["model_reasoning_effort"] == "high", profile
-      mcp = profile["mcp_servers"]["secondbrain"]
-      assert mcp["required"] is True, mcp
-      assert mcp["command"] == "/home/jungblee/Projects/SecondBrain/secondbrain", mcp
-      assert mcp["args"] == [
-          "mcp",
-          "--vault-root", "/home/jungblee/Projects/SecondBrain",
-          "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
-          "--profile", "synthesizer",
-      ], mcp
-      assert mcp["enabled_tools"] == [
-          "secondbrain_context",
-          "secondbrain_activity_get",
-          "secondbrain_activity_synthesis_apply",
-      ], mcp
-
-      with tempfile.TemporaryDirectory(prefix="weekly-secretary-codex-profile-") as tmp:
-          root = Path(tmp)
-          fake_home = root / "home"
-          codex_home = root / "codex"
-          work = root / "work"
-          fake_home.mkdir(mode=0o700)
-          codex_home.mkdir(mode=0o700)
-          work.mkdir(mode=0o700)
-          (codex_home / "config.toml").symlink_to(base_cfg)
-          (codex_home / "weekly-secretary.config.toml").symlink_to(profile_cfg)
-          env = {
-              "PATH": os.environ.get("PATH", ""),
-              "HOME": str(fake_home),
-              "CODEX_HOME": str(codex_home),
-          }
-          layered = json.loads(
-              subprocess.check_output(
-                  [codex_bin, "-p", "weekly-secretary", "mcp", "get", "secondbrain", "--json"],
-                  env=env,
-                  text=True,
-              )
+      ${lib.getExe orion.pkgs.python3} ${./verify-codex-profile.py} \
+        --base-cfg ${lib.escapeShellArg (toString t3CodexConfig)} \
+        --profile-cfg ${lib.escapeShellArg (toString secretaryCodexProfile)} \
+        --profile-name weekly-secretary \
+        --codex-bin ${lib.escapeShellArg orionCodexBin} \
+        --expected-command /home/jungblee/Projects/SecondBrain/secondbrain \
+        --expected-args-json ${
+          lib.escapeShellArg (
+            builtins.toJSON [
+              "mcp"
+              "--vault-root"
+              "/home/jungblee/Projects/SecondBrain"
+              "--state-root"
+              "/home/jungblee/.local/state/secondbrain/orion-v1"
+              "--profile"
+              "synthesizer"
+            ]
           )
-          assert layered["transport"]["command"] == mcp["command"], layered
-          assert layered["transport"]["args"] == mcp["args"], layered
-          assert layered["enabled_tools"] == mcp["enabled_tools"], layered
-
-          strict = subprocess.run(
-              [
-                  codex_bin,
-                  "--strict-config",
-                  "-p", "weekly-secretary",
-                  "exec",
-                  "--ephemeral",
-                  "--skip-git-repo-check",
-                  "-C", str(work),
-                  "-s", "read-only",
-                  "preflight",
-              ],
-              env=env,
-              capture_output=True,
-              text=True,
+        } \
+        --expected-approval-policy never \
+        --expected-reasoning-effort high \
+        --expected-tools-json ${
+          lib.escapeShellArg (
+            builtins.toJSON [
+              "secondbrain_context"
+              "secondbrain_activity_get"
+              "secondbrain_activity_synthesis_apply"
+            ]
           )
-          combined = strict.stdout + strict.stderr
-          assert "Error loading config.toml" not in combined, combined
-          assert "required MCP servers failed to initialize: secondbrain" in combined, combined
-      PY
+        }
 
       touch "$out"
     '';
@@ -723,251 +653,23 @@ in
       '';
 
   t3-link-contract = pkgs.runCommand "t3-link-contract" { } ''
-    ${patchT3WrapperFn}
-
-    prepare_t3_link_harness() {
-      local work="$1"
-      local exe="$2"
-      local port="$3"
-      mkdir -p "$work/stubs"
-      printf '#!%s\nprintf "active\\n"\n' ${lib.escapeShellArg pkgs.runtimeShell} > "$work/stubs/systemctl"
-      printf '#!%s\nprintf "LISTEN 0 128 127.0.0.1:%s 0.0.0.0:*\\n"\n' \
-        ${lib.escapeShellArg pkgs.runtimeShell} "$port" > "$work/stubs/ss"
-      printf '#!%s\n' ${lib.escapeShellArg pkgs.runtimeShell} > "$work/stubs/ssh"
-      cat >> "$work/stubs/ssh" <<'SH'
-    if [ -n "''${T3_STUB_SSH_OUT:-}" ]; then
-      printf '%s\n' "$T3_STUB_SSH_OUT"
-    fi
-    exit "''${T3_STUB_SSH_RC:-1}"
-    SH
-      printf '#!%s\n' ${lib.escapeShellArg pkgs.runtimeShell} > "$work/stubs/t3"
-      cat >> "$work/stubs/t3" <<'SH'
-    if [ "$#" -ge 4 ] && [ "$3" = "environment" ] && [ "$4" = "list" ]; then
-      if [ "''${T3_STUB_ENV_RC:-0}" -ne 0 ]; then
-        echo "stub environment list error" >&2
-        exit "$T3_STUB_ENV_RC"
-      fi
-      exec cat "$T3_STUB_ENV_JSON"
-    fi
-    if [ "$#" -ge 5 ] && [ "$3" = "environment" ] && [ "$4" = "unlink" ]; then
-      if [ -n "''${T3_STUB_UNLINK_LOG:-}" ]; then
-        printf '%s\n' "$*" >> "$T3_STUB_UNLINK_LOG"
-      fi
-      exit 0
-    fi
-    if [ "$#" -ge 5 ] && [ "$3" = "environment" ] && [ "$4" = "link" ]; then
-      if [ -n "''${T3_STUB_LINK_LOG:-}" ]; then
-        printf '%s\n' "$*" >> "$T3_STUB_LINK_LOG"
-      fi
-      exit 0
-    fi
-    if [ "$#" -ge 5 ] && [ "$3" = "auth" ] && [ "$4" = "pairing" ] && [ "$5" = "create" ]; then
-      printf '{"credential":"pair_stub_tok"}\n'
-      exit 0
-    fi
-    echo "unexpected t3-link stub call: $*" >&2
-    exit 99
-    SH
-      chmod +x "$work/stubs/systemctl" "$work/stubs/ss" "$work/stubs/ssh" "$work/stubs/t3"
-      patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-link"
-    }
-
-    # Behavioral check of host-setup-t3-link (full on Torvalds).
-    (
-      exe=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-link" torvalds)}
-      work="$PWD/t3-link-torvalds"
-      for bad_args in "--bogus" "--strict" "--access invalid" "--ttl 5m" "--label foo" "--ttl 5m --status" "--force --status" "--access full-access --code" "bogushost"; do
-        if "$exe" $bad_args >/dev/null 2>&1; then
-          echo "torvalds: host-setup-t3-link accepted $bad_args" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 2
-        fi
-      done
-      for empty_flag in --ttl --label --access --from --unlink; do
-        if "$exe" "$empty_flag" "" >/dev/null 2>&1; then
-          echo "torvalds: host-setup-t3-link accepted empty $empty_flag" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 2
-        fi
-      done
-
-      prepare_t3_link_harness "$work" "$exe" 3773
-
-      printf '%s\n' '[{"label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' > "$work/all-reachable.json"
-      T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
-
-      ${lib.getExe pkgs.jq} '.[0].status = "unreachable"' "$work/all-reachable.json" > "$work/one-offline.json"
-      T3_STUB_ENV_JSON="$work/one-offline.json" "$work/t3-link" --status >/dev/null
-      if T3_STUB_ENV_JSON="$work/one-offline.json" "$work/t3-link" --status --strict >/dev/null 2>&1; then
-        echo "torvalds: --status --strict succeeded with unreachable peer" >&2
-        exit 1
-      fi
-
-      printf '[]\n' > "$work/empty.json"
-      if T3_STUB_ENV_JSON="$work/empty.json" "$work/t3-link" --status >/dev/null 2>&1; then
-        echo "torvalds: --status succeeded with missing peers" >&2
-        exit 1
-      fi
-
-      # t3 environment list errors must fail without claiming [NOT LINKED].
-      if T3_STUB_ENV_RC=1 "$work/t3-link" --status > "$work/list-err-status.log" 2>&1; then
-        echo "torvalds: --status succeeded when t3 environment list failed" >&2
-        exit 1
-      fi
-      if ${pkgs.gnugrep}/bin/grep -Fq "NOT LINKED" "$work/list-err-status.log"; then
-        echo "torvalds: --status falsely claimed NOT LINKED on environment list failure" >&2
-        exit 1
-      fi
-      if T3_STUB_ENV_RC=1 "$work/t3-link" --unlink orion >/dev/null 2>&1; then
-        echo "torvalds: --unlink succeeded when t3 environment list failed" >&2
-        exit 1
-      fi
-
-      # --force must preserve an existing link if acquiring a replacement pairing code fails.
-      printf '%s\n' '[{"environmentId":"env_orion","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' > "$work/linked-with-id.json"
-      if T3_STUB_ENV_JSON="$work/linked-with-id.json" T3_STUB_SSH_RC=1 T3_STUB_UNLINK_LOG="$work/unlink-fail.log" "$work/t3-link" --force orion >/dev/null 2>&1; then
-        echo "torvalds: --force orion succeeded despite SSH failure in non-interactive mode" >&2
-        exit 1
-      fi
-      test ! -s "$work/unlink-fail.log"
-
-      # Mismatched URL or extra tokens from SSH auto-mint must be rejected without unlinking.
-      for bad_ssh_out in \
-        "https://t3.neumann.tailscale.jungbl33.com wrong_host_code" \
-        "https://t3.orion.tailscale.jungbl33.com extra_code trailing_tok"; do
-        if T3_STUB_ENV_JSON="$work/linked-with-id.json" \
-          T3_STUB_SSH_RC=0 \
-          T3_STUB_SSH_OUT="$bad_ssh_out" \
-          T3_STUB_UNLINK_LOG="$work/unlink-bad-ssh.log" \
-          "$work/t3-link" --force orion >/dev/null 2>&1; then
-          echo "torvalds: --force orion accepted malformed SSH pairing output: $bad_ssh_out" >&2
-          exit 1
-        fi
-      done
-      test ! -s "$work/unlink-bad-ssh.log"
-
-      # --force unlinks existing environmentId only after acquiring a replacement pairing code.
-      T3_STUB_ENV_JSON="$work/linked-with-id.json" \
-        T3_STUB_SSH_RC=0 \
-        T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com fresh_code_123" \
-        T3_STUB_UNLINK_LOG="$work/unlink-ok.log" \
-        T3_STUB_LINK_LOG="$work/link-ok.log" \
-        "$work/t3-link" --force orion >/dev/null
-      ${pkgs.gnugrep}/bin/grep -Fq -- "env_orion" "$work/unlink-ok.log"
-      ${pkgs.gnugrep}/bin/grep -Fq -- "fresh_code_123" "$work/link-ok.log"
-
-      code_line="$("$work/t3-link" --code --label testpeer)"
-      test "$code_line" = "https://t3.torvalds.tailscale.jungbl33.com pair_stub_tok"
-    )
-
-    # Host wiring check of host-setup-t3-link on Orion (port 39773 and peers).
-    (
-      exe=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-link" orion)}
-      work="$PWD/t3-link-orion"
-      prepare_t3_link_harness "$work" "$exe" 39773
-
-      printf '%s\n' '[{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"torvalds","urls":["https://t3.torvalds.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' > "$work/all-reachable.json"
-      T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
-
-      code_line="$("$work/t3-link" --code --label testpeer)"
-      test "$code_line" = "https://t3.orion.tailscale.jungbl33.com pair_stub_tok"
-    )
-
+    TORVALDS_T3_LINK_EXE=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-link" torvalds)} \
+    ORION_T3_LINK_EXE=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-link" orion)} \
+    RUNTIME_SHELL=${lib.escapeShellArg pkgs.runtimeShell} \
+    PYTHON3_EXE=${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} \
+    JQ_EXE=${lib.escapeShellArg (lib.getExe pkgs.jq)} \
+    GREP_EXE=${lib.escapeShellArg (lib.getExe pkgs.gnugrep)} \
+      ${lib.getExe pkgs.bash} ${./t3-setup-test.sh} t3-link
     touch "$out"
   '';
 
   t3-connect-setup-contract = pkgs.runCommand "t3-connect-setup-contract" { } ''
-    ${patchT3WrapperFn}
-
-    prepare_t3_connect_harness() {
-      local work="$1"
-      local exe="$2"
-      mkdir -p "$work/stubs"
-      cat > "$work/stubs/systemctl" <<EOF
-    #!${pkgs.runtimeShell}
-    case "\$2" in
-      is-active) exit 0 ;;
-      restart) printf '%s\n' "\$*" >> "$work/restarts.log" ;;
-    esac
-    EOF
-      printf '#!%s\n' ${lib.escapeShellArg pkgs.runtimeShell} > "$work/stubs/t3"
-      cat >> "$work/stubs/t3" <<'SH'
-    if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "status" ]; then
-      exec cat "$T3_STUB_CONNECT_JSON"
-    fi
-    if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "link" ]; then
-      if [ -n "''${T3_STUB_CONNECT_LINK_LOG:-}" ]; then
-        printf '%s\n' "$*" >> "$T3_STUB_CONNECT_LINK_LOG"
-      fi
-      if [ -n "''${T3_STUB_CONNECT_AFTER_JSON:-}" ] && [ -n "''${T3_STUB_CONNECT_JSON:-}" ]; then
-        cp "$T3_STUB_CONNECT_AFTER_JSON" "$T3_STUB_CONNECT_JSON"
-      fi
-      exit 0
-    fi
-    echo "unexpected t3-connect stub call: $*" >&2
-    exit 99
-    SH
-      chmod +x "$work/stubs/systemctl" "$work/stubs/t3"
-      patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-connect"
-    }
-
-    # Behavioral check of host-setup-t3-connect (full on Torvalds).
-    (
-      exe=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-connect" torvalds)}
-      work="$PWD/t3-connect-torvalds"
-      for bad_args in "--bogus" "--status --force" "--status --headless"; do
-        if "$exe" $bad_args >/dev/null 2>&1; then
-          echo "torvalds: host-setup-t3-connect accepted $bad_args" >&2
-          exit 1
-        else
-          rc=$?
-          test "$rc" -eq 2
-        fi
-      done
-
-      prepare_t3_connect_harness "$work" "$exe"
-
-      printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' > "$work/reachable.json"
-      printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/unlinked.json"
-      printf '{"desired":true,"authenticated":true,"linked":true,"revoked":true,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/revoked.json"
-      T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status >/dev/null
-      for failing in unlinked revoked; do
-        if T3_STUB_CONNECT_JSON="$work/$failing.json" "$work/t3-connect" --status >/dev/null 2>&1; then
-          echo "torvalds: --status succeeded for $failing state" >&2
-          exit 1
-        fi
-      done
-
-      cp "$work/unlinked.json" "$work/state.json"
-      T3_STUB_CONNECT_JSON="$work/state.json" \
-        T3_STUB_CONNECT_AFTER_JSON="$work/reachable.json" \
-        T3_STUB_CONNECT_LINK_LOG="$work/links.log" \
-        "$work/t3-connect" >/dev/null
-      ${pkgs.gnugrep}/bin/grep -q '^connect link --base-dir /home/jungblee/\.t3$' "$work/links.log"
-      ${pkgs.gnugrep}/bin/grep -q '^--user restart t3code\.service$' "$work/restarts.log"
-    )
-
-    # Host wiring check of host-setup-t3-connect on Orion (/home/jungblee/.local/state/t3code/orion).
-    (
-      exe=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-connect" orion)}
-      work="$PWD/t3-connect-orion"
-      prepare_t3_connect_harness "$work" "$exe"
-
-      printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' > "$work/reachable.json"
-      printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' > "$work/unlinked.json"
-      cp "$work/unlinked.json" "$work/state.json"
-      T3_STUB_CONNECT_JSON="$work/state.json" \
-        T3_STUB_CONNECT_AFTER_JSON="$work/reachable.json" \
-        T3_STUB_CONNECT_LINK_LOG="$work/links.log" \
-        "$work/t3-connect" >/dev/null
-      ${pkgs.gnugrep}/bin/grep -q '^connect link --base-dir /home/jungblee/\.local/state/t3code/orion$' "$work/links.log"
-      ${pkgs.gnugrep}/bin/grep -q '^--user restart t3code\.service$' "$work/restarts.log"
-    )
-
+    TORVALDS_T3_CONNECT_EXE=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-connect" torvalds)} \
+    ORION_T3_CONNECT_EXE=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-connect" orion)} \
+    RUNTIME_SHELL=${lib.escapeShellArg pkgs.runtimeShell} \
+    PYTHON3_EXE=${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} \
+    GREP_EXE=${lib.escapeShellArg (lib.getExe pkgs.gnugrep)} \
+      ${lib.getExe pkgs.bash} ${./t3-setup-test.sh} t3-connect
     touch "$out"
   '';
 

@@ -85,9 +85,31 @@ in
           exit 1
         fi
 
+        ${lib.getExe orion.pkgs.python3} ${./verify-codex-profile.py} \
+          --base-cfg ${lib.escapeShellArg (toString t3CodexConfig)} \
+          --profile-cfg ${lib.escapeShellArg (toString maintenanceCodexProfile)} \
+          --profile-name secondbrain-maintenance \
+          --codex-bin ${lib.escapeShellArg orionCodexBin} \
+          --expected-command /home/jungblee/Projects/SecondBrain/secondbrain \
+          --expected-args-json ${
+            lib.escapeShellArg (
+              builtins.toJSON [
+                "mcp"
+                "--vault-root"
+                "/home/jungblee/Projects/SecondBrain"
+                "--state-root"
+                "/home/jungblee/.local/state/secondbrain/orion-v1"
+                "--profile"
+                "foreground"
+              ]
+            )
+          } \
+          --expected-approval-policy never \
+          --expected-default-approval-mode approve \
+          --forbidden-tools-json ${lib.escapeShellArg (builtins.toJSON [ "secondbrain_mutation_apply" ])}
+
         ${lib.getExe orion.pkgs.python3} - \
           "$runner" \
-          ${lib.escapeShellArg (toString t3CodexConfig)} \
           ${lib.escapeShellArg (toString maintenanceCodexProfile)} \
           ${lib.escapeShellArg orionCodexBin} \
           ${lib.escapeShellArg (lib.getExe pkgs.git)} \
@@ -98,76 +120,11 @@ in
         import subprocess
         import sys
         import tempfile
-        import tomllib
         from pathlib import Path
 
-        runner_path, base_cfg, profile_cfg, codex_bin, git_bin, python_exe = sys.argv[1:]
+        runner_path, profile_cfg, codex_bin, git_bin, python_exe = sys.argv[1:]
 
-        # 1. Validate the generated maintenance Codex profile TOML structurally.
-        profile = tomllib.loads(Path(profile_cfg).read_text(encoding="utf-8"))
-        assert profile["approval_policy"] == "never", profile
-        mcp = profile["mcp_servers"]["secondbrain"]
-        assert mcp["required"] is True, mcp
-        assert mcp["command"] == "/home/jungblee/Projects/SecondBrain/secondbrain", mcp
-        assert mcp["args"] == [
-            "mcp",
-            "--vault-root", "/home/jungblee/Projects/SecondBrain",
-            "--state-root", "/home/jungblee/.local/state/secondbrain/orion-v1",
-            "--profile", "foreground",
-        ], mcp
-        assert mcp["default_tools_approval_mode"] == "approve", mcp
-        assert isinstance(mcp.get("enabled_tools"), list) and len(mcp["enabled_tools"]) > 0, mcp
-        assert "secondbrain_mutation_apply" not in mcp["enabled_tools"], mcp
-
-        # 2. Verify the real pinned Codex binary loads and strict-validates the layered profile.
-        with tempfile.TemporaryDirectory(prefix="secondbrain-codex-profile-") as tmp:
-            root = Path(tmp)
-            fake_home = root / "home"
-            codex_home = root / "codex"
-            work = root / "work"
-            fake_home.mkdir(mode=0o700)
-            codex_home.mkdir(mode=0o700)
-            work.mkdir(mode=0o700)
-            (codex_home / "config.toml").symlink_to(base_cfg)
-            (codex_home / "secondbrain-maintenance.config.toml").symlink_to(profile_cfg)
-
-            env = {
-                "PATH": os.environ.get("PATH", ""),
-                "HOME": str(fake_home),
-                "CODEX_HOME": str(codex_home),
-            }
-            layered = json.loads(
-                subprocess.check_output(
-                    [codex_bin, "-p", "secondbrain-maintenance", "mcp", "get", "secondbrain", "--json"],
-                    env=env,
-                    text=True,
-                )
-            )
-            assert layered["transport"]["command"] == mcp["command"], layered
-            assert layered["transport"]["args"] == mcp["args"], layered
-            assert layered["enabled_tools"] == mcp["enabled_tools"], layered
-
-            strict = subprocess.run(
-                [
-                    codex_bin,
-                    "--strict-config",
-                    "-p", "secondbrain-maintenance",
-                    "exec",
-                    "--ephemeral",
-                    "--skip-git-repo-check",
-                    "-C", str(work),
-                    "-s", "read-only",
-                    "preflight",
-                ],
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            combined = strict.stdout + strict.stderr
-            assert "Error loading config.toml" not in combined, combined
-            assert "required MCP servers failed to initialize: secondbrain" in combined, combined
-
-        # 3. Exercise the generated maintenance runner behaviorally against stubs.
+        # Exercise the generated maintenance runner behaviorally against stubs.
         runner_text = Path(runner_path).read_text(encoding="utf-8")
         pinned_blobs = re.findall(r"check_blob\s+'?([^\s']+)'?\s+'?([0-9a-f]{40})'?", runner_text)
         assert any(rel == "Extras/SecondBrain/maintenance-prompt.md" for rel, _ in pinned_blobs), (

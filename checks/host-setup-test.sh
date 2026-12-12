@@ -209,10 +209,16 @@ test_grok_bot() {
   expect_exit 1 "torvalds: host-setup-grok-bot --status (empty)" \
     env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
   printf '{"signedIn":true}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
+  # Absent settings.json defaults to off and passes when signed in.
+  HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status >/dev/null
   printf '{"egressTunnelEnabled":false}\n' > "$grok_ws/home/.grokbot/settings.json"
   HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status >/dev/null
   printf '{"egressTunnelEnabled":true}\n' > "$grok_ws/home/.grokbot/settings.json"
   expect_exit 1 "torvalds: host-setup-grok-bot --status (egressTunnelEnabled=true)" \
+    env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
+  # Existing but malformed settings.json must fail closed under policy=off.
+  printf '{invalid json\n' > "$grok_ws/home/.grokbot/settings.json"
+  expect_exit 1 "torvalds: host-setup-grok-bot --status (malformed settings.json)" \
     env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
   rm -rf "$grok_ws"
 
@@ -228,16 +234,29 @@ test_grok_bot() {
 
 test_gui_apps() {
   local gui_home="$PWD/gui-torvalds"
-  mkdir -p "$gui_home/home" "$gui_home/config" "$gui_home/bin"
+  mkdir -p "$gui_home/home" "$gui_home/config" "$gui_home/data" "$gui_home/bin"
   expect_exit 1 "torvalds: host-setup-gui-apps --status (empty)" \
-    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps --status
+    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status
   mkdir -p \
     "$gui_home/config/t3code-v2" \
     "$gui_home/config/zen" \
-    "$gui_home/config/obsidian"
-  HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps --status >/dev/null
+    "$gui_home/config/obsidian" \
+    "$gui_home/data/remmina"
+  local status_out=""
+  status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
+  # Activation-seeded $XDG_DATA_HOME/remmina must not mark ritchie initialized.
+  grep -qE 'ritchie[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
+  mkdir -p "$gui_home/config/remmina"
+  : > "$gui_home/config/remmina/remmina.pref"
+  status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
+  grep -qE 'ritchie[[:space:]]+\[INIT\]' <<<"$status_out"
+
   HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" PATH="$TORVALDS_BIN" \
     host-setup-gui-apps zen >/dev/null
+  expect_exit 2 "torvalds: host-setup-gui-apps sober (non-neumann)" \
+    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps sober
+  HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" WAYLAND_DISPLAY="" DISPLAY="" PATH="$NEUMANN_BIN" \
+    "$NEUMANN_BIN/host-setup-gui-apps" sober >/dev/null
   expect_exit 2 "torvalds: host-setup-gui-apps bogus-app" \
     env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps bogus-app
   rm -rf "$gui_home"

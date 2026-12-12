@@ -60,7 +60,7 @@ agent_has_signing_key() {
     if [[ -n "$expected_key_type" && -n "$expected_key_blob" && "$key_type" == "$expected_key_type" && "$key_blob" == "$expected_key_blob" ]]; then
       return 0
     fi
-  done < <(SSH_AUTH_SOCK="$agent_socket" ssh-add -L </dev/null 2>/dev/null || true)
+  done < <(SSH_AUTH_SOCK="$agent_socket" timeout 5 ssh-add -L </dev/null 2>/dev/null || true)
   return 1
 }
 

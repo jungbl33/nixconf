@@ -122,24 +122,24 @@ let
   hasRecoveryRejection =
     recipients:
     let
-      extended =
-        (torvalds.extendModules {
-          modules = [
-            (import ../profiles/tailscale-https.nix {
-              agenixNixosModule = { };
-              hostIdentityPath = "/etc/age/host.key";
-              dnsSecretEnrollment = {
-                file = ../hosts/torvalds/tailscale-cloudflare-dns.age;
-                inherit recipients;
-              };
-            })
-          ];
-        }).config;
+      evaluated =
+        (import ../profiles/tailscale-https.nix {
+          agenixNixosModule = { };
+          hostIdentityPath = "/etc/age/host.key";
+          dnsSecretEnrollment = {
+            file = ../hosts/torvalds/tailscale-cloudflare-dns.age;
+            inherit recipients;
+          };
+        })
+          {
+            config = torvalds.config;
+            inherit lib pkgs;
+          };
     in
     builtins.any (
       entry:
       !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
-    ) extended.assertions;
+    ) evaluated.assertions;
 
   singleKeyRejected = hasRecoveryRejection [ syntheticAgeKey ];
   duplicateKeyRejected = hasRecoveryRejection [
@@ -283,25 +283,42 @@ in
               "$age_work/host-setup-age-key" <<'PY'
             import os
             import re
+            import shlex
             import sys
             from pathlib import Path
 
             src, stubs, key_dir, out = sys.argv[1:]
             text = Path(src).read_text(encoding="utf-8")
-            text, n1 = re.subn(r"^(?:export )?KEY_PATH=.*$", f"KEY_PATH='{key_dir}/host.key'", text, flags=re.M)
-            text, n2 = re.subn(r"^(?:export )?KEY_DIR=.*$", f"KEY_DIR='{key_dir}'", text, flags=re.M)
+            text, n1 = re.subn(
+                r"^(?:export )?KEY_PATH=.*$",
+                f"export KEY_PATH={shlex.quote(f'{key_dir}/host.key')}",
+                text,
+                flags=re.M,
+            )
+            text, n2 = re.subn(
+                r"^(?:export )?KEY_DIR=.*$",
+                f"export KEY_DIR={shlex.quote(key_dir)}",
+                text,
+                flags=re.M,
+            )
             assert n1 == 1 and n2 == 1, (n1, n2)
+            assert 'export PATH="' in text, f"missing export PATH prefix in {src}"
             text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
             Path(out).write_text(text, encoding="utf-8")
             os.chmod(out, 0o700)
             PY
 
-            # 1. sudo failure must not be misreported as missing key.
+            # 1. sudo failure must not be misreported as missing or corrupt key.
             if AGE_TEST_SUDO_FAIL=1 "$age_work/host-setup-age-key" --status > "$age_work/sudo-fail.log" 2>&1; then
               echo "host-setup-age-key --status succeeded despite sudo failure" >&2
               exit 1
             fi
             ${pkgs.gnugrep}/bin/grep -Fq "sudo cancelled or unavailable" "$age_work/sudo-fail.log"
+            if AGE_TEST_SUDO_FAIL=1 "$age_work/host-setup-age-key" --public-key > "$age_work/sudo-fail-pub.log" 2>&1; then
+              echo "host-setup-age-key --public-key succeeded despite sudo failure" >&2
+              exit 1
+            fi
+            ${pkgs.gnugrep}/bin/grep -Fq "sudo cancelled or unavailable" "$age_work/sudo-fail-pub.log"
 
             # 2. Missing key fails --status and --public-key; setup creates 0400 age1... key.
             if "$age_work/host-setup-age-key" --status >/dev/null 2>&1; then
@@ -326,7 +343,21 @@ in
             case "$pub2" in age1*) ;; *) echo "failed to recover 0-byte key: $pub2" >&2; exit 1 ;; esac
             test "$pub2" != "$pub1"
 
-            # 5. Symlink at KEY_PATH is rejected in setup and --status.
+            # 5. Corrupt non-empty key reports corrupt in --status and --public-key.
+            chmod 0600 "$age_work/etc-age/host.key"
+            printf 'not-an-age-secret-key\n' > "$age_work/etc-age/host.key"
+            if "$age_work/host-setup-age-key" --status > "$age_work/corrupt-status.log" 2>&1; then
+              echo "host-setup-age-key --status accepted corrupt key" >&2
+              exit 1
+            fi
+            ${pkgs.gnugrep}/bin/grep -Fq "corrupt" "$age_work/corrupt-status.log"
+            if "$age_work/host-setup-age-key" --public-key > "$age_work/corrupt-pub.log" 2>&1; then
+              echo "host-setup-age-key --public-key accepted corrupt key" >&2
+              exit 1
+            fi
+            ${pkgs.gnugrep}/bin/grep -Fq "corrupt" "$age_work/corrupt-pub.log"
+
+            # 6. Symlink at KEY_PATH is rejected in setup and --status.
             rm -f "$age_work/etc-age/host.key"
             ln -s /dev/null "$age_work/etc-age/host.key"
             if "$age_work/host-setup-age-key" >/dev/null 2>&1; then

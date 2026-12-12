@@ -44,6 +44,9 @@ let
       pkgs.coreutils
       pkgs.procps
     ];
+    runtimeEnv = {
+      HOST_NAME = config.networking.hostName;
+    };
     text = builtins.readFile ./host-setup-gui-apps.sh;
   };
 in

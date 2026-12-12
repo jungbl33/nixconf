@@ -100,7 +100,7 @@ else
         mozilla_cfg,
         re.MULTILINE,
     ):
-        prefs[match.group(1)] = json.loads(json.loads(match.group(2)))
+        prefs[match.group(1)] = json.loads(match.group(2))
 
     expected_rule = {
         "firstPartyDomain": "discord.com",
@@ -111,9 +111,10 @@ else
         "privacy.fingerprintingProtection.granularOverrides",
     ):
         assert pref_name in prefs, f"missing defaultPref for {pref_name}"
-        assert isinstance(prefs[pref_name], list), f"{pref_name} must decode to a JSON array"
-        assert expected_rule in prefs[pref_name], (
-            f"{pref_name} missing expected Discord WindowOuterSize rule: {prefs[pref_name]!r}"
+        parsed_overrides = json.loads(prefs[pref_name])
+        assert isinstance(parsed_overrides, list), f"{pref_name} must decode to a JSON array"
+        assert expected_rule in parsed_overrides, (
+            f"{pref_name} missing expected Discord WindowOuterSize rule: {parsed_overrides!r}"
         )
 
     policies_path = lib_dir / "distribution/policies.json"

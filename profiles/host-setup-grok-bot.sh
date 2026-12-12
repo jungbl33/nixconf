@@ -71,8 +71,16 @@ check_status() {
   fi
 
   local egress_state="unknown"
-  if [[ -r "$settings_file" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <"$settings_file"; then
-    egress_state="$(jq -r '.egressTunnelEnabled // false' <"$settings_file")"
+  local settings_state="absent"
+  if [[ -e "$settings_file" ]]; then
+    if [[ -r "$settings_file" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <"$settings_file"; then
+      settings_state="valid"
+      egress_state="$(jq -r 'if has("egressTunnelEnabled") and (.egressTunnelEnabled != null) then (.egressTunnelEnabled | tostring) else "false" end' <"$settings_file")"
+    else
+      settings_state="invalid"
+    fi
+  else
+    egress_state="false (default; settings.json absent)"
   fi
 
   if [[ "$signed_in" == "true" ]]; then
@@ -85,9 +93,15 @@ check_status() {
   if [[ "$signed_in" != "true" ]]; then
     return 1
   fi
-  if [[ "$ROUTING_POLICY" == "off" && "$egress_state" == "true" ]]; then
-    printf 'Warning: workstation Grok Bot routing must remain OFF (Settings -> Computer -> Your computer).\n'
-    return 1
+  if [[ "$ROUTING_POLICY" == "off" ]]; then
+    if [[ "$settings_state" == "invalid" ]]; then
+      printf 'Warning: %s exists but is unreadable or not a JSON object; routing policy cannot be verified.\n' "$settings_file" >&2
+      return 1
+    fi
+    if [[ "$settings_state" == "valid" && "$egress_state" != "false" ]]; then
+      printf 'Warning: workstation Grok Bot routing must remain OFF (Settings -> Computer -> Your computer).\n'
+      return 1
+    fi
   fi
   return 0
 }

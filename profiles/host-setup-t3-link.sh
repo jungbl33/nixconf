@@ -222,6 +222,11 @@ listener_active() {
 }
 
 run_status() {
+  local -a check_peers=("$@")
+  if [[ ${#check_peers[@]} -eq 0 ]]; then
+    check_peers=("${fleet_peers[@]}")
+  fi
+
   local ok=0 svc_state="unknown"
   if systemctl --user is-active --quiet t3code.service 2>/dev/null; then
     svc_state="active"
@@ -259,7 +264,7 @@ run_status() {
   fi
 
   local peer="" entry="" p_status="" p_access="" p_expires=""
-  for peer in "${fleet_peers[@]}"; do
+  for peer in "${check_peers[@]}"; do
     entry="$(find_peer_entry_json "$links_json" "$peer")"
     if [[ -z "$entry" ]]; then
       printf '  %-10s [NOT LINKED] %s\n' "$peer" "$(peer_url "$peer")"
@@ -283,7 +288,8 @@ run_status() {
           fi
           ;;
         *)
-          printf '  %-10s [LINKED (%s)] access=%s expires=%s\n' "$peer" "$p_status" "$p_access" "$p_expires"
+          printf '  %-10s [INVALID (%s)] access=%s expires=%s\n' "$peer" "$p_status" "$p_access" "$p_expires"
+          ok=1
           ;;
       esac
     fi
@@ -449,7 +455,7 @@ case "$mode" in
 
     printf '\n'
     rc=0
-    run_status || rc=$?
+    run_status "${target_peers[@]}" || rc=$?
     if [[ ( "$skipped_any" == "true" || "$failed_any" == "true" ) && "$rc" -eq 0 ]]; then
       exit 1
     fi
