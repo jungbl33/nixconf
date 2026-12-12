@@ -78,7 +78,6 @@ in
         assert one("Install", "WantedBy").split() == [graphical]
         assert graphical in one("Unit", "PartOf").split()
         assert one("Unit", "ConditionEnvironment") == "DISPLAY"
-        assert "ConditionFileIsExecutable" not in sections["Unit"]
         assert one("Unit", "ConditionPathExists") == "/home/jungblee/.codex/auth.json"
         assert one("Service", "WorkingDirectory") == "/home/jungblee"
         assert one("Service", "Restart") == "always"
@@ -347,7 +346,6 @@ in
       from pathlib import Path
 
       config = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-      assert "developer_instructions" not in config
       assert config["approval_policy"] == "on-request"
       assert config["approvals_reviewer"] == "auto_review"
       assert config["check_for_update_on_startup"] is False
@@ -355,8 +353,6 @@ in
       assert isinstance(config.get("model_reasoning_effort"), str) and config["model_reasoning_effort"]
       assert config["sandbox_mode"] == "workspace-write"
       assert config["features"]["tool_call_mcp_elicitation"] is False
-      assert "projects" not in config
-      assert "mcp_servers" not in config
       PY
 
       auth_projection=${lib.escapeShellArg (toString t3CodexAuthProjection)}

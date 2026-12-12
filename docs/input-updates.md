@@ -35,7 +35,7 @@ Evaluate all four hosts, including NixOS and Home Manager assertions and
 warnings. Check the selected package versions, generated configuration, and
 only the existing lightweight fixtures affected by the update. Pay particular
 attention to Orion's T3 native browser, public Connect build settings,
-Codex-only provider policy, libsecret/keyring API, and activity-export schema.
+declared provider policy, libsecret/keyring API, and Rex login server.
 Check the workstations' Niri, Noctalia, and theme interfaces as well.
 
 Query the configured binary caches for exact selected store paths with Nix.
