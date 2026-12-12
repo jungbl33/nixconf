@@ -1,5 +1,6 @@
 {
   avenPackage,
+  agenixRules ? import ./aven-agenix-rules.nix,
   # Staged rollout shim: remove the `null` branch once aven-mcp-token.age and
   # aven-mcp-tunnel-token.age are enrolled in hosts/orion/.
   mcpEnrollment ? null,
@@ -17,7 +18,17 @@ let
   syncDomain = "orion.tailscale.jungbl33.com";
   serverDataPath = "/home/jungblee/.local/state/aven/server/sync-server.sqlite";
   clientDataPath = "/home/jungblee/.local/state/aven/db.sqlite";
-  agenixRules = import ./aven-agenix-rules.nix;
+  validSecret =
+    rule: file:
+    let
+      keys = agenixRules.${rule}.publicKeys or [ ];
+      isRecoveryKey =
+        key: builtins.isString key && builtins.match "^age1[02-9ac-hj-np-z]{58}$" key != null;
+    in
+    toString file == toString (./. + "/${rule}")
+    && builtins.length keys >= 2
+    && builtins.match "ssh-ed25519 [A-Za-z0-9+/]{68}( .*)?" (builtins.head keys) != null
+    && builtins.all isRecoveryKey (builtins.tail keys);
   mcpTokenSecretPath =
     if mcpEnrollment == null then
       "/run/agenix/aven-mcp-token"
@@ -28,36 +39,44 @@ let
       "/run/agenix/aven-mcp-tunnel-token"
     else
       config.age.secrets.aven-mcp-tunnel-token.path;
-  mcpTokenRecipients =
-    if mcpEnrollment == null then
-      [ ]
-    else
-      mcpEnrollment.tokenRecipients or agenixRules."aven-mcp-token.age".publicKeys;
-  mcpTunnelRecipients =
-    if mcpEnrollment == null then
-      [ ]
-    else
-      mcpEnrollment.tunnelTokenRecipients or agenixRules."aven-mcp-tunnel-token.age".publicKeys;
-  ageRecipients = recipients: lib.unique (builtins.filter (lib.hasPrefix "age1") recipients);
   syncJoinedJqFile = ../../profiles/aven-sync-joined.jq;
-  avenMcpPreflight = pkgs.writeShellApplication {
-    name = "aven-mcp-preflight";
+  client = [
+    aven
+    "--db"
+    clientDataPath
+  ];
+  clientAfter = [
+    "network-online.target"
+    "aven-server.service"
+    "caddy.service"
+  ];
+  clientPreflight = pkgs.writeShellApplication {
+    name = "aven-sync-preflight";
     runtimeInputs = [ pkgs.jq ];
     text = ''
-      status_json="$(${lib.escapeShellArg aven} sync status --json)"
-      jq_rc=0
-      jq -ef ${lib.escapeShellArg syncJoinedJqFile} \
-        <<<"$status_json" >/dev/null || jq_rc=$?
-      if [[ "$jq_rc" -eq 0 ]]; then
-        exit 0
-      fi
-      if [[ "$jq_rc" -eq 1 ]]; then
-        printf 'aven-mcp: Orion client sync is not joined yet; run "host-setup-aven --join" first.\n' >&2
+      if [[ "$1" != "${if mcpEnrollment == null then "aven-sync" else "aven-mcp"}" ]]; then
+        printf '%s: disabled by Orion MCP enrollment.\n' "$1" >&2
         exit 78
       fi
-      printf 'aven-mcp: unexpected or malformed JSON from "aven sync status --json" (jq exit %s).\n' "$jq_rc" >&2
-      exit 1
+      status_json="$(${lib.escapeShellArgs client} sync status --json)" || exit 255
+      state="$(jq -ersf ${lib.escapeShellArg syncJoinedJqFile} <<<"$status_json")" || exit 255
+      if [[ "$state" != "ready" ]]; then
+        printf '%s: Orion client sync is %s. Check "aven sync status" before starting.\n' "$1" "$state" >&2
+        exit 78
+      fi
     '';
+  };
+  clientService = unit: {
+    Type = "simple";
+    User = "jungblee";
+    Group = "users";
+    Environment = "HOME=/home/jungblee";
+    ExecCondition = "${lib.getExe clientPreflight} ${unit}";
+    Restart = "on-failure";
+    RestartSec = 5;
+    UMask = "0077";
+    NoNewPrivileges = true;
+    RestrictSUIDSGID = true;
   };
   hostSetupAven = pkgs.writeShellApplication {
     name = "host-setup-aven";
@@ -102,16 +121,20 @@ in
       assertion =
         mcpEnrollment == null
         || (
-          builtins.length (ageRecipients mcpTokenRecipients) >= 1
-          && builtins.length (ageRecipients mcpTunnelRecipients) >= 1
+          builtins.attrNames mcpEnrollment == [
+            "tokenFile"
+            "tunnelTokenFile"
+          ]
+          && validSecret "aven-mcp-token.age" mcpEnrollment.tokenFile
+          && validSecret "aven-mcp-tunnel-token.age" mcpEnrollment.tunnelTokenFile
+          && mcpTokenSecretPath != mcpTunnelSecretPath
         );
-      message = "Orion Aven MCP agenix enrollment requires an independent administrator age recovery recipient for both secrets.";
+      message = "Orion Aven MCP requires distinct token and tunnel files matching their agenix rules, each with an independent administrator age recovery recipient.";
     }
   ];
 
   # Run Aven's end-to-end encrypted sync server on loopback once operator setup
-  # creates its SQLite store. Running as jungblee keeps `aven server setup` and
-  # the daemon on the same default state path without sudo.
+  # creates its SQLite store as jungblee.
   systemd.services = {
     aven-server = {
       description = "Aven end-to-end encrypted sync server";
@@ -136,43 +159,45 @@ in
       };
     };
 
-    # Serve Aven's Streamable HTTP MCP endpoint on loopback only once Orion's
-    # client DB has joined sync and its bearer token is enrolled via agenix.
+    # Only one process should host this client database. Order the conflict so
+    # the previous worker stops before the replacement starts.
+    aven-sync = {
+      description = "Aven background sync for Orion clients";
+      after = clientAfter ++ [ "aven-mcp.service" ];
+      conflicts = [ "aven-mcp.service" ];
+      wants = [ "network-online.target" ];
+      wantedBy = lib.optionals (mcpEnrollment == null) [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = clientDataPath;
+      serviceConfig = clientService "aven-sync" // {
+        ExecStart = lib.escapeShellArgs (client ++ [ "daemon" ]);
+      };
+    };
+
     aven-mcp = {
       description = "Aven Streamable HTTP MCP server (loopback)";
-      after = [
+      after = clientAfter;
+      wants = [
         "network-online.target"
-        "aven-server.service"
-        "caddy.service"
-      ];
-      wants = [ "network-online.target" ];
+      ]
+      ++ lib.optional (mcpEnrollment != null) "aven-mcp-tunnel.service";
       wantedBy = lib.optionals (mcpEnrollment != null) [ "multi-user.target" ];
       restartTriggers = lib.optional (mcpEnrollment != null) mcpEnrollment.tokenFile;
       unitConfig.ConditionPathExists = [
         mcpTokenSecretPath
         clientDataPath
       ];
-      serviceConfig = {
-        Type = "simple";
-        User = "jungblee";
-        Group = "users";
-        Environment = "HOME=/home/jungblee";
+      serviceConfig = clientService "aven-mcp" // {
         EnvironmentFile = mcpTokenSecretPath;
-        ExecStartPre = lib.getExe avenMcpPreflight;
-        ExecStart = lib.escapeShellArgs [
-          aven
-          "mcp"
-          "--http"
-          "--bind"
-          mcpBindAddress
-          "--sync"
-        ];
-        Restart = "on-failure";
-        RestartSec = 5;
-        RestartPreventExitStatus = [ 78 ];
-        UMask = "0077";
-        NoNewPrivileges = true;
-        RestrictSUIDSGID = true;
+        ExecStart = lib.escapeShellArgs (
+          client
+          ++ [
+            "mcp"
+            "--http"
+            "--bind"
+            mcpBindAddress
+            "--sync"
+          ]
+        );
       };
     };
 
@@ -185,7 +210,8 @@ in
         "aven-mcp.service"
       ];
       wants = [ "network-online.target" ];
-      requires = [ "aven-mcp.service" ];
+      bindsTo = [ "aven-mcp.service" ];
+      partOf = [ "aven-mcp.service" ];
       wantedBy = lib.optionals (mcpEnrollment != null) [ "multi-user.target" ];
       restartTriggers = lib.optional (mcpEnrollment != null) mcpEnrollment.tunnelTokenFile;
       unitConfig.ConditionPathExists = [
