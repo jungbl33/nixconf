@@ -22,18 +22,62 @@ Token scopes (Fastmail -> Settings -> Privacy & Security -> Integrations -> API 
 
 After encrypting or rekeying:
   nh os switch
-  # Also disable in-app desktop notifications in Fastmail Desktop so Noctalia stays the single owner.
 EOF
 }
 
+policy_file="${FASTMAIL_POLICY_NIX:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fastmail-policy.nix}"
+
 staged_files=()
 staged_targets=()
-cleanup_staged() {
-  if [[ ${#staged_files[@]} -gt 0 ]]; then
-    rm -f -- "${staged_files[@]}"
+tx_backups=()
+tx_in_progress=false
+
+rollback_transaction() {
+  if [[ "$tx_in_progress" != "true" ]]; then
+    return 0
   fi
+  local idx target backup staged rollback_ok=true
+  for (( idx = ${#staged_targets[@]} - 1; idx >= 0; idx-- )); do
+    target="${staged_targets[$idx]}"
+    staged="${staged_files[$idx]:-}"
+    backup="${tx_backups[$idx]:-}"
+    # Check filesystem state directly: if the staged file was moved away,
+    # target now holds our replacement even if a signal arrived mid-commit.
+    if [[ -z "$staged" || ! -e "$staged" ]]; then
+      if [[ -z "$backup" ]]; then
+        rm -f -- "$target"
+      elif ! mv -fT -- "$backup" "$target"; then
+        printf 'host-setup-fastmail: rollback failed, restore %s from %s\n' "$target" "$backup" >&2
+        rollback_ok=false
+        continue
+      fi
+      tx_backups[idx]=""
+    fi
+  done
+  if [[ "$rollback_ok" == "true" ]]; then
+    for backup in "${tx_backups[@]}"; do
+      [[ -n "$backup" ]] && rm -f -- "$backup"
+    done
+    tx_backups=()
+  fi
+  tx_in_progress=false
 }
-trap cleanup_staged EXIT
+
+# shellcheck disable=SC2329
+cleanup_on_exit() {
+  local exit_rc=$?
+  trap - EXIT INT TERM
+  rollback_transaction
+  local tmp=""
+  for tmp in "${staged_files[@]}"; do
+    [[ -n "$tmp" ]] && rm -f -- "$tmp"
+  done
+  staged_files=()
+  exit "$exit_rc"
+}
+trap cleanup_on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 stage_file() {
   local tmp_path="$1"
@@ -44,40 +88,46 @@ stage_file() {
 
 eval_enrollment_json() {
   local enrollment_file="$1"
-  local enrollment_json=""
-  if ! enrollment_json="$(nix-instantiate --json --eval --strict --argstr file "$enrollment_file" -E '{ file }: import (/. + file)')"; then
+  local result_json=""
+  if ! result_json="$(nix-instantiate --json --eval --strict \
+    --argstr policy "$policy_file" \
+    --argstr file "$enrollment_file" \
+    -E '{ policy, file }:
+      let
+        p = import (/. + policy);
+        e = import (/. + file);
+      in { valid = p.validEnrollment e; enrollment = e; }')"; then
     printf 'host-setup-fastmail: failed to evaluate %s\n' "$enrollment_file" >&2
     return 2
   fi
-  # Validate before splitting keys into lines. A final newline must not alias a host key.
-  if ! jq -e '
-    .hosts as $hosts | .recovery as $recovery |
-    ($hosts | type == "object") and ($recovery | type == "array" and length > 0)
-    and (all(($hosts[], $recovery[]); type == "string" and test("\\Aage1[02-9ac-hj-np-z]{58}\\z")))
-    and (all($recovery[]; . as $key | ([$hosts[]] | index($key)) == null))
-  ' >/dev/null <<<"$enrollment_json"; then
+  if ! jq -e '.valid == true' >/dev/null <<<"$result_json"; then
     printf 'host-setup-fastmail: invalid host keys or independent age1 recovery keys in %s\n' "$enrollment_file" >&2
     return 2
   fi
-  printf '%s' "$enrollment_json"
+  jq -c '.enrollment' <<<"$result_json"
 }
 
 load_recipients() {
   local rules_file="$1"
   local secret_name="$2"
-  local enrollment_json="$3"
-  local keys_json=""
-  if ! keys_json="$(nix-instantiate --json --eval --strict \
+  local enrollment_file="$3"
+  local result_json=""
+  if ! result_json="$(nix-instantiate --json --eval --strict \
+    --argstr policy "$policy_file" \
+    --argstr enrollment "$enrollment_file" \
     --argstr rules "$rules_file" \
     --argstr secret "$secret_name" \
-    -E '{ rules, secret }: (builtins.getAttr secret (import (/. + rules))).publicKeys')"; then
+    -E '{ policy, enrollment, rules, secret }:
+      let
+        p = import (/. + policy);
+        e = import (/. + enrollment);
+        keys = (builtins.getAttr secret (import (/. + rules))).publicKeys;
+      in { valid = p.validRecipients e keys; inherit keys; }')"; then
     printf 'host-setup-fastmail: failed to evaluate recipients for %s in %s\n' "$secret_name" "$rules_file" >&2
     return 1
   fi
 
-  if ! jq -e --argjson enrollment "$enrollment_json" '
-    type == "array" and (unique == ([$enrollment.hosts[], $enrollment.recovery[]] | unique))
-  ' >/dev/null <<<"$keys_json"; then
+  if ! jq -e '.valid == true' >/dev/null <<<"$result_json"; then
     printf 'host-setup-fastmail: %s requires the enrolled host and independent administrator age1 recovery recipients.\n' \
       "$secret_name" >&2
     return 1
@@ -85,7 +135,7 @@ load_recipients() {
 
   local -a recipients=()
   local lines
-  lines="$(jq -er '.[]' <<<"$keys_json")" || return 1
+  lines="$(jq -er '.keys[]' <<<"$result_json")" || return 1
   mapfile -t recipients <<<"$lines"
   local recipient
   for recipient in "${recipients[@]}"; do
@@ -140,37 +190,34 @@ commit_staged_files() {
   local verb="$2"
   local overwrite="$3"
   local idx target backup
-  local -a backups=() move_args=(-T)
+  local -a move_args=(-T)
   if [[ "$overwrite" != true ]]; then
     move_args+=(--update=none-fail)
   fi
+  tx_backups=()
+  tx_in_progress=true
   for target in "${staged_targets[@]}"; do
     backup=""
     if [[ -e "$target" ]]; then
       backup="$(mktemp "$target.backup.XXXXXX")"
-      staged_files+=("$backup")
+      tx_backups+=("$backup")
       cp -pT -- "$target" "$backup"
+    else
+      tx_backups+=("")
     fi
-    backups+=("$backup")
   done
   for idx in "${!staged_targets[@]}"; do
     if ! mv "${move_args[@]}" -- "${staged_files[$idx]}" "${staged_targets[$idx]}"; then
-      while (( idx > 0 )); do
-        idx=$((idx - 1))
-        target="${staged_targets[$idx]}"
-        backup="${backups[$idx]}"
-        if [[ -z "$backup" ]]; then
-          rm -f -- "$target"
-        elif ! mv -fT -- "$backup" "$target"; then
-          staged_files=()
-          printf 'host-setup-fastmail: rollback failed, restore %s from %s\n' "$target" "$backup" >&2
-          return 1
-        fi
-      done
+      rollback_transaction
       return 1
     fi
+    staged_files[idx]=""
   done
-  cleanup_staged
+  tx_in_progress=false
+  for backup in "${tx_backups[@]}"; do
+    [[ -n "$backup" ]] && rm -f -- "$backup"
+  done
+  tx_backups=()
   staged_files=()
   for target in "${staged_targets[@]}"; do
     printf '%s %s\n' "$verb" "$target"
@@ -229,7 +276,7 @@ run_status() {
   printf 'Runtime notify token: %s\n' "$notify_runtime"
   printf 'Runtime mail token:   %s\n' "$mail_runtime"
 
-  if [[ "$notify_ok" == "true" && "$mail_ok" == "true" ]]; then
+  if [[ "$HOST_ENROLLED" == "true" && "$live_enrolled" == "true" && -d "$rules_dir" && -s "$notify_age" && -s "$mail_age" && "$notify_ok" == "true" && "$mail_ok" == "true" ]]; then
     return 0
   fi
 
@@ -244,6 +291,9 @@ run_status() {
       "$HOST_NAME" "$HOST_NAME" "$enrollment_file"
   elif [[ ! -s "$notify_age" || ! -s "$mail_age" ]]; then
     printf "\nNext: run 'host-setup fastmail' to encrypt both tokens, then 'nh os switch'.\n"
+  elif [[ "$HOST_ENROLLED" != "true" ]]; then
+    printf "\nNext: run 'nh os switch' so this build enrolls %s with the repo Fastmail secrets.\n" \
+      "$HOST_NAME"
   else
     printf "\nNext: run 'nh os switch' to decrypt both tokens to %s and %s.\n" \
       "$NOTIFY_SECRET_PATH" "$MAIL_SECRET_PATH"
@@ -287,18 +337,22 @@ verify_host_identity() {
     else
       key_state="empty"
     fi
-    printf "%s\n%s\n%s\n" "$key_state" "$pub_key" "$key_detail"
+    printf "%s\n%s\n%s\nend\n" "$key_state" "$pub_key" "$key_detail"
   ' _ "$age_keygen_bin" "$AGE_IDENTITY_PATH")"; then
     printf 'host-setup-fastmail: failed to inspect %s as root (sudo cancelled or unavailable).\n' "$AGE_IDENTITY_PATH" >&2
     return 1
   fi
 
-  local key_state="" public_key="" key_detail=""
-  {
-    IFS= read -r key_state || true
-    IFS= read -r public_key || true
-    IFS= read -r key_detail || true
-  } <<<"$probe_out"
+  local key_state="" public_key="" key_detail="" sentinel=""
+  if ! {
+    IFS= read -r key_state
+    IFS= read -r public_key
+    IFS= read -r key_detail
+    IFS= read -r sentinel
+  } <<<"$probe_out" || [[ "$sentinel" != "end" ]]; then
+    printf 'host-setup-fastmail: incomplete root probe output for %s.\n' "$AGE_IDENTITY_PATH" >&2
+    return 1
+  fi
 
   case "$key_state" in
     present) ;;
@@ -323,7 +377,7 @@ run_rekey() {
   local flake_dir="$1"
   local rules_dir="$2"
   local rules_file="$3"
-  local enrollment_json="$4"
+  local enrollment_file="$4"
   local identity_path="$5"
 
   if [[ -n "$identity_path" && ! -r "$identity_path" ]]; then
@@ -341,7 +395,7 @@ run_rekey() {
       printf 'host-setup-fastmail: missing %s to rekey.\n' "$target_path" >&2
       return 1
     fi
-    rekey_recipients[idx]="$(load_recipients "$rules_file" "$local_file" "$enrollment_json")"
+    rekey_recipients[idx]="$(load_recipients "$rules_file" "$local_file" "$enrollment_file")"
   done
 
   local age_bin=""
@@ -372,7 +426,7 @@ run_setup() {
   local rules_file="$3"
   local notify_age="$4"
   local mail_age="$5"
-  local enrollment_json="$6"
+  local enrollment_file="$6"
   local force="$7"
   local scope="$8"
 
@@ -434,7 +488,7 @@ run_setup() {
       printf 'host-setup-fastmail: use --force to overwrite %s\n' "${targets[$idx]}" >&2
       return 1
     fi
-    target_recipients[idx]="$(load_recipients "$rules_file" "${targets[$idx]}" "$enrollment_json")"
+    target_recipients[idx]="$(load_recipients "$rules_file" "${targets[$idx]}" "$enrollment_file")"
   done
 
   for idx in "${!targets[@]}"; do
@@ -455,7 +509,6 @@ run_setup() {
 
   commit_staged_files "$flake_dir" "Encrypted" "$force"
   printf '\nNext:\n  nh os switch\n  host-setup fastmail --status\n'
-  printf '  Disable in-app desktop notifications in Fastmail Desktop so Noctalia stays the single owner.\n'
 }
 
 main() {
@@ -579,7 +632,11 @@ main() {
       return 1
     fi
     if [[ -e "$target" && ! -s "$target" && "$force" != true ]]; then
-      printf 'host-setup-fastmail: empty ciphertext %s requires --force\n' "$target" >&2
+      if [[ "$mode" == "rekey" ]]; then
+        printf "host-setup-fastmail: empty ciphertext %s cannot be rekeyed; run 'host-setup fastmail --force' to re-encrypt tokens.\n" "$target" >&2
+      else
+        printf 'host-setup-fastmail: empty ciphertext %s requires --force\n' "$target" >&2
+      fi
       return 1
     fi
   done
@@ -588,8 +645,8 @@ main() {
   fi
 
   case "$mode" in
-    rekey) run_rekey "$flake_dir" "$rules_dir" "$rules_file" "$enrollment_json" "$identity_path" ;;
-    setup) run_setup "$flake_dir" "$rules_dir" "$rules_file" "$notify_age" "$mail_age" "$enrollment_json" "$force" "$scope" ;;
+    rekey) run_rekey "$flake_dir" "$rules_dir" "$rules_file" "$enrollment_file" "$identity_path" ;;
+    setup) run_setup "$flake_dir" "$rules_dir" "$rules_file" "$notify_age" "$mail_age" "$enrollment_file" "$force" "$scope" ;;
   esac
 }
 

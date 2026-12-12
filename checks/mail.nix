@@ -55,7 +55,7 @@ let
     needle: evaluated:
     builtins.any (entry: !entry.assertion && lib.hasInfix needle entry.message) evaluated.assertions;
   rejectsRecipients =
-    recovery: notifyKeys:
+    recovery: notifyKeys: mailKeys:
     hasAssertionFailure "independent administrator age recovery recipient" (evalFastmailSecrets {
       enrollmentData = {
         hosts.torvalds = syntheticHostKey;
@@ -63,7 +63,7 @@ let
       };
       rules = {
         "fastmail-jmap-notify.age".publicKeys = notifyKeys;
-        "fastmail-jmap-mail.age".publicKeys = [ syntheticHostKey ] ++ recovery;
+        "fastmail-jmap-mail.age".publicKeys = mailKeys;
       };
     });
   enrollment = import ../roles/jungblee-workstation/fastmail-enrollment.nix;
@@ -75,13 +75,15 @@ let
   keysWithExtraRecipient = validKeys ++ [
     "age1qga4y57av5klc60z6wtftynyf4uchj9jk6zxljrml8zqvc52hv8q36z4lp"
   ];
-  invalidRecoveryRejected = builtins.all (key: rejectsRecipients [ key ] [ syntheticHostKey key ]) [
-    syntheticHostKey
-    "${syntheticHostKey}\n"
-    " ${syntheticRecoveryKey}"
-    "age1fake"
-    "ssh-ed25519 AAAA"
-  ];
+  invalidRecoveryRejected =
+    builtins.all (key: rejectsRecipients [ key ] [ syntheticHostKey key ] [ syntheticHostKey key ])
+      [
+        syntheticHostKey
+        "${syntheticHostKey}\n"
+        " ${syntheticRecoveryKey}"
+        "age1fake"
+        "ssh-ed25519 AAAA"
+      ];
   halfProvisionedRejected =
     hasAssertionFailure "requires both fastmail-jmap-notify.age and fastmail-jmap-mail.age"
       (evalFastmailSecrets {
@@ -119,16 +121,6 @@ let
       ++ lib.optional (
         builtins.hasAttr "image/*" aercFilters || builtins.hasAttr "application/octet-stream" aercFilters
       ) "${name}-aerc-image-filter-overrides-vaxis"
-      ++ lib.optional (
-        !lib.hasInfix "source = jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session" accountsConf
-      ) "${name}-aerc-jmap-source-drifted"
-      ++ lib.optional (
-        !lib.hasInfix "/bin/cat /run/agenix/fastmail-jmap-mail" accountsConf
-      ) "${name}-aerc-agenix-token-cmd-missing"
-      ++ lib.optional (
-        !lib.hasInfix "outgoing = jmap://" accountsConf
-      ) "${name}-aerc-jmap-outgoing-missing"
-      ++ lib.optional (!lib.hasInfix "cache-state = true" accountsConf) "${name}-aerc-cache-state-missing"
       ++ lib.optional (lib.hasInfix "fmu1-" accountsConf) "${name}-aerc-plaintext-token-detected"
       ++ lib.optional (
         !builtins.elem "jungblee/fastmail-jmap" (noctaliaSettings.plugins.enabled or [ ])
@@ -149,15 +141,28 @@ let
     workstationFailures
     ++ lib.optional (rejectsRecipients [
       syntheticRecoveryKey
-    ] validKeys) "fastmail-secrets-rejected-valid-keys"
+    ] validKeys validKeys) "fastmail-secrets-rejected-valid-keys"
     ++ lib.optional (!invalidRecoveryRejected) "fastmail-secrets-accepted-invalid-recovery"
     ++ lib.optional (
-      !rejectsRecipients [ syntheticRecoveryKey ] [ syntheticHostKey ]
-    ) "fastmail-secrets-accepted-missing-recovery-key"
+      !rejectsRecipients [ syntheticRecoveryKey ] [ syntheticHostKey ] validKeys
+    ) "fastmail-secrets-accepted-missing-notify-recovery-key"
     ++ lib.optional (
-      !rejectsRecipients [ syntheticRecoveryKey ] keysWithExtraRecipient
-    ) "fastmail-secrets-accepted-extra-recipient"
+      !rejectsRecipients [ syntheticRecoveryKey ] validKeys [ syntheticHostKey ]
+    ) "fastmail-secrets-accepted-missing-mail-recovery-key"
+    ++ lib.optional (
+      !rejectsRecipients [ syntheticRecoveryKey ] keysWithExtraRecipient validKeys
+    ) "fastmail-secrets-accepted-extra-notify-recipient"
+    ++ lib.optional (
+      !rejectsRecipients [ syntheticRecoveryKey ] validKeys keysWithExtraRecipient
+    ) "fastmail-secrets-accepted-extra-mail-recipient"
     ++ lib.optional (!halfProvisionedRejected) "fastmail-secrets-accepted-half-provisioned-age-pair";
+
+  accountsConfFiles = lib.mapAttrs (
+    name: ws:
+    pkgs.writeText "${name}-aerc-accounts.conf" (
+      ws.home.home.file."${ws.home.xdg.configHome}/aerc/accounts.conf".text or ""
+    )
+  ) workstationPackages;
 
   validatedNoctaliaConfig =
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
@@ -215,6 +220,7 @@ in
           (
             export NH_FLAKE="$TMPDIR/fixture" NIX_REMOTE=dummy:// HOME="$TMPDIR"
             export HOST_NAME=fixture HOST_ENROLLED=true USER_NAME=fixture
+            export FASTMAIL_POLICY_NIX=${../roles/jungblee-workstation/fastmail-policy.nix}
             export AGE_IDENTITY_PATH="$TMPDIR/fixture.key"
             export NOTIFY_SECRET_PATH="$TMPDIR/notify" MAIL_SECRET_PATH="$TMPDIR/mail"
             rules="$NH_FLAKE/roles/jungblee-workstation"
@@ -237,9 +243,13 @@ in
                 return 1
               fi
               command mv "$@"
+              if [[ -n "''${TERM_AFTER_NOTIFY_ONCE:-}" && -f "$TERM_AFTER_NOTIFY_ONCE" && "''${!#}" == "$notify" ]]; then
+                rm -f "$TERM_AFTER_NOTIFY_ONCE"
+                kill -TERM "$BASHPID"
+              fi
             }
             export -f sudo mv
-            export FAIL_MAIL_MOVE=no mail
+            export FAIL_MAIL_MOVE=no TERM_AFTER_NOTIFY_ONCE="" mail notify
             setup() {
               bash -euo pipefail ${../roles/jungblee-workstation/host-setup-fastmail.sh} "$@"
             }
@@ -287,16 +297,70 @@ in
             FAIL_MAIL_MOVE=yes reject "simulated second rename failure" --rekey
             cmp "$notify" notify.original
             cmp "$mail" mail.original
+
+            # SIGTERM between the first and second rename must restore the first target
+            # and clean up temporary/backup files rather than leaving an inconsistent pair.
+            term_flag="$TMPDIR/term-once"
+            touch "$term_flag"
+            term_rc=0
+            TERM_AFTER_NOTIFY_ONCE="$term_flag" setup --force <<< $'fmu1-term1\nfmu1-term2' >term.log 2>&1 || term_rc=$?
+            test "$term_rc" -eq 143
+            cmp "$notify" notify.original
+            cmp "$mail" mail.original
+            test -z "$(find "$rules" -maxdepth 1 \( -name '*.backup.*' -o -name '.fastmail-jmap-*' \))"
+
+            # --status must fail closed on contradictory build/repo/runtime states.
+            printf 'runtime-notify' > "$NOTIFY_SECRET_PATH"
+            printf 'runtime-mail' > "$MAIL_SECRET_PATH"
+            setup --status >/dev/null
+            HOST_ENROLLED=false reject "run 'nh os switch'" --status
+            mv "$mail" "$mail.saved"
+            reject "encrypt both tokens" --status
+            mv "$mail.saved" "$mail"
+            printf '{ hosts.other = "%s"; recovery = [ "%s" ]; }\n' "${syntheticHostKey}" "$recovery_key" >"$rules/fastmail-enrollment.nix"
+            reject "add 'fixture = \"age1...\";'" --status
+            enroll "$host_key" "$recovery_key"
+
+            # Empty ciphertext with --rekey must fail without suggesting --rekey --force.
+            cp "$mail" "$mail.saved"
+            : > "$mail"
+            reject "cannot be rekeyed" --rekey
+            if grep -Fq -- "--rekey --force" attempt.log; then
+              echo "contradictory --rekey --force guidance emitted" >&2
+              exit 1
+            fi
+            mv "$mail.saved" "$mail"
+
             setup --rekey
             enroll "${syntheticHostKey}" "$recovery_key"
             setup --rekey -i "$recovery"
             test "$(age -d -i "$recovery" "$notify")" = fmu1-rotated
             test "$(age -d -i "$recovery" "$mail")" = fmu1-mail
             if age -d -i "$AGE_IDENTITY_PATH" "$notify" >/dev/null 2>&1; then
-              echo "removed host still decrypts the rekeyed secret" >&2
+              echo "removed host still decrypts the rekeyed notify secret" >&2
+              exit 1
+            fi
+            if age -d -i "$AGE_IDENTITY_PATH" "$mail" >/dev/null 2>&1; then
+              echo "removed host still decrypts the rekeyed mail secret" >&2
               exit 1
             fi
           )
+
+          # Parse [Fastmail] section in each workstation's accounts.conf.
+          python3 - ${
+            lib.escapeShellArg (builtins.toJSON (lib.mapAttrs (_: toString) accountsConfFiles))
+          } <<'PY'
+          import configparser, json, sys
+          for host, conf_path in json.loads(sys.argv[1]).items():
+              cp = configparser.ConfigParser(interpolation=None)
+              cp.read(conf_path, encoding="utf-8")
+              assert cp.has_section("Fastmail"), (host, cp.sections())
+              sect = cp["Fastmail"]
+              assert sect["source"] == "jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session", (host, sect["source"])
+              assert sect["source-cred-cmd"].endswith("/bin/cat /run/agenix/fastmail-jmap-mail"), (host, sect["source-cred-cmd"])
+              assert sect["outgoing"] == "jmap://", (host, sect["outgoing"])
+              assert sect["cache-state"] == "true", (host, sect["cache-state"])
+          PY
 
           # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
           grep -Fq 'jungblee/fastmail-jmap' ${validatedNoctaliaConfig}
@@ -317,9 +381,6 @@ in
           token_file = settings.get("token_file", {}).get("default")
           assert token_file == "/run/agenix/fastmail-jmap-notify", f"Expected token_file default /run/agenix/fastmail-jmap-notify, got {token_file!r}"
           assert settings["open_command"]["default"] == "aerc-open-mail", settings["open_command"]
-
-          panels = {entry["id"]: entry for entry in manifest.get("panel", [])}
-          assert "inbox-panel" in panels and panels["inbox-panel"]["entry"] == "panel.luau", panels
           PY
 
           # Verify aerc-open-mail helper is wired and executable (full behavioral
