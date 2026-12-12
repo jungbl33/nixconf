@@ -290,7 +290,7 @@ def t3-connect-status-observation [name: string, state_dir: string] {
 def jj-publication-signing-observation [extra_configs: list<string>] {
   # Query outside the repository so this observation cannot snapshot it.
   let key = "revsets.git-sign-on-push"
-  let expected = "~signed() & mine()"
+  let expected = '~signed() & mine() & (::bookmarks(exact:"main") | ::bookmarks(exact:"master") | ::bookmarks(exact:"trunk") | bookmarks())'
   let result = (do { cd /tmp; ^jj ...$extra_configs config get $key | complete })
   if $result.exit_code != 0 {
     observation "JJ publication signing" "UNPROVEN" (command-detail $result)

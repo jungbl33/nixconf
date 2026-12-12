@@ -358,9 +358,12 @@ local commits drop signatures during rewriting, and `jj git push` signs the
 outgoing mutable commits as the publication boundary. Use `jj git push` rather
 than a direct `git push`, which cannot enforce Jujutsu's sign-on-push policy.
 
-All four hosts configure `revsets.git-sign-on-push = "~signed() & mine()"` to
-select unsigned outgoing mutable commits authored by this user while keeping
-`signing.behavior = "drop"` for local edits. The
+All four hosts configure
+`revsets.git-sign-on-push = '~signed() & mine() & (::bookmarks(exact:"main") | ::bookmarks(exact:"master") | ::bookmarks(exact:"trunk") | bookmarks())'`
+to sign unsigned outgoing mutable commits on primary branches (`main`, `master`,
+`trunk`) and any pushed bookmark tips authored by this user while keeping
+`signing.behavior = "drop"` for local edits and avoiding re-signing deep
+unmerged topic stacks on push. The
 [upstream migration](https://github.com/jj-vcs/jj/blob/v0.47.1/CHANGELOG.md)
 defines the revset form introduced in jj 0.47.1.
 

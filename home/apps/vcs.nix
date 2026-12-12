@@ -77,7 +77,9 @@ in
           ];
         };
 
-        revsets.git-sign-on-push = "~signed() & mine()";
+        # Sign every unsigned outgoing commit on main/master/trunk plus any
+        # pushed bookmark tip, without re-signing deep unmerged topic stacks.
+        revsets.git-sign-on-push = ''~signed() & mine() & (::bookmarks(exact:"main") | ::bookmarks(exact:"master") | ::bookmarks(exact:"trunk") | bookmarks())'';
       };
     };
 

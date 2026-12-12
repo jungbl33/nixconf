@@ -58,9 +58,10 @@ def test-jj-and-file-guards [] {
   let fail = (observation "fail" "FAIL" "fixture")
   let unproven = (observation "unproven" "UNPROVEN" "fixture")
 
-  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed() & mine()\"" "--config" "git.sign-on-push=false"]).status "PASS" "jj signing pass"
+  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push='~signed() & mine() & (::bookmarks(exact:\"main\") | ::bookmarks(exact:\"master\") | ::bookmarks(exact:\"trunk\") | bookmarks())'" "--config" "git.sign-on-push=false"]).status "PASS" "jj signing pass"
   assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"none()\"" "--config" "git.sign-on-push=true"]).status "FAIL" "jj signing disabled fail"
   assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed()\""]).status "FAIL" "jj signing broadened fail"
+  assert-eq (jj-publication-signing-observation ["--config" "revsets.git-sign-on-push=\"~signed() & mine()\""]).status "FAIL" "jj signing unmerged history fail"
   assert-eq (jj-publication-signing-observation ["--config-file" "/nonexistent/nixconf-jj-config"]).status "UNPROVEN" "jj signing unreadable unproven"
 
   assert-eq (guarded-runtime-file-state $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "broken link unsafe"
