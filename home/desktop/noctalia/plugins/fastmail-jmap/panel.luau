@@ -2,8 +2,7 @@
 
 local protocol = require("./lib/protocol.luau")
 
-local unreadEmails = noctalia.state.get("unread_emails")
-local unreadCount = noctalia.state.get("unread_count")
+local inbox = noctalia.state.get("inbox") or {}
 local status = noctalia.state.get("status") or "starting"
 local account = noctalia.state.get("account") or noctalia.getConfig("account") or protocol.DEFAULT_ACCOUNT
 local emailBody = noctalia.state.get("email_body")
@@ -32,22 +31,18 @@ local function formatDetailTimestamp(iso)
 	return noctalia.formatTime("%Y-%m-%d %H:%M", ts)
 end
 
-local function openInAerc(emailId)
-	local cmd = protocol.trim(noctalia.getConfig("open_command"))
-	if cmd == "" then
-		cmd = protocol.DEFAULT_OPEN_COMMAND
+local function openInAerc(emailId, generation)
+	if generation == inbox.generation and protocol.openInClient(noctalia, emailId) then
+		panel.close()
 	end
-	if type(emailId) == "string" and emailId ~= "" then
-		noctalia.runAsync({ cmd, emailId })
-	else
-		noctalia.runAsync({ cmd })
-	end
-	panel.close()
 end
 
 local render
 
-local function selectEmail(email)
+local function selectEmail(email, generation)
+	if generation ~= inbox.generation or not protocol.isId(email.id) then
+		return
+	end
 	selectedEmail = email
 	hoveredId = nil
 	-- Clear a stale error state for this email so the detail view shows loading
@@ -58,6 +53,7 @@ local function selectEmail(email)
 	lastBodyRequestAt = math.max(lastBodyRequestAt + 1, noctalia.nowMs())
 	noctalia.state.set("body_request", {
 		id = email.id,
+		generation = generation,
 		requestedAt = lastBodyRequestAt,
 	})
 	render()
@@ -79,7 +75,7 @@ function onSyncClicked()
 end
 
 function onOpenAercClicked()
-	openInAerc(nil)
+	openInAerc(nil, inbox.generation)
 end
 
 function onBackClicked()
@@ -89,9 +85,9 @@ function onBackClicked()
 end
 
 local function statusSubtitle()
-	local base = if type(unreadCount) ~= "number"
+	local base = if type(inbox.count) ~= "number"
 		then "Syncing…"
-		elseif unreadCount > 0 then tostring(unreadCount) .. " unread"
+		elseif inbox.count > 0 then tostring(inbox.count) .. " unread"
 		else "All caught up"
 	if status == "connected" then
 		return base
@@ -100,8 +96,9 @@ local function statusSubtitle()
 end
 
 local function renderListView()
-	local list = type(unreadEmails) == "table" and unreadEmails or {}
-	local count = type(unreadCount) == "number" and unreadCount or #list
+	local generation = inbox.generation
+	local list = type(inbox.emails) == "table" and inbox.emails or {}
+	local count = type(inbox.count) == "number" and inbox.count or #list
 
 	local header = ui.row({ gap = 8, align = "center" }, {
 		ui.glyph({ name = "mail", size = 18, color = "primary" }),
@@ -131,12 +128,12 @@ local function renderListView()
 		local emptyGlyph = "mail-check"
 		local emptyTitle = "No unread mail"
 		local emptySubtitle = tostring(account)
-		if type(unreadCount) ~= "number" then
+		if type(inbox.count) ~= "number" then
 			emptyGlyph = "refresh"
 			emptyTitle = "Syncing inbox…"
-		elseif unreadCount > 0 then
+		elseif inbox.count > 0 then
 			emptyGlyph = "mail"
-			emptyTitle = tostring(unreadCount) .. " unread in Inbox"
+			emptyTitle = tostring(inbox.count) .. " unread in Inbox"
 			emptySubtitle = "Sync or open aerc to view messages"
 		end
 		return ui.column({ gap = 10, padding = 4 }, {
@@ -179,7 +176,7 @@ local function renderListView()
 					controlSize = "sm",
 					tooltip = "Open in aerc",
 					onClick = function()
-						openInAerc(email.id)
+						openInAerc(email.id, generation)
 					end,
 				}),
 			}),
@@ -212,7 +209,7 @@ local function renderListView()
 				fill = isHovered and "surface_container_high" or "surface_container",
 				onHover = "onRowHover",
 				onClick = function()
-					selectEmail(email)
+					selectEmail(email, generation)
 				end,
 			}, children)
 		)
@@ -240,8 +237,10 @@ local function renderListView()
 end
 
 local function renderDetailView()
+	local generation = inbox.generation
 	local email = selectedEmail
-	local matchingBody = (type(emailBody) == "table" and emailBody.id == email.id) and emailBody or nil
+	local matchingBody = type(emailBody) == "table" and emailBody.id == email.id
+		and emailBody.generation == generation and emailBody or nil
 
 	local senderText = (matchingBody and matchingBody.sender) or email.sender or "Fastmail"
 	local subjectText = (matchingBody and matchingBody.subject) or email.subject or "(No subject)"
@@ -272,7 +271,7 @@ local function renderDetailView()
 			variant = "primary",
 			controlSize = "sm",
 			onClick = function()
-				openInAerc(email.id)
+				openInAerc(email.id, generation)
 			end,
 		}),
 	})
@@ -360,13 +359,13 @@ render = function()
 	end
 end
 
-noctalia.state.watch("unread_emails", function(value)
-	unreadEmails = value
-	render()
-end)
-
-noctalia.state.watch("unread_count", function(value)
-	unreadCount = value
+noctalia.state.watch("inbox", function(value)
+	if inbox.generation ~= value.generation then
+		selectedEmail = nil
+		hoveredId = nil
+		emailBody = nil
+	end
+	inbox = value
 	render()
 end)
 
@@ -383,6 +382,9 @@ noctalia.state.watch("account", function(value)
 end)
 
 noctalia.state.watch("email_body", function(value)
+	if type(value) ~= "table" or value.generation ~= inbox.generation then
+		return
+	end
 	emailBody = value
 	if selectedEmail ~= nil then
 		render()
@@ -391,18 +393,17 @@ end)
 
 function onOpen(context)
 	isOpen = true
-	unreadEmails = noctalia.state.get("unread_emails")
-	unreadCount = noctalia.state.get("unread_count")
+	inbox = noctalia.state.get("inbox") or {}
 	status = noctalia.state.get("status") or status
 	account = noctalia.state.get("account") or account
 	emailBody = noctalia.state.get("email_body")
 	hoveredId = nil
 	selectedEmail = nil
 
-	if type(context) == "string" and context ~= "" and type(unreadEmails) == "table" then
-		for _, item in ipairs(unreadEmails) do
+	if type(context) == "string" and context ~= "" and type(inbox.emails) == "table" then
+		for _, item in ipairs(inbox.emails) do
 			if item.id == context then
-				selectEmail(item)
+				selectEmail(item, inbox.generation)
 				return
 			end
 		end

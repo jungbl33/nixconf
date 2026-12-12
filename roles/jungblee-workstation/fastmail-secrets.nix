@@ -18,6 +18,8 @@ let
   hasMailFile = builtins.pathExists mailFile;
   hostNames = builtins.attrNames enrollmentData.hosts;
   hostKeys = builtins.attrValues enrollmentData.hosts;
+  recoveryKeys = enrollmentData.recovery or [ ];
+  isRecipient = key: builtins.isString key && builtins.match "age1[02-9ac-hj-np-z]{58}" key != null;
   notifyRecipients = rules."fastmail-jmap-notify.age".publicKeys or [ ];
   mailRecipients = rules."fastmail-jmap-mail.age".publicKeys or [ ];
   hostEnrolled = hasNotifyFile && hasMailFile && builtins.elem hostName hostNames;
@@ -28,12 +30,14 @@ let
     mode = "0400";
   };
   hasIndependentRecovery =
-    keys: recipients:
-    builtins.isList recipients
-    && builtins.all (k: builtins.isString k && lib.hasPrefix "age1" k) keys
-    && builtins.all (k: builtins.isString k && lib.hasPrefix "age1" k) recipients
-    && builtins.all (k: builtins.elem k recipients) keys
-    && builtins.any (k: !(builtins.elem k keys)) recipients;
+    recipients:
+    builtins.isList recoveryKeys
+    && recoveryKeys != [ ]
+    && builtins.all (key: !(builtins.elem key hostKeys)) recoveryKeys
+    && builtins.isList recipients
+    && builtins.all isRecipient recipients
+    && lib.subtractLists recipients (hostKeys ++ recoveryKeys) == [ ]
+    && lib.subtractLists (hostKeys ++ recoveryKeys) recipients == [ ];
   hostSetupFastmail = pkgs.writeShellApplication {
     name = "host-setup-fastmail";
     runtimeInputs = [
@@ -79,8 +83,7 @@ in
       message = "Fastmail JMAP agenix enrollment requires both fastmail-jmap-notify.age and fastmail-jmap-mail.age (found only one).";
     }
     {
-      assertion =
-        hasIndependentRecovery hostKeys notifyRecipients && hasIndependentRecovery hostKeys mailRecipients;
+      assertion = hasIndependentRecovery notifyRecipients && hasIndependentRecovery mailRecipients;
       message = "Fastmail JMAP agenix enrollment requires every enrolled host key plus an independent administrator age recovery recipient (all recipients must be age1 public keys).";
     }
   ];

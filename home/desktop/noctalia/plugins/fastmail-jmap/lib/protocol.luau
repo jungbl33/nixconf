@@ -37,16 +37,22 @@ function P.trim(s)
 	if type(s) ~= "string" then
 		return ""
 	end
-	return (string.gsub(s, "^%s*(.-)%s*$", "%1"))
+	local first = string.find(s, "%S")
+	if first == nil then
+		return ""
+	end
+	local last = #s
+	while last > first and string.match(s, "^%s", last) do
+		last -= 1
+	end
+	return string.sub(s, first, last)
 end
 
 function P.collapseWhitespace(s)
 	if type(s) ~= "string" then
 		return ""
 	end
-	local cleaned = string.gsub(s, "[\r\n\t]+", " ")
-	cleaned = string.gsub(cleaned, "%s+", " ")
-	return P.trim(cleaned)
+	return P.trim(string.gsub(s, "%s+", " "))
 end
 
 function P.nonEmptyString(v)
@@ -54,6 +60,72 @@ function P.nonEmptyString(v)
 		return v
 	end
 	return nil
+end
+
+function P.isId(value)
+	return type(value) == "string" and #value <= 255 and string.match(value, "^[A-Za-z0-9_%-]+$") ~= nil
+end
+
+function P.openInClient(host, id)
+	if type(host.runAsync) ~= "function" or (id ~= nil and not P.isId(id)) then
+		return false
+	end
+	local command = P.nonEmptyString(P.trim(host.getConfig("open_command"))) or P.DEFAULT_OPEN_COMMAND
+	local args = { command }
+	if id ~= nil then
+		if string.sub(id, 1, 1) == "-" then
+			table.insert(args, "--")
+		end
+		table.insert(args, id)
+	end
+	return host.runAsync(args) == true
+end
+
+local function validIpv6(address)
+	local compressed = string.find(address, "::", 1, true)
+	if string.find(address, ":::", 1, true) or (compressed and string.find(address, "::", compressed + 2, true))
+		or string.match(address, "^:[^:]") or string.match(address, "[^:]:$") then
+		return false
+	end
+	local groups = 0
+	for group in string.gmatch(address, "[^:]+") do
+		if #group > 4 or not string.match(group, "^%x+$") then
+			return false
+		end
+		groups += 1
+	end
+	return (compressed ~= nil and groups < 8) or (compressed == nil and groups == 8)
+end
+
+-- Reject userinfo, escapes and ambiguous separators before handing a
+-- bearer token to HTTP. Allow a numeric port on DNS names and IP literals.
+function P.isHttpsUrl(url)
+	if type(url) ~= "string" or string.find(url, "[%s%c\\#]") then
+		return false
+	end
+	local authority = string.match(url, "^https://([^/?]+)")
+	if not authority then
+		return false
+	end
+	local name, port = string.match(authority, "^(.+):(%d+)$")
+	if port and (tonumber(port) < 1 or tonumber(port) > 65535) then
+		return false
+	end
+	name = name or authority
+	local literal = string.match(name, "^%[(.+)%]$")
+	if literal then
+		return validIpv6(literal)
+	end
+	if #name > 253 or string.find(name, "[^A-Za-z0-9.%-]") or string.find(name, "..", 1, true)
+		or string.sub(name, 1, 1) == "." then
+		return false
+	end
+	for label in string.gmatch(name, "[^.]+") do
+		if #label > 63 or string.sub(label, 1, 1) == "-" or string.sub(label, -1) == "-" then
+			return false
+		end
+	end
+	return true
 end
 
 function P.parseIsoTimestamp(iso)
@@ -95,8 +167,6 @@ function P.parseIsoTimestamp(iso)
 	return base - offsetSec
 end
 
--- Replace malformed UTF-8 sequences bytewise before truncation or D-Bus delivery
--- so GLib/notify-send cannot wedge on an invalid UTF-8 payload.
 function P.sanitizeUtf8(s)
 	if utf8.len(s) ~= nil then
 		return s
@@ -202,50 +272,29 @@ function P.formatEmailListItem(email)
 	}
 end
 
-function P.buildUnreadEmailList(orderedIds, emailList, maxItems)
-	local cap = math.max(1, math.floor(maxItems or P.MAX_INBOX_ITEMS))
+local function isUnreadInInbox(email, inboxId)
+	return type(email) == "table" and P.isId(email.id)
+		and type(email.mailboxIds) == "table" and email.mailboxIds[inboxId] == true
+		and type(email.keywords) == "table" and email.keywords["$seen"] ~= true
+end
+
+function P.buildUnreadEmailList(orderedIds, emailList, inboxId)
 	local byId = {}
-	if type(emailList) == "table" then
-		for _, email in ipairs(emailList) do
-			if type(email) == "table" and type(email.id) == "string" and email.id ~= "" then
-				local isSeen = type(email.keywords) == "table" and email.keywords["$seen"] == true
-				if not isSeen then
-					byId[email.id] = email
-				end
-			end
+	for _, email in ipairs(emailList) do
+		if isUnreadInInbox(email, inboxId) then
+			byId[email.id] = email
 		end
 	end
-
 	local items = {}
-	local seenIds = {}
-	if type(orderedIds) == "table" and #orderedIds > 0 then
-		for _, id in ipairs(orderedIds) do
-			local email = byId[id]
-			if email ~= nil and not seenIds[id] then
-				seenIds[id] = true
-				table.insert(items, P.formatEmailListItem(email))
-				if #items >= cap then
-					break
-				end
+	for _, id in ipairs(orderedIds) do
+		local email = byId[id]
+		if email ~= nil then
+			table.insert(items, P.formatEmailListItem(email))
+			byId[id] = nil
+			if #items == P.MAX_INBOX_ITEMS then
+				break
 			end
 		end
-		return items
-	end
-
-	local fallback = {}
-	for _, email in pairs(byId) do
-		table.insert(fallback, email)
-	end
-	table.sort(fallback, function(a, b)
-		local ra = tostring(a.receivedAt or "")
-		local rb = tostring(b.receivedAt or "")
-		if ra ~= rb then
-			return ra > rb
-		end
-		return tostring(a.id or "") < tostring(b.id or "")
-	end)
-	for i = 1, math.min(#fallback, cap) do
-		table.insert(items, P.formatEmailListItem(fallback[i]))
 	end
 	return items
 end
@@ -338,7 +387,7 @@ local function extractPartTexts(parts, bodyValues, stripHtml)
 			end
 		end
 	end
-	return P.trim(table.concat(chunks, "\n\n"))
+	return table.concat(chunks, "\n\n")
 end
 
 function P.extractEmailBodyText(email)
@@ -358,27 +407,35 @@ function P.extractEmailBodyText(email)
 	return P.truncate(bodyText, P.MAX_BODY_CHARS)
 end
 
+-- JMAP UTCDate uses a trailing Z with optional fractional seconds. Drop
+-- the suffix and insignificant zeroes so whole seconds sort before fractions.
+local function receivedKey(email)
+	local timestamp = type(email.receivedAt) == "string" and email.receivedAt or ""
+	local seconds, fraction = string.match(timestamp, "^([^.Z]+)%.(%d+)Z$")
+	if not seconds then
+		return (string.gsub(timestamp, "Z$", "."))
+	end
+	local last = #fraction
+	while last > 0 and string.byte(fraction, last) == 48 do
+		last -= 1
+	end
+	return seconds .. "." .. string.sub(fraction, 1, last)
+end
+
 function P.filterNotifiableEmails(emails, inboxId, notifiedSet)
 	local matches = {}
-	if type(emails) ~= "table" or type(inboxId) ~= "string" or inboxId == "" then
-		return matches
-	end
+	local keys = {}
 	for _, email in ipairs(emails) do
-		if type(email) == "table" and type(email.id) == "string" and email.id ~= "" then
-			local inInbox = type(email.mailboxIds) == "table" and email.mailboxIds[inboxId] == true
-			local isSeen = type(email.keywords) == "table" and email.keywords["$seen"] == true
-			if inInbox and not isSeen and not notifiedSet[email.id] then
-				table.insert(matches, email)
-			end
+		if isUnreadInInbox(email, inboxId) and not notifiedSet[email.id] and not keys[email.id] then
+			keys[email.id] = receivedKey(email)
+			table.insert(matches, email)
 		end
 	end
 	table.sort(matches, function(a, b)
-		local ra = tostring(a.receivedAt or "")
-		local rb = tostring(b.receivedAt or "")
-		if ra ~= rb then
-			return ra < rb
+		if keys[a.id] ~= keys[b.id] then
+			return keys[a.id] < keys[b.id]
 		end
-		return tostring(a.id or "") < tostring(b.id or "")
+		return a.id < b.id
 	end)
 	return matches
 end
@@ -444,7 +501,7 @@ local function findInboxId(mailboxes)
 		return nil
 	end
 	for _, mb in ipairs(mailboxes) do
-		if type(mb) == "table" and mb.role == "inbox" and P.nonEmptyString(mb.id) ~= nil then
+		if type(mb) == "table" and mb.role == "inbox" and P.isId(mb.id) then
 			return mb.id
 		end
 	end
@@ -453,7 +510,7 @@ local function findInboxId(mailboxes)
 			type(mb) == "table"
 			and type(mb.name) == "string"
 			and string.lower(mb.name) == "inbox"
-			and P.nonEmptyString(mb.id) ~= nil
+			and P.isId(mb.id)
 		then
 			return mb.id
 		end
@@ -506,8 +563,24 @@ function P.mailboxGetCall(accountId)
 	}
 end
 
-function P.unreadEmailsFetchCalls(accountId, inboxId, limit)
-	return unreadEmailsFetchPair(accountId, inboxId, limit, "q", "g")
+function P.unreadEmailsFetchCalls(accountId, inboxId, limit, position)
+	local page = unreadEmailsFetchPair(accountId, inboxId, limit, "q", "g")
+	page[1][2].position = position
+	if position > 0 then
+		return page
+	end
+	-- A result reference supplies an actual JSON array even for an empty
+	-- mailbox. The host encoder can serialize an empty Luau table as {}.
+	return {
+		{ "Email/query", { accountId = accountId, limit = 1 }, "probe" },
+		{ "Email/get", {
+			accountId = accountId,
+			["#ids"] = { resultOf = "probe", name = "Email/query", path = "/ids" },
+			properties = { "id" },
+		}, "before" },
+		page[1],
+		page[2],
+	}
 end
 
 function P.emailChangesFetchCalls(accountId, inboxId, sinceState, maxChanges)
@@ -567,34 +640,81 @@ function P.parseMailboxInboxResponse(methodResponses)
 	return inboxId, nil
 end
 
-function P.parseUnreadEmailsResponse(methodResponses)
-	local qName, qData = findMethodResponse(methodResponses, "q")
-	local gName, gData = findMethodResponse(methodResponses, "g")
-	local state = type(gData) == "table" and P.nonEmptyString(gData.state) or nil
-	if
-		qName ~= "Email/query"
-		or type(qData) ~= "table"
-		or gName ~= "Email/get"
-		or state == nil
-		or type(gData.list) ~= "table"
-	then
-		return nil, nil, "invalid unread Email/get response"
+local function isArray(values)
+	if type(values) ~= "table" then
+		return false
 	end
-	return qData, gData, nil
+	local count = 0
+	for key in pairs(values) do
+		count += 1
+		if type(key) ~= "number" or key < 1 or key > #values or key % 1 ~= 0 then
+			return false
+		end
+	end
+	return count == #values
+end
+
+-- A successful Email/get must account for each requested id exactly once.
+local function coversIds(ids, result)
+	if not isArray(ids) or type(result) ~= "table" or not isArray(result.list)
+		or (result.notFound ~= nil and not isArray(result.notFound)) then
+		return false
+	end
+	local missing = {}
+	for _, id in ipairs(ids) do
+		if not P.isId(id) or missing[id] then
+			return false
+		end
+		missing[id] = true
+	end
+	for _, email in ipairs(result.list) do
+		if type(email) ~= "table" or not missing[email.id] then
+			return false
+		end
+		missing[email.id] = nil
+	end
+	for _, id in ipairs(result.notFound or {}) do
+		if not missing[id] then
+			return false
+		end
+		missing[id] = nil
+	end
+	return next(missing) == nil
+end
+
+local function parseUnreadPair(responses, queryId, getId)
+	local qName, query = findMethodResponse(responses, queryId)
+	local gName, result = findMethodResponse(responses, getId)
+	if qName ~= "Email/query" or type(query) ~= "table" or gName ~= "Email/get"
+		or not coversIds(query.ids, result) or type(query.total) ~= "number"
+		or query.total % 1 ~= 0 or query.total < #query.ids then
+		return nil
+	end
+	return query, result
+end
+
+function P.parseUnreadEmailsResponse(methodResponses, position)
+	local query, result = parseUnreadPair(methodResponses, "q", "g")
+	if query == nil or type(position) ~= "number" or not P.nonEmptyString(result.state) or not P.nonEmptyString(query.queryState)
+		or query.position ~= position or position + #query.ids > query.total
+		or (#query.ids == 0 and position < query.total) then
+		return nil, nil, "invalid unread page"
+	end
+	local before
+	if position == 0 then
+		local name, probe = findMethodResponse(methodResponses, "before")
+		before = name == "Email/get" and type(probe) == "table" and P.nonEmptyString(probe.state)
+		if not before then
+			return nil, nil, "missing pre-scan Email state"
+		end
+	end
+	return query, result, nil, before
 end
 
 function P.parseEmailChangesResponse(methodResponses)
 	local cName, cData = findMethodResponse(methodResponses, "c")
-	local uName, uData = findMethodResponse(methodResponses, "u")
-	local ugName, ugData = findMethodResponse(methodResponses, "ug")
-	local unreadSnapshot = nil
-	if uName == "Email/query" and type(uData) == "table" then
-		unreadSnapshot = {
-			query = uData,
-			list = (ugName == "Email/get" and type(ugData) == "table" and type(ugData.list) == "table") and ugData.list
-				or nil,
-		}
-	end
+	local query, result = parseUnreadPair(methodResponses, "u", "ug")
+	local unreadSnapshot = query and { query = query, list = result.list }
 
 	if cName == "error" and type(cData) == "table" and cData.type == "cannotCalculateChanges" then
 		return {
@@ -604,13 +724,13 @@ function P.parseEmailChangesResponse(methodResponses)
 	end
 
 	local newState = type(cData) == "table" and P.nonEmptyString(cData.newState) or nil
-	if cName ~= "Email/changes" or newState == nil then
+	if cName ~= "Email/changes" or newState == nil or type(cData.hasMoreChanges) ~= "boolean" then
 		return nil, "unexpected Email/changes response: " .. tostring(cName), unreadSnapshot
 	end
 
 	local gName, gData = findMethodResponse(methodResponses, "g")
-	if gName ~= "Email/get" or type(gData) ~= "table" or type(gData.list) ~= "table" then
-		return nil, "unexpected Email/get response: " .. tostring(gName), unreadSnapshot
+	if gName ~= "Email/get" or not coversIds(cData.created, gData) then
+		return nil, "incomplete Email/get response: " .. tostring(gName), unreadSnapshot
 	end
 
 	return {
@@ -628,7 +748,7 @@ function P.parseEmailBodyResponse(methodResponses, emailId)
 		return nil, "unexpected Email/get body response"
 	end
 	local emailObj = gData.list[1]
-	if type(emailObj) ~= "table" then
+	if not P.isId(emailId) or type(emailObj) ~= "table" or emailObj.id ~= emailId or #gData.list ~= 1 then
 		return nil, "message not found"
 	end
 	local subject = P.collapseWhitespace(emailObj.subject or "")
@@ -646,28 +766,19 @@ function P.parseEmailBodyResponse(methodResponses, emailId)
 	}, nil
 end
 
-function P.extractUnreadTotal(qData)
-	if type(qData) ~= "table" then
-		return nil
-	end
-	if type(qData.total) == "number" then
-		return qData.total
-	end
-	if type(qData.ids) == "table" then
-		return #qData.ids
-	end
-	return nil
-end
-
-function P.parseSession(decoded)
+function P.parseSession(decoded, pingSeconds)
 	if type(decoded) ~= "table" then
 		return nil
 	end
-	local apiUrl = P.nonEmptyString(P.trim(decoded.apiUrl))
-	local eventSourceUrl = P.nonEmptyString(P.trim(decoded.eventSourceUrl))
+	local apiUrl = decoded.apiUrl
+	local template = decoded.eventSourceUrl
+	if type(template) ~= "string" or not P.isHttpsUrl((string.gsub(template, "{%?", "?"))) then
+		return nil
+	end
+	local eventSourceUrl = P.expandEventSourceUrl(template, pingSeconds)
 	local primaryAccounts = type(decoded.primaryAccounts) == "table" and decoded.primaryAccounts
 	local accountId = primaryAccounts and P.nonEmptyString(primaryAccounts[P.JMAP_MAIL]) or nil
-	if apiUrl == nil or eventSourceUrl == nil or accountId == nil then
+	if not P.isHttpsUrl(apiUrl) or not P.isHttpsUrl(eventSourceUrl) or not P.isId(accountId) then
 		return nil
 	end
 	return {

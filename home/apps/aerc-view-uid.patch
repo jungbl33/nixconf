@@ -1,3 +1,65 @@
+--- a/lib/ipc/receive.go
++++ b/lib/ipc/receive.go
+@@ -10,6 +10,7 @@
+ 	"time"
+ 
+ 	"git.sr.ht/~rjarry/aerc/lib/log"
++	"git.sr.ht/~rjarry/aerc/lib/ui"
+ 	"git.sr.ht/~rjarry/aerc/lib/xdg"
+ )
+ 
+@@ -96,8 +97,16 @@
+ }
+ 
+ func (as *AercServer) handleMessage(req *Request) *Response {
+-	err := as.handler.Command(req.Arguments)
+-	if err != nil {
++	if len(req.Arguments) == 0 {
++		return &Response{} // ping
++	}
++	// Only the socket goroutine needs this handoff. Startup and interactive
++	// commands already run on the UI loop.
++	result := make(chan error, 1)
++	ui.QueueFunc(func() {
++		result <- as.handler.Command(req.Arguments)
++	})
++	if err := <-result; err != nil {
+ 		return &Response{Error: err.Error()}
+ 	}
+ 	return &Response{}
+--- /dev/null
++++ b/lib/ipc/receive_ui_test.go
+@@ -0,0 +1,30 @@
++package ipc
++
++import (
++	"errors"
++	"testing"
++	"time"
++
++	"git.sr.ht/~rjarry/aerc/lib/ui"
++)
++
++type unreadyStore struct{}
++
++func (unreadyStore) Command([]string) error { return errors.New("message store not ready") }
++
++func TestIPCWaitsForUIResult(t *testing.T) {
++	server := AercServer{handler: unreadyStore{}}
++	reply := make(chan *Response, 1)
++	go func() { reply <- server.handleMessage(&Request{Arguments: []string{":view-uid", "M1"}}) }()
++	select {
++	case cb := <-ui.Callbacks:
++		cb()
++	case <-reply:
++		t.Fatal("acknowledged before UI dispatch")
++	case <-time.After(time.Second):
++		t.Fatal("no UI callback")
++	}
++	if got := (<-reply).Error; got != "message store not ready" {
++		t.Fatalf("unexpected IPC response %q", got)
++	}
++}
 --- a/commands/account/view.go
 +++ b/commands/account/view.go
 @@ -2,6 +2,7 @@
@@ -36,7 +98,7 @@
  }
  
  func (ViewMessage) Description() string {
-@@ -46,17 +58,125 @@
+@@ -46,17 +58,123 @@
  	if msg == nil {
  		return nil
  	}
@@ -76,68 +138,66 @@
 +	if v.Uid == "" {
 +		return errors.New("uid is required")
 +	}
-+	if acct.Store() == nil || acct.Directories() == nil {
-+		return errors.New("message store not ready")
-+	}
-+
-+	uid := models.UID(v.Uid)
 +	folder := v.Folder
 +	if folder == "" {
 +		folder = acct.AccountConfig().Default
 +	}
++	store, err := viewStore(acct.Store(), acct.Directories(), folder)
++	if err != nil {
++		return err
++	}
 +
-+	ui.QueueFunc(func() {
-+		resolvedFolder := folder
-+		if resolvedFolder == "" {
-+			resolvedFolder = acct.SelectedDirectory()
-+		}
-+		var store *lib.MessageStore
-+		if resolvedFolder != "" {
-+			store, _ = acct.Directories().MsgStore(resolvedFolder)
-+		}
-+		if store == nil {
-+			store = acct.Store()
-+		}
-+		if store == nil {
-+			app.PushError("message store not ready")
-+			return
-+		}
++	uid := models.UID(v.Uid)
++	if msg, ok := store.Messages[uid]; ok && msg != nil && msg.Envelope != nil {
++		openMessageViewer(acct, store, store.Name, msg, v.Peek, v.Background)
++		return nil
++	}
 +
-+		if msg, ok := store.Messages[uid]; ok && msg != nil && msg.Envelope != nil {
-+			openMessageViewer(acct, store, store.Name, msg, v.Peek, v.Background)
-+			ui.Invalidate()
-+			return
-+		}
-+
-+		var fetched *models.MessageInfo
-+		acct.Worker().PostAction(context.Background(), &types.FetchMessageHeaders{
-+			Uids:      []models.UID{uid},
-+			Directory: store.Name,
-+		}, func(resp types.WorkerMessage) {
-+			switch r := resp.(type) {
-+			case *types.MessageInfo:
-+				if r.Info != nil && r.Info.Uid == uid {
-+					fetched = r.Info
-+				}
-+			case *types.Error:
-+				app.PushError(r.Error.Error())
-+				ui.Invalidate()
-+			case *types.Done:
-+				target := store.Messages[uid]
-+				if target == nil || target.Envelope == nil {
-+					target = fetched
-+				}
-+				if target == nil || target.Envelope == nil {
-+					app.PushError("message not found: " + string(uid))
-+					ui.Invalidate()
-+					return
-+				}
-+				openMessageViewer(acct, store, store.Name, target, v.Peek, v.Background)
-+				ui.Invalidate()
++	var fetched *models.MessageInfo
++	acct.Worker().PostAction(context.Background(), &types.FetchMessageHeaders{
++		Uids:      []models.UID{uid},
++		Directory: store.Name,
++	}, func(resp types.WorkerMessage) {
++		switch r := resp.(type) {
++		case *types.MessageInfo:
++			if r.Info != nil && r.Info.Uid == uid {
++				fetched = r.Info
 +			}
-+		})
++		case *types.Error:
++			app.PushError(r.Error.Error())
++			ui.Invalidate()
++		case *types.Done:
++			target := store.Messages[uid]
++			if target == nil || target.Envelope == nil {
++				target = fetched
++			}
++			if target == nil || target.Envelope == nil {
++				app.PushError("message not found: " + string(uid))
++				ui.Invalidate()
++				return
++			}
++			openMessageViewer(acct, store, store.Name, target, v.Peek, v.Background)
++			ui.Invalidate()
++		}
 +	})
 +	return nil
++}
++
++func viewStore(current *lib.MessageStore, dirs app.DirectoryLister, folder string) (*lib.MessageStore, error) {
++	if current == nil || dirs == nil {
++		return nil, errors.New("message store not ready")
++	}
++	if folder == "" {
++		return current, nil
++	}
++	store, ok := dirs.MsgStore(folder)
++	if !ok {
++		return nil, errors.New("folder not found: " + folder)
++	}
++	if store == nil {
++		return nil, errors.New("message store not ready")
++	}
++	return store, nil
 +}
 +
 +func openMessageViewer(
@@ -165,7 +225,7 @@
  		store,
  		app.CryptoProvider(),
  		app.DecryptKeys,
-@@ -72,7 +192,14 @@
+@@ -72,7 +190,13 @@
  			}
  			data := state.NewDataSetter()
  			data.SetAccount(acct.AccountConfig())
@@ -173,15 +233,14 @@
 +			var dir *models.Directory
 +			if folder != "" {
 +				dir = acct.Directories().Directory(folder)
-+			}
-+			if dir == nil {
++			} else {
 +				dir = acct.Directories().SelectedDirectory()
 +			}
 +			data.SetFolder(dir)
  			data.SetHeaders(msg.RFC822Headers, &models.OriginalMail{})
  			var buf bytes.Buffer
  			err = templates.Render(acct.UiConfig().TabTitleViewer, &buf,
-@@ -81,11 +208,10 @@
+@@ -81,11 +205,10 @@
  				acct.PushError(err)
  				return
  			}
@@ -193,5 +252,53 @@
  			}
  		})
 -	return nil
--}
+ }
+--- /dev/null
++++ b/commands/account/view_uid_test.go
+@@ -0,0 +1,46 @@
++package account
++
++import (
++	"testing"
++
++	"git.sr.ht/~rjarry/aerc/app"
++	"git.sr.ht/~rjarry/aerc/lib"
++	"git.sr.ht/~rjarry/go-opt/v2"
++)
++
++type testFolders struct {
++	app.DirectoryLister
++	inbox *lib.MessageStore
++}
++
++func (f testFolders) MsgStore(name string) (*lib.MessageStore, bool) {
++	if name == "Inbox" {
++		return f.inbox, true
++	}
++	return nil, false
++}
++
++func TestViewUIDFolder(t *testing.T) {
++	current := &lib.MessageStore{Name: "Archive"}
++	dirs := testFolders{inbox: &lib.MessageStore{Name: "Inbox"}}
++	if _, err := viewStore(nil, dirs, "Inbox"); err == nil || err.Error() != "message store not ready" {
++		t.Fatalf("unexpected readiness result: %v", err)
++	}
++	if store, err := viewStore(current, dirs, "Missing"); store != nil || err == nil || err.Error() != "folder not found: Missing" {
++		t.Fatalf("missing folder resolved to %v, error %v", store, err)
++	}
++	if store, err := viewStore(current, dirs, "Inbox"); store != dirs.inbox || err != nil {
++		t.Fatalf("wrong store: %v, error %v", store, err)
++	}
++}
++
++func TestViewUIDLeadingDash(t *testing.T) {
++	var cmd ViewUid
++	args := opt.QuoteArgs("view-uid", "-a", "Fastmail", "-f", "Inbox", "--", "-p")
++	if err := opt.ArgsToStruct(opt.LexArgs(args.String()), &cmd); err != nil {
++		t.Fatal(err)
++	}
++	if cmd.Uid != "-p" || cmd.Peek {
++		t.Fatalf("parsed UID as an option: %+v", cmd)
++	}
 +}

@@ -52,44 +52,37 @@ let
         config = torvalds.config;
         inherit lib pkgs;
       };
-  syntheticHostKey = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq96320k";
-  syntheticRecoveryKey = "age1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz3j2r8w";
+  syntheticHostKey = "age1rn54k0rs079pe8904pl0pyrj92g8wlwyn6pnp6nqs2yvc688j9ds09m5c6";
+  syntheticRecoveryKey = "age1avu6y6cjx76j5qkauc82q8640w5rgtcaxkn6mre40th4rgyqmpjqk7jpjd";
   hasAssertionFailure =
     needle: evaluated:
     builtins.any (entry: !entry.assertion && lib.hasInfix needle entry.message) evaluated.assertions;
   liveSecretsEval = evalFastmailSecrets { };
-  nonAgeRecipientRejected =
-    hasAssertionFailure "independent administrator age recovery recipient"
-      (evalFastmailSecrets {
-        enrollmentData = {
-          hosts.torvalds = syntheticHostKey;
-        };
-        rules = {
-          "fastmail-jmap-notify.age".publicKeys = [
-            syntheticHostKey
-            syntheticRecoveryKey
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
-          ];
-          "fastmail-jmap-mail.age".publicKeys = [
-            syntheticHostKey
-            syntheticRecoveryKey
-          ];
-        };
-      });
-  missingRecoveryRejected =
-    hasAssertionFailure "independent administrator age recovery recipient"
-      (evalFastmailSecrets {
-        enrollmentData = {
-          hosts.torvalds = syntheticHostKey;
-        };
-        rules = {
-          "fastmail-jmap-notify.age".publicKeys = [ syntheticHostKey ];
-          "fastmail-jmap-mail.age".publicKeys = [
-            syntheticHostKey
-            syntheticRecoveryKey
-          ];
-        };
-      });
+  rejectsRecipients =
+    recovery: notifyKeys:
+    hasAssertionFailure "independent administrator age recovery recipient" (evalFastmailSecrets {
+      enrollmentData = {
+        hosts.torvalds = syntheticHostKey;
+        inherit recovery;
+      };
+      rules = {
+        "fastmail-jmap-notify.age".publicKeys = notifyKeys;
+        "fastmail-jmap-mail.age".publicKeys = [ syntheticHostKey ] ++ recovery;
+      };
+    });
+  enrollment = import ../roles/jungblee-workstation/fastmail-enrollment.nix;
+  enrolledKeys = builtins.attrValues enrollment.hosts ++ enrollment.recovery;
+  validKeys = [
+    syntheticHostKey
+    syntheticRecoveryKey
+  ];
+  invalidRecoveryRejected = builtins.all (key: rejectsRecipients [ key ] [ syntheticHostKey key ]) [
+    syntheticHostKey
+    "${syntheticHostKey}\n"
+    " ${syntheticRecoveryKey}"
+    "age1fake"
+    "ssh-ed25519 AAAA"
+  ];
   halfProvisionedRejected =
     hasAssertionFailure "requires both fastmail-jmap-notify.age and fastmail-jmap-mail.age"
       (evalFastmailSecrets {
@@ -158,8 +151,16 @@ let
     ++ lib.optional (
       !builtins.all (entry: entry.assertion) liveSecretsEval.assertions
     ) "fastmail-secrets-live-assertions-failed"
-    ++ lib.optional (!nonAgeRecipientRejected) "fastmail-secrets-accepted-non-age1-recipient"
-    ++ lib.optional (!missingRecoveryRejected) "fastmail-secrets-accepted-missing-recovery-key"
+    ++ lib.optional (rejectsRecipients [
+      syntheticRecoveryKey
+    ] validKeys) "fastmail-secrets-rejected-valid-keys"
+    ++ lib.optional (!invalidRecoveryRejected) "fastmail-secrets-accepted-invalid-recovery"
+    ++ lib.optional (
+      !rejectsRecipients [ syntheticRecoveryKey ] [ syntheticHostKey ]
+    ) "fastmail-secrets-accepted-missing-recovery-key"
+    ++ lib.optional (
+      !rejectsRecipients [ syntheticRecoveryKey ] (validKeys ++ [ "${syntheticHostKey}\n" ])
+    ) "fastmail-secrets-accepted-extra-recipient"
     ++ lib.optional (!halfProvisionedRejected) "fastmail-secrets-accepted-half-provisioned-age-pair";
 
   validatedNoctaliaConfig =
@@ -175,6 +176,9 @@ in
       pkgs.runCommand "mail-contract"
         {
           nativeBuildInputs = [
+            pkgs.age
+            pkgs.jq
+            pkgs.nix
             pkgs.gnugrep
             pkgs.luau
             pkgs.python3
@@ -208,6 +212,97 @@ in
           grep -Fq 'repo enrollment: unknown' "$TMPDIR/fastmail-status.out"
           grep -Fq 'set NH_FLAKE to your nixconf checkout' "$TMPDIR/fastmail-status.out"
 
+          for key in ${lib.escapeShellArgs (validKeys ++ enrolledKeys)}; do
+            age -r "$key" </dev/null >/dev/null
+          done
+
+          # Real Nix evaluation and age, with disposable identities and no privilege escalation.
+          (
+            export NH_FLAKE="$TMPDIR/fixture" NIX_REMOTE=dummy:// HOME="$TMPDIR"
+            export HOST_NAME=fixture HOST_ENROLLED=true USER_NAME=fixture
+            export AGE_IDENTITY_PATH="$TMPDIR/fixture.key"
+            export NOTIFY_SECRET_PATH="$TMPDIR/notify" MAIL_SECRET_PATH="$TMPDIR/mail"
+            rules="$NH_FLAKE/roles/jungblee-workstation"
+            mkdir -p "$rules"
+            cp ${../roles/jungblee-workstation/fastmail-agenix-rules.nix} "$rules/fastmail-agenix-rules.nix"
+            notify="$rules/fastmail-jmap-notify.age"
+            mail="$rules/fastmail-jmap-mail.age"
+            recovery="$TMPDIR/recovery.key"
+            age-keygen -pq=false -o "$AGE_IDENTITY_PATH"
+            age-keygen -pq=false -o "$recovery"
+            host_key=$(age-keygen -y "$AGE_IDENTITY_PATH")
+            recovery_key=$(age-keygen -y "$recovery")
+            enroll() {
+              printf '{ hosts.fixture = "%s"; recovery = [ "%s" ]; }\n' "$1" "$2" >"$rules/fastmail-enrollment.nix"
+            }
+            sudo() { "$@"; }
+            mv() {
+              if [[ "$FAIL_MAIL_MOVE" == yes && "''${!#}" == "$mail" ]]; then
+                echo "simulated second rename failure" >&2
+                return 1
+              fi
+              command mv "$@"
+            }
+            export -f sudo mv
+            export FAIL_MAIL_MOVE=no mail
+            setup() {
+              bash -euo pipefail ${../roles/jungblee-workstation/host-setup-fastmail.sh} "$@"
+            }
+            reject() {
+              expected=$1
+              shift
+              if setup "$@" >attempt.log 2>&1; then
+                echo "unexpected setup success $*" >&2
+                exit 1
+              fi
+              grep -Fq -- "$expected" attempt.log || { cat attempt.log >&2; exit 1; }
+            }
+
+            enroll "$host_key" "$host_key\n"
+            reject "invalid host keys" </dev/null
+            enroll "$host_key" "${syntheticRecoveryKey}x"
+            reject "invalid host keys" </dev/null
+            enroll "$host_key" "''${recovery_key%?}$(if [[ $recovery_key == *a ]]; then echo q; else echo a; fi)"
+            reject "invalid age recipient" </dev/null
+            enroll "${syntheticHostKey}" "$recovery_key"
+            reject "does not match" </dev/null
+            enroll "$host_key" "$recovery_key"
+            reject "sibling ciphertext" --notify-only --force </dev/null
+            reject "sibling ciphertext" --mail-only </dev/null
+            mkdir "$mail"
+            reject "unsafe ciphertext destination" --force </dev/null
+            rmdir "$mail"
+
+            setup <<< $'fmu1-notify\nfmu1-mail'
+            test "$(age -d -i "$AGE_IDENTITY_PATH" "$notify")" = fmu1-notify
+            test "$(age -d -i "$recovery" "$mail")" = fmu1-mail
+            rm "$mail"
+            setup --mail-only <<<fmu1-mail
+            test "$(age -d -i "$AGE_IDENTITY_PATH" "$mail")" = fmu1-mail
+            reject --force --notify-only </dev/null
+            reject --force --mail-only </dev/null
+            cp "$mail" mail.original
+            setup --force --notify-only <<<fmu1-rotated
+            test "$(age -d -i "$recovery" "$notify")" = fmu1-rotated
+            cmp "$mail" mail.original
+            cp "$notify" notify.original
+            FAIL_MAIL_MOVE=yes reject "simulated second rename failure" --force <<< $'fmu1-new\nfmu1-other'
+            cmp "$notify" notify.original
+            cmp "$mail" mail.original
+            FAIL_MAIL_MOVE=yes reject "simulated second rename failure" --rekey
+            cmp "$notify" notify.original
+            cmp "$mail" mail.original
+            setup --rekey
+            enroll "${syntheticHostKey}" "$recovery_key"
+            setup --rekey -i "$recovery"
+            test "$(age -d -i "$recovery" "$notify")" = fmu1-rotated
+            test "$(age -d -i "$recovery" "$mail")" = fmu1-mail
+            if age -d -i "$AGE_IDENTITY_PATH" "$notify" >/dev/null 2>&1; then
+              echo "removed host still decrypts the rekeyed secret" >&2
+              exit 1
+            fi
+          )
+
           # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
           grep -Fq 'jungblee/fastmail-jmap' ${validatedNoctaliaConfig}
 
@@ -236,11 +331,18 @@ in
           ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} --help >/dev/null
           python3 ${./test-aerc-open-mail.py} ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} ${lib.escapeShellArg pkgs.runtimeShell}
 
-          # Execute behavioral Luau test suite against lib/protocol.luau and lib/jmap.luau.
+          # Exercise the protocol, service and panel together in the standalone Luau runtime.
           tmpdir=$(mktemp -d)
           cp -r ${pluginSource}/. "$tmpdir/"
           cp ${./mail-jmap-json.luau} "$tmpdir/test_json.luau"
           cp ${./mail-jmap-test.luau} "$tmpdir/test.luau"
+          # Supply the globals and entry points Noctalia normally installs per panel.
+          {
+            echo 'return function(noctalia, ui, panel)'
+            echo 'local onOpen, onClose, onRowHover, onSyncClicked, onOpenAercClicked, onBackClicked'
+            sed 's|require("./lib/protocol.luau")|require("./lib/protocol")|' "$tmpdir/panel.luau"
+            echo 'return { open = onOpen, back = onBackClicked, openAerc = onOpenAercClicked } end'
+          } > "$tmpdir/test_panel.luau"
           (cd "$tmpdir" && luau ./test.luau) | grep -Fqx "FASTMAIL_JMAP_LUAU_TESTS_PASSED"
 
           touch "$out"
