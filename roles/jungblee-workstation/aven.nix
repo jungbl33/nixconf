@@ -8,12 +8,19 @@
   ...
 }:
 let
+  syncJoinedJqFile = pkgs.writeText "aven-sync-joined.jq" ''
+    .state != "not-set-up" and (.server | type == "string" and length > 0)
+  '';
   hostSetupAven = pkgs.writeShellApplication {
     name = "host-setup-aven";
-    runtimeInputs = [ pkgs.coreutils ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
     runtimeEnv = {
       AVEN_BIN = lib.getExe avenDesktopPackage;
       USER_NAME = userName;
+      SYNC_JOINED_JQ_FILE = syncJoinedJqFile;
     };
     text = builtins.readFile ./host-setup-aven.sh;
   };

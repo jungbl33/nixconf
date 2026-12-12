@@ -11,7 +11,7 @@ Options:
   --join         Run 'aven sync join' to pair this workstation with an existing device invite
   --invite       Run 'aven sync invite' to pair another laptop or phone
   --daemon-only  Enable sync and install/refresh the background daemon without sync setup
-  --force        Re-run 'aven sync setup' even when sync.enabled is already true
+  --force        Re-run 'aven sync setup' even when sync is already joined
   -h, --help     Show this help
 EOF
 }
@@ -22,8 +22,7 @@ force=false
 set_mode() {
   local next_mode="$1" flag="$2"
   if [[ -n "$mode" && "$mode" != "$next_mode" ]]; then
-    local current_flag="--${mode/daemon/daemon-only}"
-    printf 'host-setup-aven: %s cannot be combined with %s\n' "$flag" "$current_flag" >&2
+    printf 'host-setup-aven: %s cannot be combined with --%s\n' "$flag" "$mode" >&2
     usage >&2
     exit 2
   fi
@@ -49,7 +48,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --daemon-only)
-      set_mode "daemon" "$1"
+      set_mode "daemon-only" "$1"
       shift
       ;;
     --force)
@@ -67,7 +66,7 @@ done
 mode="${mode:-setup}"
 
 if [[ "$force" == "true" && "$mode" != "setup" ]]; then
-  printf 'host-setup-aven: --force cannot be combined with --%s\n' "${mode/daemon/daemon-only}" >&2
+  printf 'host-setup-aven: --force cannot be combined with --%s\n' "$mode" >&2
   usage >&2
   exit 2
 fi
@@ -77,12 +76,18 @@ if [[ "$mode" != "status" && "$(id -u)" -eq 0 ]]; then
   exit 1
 fi
 
+sync_is_joined() {
+  local status_json=""
+  status_json="$("$AVEN_BIN" sync status --json 2>/dev/null || true)"
+  [[ -n "$status_json" ]] && jq -ef "$SYNC_JOINED_JQ_FILE" <<<"$status_json" >/dev/null 2>&1
+}
+
 case "$mode" in
   status)
     sync_enabled="$("$AVEN_BIN" config get sync.enabled 2>/dev/null | tr -d '[:space:]' || true)"
     printf 'sync.enabled: %s\n' "${sync_enabled:-unset}"
     "$AVEN_BIN" sync status || true
-    if [[ "$sync_enabled" == "true" ]]; then
+    if [[ "$sync_enabled" == "true" ]] && sync_is_joined; then
       exit 0
     fi
     exit 1
@@ -91,23 +96,22 @@ case "$mode" in
     exec "$AVEN_BIN" sync invite
     ;;
   join)
-    sync_enabled="$("$AVEN_BIN" config get sync.enabled 2>/dev/null | tr -d '[:space:]' || true)"
-    if [[ "$sync_enabled" == "true" ]]; then
-      printf "Aven client sync is already enabled (use --daemon-only to refresh the daemon or --invite to add a device).\n"
+    if sync_is_joined; then
+      printf "Aven client sync is already joined (use --daemon-only to refresh the daemon or --invite to add a device).\n"
       exit 0
     fi
     "$AVEN_BIN" sync join
     "$AVEN_BIN" config set sync.enabled true
     "$AVEN_BIN" daemon install
     ;;
-  daemon)
+  daemon-only)
     "$AVEN_BIN" config set sync.enabled true
     exec "$AVEN_BIN" daemon install
     ;;
   setup)
     sync_enabled="$("$AVEN_BIN" config get sync.enabled 2>/dev/null | tr -d '[:space:]' || true)"
-    if [[ "$sync_enabled" == "true" && "$force" == "false" ]]; then
-      printf "Aven client sync is already enabled (use --invite to add a device or --force to re-setup).\n"
+    if [[ "$sync_enabled" == "true" && "$force" == "false" ]] && sync_is_joined; then
+      printf "Aven client sync is already configured (use --invite to add a device or --force to re-setup).\n"
       exit 0
     fi
     "$AVEN_BIN" sync setup
