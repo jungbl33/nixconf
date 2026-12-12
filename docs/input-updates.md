@@ -101,5 +101,4 @@ fixture evidence from results that require a GUI, account, VM, or restart.
 
 The scheduled task can update local commits and bookmarks. Publishing and
 system activation require separate authorization. Keep `stateVersion`,
-credentials, and provider enrollment under their existing ownership. The
-activity collector's generated-message exclusion also applies to these runs.
+credentials, and provider enrollment under their existing ownership.
