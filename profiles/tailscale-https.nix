@@ -19,15 +19,25 @@ let
     else
       config.age.secrets.tailscale-cloudflare-dns.path;
   certConfig = config.security.acme.certs.${domain};
-  ageRecipients =
-    if dnsSecretEnrollment == null then
-      [ ]
-    else
-      lib.unique (builtins.filter (lib.hasPrefix "age1") dnsSecretEnrollment.recipients);
-  # Workstations decrypt with a native age host key (`age1...`), so they need
-  # at least two distinct `age1` recipients to guarantee an independent recovery
-  # key alongside the host key; SSH-keyed hosts only need the recovery key.
-  minAgeRecipients = if hostIdentityPath == null then 1 else 2;
+  isAgeRecipient =
+    key: builtins.isString key && builtins.match "^age1[02-9ac-hj-np-z]{58}$" key != null;
+  validEnrollment =
+    let
+      recipients = dnsSecretEnrollment.recipients;
+      # Native age rules list the host first. SSH hosts are identified by key type.
+      hostKeys =
+        if hostIdentityPath != null then
+          lib.take 1 recipients
+        else
+          builtins.filter (
+            key: builtins.isString key && builtins.match "ssh-ed25519 [A-Za-z0-9+/]{68}( .*)?" key != null
+          ) recipients;
+      recoveryKeys = lib.subtractLists hostKeys recipients;
+    in
+    builtins.length hostKeys == 1
+    && (hostIdentityPath == null || isAgeRecipient (builtins.head hostKeys))
+    && recoveryKeys != [ ]
+    && builtins.all isAgeRecipient recoveryKeys;
   hostSetupAgeKey =
     if hostIdentityPath == null then
       null
@@ -37,6 +47,7 @@ let
         runtimeInputs = [
           pkgs.age
           pkgs.coreutils
+          pkgs.util-linux
         ];
         runtimeEnv = {
           KEY_PATH = hostIdentityPath;
@@ -84,7 +95,7 @@ in
       message = "Tailscale HTTPS must keep services.caddy.openFirewall disabled so ports 80 and 443 stay closed outside Tailscale.";
     }
     {
-      assertion = dnsSecretEnrollment == null || builtins.length ageRecipients >= minAgeRecipients;
+      assertion = dnsSecretEnrollment == null || validEnrollment;
       message = "Tailscale HTTPS agenix enrollment requires an independent administrator age recovery recipient.";
     }
   ];

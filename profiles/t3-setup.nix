@@ -50,10 +50,11 @@ let
 
   writeCheckedJsonFile = ''
     write_checked_json_file() {
-      local target="$1"
-      shift
+      local target="$1" transform="$2"
+      shift 2
       local target_dir="" temporary=""
-      local -a input
+      local -a input=()
+      local source='{}'
       target_dir="$(dirname "$target")"
 
       if test -e "$target" || test -L "$target"; then
@@ -61,14 +62,16 @@ let
           printf 'T3 JSON target %s must be an owned regular file, never a symlink.\n' "$target" >&2
           return 1
         fi
-        jq -e 'type == "object"' "$target" >/dev/null
+        source='if length == 1 and (.[0] | type == "object") then .[0]
+                else error("expected exactly one settings object") end'
         input=("$target")
       else
         input=(--null-input)
       fi
 
       temporary="$(mktemp "$target_dir/.''${target##*/}.XXXXXX")"
-      if ! jq "$@" "''${input[@]}" >"$temporary" || ! chmod 0600 "$temporary" || ! mv -f "$temporary" "$target"; then
+      if ! jq -es "$@" "$source | $transform" "''${input[@]}" >"$temporary" \
+        || ! chmod 0600 "$temporary" || ! mv -fT "$temporary" "$target"; then
         rm -f "$temporary"
         return 1
       fi
@@ -96,7 +99,7 @@ let
           | .driver = $driver
           | .enabled = true
           | .config = ((.config | as_obj) | del(.enabled) | .binaryPath = $bin | . * $overlay);
-        ((. // {}) | del(.providers))
+        del(.providers)
         * ({ enableProviderUpdateChecks: false } + $top_overlay)
         | .providerInstances = (
             (if $replace_instances then {} else (.providerInstances | as_obj) end)
@@ -108,6 +111,7 @@ let
           )
       '';
       allArgs = [
+        jqProgram
         "--arg"
         "codex"
         (lib.getExe codexPackage)
@@ -126,7 +130,6 @@ let
         "--argjson"
         "replace_instances"
         (builtins.toJSON replaceInstances)
-        jqProgram
       ];
     in
     ''

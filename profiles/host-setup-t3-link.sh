@@ -77,7 +77,7 @@ link_peer_with_code() {
     --base-dir "$T3_STATE" \
     "$url" \
     --pairing-code "$pairing_code" \
-    --access "$access"
+    --access "$access" >/dev/null 2>&1
 }
 
 mode="setup"
@@ -126,7 +126,7 @@ while [[ $# -gt 0 ]]; do
       require_value "--access" "$#" "${2-}"
       access="$2"
       if ! valid_access "$access"; then
-        printf 'host-setup-t3-link: invalid --access mode: %s\n' "$access" >&2
+        printf 'host-setup-t3-link: invalid --access mode. See --help for valid modes.\n' >&2
         exit 2
       fi
       shift 2
@@ -152,13 +152,13 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -*)
-      printf 'host-setup-t3-link: unknown argument: %s\n' "$1" >&2
+      printf 'host-setup-t3-link: unknown argument.\n' >&2
       usage >&2
       exit 2
       ;;
     *)
       if ! valid_peer "$1"; then
-        printf "host-setup-t3-link: unknown peer '%s' (expected one of: %s)\n" "$1" "${fleet_peers[*]}" >&2
+        printf 'host-setup-t3-link: unknown peer (expected one of: %s)\n' "${fleet_peers[*]}" >&2
         exit 2
       fi
       target_peers+=("$1")
@@ -188,7 +188,7 @@ if [[ "$mode" != "setup" && ${#target_peers[@]} -gt 0 ]]; then
   exit 2
 fi
 if [[ "$mode" == "unlink" ]] && ! valid_peer "$unlink_peer"; then
-  printf "host-setup-t3-link: unknown peer '%s' for --unlink (expected one of: %s)\n" "$unlink_peer" "${fleet_peers[*]}" >&2
+  printf 'host-setup-t3-link: unknown peer for --unlink (expected one of: %s)\n' "${fleet_peers[*]}" >&2
   exit 2
 fi
 
@@ -202,7 +202,11 @@ list_links_json() {
     printf 'host-setup-t3-link: failed to query peer environment links\n' >&2
     return 1
   fi
-  if [[ -z "$json" ]] || ! jq -e 'type == "array"' >/dev/null <<<"$json"; then
+  if ! jq -es '
+    length == 1 and (.[0] | type == "array" and all(
+      type == "object" and (.urls == null or (.urls | type == "array" and all(type == "string")))
+    ))
+  ' >/dev/null 2>&1 <<<"$json"; then
     printf 'host-setup-t3-link: t3 environment list returned invalid JSON\n' >&2
     return 1
   fi
@@ -213,7 +217,24 @@ find_peer_entry_json() {
   local links_json="$1" peer="$2" target_url=""
   target_url="$(peer_url "$peer")"
   jq -c --arg peer "$peer" --arg url "$target_url" '
-    first(.[] | select((.label == $peer) or ((.urls // []) | any(. == $url or startswith($url + "/"))))) // empty
+    def origin:
+      ascii_downcase
+      | capture("^(?<origin>https://[^/?#]+)").origin
+      | sub(":443$"; "");
+    . as $links
+    | [.[] | select((.urls // []) | any(origin == $url))]
+    | if length > 1 then error("ambiguous environment links for " + $peer)
+      elif length == 0 then
+        if $links | any(.label == $peer) then error("label-only match for " + $peer + " without its fleet URL")
+        else empty end
+      else
+        .[0] | .environmentId as $id
+        | if ($id | type != "string" or length == 0 or test("^-|[\\s\\p{Cc}]"))
+          then error("invalid environmentId for " + $peer)
+          elif ([$links[] | select(.environmentId == $id)] | length) != 1
+          then error("ambiguous environmentId for " + $peer)
+          else . end
+      end
   ' <<<"$links_json"
 }
 
@@ -265,7 +286,10 @@ run_status() {
 
   local peer="" entry="" p_status="" p_access="" p_expires=""
   for peer in "${check_peers[@]}"; do
-    entry="$(find_peer_entry_json "$links_json" "$peer")"
+    if ! entry="$(find_peer_entry_json "$links_json" "$peer")"; then
+      ok=1
+      continue
+    fi
     if [[ -z "$entry" ]]; then
       printf '  %-10s [NOT LINKED] %s\n' "$peer" "$(peer_url "$peer")"
       ok=1
@@ -309,7 +333,7 @@ run_status() {
 mint_orion_pairing_code() {
   local target_url="$1" ssh_out="" ssh_rc=0 minted_url="" auto_code="" extra=""
   printf 'Attempting automatic pairing code mint on Orion over SSH...\n' >&2
-  ssh_out="$(ssh -o BatchMode=yes -o ConnectTimeout=5 orion \
+  ssh_out="$(ssh -o BatchMode=yes -o ConnectTimeout=5 orion 2>/dev/null \
     "PATH=\"/etc/profiles/per-user/${USER_NAME}/bin:\$PATH\" host-setup-t3-link --code --label '${HOST_NAME}'")" || ssh_rc=$?
   if [[ "$ssh_rc" -ne 0 ]]; then
     printf 'host-setup-t3-link: automatic Orion pairing mint failed (exit %s); falling back to manual paste.\n' "$ssh_rc" >&2
@@ -322,7 +346,7 @@ mint_orion_pairing_code() {
     printf '%s\n' "$auto_code"
     return 0
   fi
-  printf 'host-setup-t3-link: unexpected Orion pairing output (expected "%s <code>"): %s\n' "$target_url" "$ssh_out" >&2
+  printf 'host-setup-t3-link: unexpected Orion pairing output (expected "%s <code>")\n' "$target_url" >&2
   return 1
 }
 
@@ -333,7 +357,8 @@ prompt_pairing_code() {
     printf "Non-interactive input; run interactively or pass 'host-setup t3-link --from -'.\n" >&2
     return 10
   fi
-  read -r -p "Paste code for $peer (or '<url> <code>', Enter to skip): " pasted || true
+  read -r -s -p "Paste code for $peer (or '<url> <code>', Enter to skip): " pasted || true
+  printf '\n' >&2
   pasted="${pasted%$'\r'}"
   read -r tok1 tok2 extra <<<"$pasted" || true
   if [[ -z "$tok1" ]]; then
@@ -349,7 +374,7 @@ prompt_pairing_code() {
       printf '%s\n' "$tok2"
       return 0
     fi
-    printf "host-setup-t3-link: pasted URL '%s' does not match target peer %s (%s).\n" "$tok1" "$peer" "$target_url" >&2
+    printf "host-setup-t3-link: pasted URL does not match target peer %s (%s).\n" "$peer" "$target_url" >&2
     return 1
   fi
   if [[ "$tok1" == http://* || "$tok1" == https://* ]]; then
@@ -377,8 +402,14 @@ case "$mode" in
       --base-dir "$T3_STATE" \
       --ttl "$ttl" \
       --label "$label" \
-      --json)"
-    credential="$(jq -er '.credential' <<<"$issued_json")"
+      --json 2>/dev/null)" || {
+      printf 'host-setup-t3-link: pairing code creation failed.\n' >&2
+      exit 1
+    }
+    if ! credential="$(jq -ers 'select(length == 1) | .[0].credential | strings | select(test("^[^\\s\\p{Cc}]+$"))' 2>/dev/null <<<"$issued_json")"; then
+      printf 'host-setup-t3-link: invalid pairing credential.\n' >&2
+      exit 1
+    fi
     printf '%s %s\n' "$self_url" "$credential"
     exit 0
     ;;
@@ -386,7 +417,10 @@ case "$mode" in
     "$T3_BIN" --log-level warn environment link \
       --base-dir "$T3_STATE" \
       --access "$access" \
-      --from "$from_path"
+      --from "$from_path" >/dev/null 2>&1 || {
+      printf 'host-setup-t3-link: batch link failed.\n' >&2
+      exit 1
+    }
     run_status || true
     exit 0
     ;;
@@ -394,7 +428,7 @@ case "$mode" in
     if ! links_json="$(list_links_json)"; then
       exit 1
     fi
-    entry="$(find_peer_entry_json "$links_json" "$unlink_peer")"
+    entry="$(find_peer_entry_json "$links_json" "$unlink_peer")" || exit 1
     if [[ -z "$entry" ]]; then
       printf "Peer '%s' is not currently linked.\n" "$unlink_peer"
       exit 0
@@ -421,24 +455,16 @@ case "$mode" in
 
     for peer in "${target_peers[@]}"; do
       target_url="$(peer_url "$peer")"
-      entry="$(find_peer_entry_json "$links_json" "$peer")"
-      existing_env_id=""
+      if ! entry="$(find_peer_entry_json "$links_json" "$peer")"; then
+        failed_any=true
+        continue
+      fi
       if [[ -n "$entry" ]]; then
-        {
-          IFS= read -r -d '' p_status
-          IFS= read -r -d '' env_id
-        } < <(
-          jq -j '
-            def non_empty($fb): if . == null or . == "" then $fb else tostring end;
-            [(.status | non_empty("unknown")), (.environmentId | non_empty(""))]
-            | map(. + "\u0000") | add
-          ' <<<"$entry"
-        )
+        p_status="$(jq -r '.status // "unknown"' <<<"$entry")"
         if [[ "$force" == "false" && ( "$p_status" == "reachable" || "$p_status" == "unreachable" ) ]]; then
           printf 'Peer %s is already linked (%s; use --force to re-link).\n' "$peer" "$p_status"
           continue
         fi
-        existing_env_id="$env_id"
       fi
 
       resolved_code=""
@@ -456,11 +482,7 @@ case "$mode" in
       fi
 
       if [[ -n "$resolved_code" ]]; then
-        if [[ -n "$existing_env_id" ]]; then
-          if ! "$T3_BIN" --log-level warn environment unlink --base-dir "$T3_STATE" "$existing_env_id" >/dev/null; then
-            printf 'host-setup-t3-link: warning: failed to unlink previous %s entry (%s); continuing with re-link.\n' "$peer" "$existing_env_id" >&2
-          fi
-        fi
+        # T3 authenticates a same-origin replacement before changing the saved link.
         if ! link_peer_with_code "$target_url" "$resolved_code"; then
           printf 'host-setup-t3-link: failed to link peer %s.\n' "$peer" >&2
           failed_any=true

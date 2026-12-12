@@ -54,7 +54,7 @@ let
       }}
 
       write_checked_json_file "$desktop_settings_file" \
-        '(. // {}) * {
+        '. * {
           localEnvironmentEnabled: false,
           serverExposureMode: "local-only",
           tailscaleServeEnabled: false

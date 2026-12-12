@@ -72,6 +72,10 @@ probe_paths() {
     age_keygen="$1"
     key_dir="$2"
     key_path="$3"
+    if [[ -L "$key_dir" ]]; then
+      printf "symlink\ninvalid-directory\n\n\n"
+      exit 0
+    fi
     dir_state="missing"
     if [[ -d "$key_dir" ]]; then
       dir_state="present"
@@ -111,7 +115,10 @@ case "$mode" in
       IFS= read -r pub_key || true
       IFS= read -r key_detail || true
     } <<<"$probe_out"
-    if [[ "$dir_state" == "present" ]]; then
+    if [[ "$dir_state" == "symlink" ]]; then
+      printf 'Identity directory: invalid (%s is a symlink)\n' "$KEY_DIR" >&2
+      exit 1
+    elif [[ "$dir_state" == "present" ]]; then
       printf 'Identity directory: present (%s)\n' "$KEY_DIR"
     else
       printf 'Identity directory: missing (%s)\n' "$KEY_DIR"
@@ -167,6 +174,7 @@ case "$mode" in
     ;;
   setup)
     install_bin="$(command -v install)"
+    flock_bin="$(command -v flock)"
     # Ensure $KEY_DIR exists, check, atomically generate if missing or empty,
     # enforce 0400, and derive the public key in one root call without
     # clobbering a concurrent non-empty key.
@@ -177,7 +185,15 @@ case "$mode" in
       age_keygen="$2"
       key_dir="$3"
       key_path="$4"
+      flock_bin="$5"
+      if [[ -L "$key_dir" ]]; then
+        printf "host-setup-age-key: refusing symlink identity directory %s.\n" "$key_dir" >&2
+        exit 1
+      fi
       "$install_bin" -d -m 0700 -o root -g root "$key_dir"
+      # The root-owned directory stays in place even when an empty key is removed.
+      exec 9<"$key_dir"
+      "$flock_bin" -x 9
       if [[ -L "$key_path" ]]; then
         printf "host-setup-age-key: refusing to touch %s (symlink is not a regular file).\n" "$key_path" >&2
         exit 1
@@ -209,7 +225,7 @@ case "$mode" in
         if [[ -f "$key_path" && ! -s "$key_path" ]]; then
           rm -f -- "$key_path"
         fi
-        if ln -- "$tmp_key" "$key_path" 2>/dev/null; then
+        if ln -T -- "$tmp_key" "$key_path" 2>/dev/null; then
           rm -f -- "$tmp_key"
           tmp_key=""
           install_state="created"
@@ -227,7 +243,7 @@ case "$mode" in
       fi
       pub_key="$("$age_keygen" -y "$key_path")"
       printf "%s %s\n" "$install_state" "$pub_key"
-    ' _ "$install_bin" "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH")"
+    ' _ "$install_bin" "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH" "$flock_bin")"
     read -r install_state pub_key <<<"$setup_out"
     if [[ "$install_state" == "created" ]]; then
       printf 'Created new host age identity at %s\n' "$KEY_PATH"

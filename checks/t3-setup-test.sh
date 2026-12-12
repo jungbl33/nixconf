@@ -38,6 +38,7 @@ prepare_t3_link_harness() {
     "$RUNTIME_SHELL" "$port" >"$work/stubs/ss"
   printf '#!%s\n' "$RUNTIME_SHELL" >"$work/stubs/ssh"
   cat >>"$work/stubs/ssh" <<'SH'
+printf '%s\n' "SSH_STDERR_SENTINEL" >&2
 if [ -n "${T3_STUB_SSH_OUT:-}" ]; then
   printf '%s\n' "$T3_STUB_SSH_OUT"
 fi
@@ -61,6 +62,10 @@ fi
 if [ "$#" -ge 5 ] && [ "$3" = "environment" ] && [ "$4" = "link" ]; then
   if [ -n "${T3_STUB_LINK_LOG:-}" ]; then
     printf '%s\n' "$*" >>"$T3_STUB_LINK_LOG"
+  fi
+  if [ "${T3_STUB_REJECT_CODE:-0}" = 1 ]; then
+    echo "Rejected $*" >&2
+    exit 1
   fi
   if [ -n "${T3_STUB_ENV_AFTER_LINK_JSON:-}" ] && [ -n "${T3_STUB_ENV_JSON:-}" ]; then
     cp "$T3_STUB_ENV_AFTER_LINK_JSON" "$T3_STUB_ENV_JSON"
@@ -106,7 +111,13 @@ run_t3_link_tests() {
 
     prepare_t3_link_harness "$work" "$exe" 3773
 
-    printf '%s\n' '[{"label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/all-reachable.json"
+    if "$work/t3-link" orion PASTED_SECRET >"$work/unrecognized.log" 2>&1; then
+      echo "accepted a pairing token as a positional peer" >&2
+      exit 1
+    fi
+    if "$GREP_EXE" -q PASTED_SECRET "$work/unrecognized.log"; then exit 1; fi
+
+    printf '%s\n' '[{"environmentId":"env_orion","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_neumann","label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_turing","label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/all-reachable.json"
     T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
 
     "$JQ_EXE" '.[0].status = "unreachable"' "$work/all-reachable.json" >"$work/one-offline.json"
@@ -134,7 +145,7 @@ run_t3_link_tests() {
       T3_STUB_UNLINK_LOG="$work/revoked-unlink.log" \
       T3_STUB_LINK_LOG="$work/revoked-link.log" \
       "$work/t3-link" orion >/dev/null
-    "$GREP_EXE" -Fq -- "env_revoked" "$work/revoked-unlink.log"
+    test ! -s "$work/revoked-unlink.log"
     "$GREP_EXE" -Fq -- "relink_revoked_tok" "$work/revoked-link.log"
 
     # Empty string status must not shift environmentId into status during jq parsing.
@@ -176,7 +187,7 @@ run_t3_link_tests() {
     fi
 
     # --force must preserve an existing link if acquiring a replacement pairing code fails.
-    printf '%s\n' '[{"environmentId":"env_orion","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/linked-with-id.json"
+    cp "$work/all-reachable.json" "$work/linked-with-id.json"
     if T3_STUB_ENV_JSON="$work/linked-with-id.json" T3_STUB_SSH_RC=1 T3_STUB_UNLINK_LOG="$work/unlink-fail.log" "$work/t3-link" --force orion >/dev/null 2>&1; then
       echo "torvalds: --force orion succeeded despite SSH failure in non-interactive mode" >&2
       exit 1
@@ -192,22 +203,79 @@ run_t3_link_tests() {
         T3_STUB_SSH_RC=0 \
         T3_STUB_SSH_OUT="$bad_ssh_out" \
         T3_STUB_UNLINK_LOG="$work/unlink-bad-ssh.log" \
-        "$work/t3-link" --force orion >/dev/null 2>&1; then
-        echo "torvalds: --force orion accepted malformed SSH pairing output: $bad_ssh_out" >&2
+        "$work/t3-link" --force orion >"$work/bad-ssh.log" 2>&1; then
+        echo "torvalds: --force orion accepted malformed SSH pairing output" >&2
+        exit 1
+      fi
+      if "$GREP_EXE" -Eq 'wrong_host_code|extra_code|trailing_tok|SSH_STDERR_SENTINEL' "$work/bad-ssh.log"; then
+        echo "leaked SSH pairing output" >&2
         exit 1
       fi
     done
     test ! -s "$work/unlink-bad-ssh.log"
 
-    # --force unlinks existing environmentId only after acquiring a replacement pairing code.
-    T3_STUB_ENV_JSON="$work/linked-with-id.json" \
-      T3_STUB_SSH_RC=0 \
-      T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com fresh_code_123" \
-      T3_STUB_UNLINK_LOG="$work/unlink-ok.log" \
-      T3_STUB_LINK_LOG="$work/link-ok.log" \
+    # Only the canonical origin selects the peer, even with a colliding label.
+    printf '%s\n' '[{"environmentId":"other","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com.other"]},{"environmentId":"right","label":"renamed","urls":["HTTPS://T3.ORION.TAILSCALE.JUNGBL33.COM:443/path"]}]' >"$work/renamed.json"
+    T3_STUB_ENV_JSON="$work/renamed.json" T3_STUB_UNLINK_LOG="$work/explicit.log" \
+      "$work/t3-link" --unlink orion
+    "$GREP_EXE" -q ' right$' "$work/explicit.log"
+    "$JQ_EXE" '.[0:1]' "$work/renamed.json" >"$work/label-only.json"
+    "$JQ_EXE" '.[0].urls = .[1].urls' "$work/renamed.json" >"$work/ambiguous.json"
+    "$JQ_EXE" 'del(.[1].environmentId)' "$work/renamed.json" >"$work/missing-id.json"
+    "$JQ_EXE" '.[1].environmentId = " "' "$work/renamed.json" >"$work/empty-id.json"
+    "$JQ_EXE" '.[1].environmentId = 12' "$work/renamed.json" >"$work/numeric-id.json"
+    for invalid in label-only ambiguous missing-id empty-id numeric-id; do
+      for action in --unlink --force; do
+        if T3_STUB_ENV_JSON="$work/$invalid.json" T3_STUB_UNLINK_LOG="$work/unsafe-unlink.log" \
+          T3_STUB_SSH_RC=0 T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com unsafe" \
+          T3_STUB_LINK_LOG="$work/unsafe-link.log" "$work/t3-link" "$action" orion >"$work/$invalid.log" 2>&1; then
+          echo "accepted $invalid peer with $action" >&2
+          exit 1
+        fi
+      done
+    done
+    test ! -s "$work/unsafe-unlink.log"
+    test ! -s "$work/unsafe-link.log"
+    "$GREP_EXE" -Fq 'label-only' "$work/label-only.log"
+    "$GREP_EXE" -Fq 'ambiguous' "$work/ambiguous.log"
+
+    # A rejected code leaves the active environment intact and cannot echo the code.
+    if T3_STUB_ENV_JSON="$work/linked-with-id.json" T3_STUB_REJECT_CODE=1 \
+      T3_STUB_SSH_RC=0 T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com REJECTED_SECRET" \
+      T3_STUB_UNLINK_LOG="$work/pre-unlink.log" T3_STUB_LINK_LOG="$work/rejected-link.log" \
+      "$work/t3-link" --force orion >"$work/rejected.log" 2>&1; then
+      echo "rejected replacement succeeded" >&2
+      exit 1
+    fi
+    "$GREP_EXE" -q 'REJECTED_SECRET' "$work/rejected-link.log"
+    if "$GREP_EXE" -Eq 'REJECTED_SECRET|SSH_STDERR_SENTINEL' "$work/rejected.log"; then exit 1; fi
+    test ! -s "$work/pre-unlink.log"
+    cmp "$work/all-reachable.json" "$work/linked-with-id.json"
+
+    "$JQ_EXE" '.[0].expiresAt = "2028-01-01T00:00:00Z"' "$work/all-reachable.json" >"$work/replaced.json"
+    T3_STUB_ENV_JSON="$work/linked-with-id.json" T3_STUB_ENV_AFTER_LINK_JSON="$work/replaced.json" \
+      T3_STUB_SSH_RC=0 T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com fresh_code_123" \
+      T3_STUB_UNLINK_LOG="$work/pre-unlink.log" T3_STUB_LINK_LOG="$work/link-ok.log" \
       "$work/t3-link" --force orion >/dev/null
-    "$GREP_EXE" -Fq -- "env_orion" "$work/unlink-ok.log"
+    test ! -s "$work/pre-unlink.log"
     "$GREP_EXE" -Fq -- "fresh_code_123" "$work/link-ok.log"
+    cmp "$work/replaced.json" "$work/linked-with-id.json"
+
+    # Exercise terminal echo and the invalid pasted URL diagnostic together.
+    T3_STUB_ENV_JSON="$work/empty.json" "$PYTHON3_EXE" - "$work/t3-link" <<'PY'
+import os, pty, select, subprocess, sys
+master, slave = pty.openpty()
+with subprocess.Popen([sys.argv[1], "neumann"], stdin=slave, stdout=slave, stderr=slave) as child:
+    output = b""
+    while b"Enter to skip): " not in output:
+        assert select.select([master], [], [], 5)[0], "missing paste prompt"
+        output += os.read(master, 4096)
+    os.write(master, b"MANUAL_SENTINEL not-a-url\n")
+    assert child.wait(timeout=5) == 1
+    while select.select([master], [], [], 0)[0]:
+        output += os.read(master, 4096)
+    assert b"does not match" in output and b"MANUAL_SENTINEL" not in output
+PY
 
     code_line="$("$work/t3-link" --code --label testpeer)"
     test "$code_line" = "https://t3.torvalds.tailscale.jungbl33.com pair_stub_tok"
@@ -220,7 +288,7 @@ run_t3_link_tests() {
     local code_line=""
     prepare_t3_link_harness "$work" "$exe" 39773
 
-    printf '%s\n' '[{"label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"torvalds","urls":["https://t3.torvalds.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/all-reachable.json"
+    printf '%s\n' '[{"environmentId":"env_neumann","label":"neumann","urls":["https://t3.neumann.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_torvalds","label":"torvalds","urls":["https://t3.torvalds.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"},{"environmentId":"env_turing","label":"turing","urls":["https://t3.turing.tailscale.jungbl33.com"],"access":"full-access","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/all-reachable.json"
     T3_STUB_ENV_JSON="$work/all-reachable.json" "$work/t3-link" --status --strict >/dev/null
 
     code_line="$("$work/t3-link" --code --label testpeer)"
@@ -235,7 +303,7 @@ prepare_t3_connect_harness() {
   cat >"$work/stubs/systemctl" <<EOF
 #!${RUNTIME_SHELL}
 case "\$2" in
-  is-active) exit 0 ;;
+  is-active) echo active ;;
   restart) printf '%s\n' "\$*" >> "$work/restarts.log" ;;
 esac
 EOF
@@ -245,6 +313,10 @@ if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "status" ]; then
   if [ "${T3_STUB_CONNECT_STATUS_RC:-0}" -ne 0 ]; then
     echo "stub connect status error" >&2
     exit "$T3_STUB_CONNECT_STATUS_RC"
+  fi
+  if [ -n "${T3_STUB_PROBES:-}" ]; then
+    echo probe >> "$T3_STUB_PROBES"
+    if [ -f "$T3_STUB_CONNECT_LINK_LOG" ]; then sleep 25; fi
   fi
   exec cat "$T3_STUB_CONNECT_JSON"
 fi
@@ -287,6 +359,22 @@ run_t3_connect_tests() {
     printf '{"desired":false,"authenticated":false,"linked":false,"revoked":false,"relayUrl":null,"relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' >"$work/unlinked.json"
     printf '{"desired":true,"authenticated":true,"linked":true,"revoked":true,"relayUrl":"https://relay.t3.codes","relayClient":{"status":"available"},"linkMode":"managed","reachability":null}\n' >"$work/revoked.json"
     T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status >/dev/null
+    "$JQ_EXE" '.linkMode = "publish_only" | .reachability = null' "$work/reachable.json" >"$work/publish.json"
+    T3_STUB_CONNECT_JSON="$work/publish.json" "$work/t3-connect" --status >/dev/null
+    for change in '{}' '.desired = "true"' '.authenticated = 1' '.revoked = "false"' 'del(.linked)' \
+      '.linkMode = "other"' 'del(.reachability)' '.relayClient = {}' '.relayClient.status = "other"' \
+      '.reachability.status = true' '.reachability.status = "other"' '., .'; do
+      "$JQ_EXE" "$change" "$work/reachable.json" >"$work/malformed.json"
+      for flags in --status "" --force; do
+        if T3_STUB_CONNECT_JSON="$work/malformed.json" T3_STUB_CONNECT_LINK_LOG="$work/malformed-links.log" \
+          "$work/t3-connect" ${flags:+"$flags"} >/dev/null 2>&1; then
+          echo "accepted malformed Connect data ($change, $flags)" >&2
+          exit 1
+        fi
+      done
+    done
+    test ! -s "$work/malformed-links.log"
+    test ! -s "$work/restarts.log"
     for failing in unlinked revoked; do
       if T3_STUB_CONNECT_JSON="$work/$failing.json" "$work/t3-connect" --status >/dev/null 2>&1; then
         echo "torvalds: --status succeeded for $failing state" >&2
@@ -325,6 +413,21 @@ run_t3_connect_tests() {
     empty_relay_out="$(T3_STUB_CONNECT_JSON="$work/empty-relay.json" "$work/t3-connect" --status 2>&1)"
     "$GREP_EXE" -Fq -- 'relay:     not provisioned (client=available)' <<<"$empty_relay_out"
     "$GREP_EXE" -Fq -- 'reach:     reachable' <<<"$empty_relay_out"
+
+    # A slow post-link status must consume the wait budget, with no final re-probe.
+    local started=$SECONDS
+    if T3_STUB_CONNECT_JSON="$work/unlinked.json" T3_STUB_PROBES="$work/probes" \
+      T3_STUB_CONNECT_LINK_LOG="$work/slow-link.log" \
+      timeout 20 "$work/t3-connect" >"$work/slow.log" 2>&1; then
+      echo "slow connect status unexpectedly passed" >&2
+      exit 1
+    else
+      test "$?" -eq 1
+    fi
+    test "$((SECONDS - started))" -le 18
+    test "$(wc -l < "$work/probes")" -eq 2
+    "$GREP_EXE" -q 'timed out after 15s' "$work/slow.log"
+    "$GREP_EXE" -q 'unobservable' "$work/slow.log"
   )
 
   # Host wiring check of host-setup-t3-connect on Orion (/home/jungblee/.local/state/t3code/orion).

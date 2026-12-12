@@ -115,14 +115,17 @@ let
     message: lib.hasInfix "Tailscale HTTPS must keep services.caddy.openFirewall disabled" message
   ) failedTorvaldsMessages;
 
-  syntheticAgeKey = "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq96320k";
+  torvaldsKeys =
+    (import ../hosts/torvalds/tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;
+  orionKeys = (import ../hosts/orion/t3/agenix-rules.nix)."login-keyring.age".publicKeys;
+  hostKey = builtins.head torvaldsKeys;
   hasRecoveryRejection =
-    recipients:
+    hostIdentityPath: recipients:
     let
       evaluated =
         (import ../profiles/tailscale-https.nix {
           agenixNixosModule = { };
-          hostIdentityPath = "/etc/age/host.key";
+          inherit hostIdentityPath;
           dnsSecretEnrollment = {
             file = ../hosts/torvalds/tailscale-cloudflare-dns.age;
             inherit recipients;
@@ -138,19 +141,36 @@ let
       !entry.assertion && lib.hasInfix "independent administrator age recovery recipient" entry.message
     ) evaluated.assertions;
 
-  singleKeyRejected = hasRecoveryRejection [ syntheticAgeKey ];
-  duplicateKeyRejected = hasRecoveryRejection [
-    syntheticAgeKey
-    syntheticAgeKey
-  ];
+  workstationRejects = hasRecoveryRejection "/etc/age/host.key";
 
   torvaldsSecret = torvalds.config.age.secrets.tailscale-cloudflare-dns or null;
 
   failures =
     lib.concatMap (entry: entry.failures) hostChecks
     ++ lib.optional (!openFirewallRejected) "torvalds-open-firewall-assertion-did-not-fire"
-    ++ lib.optional (!singleKeyRejected) "torvalds-single-key-recovery-assertion-did-not-fire"
-    ++ lib.optional (!duplicateKeyRejected) "torvalds-duplicate-key-recovery-assertion-did-not-fire"
+    ++ lib.optional (!(workstationRejects [ hostKey ])) "accepted-host-without-recovery"
+    ++ lib.optional (
+      !(workstationRejects [
+        hostKey
+        hostKey
+      ])
+    ) "accepted-duplicate-recovery"
+    ++ lib.optional (
+      !(workstationRejects [
+        hostKey
+        "age1bad"
+      ])
+    ) "accepted-short-recovery"
+    ++ lib.optional (
+      !(workstationRejects [
+        hostKey
+        ("age1" + lib.concatStrings (lib.replicate 58 "b"))
+      ])
+    ) "accepted-invalid-alphabet"
+    ++ lib.optional (!(workstationRejects orionKeys)) "accepted-ssh-host-for-native-age"
+    ++ lib.optional (!(hasRecoveryRejection null torvaldsKeys)) "accepted-recovery-without-ssh-host"
+    ++ lib.optional (hasRecoveryRejection null orionKeys) "rejected-ssh-host-with-recovery"
+    ++ lib.optional (workstationRejects torvaldsKeys) "rejected-native-host-with-recovery"
     ++ lib.optional (!torvalds.config.age.enable) "torvalds-agenix-disabled"
     ++ lib.optional (
       torvaldsSecret == null || (torvaldsSecret.mode or null) != "0400"
@@ -162,6 +182,10 @@ in
       throw "Tailscale HTTPS contract failed: ${lib.concatStringsSep ", " failures}"
     else
       pkgs.runCommand "tailscale-https-contract" { } ''
+        # age also checks the Bech32 checksum and SSH key encoding.
+        for recipient in ${lib.escapeShellArgs (lib.unique (torvaldsKeys ++ orionKeys))}; do
+          ${lib.getExe pkgs.age} -r "$recipient" </dev/null >/dev/null
+        done
             ${lib.concatMapStringsSep "\n" (entry: ''
               ${lib.getExe pkgs.python3} - \
                 ${lib.escapeShellArg entry.name} \
@@ -335,10 +359,29 @@ in
             # 4. A 0-byte leftover regular file is recovered cleanly instead of wedging mv -n.
             chmod 0600 "$age_work/etc-age/host.key"
             : > "$age_work/etc-age/host.key"
-            "$age_work/host-setup-age-key" >/dev/null
+            cat > "$age_work/stubs/age-keygen" <<'SH'
+            #!${pkgs.runtimeShell}
+            if [ "$#" -eq 0 ]; then
+              echo generated >> "$AGE_TEST_GENERATIONS"
+              sleep 0.2
+            fi
+            exec ${pkgs.age}/bin/age-keygen "$@"
+            SH
+            chmod +x "$age_work/stubs/age-keygen"
+            export AGE_TEST_GENERATIONS="$age_work/generations"
+            pids=()
+            for n in 1 2 3 4; do
+              "$age_work/host-setup-age-key" > "$age_work/recovered-$n" &
+              pids+=("$!")
+            done
+            for pid in "''${pids[@]}"; do wait "$pid"; done
             pub2="$("$age_work/host-setup-age-key" --public-key)"
             case "$pub2" in age1*) ;; *) echo "failed to recover 0-byte key: $pub2" >&2; exit 1 ;; esac
             test "$pub2" != "$pub1"
+            test "$(wc -l < "$AGE_TEST_GENERATIONS")" -eq 1
+            for n in 1 2 3 4; do
+              grep -Fxq "Public key: $pub2" "$age_work/recovered-$n"
+            done
 
             # 5. Corrupt non-empty key reports corrupt in --status and --public-key.
             chmod 0600 "$age_work/etc-age/host.key"
@@ -365,6 +408,21 @@ in
               echo "host-setup-age-key --status accepted symlink KEY_PATH" >&2
               exit 1
             fi
+
+            # A symlinked parent must not redirect install, chmod, or public-key derivation.
+            mv "$age_work/etc-age" "$age_work/original"
+            mkdir -m 0755 "$age_work/redirect"
+            ${pkgs.age}/bin/age-keygen > "$age_work/redirect/host.key" 2>/dev/null
+            chmod 0644 "$age_work/redirect/host.key"
+            ln -s "$age_work/redirect" "$age_work/etc-age"
+            for mode in setup --status --public-key; do
+              if "$age_work/host-setup-age-key" ''${mode#setup} >/dev/null 2>&1; then
+                echo "accepted symlinked key directory in $mode" >&2
+                exit 1
+              fi
+            done
+            test "$(stat -c '%a' "$age_work/redirect")" = 755
+            test "$(stat -c '%a' "$age_work/redirect/host.key")" = 644
           ''
         }
         touch "$out"

@@ -453,10 +453,11 @@ in
         assert value["tailscaleServeEnabled"] is False
         assert settings.stat().st_mode & 0o777 == 0o600
 
-        settings.write_text("fixture invalid JSON", encoding="utf-8")
-        invalid = run()
-        assert invalid.returncode != 0, f"expected invalid JSON failure, got 0: {invalid.stderr}"
-        assert settings.read_text(encoding="utf-8") == "fixture invalid JSON"
+        for content in ("fixture invalid JSON", "", '{}\n{"second": true}'):
+            settings.write_text(content, encoding="utf-8")
+            invalid = run()
+            assert invalid.returncode != 0, f"accepted {content!r}: {invalid.stderr}"
+            assert settings.read_text(encoding="utf-8") == content
 
         settings.unlink()
         target = root / "unrelated.json"
@@ -675,6 +676,20 @@ in
           and .tailscaleServeEnabled == false
         ' "$PWD/ws-prepare/userdata/desktop-settings.json" >/dev/null
 
+        for file in desktop-settings.json settings.json; do
+          target="$PWD/ws-prepare/userdata/$file"
+          cp "$target" ws-prepare/original
+          for content in "" '{}{"other":42}'; do
+            printf '%s' "$content" > "$target"
+            if "$PWD/ws-prepare/harness"; then
+              echo "accepted empty or concatenated JSON in $file" >&2
+              exit 1
+            fi
+            test "$(cat "$target")" = "$content"
+          done
+          cp ws-prepare/original "$target"
+        done
+
         touch "$out"
       '';
 
@@ -692,6 +707,7 @@ in
   t3-connect-setup-contract = pkgs.runCommand "t3-connect-setup-contract" { } ''
     TORVALDS_T3_CONNECT_EXE=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-connect" torvalds)} \
     ORION_T3_CONNECT_EXE=${lib.escapeShellArg (findHostT3Exe "host-setup-t3-connect" orion)} \
+    JQ_EXE=${lib.escapeShellArg (lib.getExe pkgs.jq)} \
     RUNTIME_SHELL=${lib.escapeShellArg pkgs.runtimeShell} \
     PYTHON3_EXE=${lib.escapeShellArg (lib.getExe orion.pkgs.python3)} \
     GREP_EXE=${lib.escapeShellArg (lib.getExe pkgs.gnugrep)} \
