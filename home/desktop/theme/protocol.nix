@@ -47,7 +47,7 @@ let
     '';
   };
 
-  # Community downloads are asynchronous in Noctalia 5.0. Its ready callback
+  # Community downloads are asynchronous in Noctalia v5. Its ready callback
   # can be deduplicated against the pre-download render, so wait until every
   # catalog file has matching cache metadata and bytes. Request an idempotent
   # apply whenever another selected ID or catalog content generation becomes

@@ -7,8 +7,10 @@ Connect 연결, 사이트 로그인은 앱에서 관리한다.
 ## 접속
 
 워크스테이션의 T3 Code에서 Orion과 같은 Connect 계정으로 로그인하고
-**Environments → Orion**을 선택한다. Orion 전용으로 쓰는 클라이언트는
-**Local environment**를 끈다. 휴대폰에서도 같은 계정과 환경을 사용한다.
+**Environments → Orion**을 선택한다. 관리되는 NixOS 워크스테이션은
+`t3-workstation-prepare-runtime`이 `localEnvironmentEnabled: false`를 자동
+기록하며, 별도의 Orion 전용 데스크톱 클라이언트는 **Local environment**를
+직접 끈다. 휴대폰에서도 같은 계정과 환경을 사용한다.
 Orion의 **Sharing & access**에서 환경 링크와 활동 알림을 관리한다.
 
 사이트 로그인에는 Orion의 native **Default** 서버 탭을 사용한다. **Take control**로
@@ -98,5 +100,6 @@ Orion(`127.0.0.1:39773`)과 워크스테이션(`neumann`, `torvalds`, `turing`:
   재시작하고 터널 도달 가능 상태(`host-setup t3-connect --status`)를 검증한다.
 - 각 호스트에서 `host-setup t3-link --status`로 리스너와 3개 peer 링크 상태를
   점검하고, `host-setup t3-link`로 상호 페어링한다(워크스테이션에서 Orion 링크는
-  SSH를 통해 자동 페어링 코드를 발급해 연결한다; 각 호스트의 HTTPS 인증서는
-  `host-setup age-key`와 `tailscale-cloudflare-dns.age` 등록 후 발급된다).
+  SSH를 통해 자동 페어링 코드를 발급해 연결한다; HTTPS 인증서는 워크스테이션에서
+  `host-setup age-key`로 `/etc/age/host.key`를 준비하고 Orion에서는 SSH 호스트
+  키를 사용해 `tailscale-cloudflare-dns.age`를 등록한 뒤 발급된다).

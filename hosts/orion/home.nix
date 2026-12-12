@@ -54,9 +54,11 @@ in
     }
   '';
 
-  # Helix's built-in termcode provider can write OSC 52 but cannot read it.
-  # The explicit provider makes Space-y and Space-p bidirectional through the
-  # local Ghostty session; clipboard reads still require Ghostty approval.
+  # Helix's built-in termcode provider can write OSC 52 but cannot read it
+  # (Helix #12816). `osc` names its subcommands from the terminal's viewpoint
+  # (`osc paste` writes stdin to the terminal clipboard; `osc copy` reads it),
+  # making Space-y and Space-p bidirectional through the local Ghostty session;
+  # clipboard reads still require Ghostty approval.
   programs.helix.settings.editor."clipboard-provider".custom = {
     yank = {
       command = osc;

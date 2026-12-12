@@ -260,7 +260,23 @@ behavior in the running session.
 Torvalds, Turing, and Neumann use the [Bootvine display](docs/bootvine.md)
 to show systemd jobs during boot and shutdown.
 
-### Neumann host notes and idle actions
+### Workstation idle actions and Neumann host notes
+
+All three workstations share Noctalia's native idle baseline in
+`home/desktop/noctalia.nix`: lock after 10 minutes and turn off the display
+after 11 minutes, with a 2-second pre-action fade and no separate idle daemon.
+Per-host suspend overlays remain host-local:
+
+- **Neumann**: adds `lock-and-suspend` at 15 minutes and shortens locked-session
+  timers so a locked session turns off the display after 1 idle minute and
+  suspends after 5 idle minutes (including after manual locking).
+- **Torvalds**: adds `lock-and-suspend` at 15 minutes (`hosts/torvalds/default.nix`).
+- **Turing**: keeps the shared lock and display-off defaults without a
+  declarative idle suspend step (`hosts/turing/default.nix`).
+
+Active idle inhibitors, including Noctalia's caffeine mode, can postpone these
+actions. Noctalia's mutable settings can override these declarative defaults;
+inspect them if the running behavior differs.
 
 `hosts/neumann/` retains the machine's root/boot/swap UUIDs, Btrfs root
 subvolume, Intel CPU and non-PRIME NVIDIA configuration, systemd-boot, the
@@ -268,14 +284,6 @@ subvolume, Intel CPU and non-PRIME NVIDIA configuration, systemd-boot, the
 It deliberately leaves game-server, Steam Remote Play, LAN transfer, and
 dedicated-server firewall exceptions closed; add only the smallest current
 service boundary after naming its consumer and trust scope.
-
-Neumann uses Noctalia's native idle actions: lock after 10 minutes, then turn
-off the display after 1 idle minute while locked and suspend after 5 idle
-minutes while locked (about 15 minutes total without activity). Manual locking
-also starts these shorter locked-session timers. Active idle inhibitors,
-including Noctalia's caffeine mode, can postpone these actions. No separate
-idle service is installed. Noctalia's mutable settings can override these
-declarative defaults; inspect them if the running behavior differs.
 
 ### Roblox on Neumann (Sober)
 
@@ -382,7 +390,7 @@ sudo chown -R $"($env.USER):users" .jj .git
 ## Applications and command-line tools
 
 Codex, Antigravity CLI, and Claude Code are user capabilities on every host. Their packages,
-along with Orion's T3 Code, BB, and Herdr packages, come from the separately pinned
+along with fleet-wide T3 Code and Grok Bot plus Orion's BB and Herdr packages, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
 input follow the root flake's `nixpkgs`. The root flake projects the already
@@ -828,14 +836,13 @@ installing `.env` files manually:
 
 ```nu
 host-setup age-key
-# Equivalent underlying steps:
-# let k = (nix build --no-link --print-out-paths nixpkgs#age | str trim | path join bin age-keygen)
+# Equivalent underlying steps (`age-keygen` is installed on PATH by profiles/tailscale-https.nix):
 # sudo install -d -m 0700 -o root -g root /etc/age
 # if (sudo test -s /etc/age/host.key | complete).exit_code != 0 {
-#   sudo $k -o /etc/age/host.key
+#   sudo age-keygen -o /etc/age/host.key
 #   sudo chmod 0400 /etc/age/host.key
 # }
-# sudo $k -y /etc/age/host.key
+# sudo age-keygen -y /etc/age/host.key
 ```
 
 Then enroll `hosts/<host>/tailscale-cloudflare-dns.age` with rules in
@@ -959,6 +966,18 @@ and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonligh
 
 ### Other workstation applications
 
+Neumann, Torvalds, and Turing install Zen Browser through
+`roles/jungblee-workstation/browser-vault.nix`, which re-wraps
+`zenPackage.unwrapped` with its `firefoxVersion` (for nixpkgs' FFmpeg ABI
+check), injects `defaultPref` AutoConfig `+WindowOuterSize` overrides for
+`discord.com` so Zen's persistent vertical sidebar does not trigger Discord's
+DevTools logout heuristic, keeps `policies.json` empty (avoiding Firefox's
+"managed by your organization" banner), and pairs the same `mainProgram` across
+`1password/custom_allowed_browsers`, `xdg.mimeApps`, and Niri's `Mod+B` /
+`Mod+Shift+B` binds. `Mod+Shift+B` invokes Zen with an external URL so Niri can
+trigger Little Zen on Wayland; enable Zen's in-app setting to open external
+links in Little Zen for that shortcut to float as a Little Zen window.
+
 Neumann, Torvalds, and Turing use Home Manager's Obsidian module with its desktop
 CLI enabled and Zed as their graphical development editor. Their commands are `obsidian`,
 `obsidian-cli`, and `zeditor`. All hosts enable `nix-ld` as the compatibility
@@ -1057,6 +1076,15 @@ Torvalds and Turing currently select the same TuneD/TLP/logind values in their
 own host-local power modules. The values may diverge when hardware-specific
 power evidence requires it; that is why the modules are not in the shared
 profile directory.
+
+Turing also carries two host-local workarounds for the GX701GX's faulty
+built-in media keys: `hosts/turing/input.nix` merges `mute`/`volumeup`/
+`volumedown = "noop"` into `keyd`'s `default` keyboard profile (which also
+suppresses those keys on attached external keyboards until the built-in
+keyboard is repaired), and `hosts/turing/power.nix` runs
+`turing-disable-xhc-wake` before `sleep.target` to disable `XHC` in
+`/proc/acpi/wakeup` so spurious media-key signals do not wake deep sleep
+(recover from suspend with the physical power button).
 
 The T14s hardware module already selects Linux `deep` suspend. Keep the BIOS
 setting **Config → Power → Sleep State** on **Linux**; do not duplicate that

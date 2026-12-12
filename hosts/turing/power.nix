@@ -7,8 +7,8 @@
   services.logind.settings.Login.HandlePowerKey = "suspend";
 
   # The GX701GX's failed volume keys resume deep sleep through XHC before
-  # keyd can suppress their input events. Disabling XHC manually was verified
-  # to prevent the wake. This intentionally disables wake via every input
+  # keyd can suppress their input events. Disabling XHC wake prevents those
+  # spurious resumes. This intentionally disables wake via every input
   # attached to XHC; use the physical power button to recover. Remove this
   # host-local workaround once the built-in keyboard is repaired.
   systemd.services.turing-disable-xhc-wake = {

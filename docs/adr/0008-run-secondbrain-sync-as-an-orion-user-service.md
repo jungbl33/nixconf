@@ -2,6 +2,7 @@
 
 - 상태: Accepted
 - 날짜: 2026-08-22
+- 후속 소유권 메모: `users.users.jungblee.linger = true`는 Obsidian Sync, T3, rootless Docker가 공유하므로 현재 `hosts/orion/default.nix`가 소유함.
 
 ## 맥락
 

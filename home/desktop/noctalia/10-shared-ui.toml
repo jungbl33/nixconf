@@ -1,6 +1,6 @@
-# Portable Noctalia v5 user-interface profile extracted from the current
-# merged configuration. Nix-owned template/lockscreen policy and host-local
-# display, wallpaper, plugin, and suspend state deliberately remain outside.
+# Portable Noctalia v5 user-interface profile shared across workstations.
+# Nix-owned template/lockscreen policy and host-local display, wallpaper,
+# plugin, and suspend state deliberately remain outside.
 
 [bar.default]
 center = [

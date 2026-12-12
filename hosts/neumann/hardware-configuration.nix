@@ -1,6 +1,5 @@
-# Generated from the existing Neuru configuration for its new Neumann host
-# identity. Keep hardware facts here; do not move disk identities or CPU facts
-# into the shared workstation role.
+# Host-local hardware declaration for Neumann. Keep disk identities and CPU
+# facts here rather than in the shared workstation role.
 {
   config,
   lib,

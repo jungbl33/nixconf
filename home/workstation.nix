@@ -37,7 +37,7 @@
           hostSetupGrokBot
         ]
         ++ (with pkgs; [
-          # T3 Code desktop client; Local environment remains the user's app preference.
+          # T3 Code desktop client; t3-workstation-prepare-runtime disables Local environment.
           t3CodeDesktopPackage
           grokBotPackage
           # Ritchie game-streaming client, alongside the shared Remmina client.

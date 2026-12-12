@@ -32,10 +32,9 @@
     })
     jungbleeWorkstationRole
     (import ../../profiles/workstation/gaming.nix {
-      # The source Neuru deployment opened Steam and several game-server
-      # ports. Prior exposure does not establish a current network
-      # requirement, so Neumann starts closed and can opt into the smallest
-      # proven exception.
+      # Keep Steam Remote Play, LAN transfer, and dedicated-server firewall
+      # ports closed until an explicit network requirement justifies opening
+      # the smallest proven exception.
       remotePlay = false;
       lanTransfers = false;
       dedicatedServer = false;
@@ -110,6 +109,6 @@
     };
   };
 
-  # Keep the migration history of the source Neuru deployment.
+  # Preserve the initial NixOS state version from Neumann's first installation.
   system.stateVersion = "25.05";
 }

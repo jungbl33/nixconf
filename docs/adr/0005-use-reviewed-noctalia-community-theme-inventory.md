@@ -2,7 +2,7 @@
 
 - 상태: Accepted
 - 날짜: 2026-08-13
-- 수명 주기·실패 격리 보완: [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md)
+- 수명 주기·실패 격리 보완: [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md) (이후 pinned package user template 목록에는 `home/apps/luciole.nix`의 `nix_luciole`이 추가됨)
 
 ## 맥락
 
