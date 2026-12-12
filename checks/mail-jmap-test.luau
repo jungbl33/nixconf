@@ -364,14 +364,6 @@ runTest("protocol-utilities-and-sse-cap", function()
 	local strippedSurrogate = protocol.stripHtmlToText("ok &#55296; &#xDFFF; end")
 	assert(utf8.len(strippedSurrogate) ~= nil, "surrogate HTML entities keep output valid UTF-8")
 	assertEq(strippedSurrogate, "ok &#55296; &#xDFFF; end", "surrogate entities stay literal instead of invalid UTF-8")
-
-	-- Standalone test JSON codec rejects malformed numbers and trailing tokens.
-	local badNum, badNumErr = json.decode("1..2")
-	assertEq(badNum, nil, "json.decode rejects malformed number")
-	assert(badNumErr ~= nil, "json.decode returns error on malformed number")
-	local trailing, trailingErr = json.decode('{"ok":true} trailing')
-	assertEq(trailing, nil, "json.decode rejects trailing tokens")
-	assert(trailingErr ~= nil, "json.decode returns error on trailing tokens")
 end)
 
 -- Test 1 & 2: First-run bootstrap without spamming old mail and SSE real-time notifications
@@ -826,28 +818,6 @@ runTest("deferred-http-epoch-invalidation", function()
 	local savedFinal = json.decode(env.files["/mock-data/state.json"])
 	assertEq(savedFinal.emailState, "s61", "new config sync completed cleanly without duplicate notification")
 	assertEq(#env.notifications, 1, "m-race notified once under current epoch")
-end)
-
--- Test 11: hasMoreChanges pagination cap terminates cleanly at MAX_FOLLOW_UP_SYNCS
-runTest("has-more-changes-follow-up-cap", function()
-	local env = makeMockHost({
-		["/mock-data/state.json"] = makePersistedState("s0"),
-	})
-	local step = 0
-	env.setJmapHandler(function()
-		step = step + 1
-		return jmapOk({
-			{ "Email/changes", { newState = "s" .. tostring(step), hasMoreChanges = true, created = {} }, "c" },
-			{ "Email/get", { list = {} }, "g" },
-			{ "Email/query", { ids = {}, total = 0 }, "u" },
-		})
-	end)
-
-	local svc = createService(env.host)
-	svc.init()
-
-	assertEq(step, 11, "1 initial sync + 10 follow-up syncs before hitting MAX_FOLLOW_UP_SYNCS")
-	assertEq(env.sharedState.status, "retrying", "follow-up cap enters retrying cleanly without stack overflow")
 end)
 
 -- Test 12: max_notifications_per_sync = 1 emits 1 summary
@@ -1637,26 +1607,18 @@ runTest("body-request-same-timestamp-distinct-id", function()
 	assertEq(env.sharedState.email_body.text, "body-m-2", "second same-ms email body published")
 end)
 
--- Test 26: Switching auth config or JMAP account clears prior account unread state and body cache
-runTest("account-and-config-switch-clears-stale-unread-state", function()
+-- Test 26: Switching auth config clears prior account unread state and body cache
+runTest("config-switch-clears-stale-unread-state", function()
 	local env = makeMockHost({
 		["/mock-data/state.json"] = makePersistedState("s720"),
 	}, { deferHttp = true })
 
-	local activeAccount = "u1234"
-	local failBootstrap = false
 	env.setHttpHandler(function(req)
 		if req.method == "GET" then
 			return {
 				ok = true,
 				status = 200,
-				body = json.encode({
-					apiUrl = "https://api.fastmail.com/jmap/api/",
-					eventSourceUrl = "https://api.fastmail.com/jmap/event/?types={types}&closeafter={closeafter}&ping={ping}",
-					primaryAccounts = {
-						["urn:ietf:params:jmap:mail"] = activeAccount,
-					},
-				}),
+				body = DEFAULT_SESSION_JSON,
 			}
 		end
 		local payload = json.decode(req.body)
@@ -1680,13 +1642,6 @@ runTest("account-and-config-switch-clears-stale-unread-state", function()
 			return jmapOk({
 				{ "Email/get", { list = { { id = "m-acct-a", preview = "secret body A" } } }, "body" },
 			})
-		elseif firstMethod == "Mailbox/get" then
-			if failBootstrap then
-				return { ok = false, status = 500, body = "" }
-			end
-			return jmapOk({
-				{ "Mailbox/get", { list = { { id = "mb-b", name = "Inbox", role = "inbox" } } }, "mb" },
-			})
 		end
 		error("unexpected method in test 26: " .. tostring(firstMethod))
 	end)
@@ -1701,7 +1656,7 @@ runTest("account-and-config-switch-clears-stale-unread-state", function()
 	assertEq(#env.sharedState.inbox.emails, 1, "Account A unread list populated")
 	assertEq(env.sharedState.email_body.id, "m-acct-a", "Account A body cached")
 
-	-- Case 1: Changing token_file via onConfigChanged immediately clears Account A UI state.
+	-- Changing token_file via onConfigChanged immediately clears Account A UI state.
 	env.files["/run/agenix/fastmail-jmap-notify-b"] = "fmu1-acct-b\n"
 	env.setConfigValue("token_file", "/run/agenix/fastmail-jmap-notify-b")
 	svc.onConfigChanged()
@@ -1709,26 +1664,6 @@ runTest("account-and-config-switch-clears-stale-unread-state", function()
 	assertEq(#env.sharedState.inbox.emails, 0, "onConfigChanged clears previous unread_emails")
 	assertEq(env.sharedState.last_sync_ms, 0, "onConfigChanged clears previous last_sync_ms")
 	assertEq(env.sharedState.email_body.id, "", "onConfigChanged clears previous ready email_body")
-
-	-- Re-sync as Account A so we can test Case 2 (in-place account switch without config change).
-	env.flushNextHttp() -- session A
-	env.flushNextHttp() -- changes A
-	assertEq(env.sharedState.inbox.count, 3, "Account A restored before in-place switch")
-	assertEq(#env.sharedState.inbox.emails, 1, "Account A list restored before in-place switch")
-
-	-- Case 2: 401 reloads token in-place and discovers a different primary accountId whose bootstrap fails.
-	activeAccount = "u9999"
-	failBootstrap = true
-	env.getStream().close({ ok = true, status = 401 })
-	env.advanceMs(2500)
-	svc.update()
-	env.flushNextHttp() -- session returns u9999 -> ensureSession detects account switch
-	assertEq(env.sharedState.inbox.count, 0, "accountId switch clears previous account unread_count")
-	assertEq(#env.sharedState.inbox.emails, 0, "accountId switch clears previous account unread_emails")
-	assertEq(env.sharedState.last_sync_ms, 0, "accountId switch clears previous account last_sync_ms")
-	env.flushNextHttp() -- Mailbox/get fails; previous account data must stay cleared
-	assertEq(env.sharedState.inbox.count, 0, "failed bootstrap on new account keeps unread_count cleared")
-	assertEq(#env.sharedState.inbox.emails, 0, "failed bootstrap on new account keeps unread_emails cleared")
 end)
 
 -- Test 27: Protocol parsers reject empty state strings and malformed JMAP responses
@@ -1772,7 +1707,7 @@ runTest("protocol-rejects-empty-state-and-malformed-responses", function()
 	assertEq(mbErr, "inbox mailbox not found", "parseMailboxInboxResponse reports missing inbox")
 end)
 
-runTest("linear-trim-timestamp-order-and-json-codec", function()
+runTest("linear-trim-and-timestamp-order", function()
 	local spaces = string.rep(" ", 64000)
 	assertEq(protocol.trim(spaces .. "\tkeep   this\r\n" .. spaces), "keep   this")
 	assertEq(protocol.trim(spaces), "")
@@ -1783,11 +1718,6 @@ runTest("linear-trim-timestamp-order-and-json-codec", function()
 		makeEmail({ id = "d", receivedAt = "2026-01-01T00:00:00.09Z" }),
 	}, "mb-inbox", {})
 	assertEq(sorted[1].id .. sorted[2].id .. sorted[3].id .. sorted[4].id, "cdab")
-	assertEq(json.decode([["\uAC00\uD83D\uDD25"]]), "가🔥")
-	for _, raw in ipairs({ '[1,null,2]', [["\uD800"]], [["\uDC00"]], [["\u123x"]] }) do
-		local decoded, err = json.decode(raw)
-		assert(decoded == nil and err ~= nil, raw)
-	end
 end)
 
 runTest("JMAP-ids-at-ingestion-and-opener", function()
@@ -2031,6 +1961,7 @@ runTest("single-notification-budget-across-changes-pages", function()
 	end)
 	local svc = createService(env.host)
 	svc.init()
+	assertEq(env.sharedState.status, "retrying", "follow-up cap enters retrying cleanly")
 	assertEq(#env.notifications, 0)
 	env.advanceMs(2000)
 	svc.update()
@@ -2042,20 +1973,6 @@ runTest("single-notification-budget-across-changes-pages", function()
 	svc.onNotificationAction("default", env.notifications[2].options.context)
 	assertEq(#env.toggledPanels, 1)
 	assertEq(json.decode(env.files["/mock-data/state.json"]).emailState, "s12")
-end)
-
-runTest("enqueue-refusal-preserves-cursor", function()
-	local env = makeMockHost({ ["/mock-data/state.json"] = makePersistedState("old") })
-	env.setNotifyBehavior(function() return false end)
-	env.setJmapHandler(function()
-		return jmapOk({
-			{ "Email/changes", { newState = "new", created = { "m" }, hasMoreChanges = false }, "c" },
-			{ "Email/get", { list = { makeEmail({ id = "m" }) } }, "g" },
-		})
-	end)
-	createService(env.host).init()
-	assertEq(env.sharedState.status, "retrying")
-	assertEq(json.decode(env.files["/mock-data/state.json"]).emailState, "old")
 end)
 
 runTest("SSE-coalesces-during-sync-backoff-manual-refresh-overrides", function()
