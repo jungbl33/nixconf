@@ -10,6 +10,7 @@ let
   greeterAccount = if greeterUser == null then { } else config.users.users.${greeterUser} or { };
   pamGnomeKeyringModule = "${pkgs.gnome-keyring}/lib/security/pam_gnome_keyring.so";
   pamGnomeKeyringPath = builtins.unsafeDiscardStringContext pamGnomeKeyringModule;
+  greetdRules = config.security.pam.services.greetd.rules;
   greetdPamText = builtins.unsafeDiscardStringContext config.security.pam.services.greetd.text;
 in
 {
@@ -29,8 +30,11 @@ in
     {
       assertion =
         lib.hasInfix "auth optional ${pamGnomeKeyringPath}" greetdPamText
-        && lib.hasInfix "session optional ${pamGnomeKeyringPath} auto_start" greetdPamText;
-      message = "greetd PAM must wire pam_gnome_keyring.so directly so login unlocks the GNOME Keyring without re-enabling double yescrypt on login PAM.";
+        && lib.hasInfix "session optional ${pamGnomeKeyringPath} auto_start" greetdPamText
+        && (greetdRules.auth.gnome_keyring.order > greetdRules.auth.login.order)
+        && (greetdRules.password.gnome_keyring.order > greetdRules.password.login.order)
+        && (greetdRules.session.gnome_keyring.order > greetdRules.session.login.order);
+      message = "greetd PAM must wire pam_gnome_keyring.so after login so login unlocks the GNOME Keyring without re-enabling double yescrypt on login PAM.";
     }
   ];
 
@@ -70,21 +74,21 @@ in
   # `login`, which causes `security.pam.services.greetd.enableGnomeKeyring` to
   # be silently ignored. Because `login` disables gnome-keyring to avoid double
   # yescrypt on Noctalia's lockscreen, wire `pam_gnome_keyring.so` directly
-  # after `login` (order 10100) so initial login unlocks the login keyring.
+  # after `login` (relative order) so initial login unlocks the login keyring.
   security.pam.services.greetd.rules = {
     auth.gnome_keyring = {
-      order = 10200;
+      order = greetdRules.auth.login.order + 100;
       control = "optional";
       modulePath = pamGnomeKeyringModule;
     };
     password.gnome_keyring = {
-      order = 10200;
+      order = greetdRules.password.login.order + 100;
       control = "optional";
       modulePath = pamGnomeKeyringModule;
       settings.use_authtok = true;
     };
     session.gnome_keyring = {
-      order = 10200;
+      order = greetdRules.session.login.order + 100;
       control = "optional";
       modulePath = pamGnomeKeyringModule;
       settings.auto_start = true;
