@@ -340,7 +340,9 @@ def test-t3-connect-status [tmp: string] {
     ($base_status | update reachability.status true)
     ($base_status | update reachability.status "other")
   ] {
-    assert-eq (do $run_connect ($malformed | to json) "" 0).status "FAIL" $"invalid Connect status ($malformed | to nuon)"
+    let invalid_obs = (do $run_connect ($malformed | to json) "" 0)
+    assert-eq $invalid_obs.status "FAIL" $"invalid Connect status ($malformed | to nuon)"
+    assert-true ($invalid_obs.detail | str contains "invalid Connect data") $"invalid Connect detail ($malformed | to nuon): ($invalid_obs.detail)"
   }
   let connect_reachable = (do $run_connect ($base_status | to json) "" 0)
   assert-eq $connect_reachable.status "PASS" "connect reachable pass"
@@ -348,7 +350,9 @@ def test-t3-connect-status [tmp: string] {
   assert-eq (do $run_connect ($base_status | upsert linkMode "publish_only" | upsert reachability null | to json) "" 0).status "PASS" "connect publish_only pass"
   assert-eq (do $run_connect ($base_status | upsert revoked true | upsert reachability null | to json) "" 0).status "FAIL" "connect revoked fail"
   assert-eq (do $run_connect ($base_status | upsert desired false | upsert reachability null | to json) "" 0).status "FAIL" "connect undesired linked fail"
-  assert-eq (do $run_connect ($base_status | upsert relayClient { status: "missing" } | to json) "" 0).status "FAIL" "connect relay missing fail"
+  let relay_missing_obs = (do $run_connect ($base_status | upsert relayClient { status: "missing" } | to json) "" 0)
+  assert-eq $relay_missing_obs.status "FAIL" "connect relay missing fail"
+  assert-true ($relay_missing_obs.detail | str contains "relay client is unavailable") $"connect relay missing detail: ($relay_missing_obs.detail)"
   assert-eq (do $run_connect "not-json" "" 0).status "FAIL" "connect invalid json fail"
   assert-eq (do $run_connect ($base_status | upsert desired false | upsert authenticated false | upsert linked false | upsert relayUrl null | upsert reachability null | to json) "" 0).status "UNPROVEN" "connect unlinked unproven"
   assert-eq (do $run_connect ($base_status | upsert reachability { status: "unreachable" } | to json) "" 0).status "UNPROVEN" "connect unreachable unproven"
@@ -577,7 +581,8 @@ def test-community-cache-contract [tmp: string] {
   let fake_inspector = ($tmp | path join "fake-cache-inspector.py")
   "import os; print(os.environ['FAKE_CACHE_JSON'])\n" | save --force $fake_inspector
   for bad_json in [
-    '{"version": 1, "selected_ids": [], "ids": []}'
+    '{"version": 1, "selected_ids": [], "catalog_valid": false, "ids": []}'
+    '{"version": 1, "selected_ids": [], "catalog_observed": true, "ids": []}'
     '{"version": 1, "catalog_observed": false, "catalog_valid": false, "ids": []}'
     '{"version": 1.0, "selected_ids": [], "catalog_observed": false, "catalog_valid": false, "ids": []}'
   ] {
@@ -662,7 +667,7 @@ def test-pinned-theme-and-toolkit-formats [] {
   assert-true (qtct-settings-valid $qt6_settings $qt6_color_path 6) "qt6ct live fixture valid"
   assert-true (qtct-settings-valid (replace-required $qt6_settings "J,12," "J,12.0,") $qt6_color_path 6) "qt6ct decimal font size valid"
   assert-true (not (qtct-settings-valid (replace-required $qt6_settings "J,12," "J,10,") $qt6_color_path 6)) "qt6ct wrong font size invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_settings "400,0,0,0,0,0,0,0,0,0,100,1" "400,0,0,0,0,0") $qt6_color_path 6)) "qt6ct truncated font tuple invalid"
+  assert-true (not (qtct-settings-valid (replace-required $qt6_settings "400,0,0,0,0,0,0,0,0,0,100,1" "50,0,0,0,0") $qt6_color_path 6)) "qt6ct 9-field truncated font tuple invalid"
   assert-true (not (qtct-settings-valid (replace-required $qt6_settings ",400," ",50,") $qt6_color_path 6)) "qt6ct extended tuple rejects legacy weight 50"
   assert-true (not (qtct-settings-valid (replace-required $qt6_settings ",12,-1," ",12,24,") $qt6_color_path 6)) "qt6ct bad pixel size invalid"
   assert-true (not (qtct-settings-valid (replace-required $qt6_settings "100,1\"" "100,1,Bold\"") $qt6_color_path 6)) "qt6ct extra style invalid"
@@ -812,7 +817,7 @@ def test-t3-providers-and-workstation-desktop [tmp: string] {
   assert-eq (t3-providers-observation $env.NIXCONF_BROKEN_RUNTIME_LINK).status "FAIL" "symlink t3 settings fails"
   "not-json" | save --force $settings_path
   assert-eq (t3-providers-observation $settings_path).status "FAIL" "malformed t3 settings fails"
-  "{providerInstances: {}}" | save --force $settings_path
+  (($valid_providers | to json) | str replace '"providerInstances"' 'providerInstances') | save --force $settings_path
   assert-eq (t3-providers-observation $settings_path).status "FAIL" "non-strict JSON t3 settings fails"
   $valid_providers | to json | save --force $settings_path
   assert-eq (t3-providers-observation $settings_path).status "PASS" "all t3 providers pass"

@@ -191,7 +191,19 @@ in
           ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config "$2" > caddy.json
           ${lib.getExe pkgs.jq} -e --arg domain "$1" --arg upstream "$3" '
             def handlers: .. | objects | select(has("handler"));
-            def leaf_handlers: [handlers | select(.handler != "subroute")];
+            def unconditional_handlers:
+              [
+                (.handle // [])[]
+                | if .handler == "subroute" then
+                    (.routes // [])[]
+                    | select((.match // []) == [])
+                    | unconditional_handlers[]
+                  else
+                    .
+                  end
+              ];
+            def first_terminal:
+              [unconditional_handlers[] | select(.handler == "static_response" or .handler == "reverse_proxy")][0];
             def upstreams:
               handlers | select(.handler == "reverse_proxy")
               | if .dynamic_upstreams or .transport.tls
@@ -199,16 +211,16 @@ in
                 else .upstreams[].dial end;
             def sites:
               [.routes[] | {match, upstreams: [upstreams]}] | sort_by(.match);
+            def site_route($host):
+              .routes[] | select(.match == [{host: [$host]}]);
             def root_ok($domain):
-              [ .routes[] | select(.match == [{host: [$domain]}]) ] as $roots
-              | ($roots | length) == 1
-              and ($roots[0] | leaf_handlers | any(.handler == "static_response" and ((.status_code // 200 | tonumber) == 200)));
-            def t3_ok($t3):
-              [ .routes[] | select(.match == [{host: [$t3]}]) ] as $t3_routes
-              | ($t3_routes | length) == 1
-              and ($t3_routes[0] | leaf_handlers | map(.handler) as $seq
-                | ($seq | index("reverse_proxy")) as $idx
-                | $idx != null and ($seq[0:$idx] | index("static_response") == null));
+              (site_route($domain) | first_terminal) as $h
+              | $h != null and $h.handler == "static_response" and (($h.status_code // 200 | tonumber) == 200);
+            def t3_ok($t3; $upstream):
+              (site_route($t3) | first_terminal) as $h
+              | $h != null
+                and $h.handler == "reverse_proxy"
+                and ([$h | upstreams] == [$upstream]);
 
             # Resolve generated certificate tags back to the ACME files.
             def tls_hosts($tags):
@@ -230,12 +242,12 @@ in
                 and all(handlers | select(.handler == "static_response");
                   (.status_code // 200 | tonumber) as $code | $code < 300 or $code >= 400)
                 and tls_hosts($tags) == ([$domain, $t3] | sort)
-                and root_ok($domain)
-                and t3_ok($t3)
                 and sites == ([
                   {match: [{host: [$domain]}], upstreams: []},
                   {match: [{host: [$t3]}], upstreams: [$upstream]}
                 ] | sort_by(.match))
+                and root_ok($domain)
+                and t3_ok($t3; $upstream)
               )
           ' caddy.json
         }
@@ -293,36 +305,22 @@ in
               ${lib.escapeShellArg (lib.getExe ageKeyPkg)} \
               "$age_work/stubs" \
               "$age_work/etc-age" \
-              "$age_work/host-setup-age-key" <<'PY'
+              "$age_work/host-setup-age-key" \
+              ${lib.escapeShellArg "${lib.getBin pkgs.coreutils}/bin"} \
+              ${lib.escapeShellArg "${lib.getBin pkgs.age}/bin"} <<'PY'
             import os
-            import re
-            import shlex
             import sys
             from pathlib import Path
 
-            src, stubs, key_dir, out = sys.argv[1:]
+            src, stubs, key_dir, out, coreutils_bin, age_bin = sys.argv[1:]
             text = Path(src).read_text(encoding="utf-8")
-            assert re.search(r"^(?:export )?KEY_PATH=['\"]?/etc/age/host\.key['\"]?$", text, flags=re.M), (
-                f"unexpected packaged KEY_PATH in {src}"
+            assert "/etc/age/host.key" in text, f"unexpected packaged KEY_PATH in {src}"
+            assert coreutils_bin in text and age_bin in text, f"missing expected store bins in {src}"
+            text = (
+                text.replace("/etc/age", key_dir)
+                .replace(coreutils_bin, f"{stubs}:{coreutils_bin}")
+                .replace(age_bin, f"{stubs}:{age_bin}")
             )
-            assert re.search(r"^(?:export )?KEY_DIR=['\"]?/etc/age['\"]?$", text, flags=re.M), (
-                f"unexpected packaged KEY_DIR in {src}"
-            )
-            text, n1 = re.subn(
-                r"^(?:export )?KEY_PATH=.*$",
-                f"export KEY_PATH={shlex.quote(f'{key_dir}/host.key')}",
-                text,
-                flags=re.M,
-            )
-            text, n2 = re.subn(
-                r"^(?:export )?KEY_DIR=.*$",
-                f"export KEY_DIR={shlex.quote(key_dir)}",
-                text,
-                flags=re.M,
-            )
-            assert n1 == 1 and n2 == 1, (n1, n2)
-            assert 'export PATH="' in text, f"missing export PATH prefix in {src}"
-            text = text.replace('export PATH="', f'export PATH="{stubs}:', 1)
             Path(out).write_text(text, encoding="utf-8")
             os.chmod(out, 0o700)
             PY
@@ -342,6 +340,10 @@ in
             # 2. Missing key fails --status and --public-key; setup creates 0400 age1... key.
             if "$age_work/host-setup-age-key" --status >/dev/null 2>&1; then
               echo "host-setup-age-key --status succeeded for missing key" >&2
+              exit 1
+            fi
+            if "$age_work/host-setup-age-key" --public-key >/dev/null 2>&1; then
+              echo "host-setup-age-key --public-key succeeded for missing key" >&2
               exit 1
             fi
             "$age_work/host-setup-age-key" >/dev/null

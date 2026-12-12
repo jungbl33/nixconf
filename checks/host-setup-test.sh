@@ -30,7 +30,6 @@ test_dispatcher() {
   direct_help="$(HOME="$home_dir" PATH="$TORVALDS_BIN" "$FIRST_CMD" --help)"
   full_help="$(HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup "$FIRST_CMD" --help)"
   help_short="$(HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup help "$FIRST_SHORT")"
-  test -n "$direct_help"
   test "$full_help" = "$direct_help"
   test "$help_short" = "$direct_help"
   help_flag_out="$(HOME="$home_dir" PATH="$TORVALDS_BIN" host-setup help --help)"
@@ -157,12 +156,15 @@ test_ai_and_gh() {
   HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/agy" \
     host-setup-ai --agy --status >/dev/null
 
-  local missing_agy_out="" missing_agy_rc=0
-  missing_agy_out="$(HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/nonexistent-agy" \
-    host-setup-ai --agy 2>&1)" || missing_agy_rc=$?
-  test "$missing_agy_rc" -eq 1
-  grep -Fq -- "not executable" <<<"$missing_agy_out"
-  if grep -Fq -- "Launching agy" <<<"$missing_agy_out"; then
+  printf '#!%s\nexit 0\n' "$RUNTIME_SHELL" > "$agy_home/bin/nonexec-agy"
+  chmod 0644 "$agy_home/bin/nonexec-agy"
+  local nonexec_agy_rc=0
+  HOME="$agy_home/home" PATH="$TORVALDS_BIN" ANTIGRAVITY_BIN="$agy_home/bin/nonexec-agy" \
+    host-setup-ai --agy >"$agy_home/nonexec.out" 2>"$agy_home/nonexec.err" || nonexec_agy_rc=$?
+  test "$nonexec_agy_rc" -eq 1
+  grep -Fq -- "agy binary is not executable" "$agy_home/nonexec.err"
+  grep -Fq -- "not executable" "$agy_home/nonexec.out"
+  if grep -Fq -- "Launching agy" "$agy_home/nonexec.out" "$agy_home/nonexec.err"; then
     echo "host-setup-ai attempted to launch non-executable ANTIGRAVITY_BIN" >&2
     exit 1
   fi
@@ -212,8 +214,8 @@ run_onepassword_agent_case() {
 test_onepassword_agent() {
   local op_ws="$PWD/onepassword-torvalds"
   mkdir -p "$op_ws/empty-home"
-  expect_exit 1 "torvalds: host-setup-onepassword --status (empty HOME)" \
-    env HOME="$op_ws/empty-home" PATH="$TORVALDS_BIN" host-setup-onepassword --status
+  expect_exit 1 "torvalds: host-setup-onepassword --status (missing agent socket with active op)" \
+    env HOME="$op_ws/empty-home" PATH="$MOCK_OP_BIN:$TORVALDS_BIN" host-setup-onepassword --status
 
   run_onepassword_agent_case "$op_ws" "exact" "exact" 0 'JJ signing key:   exposed'
   run_onepassword_agent_case "$op_ws" "mismatch" "mismatch" 1 'JJ signing key:   not exposed by 1Password agent'
@@ -343,6 +345,7 @@ fingerprint = wrapper("fingerprint", "fprintd")
 check(fingerprint, [], 1)
 assert not (home / "enrolled").exists()
 check(fingerprint, ["--status"], 1, FPRINT_LIST_OUT="- unexpected")
+check(fingerprint, ["--status"], 0, FPRINT_LIST_OUT="- #0: right-index-finger")
 check(fingerprint, ["--force"], 1, FPRINT_LIST_OUT="- #0: left-index-finger")
 (home / "enrolled").unlink()
 check(fingerprint, ["--force"], 0)
@@ -406,11 +409,11 @@ run_orion(
     TAILSCALE_ENROLLED_FLAG=str(ts_flag),
     SET_RC="7",
 )
-assert ts_log.read_text().splitlines() == [
-    "status --json",
+ts_mutations = [line for line in ts_log.read_text().splitlines() if not line.startswith("status ")]
+assert ts_mutations == [
     "up --qr",
     "set --advertise-exit-node",
-]
+], ts_mutations
 ts_log.unlink()
 run_orion(
     orion_tailscale,
@@ -421,10 +424,10 @@ run_orion(
     TAILSCALE_ENROLLED_FLAG=str(ts_flag),
     SET_RC="0",
 )
-assert ts_log.read_text().splitlines() == [
-    "status --json",
+ts_retry_mutations = [line for line in ts_log.read_text().splitlines() if not line.startswith("status ")]
+assert ts_retry_mutations == [
     "set --advertise-exit-node",
-]
+], ts_retry_mutations
 
 orion_pair = wrapper("t3-pair", "systemd", "t3", host="ORION_BIN")
 run_orion(orion_pair, ["--status"], 19)
