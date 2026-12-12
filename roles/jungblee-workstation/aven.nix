@@ -3,6 +3,7 @@
   userName,
 }:
 {
+  config,
   lib,
   pkgs,
   ...
@@ -17,6 +18,7 @@ let
     ];
     runtimeEnv = {
       AVEN_BIN = lib.getExe avenDesktopPackage;
+      DAEMON_PROGRAM = "${config.home-manager.users.${userName}.home.profileDirectory}/bin/aven";
       USER_NAME = userName;
       SYNC_JOINED_JQ_FILE = syncJoinedJqFile;
     };
