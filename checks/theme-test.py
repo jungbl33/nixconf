@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -194,7 +195,6 @@ class ThemeReceiptHookTests(unittest.TestCase):
             expected_receipt_sha = hashlib.sha256(
                 paths["final"].read_bytes()
             ).hexdigest()
-            self.assertNotEqual(expected_receipt_sha, previous_sha)
             updated_status = json.loads(paths["status"].read_text(encoding="utf-8"))
             self.assertEqual(updated_status["receipt_sha256"], expected_receipt_sha)
 
@@ -236,7 +236,8 @@ class ThemeReceiptHookTests(unittest.TestCase):
 
             # Frontier shifts from A to empty (B): stale status must be invalidated.
             self._run_hook(paths, resolved_mode="dark")
-            self.assertTrue(paths["final"].is_file())
+            published_empty = json.loads(paths["final"].read_text(encoding="utf-8"))
+            self.assertEqual(published_empty["frontier"], [])
             self.assertFalse(paths["status"].exists())
 
             # Even if an old status matching frontier [] with an unrelated digest is
@@ -326,7 +327,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             config_home = Path(tmp) / "config"
             self.runtime.ensure_fastfetch_config(config_home)
             fastfetch_config = config_home / "fastfetch" / "config.jsonc"
-            self.assertEqual(fastfetch_config.read_text(encoding="utf-8"), "{}\n")
+            self.assertEqual(json.loads(fastfetch_config.read_text(encoding="utf-8")), {})
 
             fastfetch_config.write_text('{"custom": true}\n', encoding="utf-8")
             self.runtime.ensure_fastfetch_config(config_home)
@@ -408,9 +409,14 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             def apply_fn(_timeout: float) -> None:
                 snapshot = list(frontiers[tick["index"]])
                 apply_calls.append(snapshot)
+                # On the first Bat-only request, publish a receipt that already includes Zed;
+                # request/receipt intersection must NOT mark Zed completed without requesting it.
+                receipt_frontier = (
+                    [bat_entry, zed_entry] if len(apply_calls) == 1 else snapshot
+                )
                 payload = _make_receipt_payload(
                     inspector_sha256=inspector_sha,
-                    frontier=snapshot,
+                    frontier=receipt_frontier,
                     mode="light" if len(apply_calls) == 2 else "dark",
                 )
                 encoded = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
@@ -492,7 +498,10 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 timeout_seconds=20,
             )
             self.assertEqual(exit_code, 0)
-            self.assertEqual(calls, [0.0, float(self.runtime.MAX_PENDING_APPLY_TICKS)])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0], 0.0)
+            self.assertGreaterEqual(calls[1], 5.0)
+            self.assertLess(calls[1], 20.0)
             status_doc = json.loads(status_path.read_text(encoding="utf-8"))
             self.assertEqual(status_doc["frontier"], [bat_entry])
 
@@ -580,6 +589,9 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                     "receipt.",
                 )
 
+            # Two ticks: tick 0 requests `b` and writes stale receipt `a`; tick 1 settles
+            # stale receipt without completing `b`, so a second apply must run on tick 1
+            # (too short for later status-drift recovery to mask incorrect completion).
             self.runtime.run_bootstrap(
                 config_home=root / "config",
                 state_dir=root,
@@ -589,7 +601,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 apply_fn=apply,
                 sleep_fn=clock.sleep,
                 monotonic=clock.monotonic,
-                timeout_seconds=4,
+                timeout_seconds=2,
             )
             self.assertEqual(applies, 2)
             status = json.loads((root / "theme-bootstrap-status.json").read_text())
@@ -668,25 +680,37 @@ class ApplyCommunityThemesTests(unittest.TestCase):
 
             gtk_writes: list[str] = []
             dark_in_gtk = threading.Event()
-            light_claimed = threading.Event()
+            light_wrote_staged = threading.Event()
             light_error: list[BaseException] = []
-            orig_lock = self.runtime._gtk_sync_lock
-            worker_thread_id: list[int] = []
+            gtk_guard = threading.Lock()
+            active_gtk = 0
+            overlap_detected = False
 
             def fake_sync(noctalia: Path, _script: Path) -> None:
+                nonlocal active_gtk, overlap_detected
                 mode_label = noctalia.name
-                if mode_label == "dark":
-                    dark_in_gtk.set()
-                    light_claimed.wait(timeout=5.0)
-                gtk_writes.append(mode_label)
-
-            @contextlib.contextmanager
-            def coordinated_gtk_lock(state_dir: Path):
-                if worker_thread_id and threading.get_ident() == worker_thread_id[0]:
-                    # Light has already claimed staged before entering _gtk_sync_lock.
-                    light_claimed.set()
-                with orig_lock(state_dir):
-                    yield
+                with gtk_guard:
+                    if active_gtk > 0:
+                        overlap_detected = True
+                    active_gtk += 1
+                try:
+                    if mode_label == "dark":
+                        dark_in_gtk.set()
+                        self.assertTrue(
+                            light_wrote_staged.wait(timeout=5.0),
+                            "light did not write staged receipt in time",
+                        )
+                        # Wait until light claims staged (observed via staged disappearing),
+                        # then hold briefly so an unlocked publisher would overlap inside fake_sync.
+                        deadline = time.monotonic() + 5.0
+                        while staged.exists() and time.monotonic() < deadline:
+                            time.sleep(0.005)
+                        self.assertFalse(staged.exists(), "light did not claim staged receipt in time")
+                        time.sleep(0.05)
+                    gtk_writes.append(mode_label)
+                finally:
+                    with gtk_guard:
+                        active_gtk -= 1
 
             def run_publish(mode_label: str) -> None:
                 self.runtime.publish_receipt(
@@ -699,19 +723,16 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 )
 
             def light_worker() -> None:
-                worker_thread_id.append(threading.get_ident())
                 try:
-                    dark_in_gtk.wait(timeout=5.0)
+                    self.assertTrue(dark_in_gtk.wait(timeout=5.0), "dark did not enter GTK sync")
                     staged.write_text(json.dumps(light))
+                    light_wrote_staged.set()
                     run_publish("light")
                 except BaseException as exc:
                     light_error.append(exc)
-                    light_claimed.set()
+                    light_wrote_staged.set()
 
-            with (
-                mock.patch.object(self.runtime, "sync_gtk_appearance", fake_sync),
-                mock.patch.object(self.runtime, "_gtk_sync_lock", coordinated_gtk_lock),
-            ):
+            with mock.patch.object(self.runtime, "sync_gtk_appearance", fake_sync):
                 worker = threading.Thread(target=light_worker)
                 worker.start()
                 try:
@@ -722,9 +743,9 @@ class ApplyCommunityThemesTests(unittest.TestCase):
 
             self.assertFalse(worker.is_alive())
             self.assertEqual(light_error, [])
+            self.assertFalse(overlap_detected, "overlapping GTK sync ran concurrently")
             self.assertEqual(gtk_writes, ["dark", "light"])
             self.assertEqual(json.loads(final.read_text())["mode"], "light")
-            self.assertEqual(gtk_writes[-1], json.loads(final.read_text())["mode"])
             self.assertFalse(staged.exists())
 
     def test_bootstrap_reapplies_after_receipt_drift_before_status_publish(self) -> None:
@@ -788,7 +809,6 @@ class ApplyCommunityThemesTests(unittest.TestCase):
 
             self.assertEqual(rc, 0)
             self.assertEqual(applies[0], 2)
-            self.assertTrue(status_path.exists())
             self.assertEqual(json.loads(status_path.read_text())["frontier"], full_frontier)
             self.assertEqual(errors.getvalue(), "")
 

@@ -472,21 +472,26 @@ in
           chmod 600 "$profile_dir/unreadable.remmina"
           rm -f "$profile_dir/unreadable.remmina" "$profile_dir/other.remmina"
 
-          # An unreadable profile directory must fail closed without creating a duplicate seed.
-          chmod 000 "$profile_dir"
-          if "$BASH" "$TMPDIR/ritchie-rdp" >/dev/null 2>&1; then
+          # Unreadable (search-only 100) and unsearchable (read-only 400) profile directories
+          # must fail closed with launcher exit 2 (not exit 1 missing-profile) and never seed.
+          for bad_mode in 100 400; do
+            chmod "$bad_mode" "$profile_dir"
+            rc=0
+            "$BASH" "$TMPDIR/ritchie-rdp" >/dev/null 2>&1 || rc=$?
+            if [ "$rc" -ne 2 ]; then
+              chmod 700 "$profile_dir"
+              echo "Ritchie launcher exited $rc (expected 2) on mode-$bad_mode profile directory" >&2
+              exit 1
+            fi
+            test ! -e "$RITCHIE_TEST_CONNECTION"
+            if "$BASH" -e "$TMPDIR/activate-ritchie" >/dev/null 2>&1; then
+              chmod 700 "$profile_dir"
+              echo "Ritchie activation ignored a mode-$bad_mode profile directory" >&2
+              exit 1
+            fi
             chmod 700 "$profile_dir"
-            echo "Ritchie launcher ignored an unreadable profile directory" >&2
-            exit 1
-          fi
-          test ! -e "$RITCHIE_TEST_CONNECTION"
-          if "$BASH" -e "$TMPDIR/activate-ritchie" >/dev/null 2>&1; then
-            chmod 700 "$profile_dir"
-            echo "Ritchie activation ignored an unreadable profile directory" >&2
-            exit 1
-          fi
-          chmod 700 "$profile_dir"
-          test ! -e "$seed"
+            test ! -e "$seed"
+          done
 
           if "$BASH" "$TMPDIR/ritchie-rdp" unrelated.remmina; then
             echo "Ritchie launcher accepted an argument" >&2

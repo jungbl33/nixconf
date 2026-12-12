@@ -1156,8 +1156,8 @@ index 42592d1..70abb1d 100644
 +        // window 5 stayed floating & parked; window 4 newly opened.
 +        st.windows_changed(vec![
 +            make_window(2, Some(1), true, true),
-+            make_window(1, Some(1), false, false),
 +            make_window(5, Some(9), true, false),
++            make_window(1, Some(1), false, false),
 +            make_window(4, Some(1), true, false),
 +        ])
 +        .unwrap();

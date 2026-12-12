@@ -212,6 +212,7 @@ in
               && receiptTemplate.index == lib.foldl' lib.max 0 templateIndexes
               && builtins.length (builtins.filter (index: index == receiptTemplate.index) templateIndexes) == 1
               && receiptTemplate.output_path == receiptStagedPath
+              && receiptTemplate.input_path == applyReceiptTemplate.input_path
               && (receiptTemplate.post_hook or "") != ""
               && receiptTemplate.post_hook == applyReceiptTemplate.post_hook;
           }
@@ -232,7 +233,7 @@ in
       pkgs.runCommand "theme-projection-contract"
         {
           THEME_RECEIPT_HOOK = applyReceiptTemplate.post_hook;
-          THEME_RECEIPT_TEMPLATE = ../home/desktop/theme/apply-receipt.json;
+          THEME_RECEIPT_TEMPLATE = applyReceiptTemplate.input_path;
           THEME_GSETTINGS = lib.getExe' pkgs.glib "gsettings";
           GSETTINGS_SCHEMA_DIR = "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}/glib-2.0/schemas";
           THEME_COMMUNITY_INSPECTOR = communityCacheInspector;

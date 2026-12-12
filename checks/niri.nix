@@ -138,21 +138,23 @@ in
                   check_spawn(child(binds, key), expected_float_ctl, action)
           PY
 
-          # Exercise push-to-talk across multi-KiB inspect output, default-source switch,
-          # vanished source, and stale recorded source when inspect fails.
+          # Exercise push-to-talk across >128 KiB inspect output (exceeding Linux's 64 KiB pipe buffer),
+          # default-source switch, repeat release after cleanup, vanished source, and stale recorded source on inspect failure.
           cat > "$TMPDIR/wpctl-stub" <<'EOF'
           #!${pkgs.runtimeShell}
           if [ "$1" = "inspect" ] && [ "$2" = "@DEFAULT_AUDIO_SOURCE@" ]; then
             if [ -n "''${PTT_INSPECT_FAIL:-}" ]; then
               exit 1
             fi
-            printf 'id %s, type PipeWire:Interface:Node\n' "$(cat "$PTT_DEFAULT_SOURCE")"
-            # Emit >8 KiB of metadata lines to catch pipe-to-head SIGPIPE under pipefail.
-            i=0
-            while [ "$i" -lt 200 ]; do
-              printf '    property.padding.%03d = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n' "$i"
-              i=$((i + 1))
-            done
+            {
+              printf 'id %s, type PipeWire:Interface:Node\n' "$(cat "$PTT_DEFAULT_SOURCE")"
+              # Emit ~160 KiB so piping to `head -n 1` deterministically fails with SIGPIPE under pipefail.
+              i=0
+              while [ "$i" -lt 2000 ]; do
+                printf '    property.padding.%04d = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n' "$i"
+                i=$((i + 1))
+              done
+            } || exit $?
             exit 0
           fi
           printf '%s\n' "$*" >> "$PTT_LOG"
@@ -174,7 +176,9 @@ in
           "$TMPDIR/niri-push-to-talk" press
           printf '99\n' > "$PTT_DEFAULT_SOURCE"
           "$TMPDIR/niri-push-to-talk" release
-          printf 'set-mute 42 0\nset-mute 42 1\n' > "$TMPDIR/expected-ptt.log"
+          # A second release after cleanup must fall back to @DEFAULT_AUDIO_SOURCE@ instead of stale 42.
+          "$TMPDIR/niri-push-to-talk" release
+          printf 'set-mute 42 0\nset-mute 42 1\nset-mute @DEFAULT_AUDIO_SOURCE@ 1\n' > "$TMPDIR/expected-ptt.log"
           cmp "$TMPDIR/expected-ptt.log" "$PTT_LOG"
 
           : > "$PTT_LOG"
