@@ -13,7 +13,6 @@
   noctaliaHomeModule,
   stylixHomeModule,
   t3CodePackage,
-  t3CodeDesktopPackage,
   zenPackage,
 }:
 let
@@ -100,8 +99,8 @@ in
         luciolePackage
         niriPackage
         niriWindowRules
-        t3CodeDesktopPackage
         ;
+      t3CodeDesktopPackage = t3CodePackage.desktop;
     };
     home.packages = [
       hostSetupGuiApps

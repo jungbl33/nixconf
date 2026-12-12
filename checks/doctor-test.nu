@@ -46,7 +46,7 @@ def test-process-and-t3-contracts [] {
   assert-true (not ($invalid_native_processes | any { |row| t3-native-process-valid $row.executable $row.argv })) "invalid native t3 processes rejected"
 
   let bash = "/nix/store/cccccccccccccccccccccccccccccccc-bash-5.3p9/bin/bash"
-  let runner = "/nix/store/dddddddddddddddddddddddddddddddd-t3-orion"
+  let runner = "/nix/store/dddddddddddddddddddddddddddddddd-t3-orion/bin/t3-orion"
   assert-true (t3-runner-process-valid $bash [$bash $runner]) "t3 runner process valid"
   assert-true (not (t3-runner-process-valid $bash [$bash "/tmp/t3-orion"])) "t3 runner outside store rejected"
   assert-true (not (t3-runner-process-valid $electron $native_argv)) "native process not accepted as runner"

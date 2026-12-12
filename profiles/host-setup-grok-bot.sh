@@ -1,4 +1,12 @@
 # host-setup: Configure and verify Grok Bot login and routing policy
+case "$ROUTING_POLICY" in
+  off|optional-on) ;;
+  *)
+    printf 'host-setup-grok-bot: unsupported ROUTING_POLICY: %s\n' "$ROUTING_POLICY" >&2
+    exit 2
+    ;;
+esac
+
 usage() {
   cat <<EOF
 Usage: host-setup-grok-bot [--status] [--force]

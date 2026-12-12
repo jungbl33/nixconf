@@ -4,7 +4,6 @@
   claudeCodePackage,
   t3CodePackage,
   agenixNixosModule,
-  keyringEnrollment ? null,
 }:
 {
   config,
@@ -18,21 +17,81 @@ let
   inherit (orionContract)
     userName
     homeDirectory
-    vaultPath
     tasknotesSkill
     secondbrainExecutable
     secondbrainState
     t3State
     codexHome
+    codexHomeRelative
     conversationWorkspace
     codexAuth
+    mkSecondbrainMcpServer
     ;
   stableSshAgentSocket = "${homeDirectory}/.ssh/auth_sock";
   t3Executable = lib.getExe t3CodePackage;
   listenPort = 39773;
   codexModel = "gpt-6.2-sol";
   codexReasoningEffort = "high";
-  codexHomeRelative = lib.removePrefix "${homeDirectory}/" codexHome;
+  keyringSecretFile = ./login-keyring.age;
+  keyringRecipients = (import ./agenix-rules.nix)."login-keyring.age".publicKeys;
+
+  t3Setup = import ../../../profiles/t3-setup.nix {
+    inherit
+      lib
+      pkgs
+      t3CodePackage
+      t3State
+      listenPort
+      userName
+      ;
+    hostName = "orion";
+  };
+
+  # Only libsecret from T3's cached closure; no host libc/glib injection.
+  libsecretPackage = lib.findFirst (
+    p: lib.getName p == "libsecret"
+  ) (throw "The cached desktop must declare libsecret.") t3CodePackage.unwrapped.buildInputs;
+  libsecretLibraryPath = "${libsecretPackage.out}/lib";
+  unlockKeyringPython = pkgs.python3.withPackages (packages: [ packages.pygobject3 ]);
+
+  unlockKeyring = pkgs.writeShellApplication {
+    name = "t3-orion-unlock-keyring";
+    text = ''
+      exec ${lib.getExe unlockKeyringPython} ${./unlock-keyring.py} "$@"
+    '';
+  };
+
+  desktopPrepare = pkgs.writeShellApplication {
+    name = "t3-orion-desktop-prepare";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.iproute2
+      pkgs.jq
+    ];
+    text = ''
+      # Refuse a second owner before touching mutable settings.
+      listeners="$(ss -H -ltn 'sport = :${toString listenPort}')"
+      if test -n "$listeners"; then
+        echo 'The Orion backend port is occupied; do not start a second owner.' >&2
+        exit 1
+      fi
+      directory=${lib.escapeShellArg "${t3State}/userdata"}
+      install -d -m 0700 "$directory"
+      ${t3Setup.writeCheckedJsonFile}
+      write_checked_json_file "$directory/desktop-settings.json" \
+        '(. // {}) * {
+          localEnvironmentEnabled: true, linuxPasswordStore: "gnome-libsecret",
+          serverExposureMode: "local-only", tailscaleServeEnabled: false
+        }'
+    '';
+  };
+
+  waitForKeyring = pkgs.writeShellApplication {
+    name = "t3-orion-wait-for-keyring";
+    text = ''
+      exec ${lib.getExe unlockKeyring} ${lib.escapeShellArg config.age.secrets.t3-login-keyring.path}
+    '';
+  };
 
   # The cached package supplies a Nix headless shell. Retain foreign ELF
   # support for other downloaded tools without altering that package.
@@ -72,9 +131,6 @@ let
     includes = [ "${pkgs.fontconfig.out}/etc/fonts/conf.d" ];
   };
 
-  # Project environments and shells live under the shared t3Setup bundle; keep only
-  # Orion's conversation adapter config, runtime policy, and graphical session local here.
-
   conversationTools = [
     "secondbrain_context"
     "secondbrain_activity_get"
@@ -105,34 +161,21 @@ let
 
     projects.${conversationWorkspace}.trust_level = "trusted";
 
-    mcp_servers.secondbrain = {
-      command = secondbrainExecutable;
-      args = [
-        "mcp"
-        "--vault-root"
-        vaultPath
-        "--state-root"
-        secondbrainState
-        "--profile"
-        "foreground"
-      ];
-      default_tools_approval_mode = "approve";
-      enabled_tools = conversationTools;
+    mcp_servers.secondbrain = mkSecondbrainMcpServer {
+      profile = "foreground";
       required = false;
-      startup_timeout_sec = 15;
-      tool_timeout_sec = 120;
+      enabledTools = conversationTools;
     };
   };
 
-  # T3 keeps provider settings in mutable state under .providerInstances.
-  # Keep the existing Antigravity instance ID and sign-in choices while
-  # enforcing the three pinned executables, removing retired top-level .providers
-  # keys, and preserving unrelated presentation preferences.
+  # Reconcile Orion's mutable T3 settings: enforce the three pinned fleet
+  # provider instances (dropping rogue entries and retired top-level .providers
+  # keys) while preserving unrelated user preferences, and ensure the
+  # Conversation project exists.
   t3SettingsPolicy = pkgs.writeShellApplication {
     name = "t3-orion-prepare-runtime";
     runtimeInputs = [
       pkgs.coreutils
-      pkgs.gnugrep
       pkgs.jq
     ];
     text = ''
@@ -150,49 +193,40 @@ let
           claudeCodePackage
           ;
         replaceInstances = true;
-        extraJqArgs = [
-          "--arg"
-          "codex_home"
-          codexHome
-          "--arg"
-          "codex_model"
-          codexModel
-          "--arg"
-          "codex_reasoning_effort"
-          codexReasoningEffort
-        ];
-        topLevelOverlay = ''
-          {
-            textGenerationModelSelection: {
-              instanceId: "codex",
-              model: $codex_model,
-              options: [{ id: "reasoningEffort", value: $codex_reasoning_effort }]
-            }
-          }
-        '';
-        codexConfigOverlay = ''.homePath = $codex_home | .shadowHomePath = "" | .launchArgs = "--strict-config"'';
+        topLevelOverlay = {
+          textGenerationModelSelection = {
+            instanceId = "codex";
+            model = codexModel;
+            options = [
+              {
+                id = "reasoningEffort";
+                value = codexReasoningEffort;
+              }
+            ];
+          };
+        };
+        codexConfigOverlay = {
+          homePath = codexHome;
+          shadowHomePath = "";
+          launchArgs = "--strict-config";
+        };
       }}
 
       # The pinned CLI has no project-list command. Its exact already-exists
       # result is the only idempotent success alternative to a new Project.
-      project_output="$(mktemp "$settings_dir/.project-add.XXXXXX")"
-      trap 'rm -f "$project_output"' EXIT
-      if ! ${lib.escapeShellArg t3Executable} \
+      project_output=""
+      expected_exists=${lib.escapeShellArg "An active project already exists for '${conversationWorkspace}'."}
+      if ! project_output="$(${lib.escapeShellArg t3Executable} \
         --log-level warn \
         project add \
         --base-dir ${lib.escapeShellArg t3State} \
         --title Conversation \
-        ${lib.escapeShellArg conversationWorkspace} \
-        >"$project_output" 2>&1; then
-        if ! grep -Fq -- \
-          ${lib.escapeShellArg "An active project already exists for '${conversationWorkspace}'."} \
-          "$project_output"; then
-          cat "$project_output" >&2
+        ${lib.escapeShellArg conversationWorkspace} 2>&1)"; then
+        if [[ "$project_output" != *"$expected_exists"* ]]; then
+          printf '%s\n' "$project_output" >&2
           exit 1
         fi
       fi
-      rm -f "$project_output"
-      trap - EXIT
     '';
   };
 
@@ -264,40 +298,30 @@ let
     '';
   };
 
-  desktop = import ./t3-desktop.nix {
-    inherit
-      pkgs
-      lib
-      t3CodePackage
-      t3State
-      listenPort
-      ;
-    inherit (t3Setup) writeCheckedJsonFile;
-    keyringPasswordFile =
-      if keyringEnrollment == null then null else config.age.secrets.t3-login-keyring.path;
+  t3Runner = pkgs.writeShellApplication {
+    name = "t3-orion";
+    text = ''
+      export HOME=${lib.escapeShellArg homeDirectory}
+      export CODEX_HOME=${lib.escapeShellArg codexHome}
+      export T3CODE_HOME=${lib.escapeShellArg t3State}
+      export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false
+      export SSH_AUTH_SOCK=${lib.escapeShellArg stableSshAgentSocket}
+      export PATH=${lib.escapeShellArg providerPath}
+      export PYTHONUTF8=1
+      export SHELL=${lib.escapeShellArg (lib.getExe t3Setup.shell)}
+      export NIX_LD=${lib.escapeShellArg pkgs.stdenv.cc.bintools.dynamicLinker}
+      export NIX_LD_LIBRARY_PATH=${lib.escapeShellArg browserLibraryPath}
+      export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
+      export T3CODE_SERVER_BROWSER_SANDBOX=1
+
+      ${lib.getExe waitForKeyring} || exit $?
+      export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
+      export T3CODE_PORT=${toString listenPort}
+      export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg t3Setup.cloudflaredPath}
+      export LD_LIBRARY_PATH=${lib.escapeShellArg libsecretLibraryPath}
+      exec ${lib.getExe' t3CodePackage.desktop "t3code-desktop"} --password-store=gnome-libsecret
+    '';
   };
-
-  t3Runner = pkgs.writeShellScript "t3-orion" ''
-    export HOME=${lib.escapeShellArg homeDirectory}
-    export CODEX_HOME=${lib.escapeShellArg codexHome}
-    export T3CODE_HOME=${lib.escapeShellArg t3State}
-    export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false
-    export SSH_AUTH_SOCK=${lib.escapeShellArg stableSshAgentSocket}
-    export PATH=${lib.escapeShellArg providerPath}
-    export PYTHONUTF8=1
-    export SHELL=${lib.escapeShellArg (lib.getExe t3Setup.shell)}
-    export NIX_LD=${lib.escapeShellArg pkgs.stdenv.cc.bintools.dynamicLinker}
-    export NIX_LD_LIBRARY_PATH=${lib.escapeShellArg browserLibraryPath}
-    export FONTCONFIG_FILE=${lib.escapeShellArg (toString browserFonts)}
-    export T3CODE_SERVER_BROWSER_SANDBOX=1
-
-    ${lib.getExe desktop.waitForKeyring} || exit $?
-    export XDG_CONFIG_HOME=${lib.escapeShellArg "${homeDirectory}/.config"}
-    export T3CODE_PORT=${toString listenPort}
-    export T3CODE_CLOUDFLARED_PATH=${lib.escapeShellArg t3Setup.cloudflaredPath}
-    export LD_LIBRARY_PATH=${lib.escapeShellArg desktop.libraryPath}
-    exec ${lib.getExe' t3CodePackage.desktop "t3code-desktop"} --password-store=gnome-libsecret
-  '';
 
   t3Pair = pkgs.writeShellApplication {
     name = "t3-orion-pair";
@@ -310,17 +334,7 @@ let
         --ttl 15m "$@"
     '';
   };
-  t3Setup = import ../../../profiles/t3-setup.nix {
-    inherit
-      lib
-      pkgs
-      t3CodePackage
-      t3State
-      listenPort
-      userName
-      ;
-    hostName = "orion";
-  };
+
   hostSetupT3Pair = pkgs.writeShellApplication {
     name = "host-setup-t3-pair";
     runtimeInputs = [
@@ -342,29 +356,29 @@ in
 
   # Only the existing keyring's bootstrap password is provisioned here.
   # T3 keeps ownership of its changing tokens, cookies and database.
-  age.secrets = lib.optionalAttrs (keyringEnrollment != null) {
-    t3-login-keyring = {
-      file = keyringEnrollment.file;
-      owner = userName;
-      group = config.users.users.${userName}.group;
-      mode = "0400";
-    };
+  age.secrets.t3-login-keyring = {
+    file = keyringSecretFile;
+    owner = userName;
+    group = config.users.users.${userName}.group;
+    mode = "0400";
   };
 
-  # Connect uses an outbound tunnel; SSH forwards this loopback endpoint.
-  # Neither access path needs a direct network listener or firewall opening.
+  services.caddy.virtualHosts = t3Setup.caddyVirtualHosts;
+
+  # Caddy proxies t3.orion.tailscale.jungbl33.com to 127.0.0.1:39773, Connect
+  # uses an outbound tunnel, and SSH forwards loopback; never open the port directly.
   assertions = [
     {
-      assertion =
-        keyringEnrollment == null || builtins.any (lib.hasPrefix "age1") keyringEnrollment.recipients;
+      assertion = builtins.any (lib.hasPrefix "age1") keyringRecipients;
       message = "Orion's automatic keyring unlock requires an independent administrator age recovery recipient.";
     }
-    (t3Setup.mkClosedPortAssertion config "Orion's T3 port must remain closed; Connect and SSH use its loopback backend.")
+    (t3Setup.mkClosedPortAssertion config "Orion's T3 port must remain closed; Connect, Caddy, and SSH use its loopback backend.")
   ];
 
-  # Small review/build targets; none activates the graphical session or T3.
+  # Build targets consumed by contract tests (checks/t3.nix) to verify session
+  # scripts and keyring unlock without building Orion's full system toplevel.
   system.build.t3OrionSessionDesktop = t3CodePackage.desktop;
-  system.build.t3OrionKeyringUnlock = desktop.unlockKeyring;
+  system.build.t3OrionKeyringUnlock = unlockKeyring;
   system.build.t3OrionSession = pkgs.linkFarm "t3-orion-session-preparation" [
     {
       name = "desktop";
@@ -376,11 +390,11 @@ in
     }
     {
       name = "prepare";
-      path = desktop.prepare;
+      path = desktopPrepare;
     }
     {
       name = "wait-for-keyring";
-      path = desktop.waitForKeyring;
+      path = waitForKeyring;
     }
   ];
 
@@ -398,7 +412,7 @@ in
         t3CodePackage
         t3Pair
         hostSetupT3Pair
-        desktop.unlockKeyring
+        unlockKeyring
       ]
       ++ t3Setup.packages;
 
@@ -431,11 +445,11 @@ in
         Service = {
           Type = "simple";
           ExecStartPre = [
-            (lib.getExe desktop.prepare)
+            (lib.getExe desktopPrepare)
             (lib.getExe secondbrainPreflight)
             (lib.getExe t3SettingsPolicy)
           ];
-          ExecStart = t3Runner;
+          ExecStart = lib.getExe t3Runner;
           WorkingDirectory = conversationWorkspace;
           Restart = "always";
           RestartSec = 5;

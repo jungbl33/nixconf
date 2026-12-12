@@ -3,6 +3,10 @@ let
   userName = "jungblee";
   homeDirectory = "/home/${userName}";
   vaultPath = "${homeDirectory}/Projects/SecondBrain";
+  secondbrainExecutable = "${vaultPath}/secondbrain";
+  secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
+  t3StateRelative = ".local/state/t3code/orion";
+  codexHomeRelative = ".local/state/codex/t3-orion";
 
   coreBlobs = [
     {
@@ -71,16 +75,42 @@ in
     homeDirectory
     vaultPath
     coreBlobs
+    secondbrainExecutable
+    secondbrainState
+    t3StateRelative
+    codexHomeRelative
     ;
 
   tasknotesSkill = "${vaultPath}/.agents/skills/tasknotes";
-  secondbrainExecutable = "${vaultPath}/secondbrain";
-  secondbrainState = "${homeDirectory}/.local/state/secondbrain/orion-v1";
   maintenancePrompt = "${vaultPath}/${maintenancePromptBlob.path}";
-  t3State = "${homeDirectory}/.local/state/t3code/orion";
-  codexHome = "${homeDirectory}/.local/state/codex/t3-orion";
+  t3State = "${homeDirectory}/${t3StateRelative}";
+  codexHome = "${homeDirectory}/${codexHomeRelative}";
   conversationWorkspace = "${homeDirectory}/.local/share/t3code/workspaces/conversation";
   codexAuth = "${homeDirectory}/.codex/auth.json";
+
+  mkSecondbrainMcpServer =
+    {
+      profile,
+      enabledTools,
+      required,
+    }:
+    {
+      command = secondbrainExecutable;
+      args = [
+        "mcp"
+        "--vault-root"
+        vaultPath
+        "--state-root"
+        secondbrainState
+        "--profile"
+        profile
+      ];
+      default_tools_approval_mode = "approve";
+      enabled_tools = enabledTools;
+      inherit required;
+      startup_timeout_sec = 15;
+      tool_timeout_sec = 120;
+    };
 
   maintenanceBlobs = coreBlobs ++ [
     vaultLintBlob

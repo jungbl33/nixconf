@@ -19,7 +19,6 @@
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
       hostIdentityPath = "/etc/age/host.key";
-      t3ProxyPort = 3773;
       dnsSecretEnrollment = {
         file = ./tailscale-cloudflare-dns.age;
         recipients = (import ./tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;

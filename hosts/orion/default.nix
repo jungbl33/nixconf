@@ -29,10 +29,6 @@ in
         t3CodePackage
         agenixNixosModule
         ;
-      keyringEnrollment = {
-        file = ./t3/login-keyring.age;
-        recipients = (import ./t3/agenix-rules.nix)."login-keyring.age".publicKeys;
-      };
     })
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
@@ -40,7 +36,6 @@ in
     ../../profiles/tailscale-client.nix
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
-      t3ProxyPort = 39773;
     })
     (import ../../users/jungblee {
       inherit
@@ -50,14 +45,7 @@ in
         homeManagerModule
         ;
       homeStateVersion = "26.05";
-      t3StateRel = lib.removePrefix "${orionContract.homeDirectory}/" orionContract.t3State;
-    })
-    # BB and Herdr remain Orion-only evaluation packages.
-    ({ ... }: {
-      home-manager.users.jungblee.home.packages = [
-        bbPackage
-        herdrPackage
-      ];
+      t3StateRel = orionContract.t3StateRelative;
     })
   ];
 
@@ -117,6 +105,11 @@ in
     useUserPackages = true;
     users.jungblee = {
       imports = [ ./home.nix ];
+      # BB and Herdr remain Orion-only evaluation packages.
+      home.packages = [
+        bbPackage
+        herdrPackage
+      ];
       home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
     };
   };

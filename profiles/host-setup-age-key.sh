@@ -105,7 +105,10 @@ case "$mode" in
     fi
     case "$key_state" in
       present)
-        pub_key="$(run_as_root "$age_keygen_bin" -y "$KEY_PATH")"
+        if ! pub_key="$(run_as_root "$age_keygen_bin" -y "$KEY_PATH" 2>&1)"; then
+          printf 'Host identity key: corrupt (%s: %s)\n' "$KEY_PATH" "$pub_key" >&2
+          exit 1
+        fi
         printf 'Host identity key: present (%s)\n' "$KEY_PATH"
         printf 'Public key: %s\n' "$pub_key"
         exit 0
@@ -138,56 +141,56 @@ case "$mode" in
     ;;
   setup)
     run_as_root install -d -m 0700 -o root -g root "$KEY_DIR"
-    dir_state=""
-    key_state=""
-    probe_paths || exit 1
-    case "$key_state" in
-      symlink|non-regular)
-        printf 'host-setup-age-key: refusing to touch %s (%s is not a regular file).\n' "$KEY_PATH" "$key_state" >&2
+    # Check, atomically generate if missing/empty, enforce 0400, and derive the
+    # public key in one root call without clobbering a concurrent non-empty key.
+    # shellcheck disable=SC2016
+    setup_out="$(run_as_root "$BASH" -euo pipefail -c '
+      umask 0077
+      age_keygen="$1"
+      key_dir="$2"
+      key_path="$3"
+      if [[ -L "$key_path" ]]; then
+        printf "host-setup-age-key: refusing to touch %s (symlink is not a regular file).\n" "$key_path" >&2
         exit 1
-        ;;
-      present)
-        run_as_root chmod 0400 "$KEY_PATH"
-        printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
-        ;;
-      missing|empty)
-        # Generate into a private sibling file, clear any 0-byte leftover, and
-        # move into place without clobbering a concurrent non-empty identity.
-        # shellcheck disable=SC2016
-        install_state="$(run_as_root "$BASH" -euo pipefail -c '
-          umask 0077
-          age_keygen="$1"
-          key_dir="$2"
-          key_path="$3"
-          tmp_key="$(mktemp "$key_dir/.host.key.XXXXXX")"
-          trap '\''rm -f -- "$tmp_key"'\'' EXIT
-          "$age_keygen" > "$tmp_key" 2>/dev/null
-          chmod 0400 "$tmp_key"
-          if [[ -L "$key_path" ]] || { [[ -e "$key_path" ]] && [[ ! -f "$key_path" ]]; }; then
-            printf "invalid\n"
-            exit 1
-          fi
-          if [[ -f "$key_path" && ! -s "$key_path" ]]; then
-            rm -f -- "$key_path"
-          fi
-          mv -n -- "$tmp_key" "$key_path"
-          if [[ -e "$tmp_key" ]]; then
-            rm -f -- "$tmp_key"
-            chmod 0400 "$key_path"
-            printf "kept\n"
-          else
-            printf "created\n"
-          fi
-          trap - EXIT
-        ' _ "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH")"
-        if [[ "$install_state" == "created" ]]; then
-          printf 'Created new host age identity at %s\n' "$KEY_PATH"
-        else
-          printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
+      fi
+      if [[ -e "$key_path" && ! -f "$key_path" ]]; then
+        printf "host-setup-age-key: refusing to touch %s (non-regular is not a regular file).\n" "$key_path" >&2
+        exit 1
+      fi
+      if [[ -f "$key_path" && -s "$key_path" ]]; then
+        chmod 0400 "$key_path"
+        install_state="kept"
+      else
+        tmp_key="$(mktemp "$key_dir/.host.key.XXXXXX")"
+        trap '\''rm -f -- "$tmp_key"'\'' EXIT
+        "$age_keygen" > "$tmp_key" 2>/dev/null
+        chmod 0400 "$tmp_key"
+        if [[ -L "$key_path" ]] || { [[ -e "$key_path" ]] && [[ ! -f "$key_path" ]]; }; then
+          printf "host-setup-age-key: refusing to touch %s (target is not a regular file).\n" "$key_path" >&2
+          exit 1
         fi
-        ;;
-    esac
-    pub_key="$(run_as_root "$age_keygen_bin" -y "$KEY_PATH")"
+        if [[ -f "$key_path" && ! -s "$key_path" ]]; then
+          rm -f -- "$key_path"
+        fi
+        mv -n -- "$tmp_key" "$key_path"
+        if [[ -e "$tmp_key" ]]; then
+          rm -f -- "$tmp_key"
+          chmod 0400 "$key_path"
+          install_state="kept"
+        else
+          install_state="created"
+        fi
+        trap - EXIT
+      fi
+      pub_key="$("$age_keygen" -y "$key_path")"
+      printf "%s %s\n" "$install_state" "$pub_key"
+    ' _ "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH")"
+    read -r install_state pub_key <<<"$setup_out"
+    if [[ "$install_state" == "created" ]]; then
+      printf 'Created new host age identity at %s\n' "$KEY_PATH"
+    else
+      printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
+    fi
     printf 'Public key: %s\n' "$pub_key"
     printf 'Next: update hosts/%s/tailscale-agenix-rules.nix (and any other host agenix rules) and rekey secrets before nh os switch.\n' "$HOST_NAME"
     ;;

@@ -12,13 +12,14 @@ let
     maintenancePrompt
     conversationWorkspace
     codexHome
+    codexHomeRelative
+    mkSecondbrainMcpServer
     ;
   # Bump this only when the durable maintenance workflow changes.  The
   # revision is part of the daily receipt identity so an accepted rollout can
   # be exercised once on the deployment day without replaying an older
   # generation's final receipt.
   maintenanceContract = "owner-soft-schedule-v3";
-  codexHomeRelative = lib.removePrefix "${homeDirectory}/" codexHome;
   codexConfig = "${codexHome}/config.toml";
   codexHomeAuth = "${codexHome}/auth.json";
   maintenanceCodexProfileName = "secondbrain-maintenance";
@@ -33,19 +34,10 @@ let
     (pkgs.formats.toml { }).generate "secondbrain-maintenance-codex-profile.toml"
       {
         approval_policy = "never";
-        mcp_servers.secondbrain = {
-          command = secondbrainExecutable;
-          args = [
-            "mcp"
-            "--vault-root"
-            vaultPath
-            "--state-root"
-            secondbrainState
-            "--profile"
-            "foreground"
-          ];
-          default_tools_approval_mode = "approve";
-          enabled_tools = [
+        mcp_servers.secondbrain = mkSecondbrainMcpServer {
+          profile = "foreground";
+          required = true;
+          enabledTools = [
             "secondbrain_context"
             "secondbrain_conversation_open"
             "secondbrain_conversation_get"
@@ -58,9 +50,6 @@ let
             "secondbrain_structural_audit"
             "secondbrain_semantic_audit_prepare"
           ];
-          required = true;
-          startup_timeout_sec = 15;
-          tool_timeout_sec = 120;
         };
       };
 

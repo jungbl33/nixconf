@@ -67,6 +67,8 @@ in
   # T3 environment links over Tailscale HTTPS remain reachable continuously.
   users.users.${userName}.linger = true;
 
+  services.caddy.virtualHosts = t3Setup.caddyVirtualHosts;
+
   # Caddy proxies t3.<host>.tailscale.jungbl33.com to 127.0.0.1:3773; never open
   # the loopback T3 port directly in any firewall scope.
   assertions = [

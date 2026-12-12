@@ -20,64 +20,82 @@ EOF
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 
+app_dirs=()
+app_cmd=()
+app_pattern=""
+app_note=""
+
+load_app_spec() {
+  app_dirs=()
+  app_cmd=()
+  app_pattern=""
+  app_note=""
+  case "$1" in
+    t3)
+      app_dirs=("$config_home/t3code-v2")
+      app_cmd=(t3code-desktop)
+      app_pattern='t3code-desktop|t3code/apps/desktop'
+      app_note='Sign in to T3 Connect; keep Local environment OFF when t3code.service runs'
+      ;;
+    zen)
+      app_dirs=("$config_home/zen" "$HOME/.zen")
+      app_cmd=(zen)
+      app_pattern='(/|\.)zen(-wrapped)?([[:space:]]|$)|/zen-bin'
+      app_note='Sign in / sync Zen profile and enable 1Password extension'
+      ;;
+    obsidian)
+      app_dirs=("$config_home/obsidian")
+      app_cmd=(obsidian)
+      app_pattern='(/|\.)obsidian(-wrapped)?([[:space:]]|$)|/obsidian'
+      app_note='Sign in to Obsidian Sync and open SecondBrain'
+      ;;
+    vesktop)
+      app_dirs=("$config_home/vesktop")
+      app_cmd=(vesktop)
+      app_pattern='(/|\.)vesktop(-wrapped)?([[:space:]]|$)|/vesktop'
+      app_note='Sign in to Discord account'
+      ;;
+    steam)
+      app_dirs=("$data_home/Steam")
+      app_cmd=(steam)
+      app_pattern='(/|\.)steam(-wrapped)?([[:space:]]|$)'
+      app_note='Sign in to Steam'
+      ;;
+    ritchie)
+      app_dirs=("$config_home/Moonlight Game Streaming Project" "$data_home/remmina")
+      app_cmd=(moonlight)
+      app_pattern='(/|\.)moonlight(-wrapped)?([[:space:]]|$)'
+      app_note='Pair Moonlight PIN or save Ritchie RDP credentials in Remmina (ritchie-rdp)'
+      ;;
+    sober)
+      app_dirs=("$HOME/.var/app/org.vinegarhq.Sober")
+      app_cmd=(flatpak run org.vinegarhq.Sober)
+      app_pattern='org\.vinegarhq\.Sober'
+      app_note='Launch Sober, keep Automatic Roblox install, and sign in to Roblox'
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 app_is_initialized() {
-  case "$1" in
-    t3) [[ -d "$config_home/t3code-v2" ]] ;;
-    zen) [[ -d "$config_home/zen" || -d "$HOME/.zen" ]] ;;
-    obsidian) [[ -d "$config_home/obsidian" ]] ;;
-    vesktop) [[ -d "$config_home/vesktop" ]] ;;
-    steam) [[ -d "$data_home/Steam" ]] ;;
-    ritchie) [[ -d "$config_home/Moonlight Game Streaming Project" || -d "$data_home/remmina" ]] ;;
-    sober) [[ -d "$HOME/.var/app/org.vinegarhq.Sober" ]] ;;
-    *) return 1 ;;
-  esac
-}
-
-app_note() {
-  case "$1" in
-    t3) printf 'Sign in to T3 Connect; keep Local environment OFF when t3code.service runs' ;;
-    zen) printf 'Sign in / sync Zen profile and enable 1Password extension' ;;
-    obsidian) printf 'Sign in to Obsidian Sync and open SecondBrain' ;;
-    vesktop) printf 'Sign in to Discord account' ;;
-    steam) printf 'Sign in to Steam' ;;
-    ritchie) printf 'Pair Moonlight PIN or save Ritchie RDP credentials in Remmina (ritchie-rdp)' ;;
-    sober) printf 'Launch Sober, keep Automatic Roblox install, and sign in to Roblox' ;;
-    *) return 1 ;;
-  esac
-}
-
-app_launch_cmd() {
-  case "$1" in
-    t3) printf 't3code-desktop' ;;
-    zen) printf 'zen' ;;
-    obsidian) printf 'obsidian' ;;
-    vesktop) printf 'vesktop' ;;
-    steam) printf 'steam' ;;
-    ritchie) printf 'moonlight' ;;
-    sober) printf 'flatpak run org.vinegarhq.Sober' ;;
-    *) return 1 ;;
-  esac
-}
-
-app_process_pattern() {
-  case "$1" in
-    t3) printf 't3code-desktop|t3code/apps/desktop' ;;
-    zen) printf '(/|\\.)zen(-wrapped)?([[:space:]]|$)|/zen-bin' ;;
-    obsidian) printf '(/|\\.)obsidian(-wrapped)?([[:space:]]|$)|/obsidian' ;;
-    vesktop) printf '(/|\\.)vesktop(-wrapped)?([[:space:]]|$)|/vesktop' ;;
-    steam) printf '(/|\\.)steam(-wrapped)?([[:space:]]|$)' ;;
-    ritchie) printf '(/|\\.)moonlight(-wrapped)?([[:space:]]|$)' ;;
-    sober) printf 'org\\.vinegarhq\\.Sober' ;;
-    *) return 1 ;;
-  esac
+  local dir=""
+  load_app_spec "$1" || return 1
+  for dir in "${app_dirs[@]}"; do
+    if [[ -d "$dir" ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 app_is_running() {
-  local pattern="" pid="" args=""
-  pattern="$(app_process_pattern "$1")"
+  local pid="" args=""
+  load_app_spec "$1" || return 1
   while read -r pid args; do
     [[ "$pid" == "$$" || "$args" == *host-setup-* ]] && continue
-    if [[ "$args" =~ $pattern ]]; then
+    if [[ "$args" =~ $app_pattern ]]; then
       return 0
     fi
   done < <(ps -u "$(id -u)" -o pid=,args= 2>/dev/null || true)
@@ -115,7 +133,7 @@ while [[ $# -gt 0 ]]; do
       exit 2
       ;;
     *)
-      if ! app_note "$1" >/dev/null 2>&1; then
+      if ! load_app_spec "$1"; then
         printf "host-setup-gui-apps: unknown app '%s'\n" "$1" >&2
         usage >&2
         exit 2
@@ -140,26 +158,17 @@ fi
 
 launch_app() {
   local app="$1"
-  local cmd=""
-  cmd="$(app_launch_cmd "$app")"
+  load_app_spec "$app" || return 1
   if [[ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
-    printf '  (no graphical display: run "%s" inside Niri)\n' "$cmd"
+    printf '  (no graphical display: run "%s" inside Niri)\n' "${app_cmd[*]}"
     return 0
   fi
-  if [[ "$app" == "sober" ]]; then
-    if command -v flatpak >/dev/null 2>&1; then
-      if ! app_is_running "$app"; then
-        nohup flatpak run org.vinegarhq.Sober </dev/null >/dev/null 2>&1 &
-      fi
-    else
-      printf '  (flatpak is not on PATH)\n'
-    fi
-  elif command -v "$cmd" >/dev/null 2>&1; then
+  if command -v "${app_cmd[0]}" >/dev/null 2>&1; then
     if ! app_is_running "$app"; then
-      nohup "$cmd" </dev/null >/dev/null 2>&1 &
+      nohup "${app_cmd[@]}" </dev/null >/dev/null 2>&1 &
     fi
   else
-    printf '  (%s is not on PATH)\n' "$cmd"
+    printf '  (%s is not on PATH)\n' "${app_cmd[0]}"
   fi
 }
 
@@ -169,10 +178,11 @@ print_status_report() {
 
   printf 'Core workstation GUI apps (confirm interactive sign-in inside app):\n'
   for app in "${core_apps[@]}"; do
+    load_app_spec "$app"
     if app_is_initialized "$app"; then
-      printf '  %-10s [INIT]   profile dir present (%s)\n' "$app" "$(app_note "$app")"
+      printf '  %-10s [INIT]   profile dir present (%s)\n' "$app" "$app_note"
     else
-      printf '  %-10s [UNINIT] not launched yet (%s)\n' "$app" "$(app_note "$app")"
+      printf '  %-10s [UNINIT] not launched yet (%s)\n' "$app" "$app_note"
       uninit_core+=("$app")
       ok=1
     fi
@@ -180,10 +190,11 @@ print_status_report() {
 
   printf '\nOptional GUI apps:\n'
   for app in "${optional_apps[@]}"; do
+    load_app_spec "$app"
     if app_is_initialized "$app"; then
-      printf '  %-10s [INIT]     profile dir present (%s)\n' "$app" "$(app_note "$app")"
+      printf '  %-10s [INIT]     profile dir present (%s)\n' "$app" "$app_note"
     else
-      printf '  %-10s [OPTIONAL] not launched yet (%s)\n' "$app" "$(app_note "$app")"
+      printf '  %-10s [OPTIONAL] not launched yet (%s)\n' "$app" "$app_note"
     fi
   done
 
@@ -199,15 +210,19 @@ if [[ "$mode" == "status" ]]; then
   exit "$rc"
 fi
 
-if [[ "$mode" == "launch" ]]; then
+if [[ "$mode" == "launch" || ${#target_apps[@]} -gt 0 ]]; then
   if [[ "$(id -u)" -eq 0 ]]; then
     printf 'host-setup-gui-apps: run without sudo so GUI profiles stay user-owned.\n' >&2
     exit 1
   fi
+fi
+
+if [[ "$mode" == "launch" ]]; then
   launched_any=false
   for app in "${core_apps[@]}"; do
     if ! app_is_initialized "$app"; then
-      printf 'Launching %s: %s\n' "$app" "$(app_note "$app")"
+      load_app_spec "$app"
+      printf 'Launching %s: %s\n' "$app" "$app_note"
       launch_app "$app"
       launched_any=true
     fi
@@ -221,12 +236,9 @@ if [[ "$mode" == "launch" ]]; then
 fi
 
 if [[ ${#target_apps[@]} -gt 0 ]]; then
-  if [[ "$(id -u)" -eq 0 ]]; then
-    printf 'host-setup-gui-apps: run without sudo.\n' >&2
-    exit 1
-  fi
   for app in "${target_apps[@]}"; do
-    printf '%-10s %s\n' "$app:" "$(app_note "$app")"
+    load_app_spec "$app"
+    printf '%-10s %s\n' "$app:" "$app_note"
     launch_app "$app"
   done
   exit 0

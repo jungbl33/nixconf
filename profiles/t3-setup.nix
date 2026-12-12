@@ -11,6 +11,7 @@ let
   t3Executable = lib.getExe t3CodePackage;
   cloudflaredPath = lib.getExe pkgs.cloudflared;
   domainSuffix = "tailscale.jungbl33.com";
+  hostDomain = "${hostName}.${domainSuffix}";
   fleetHosts = [
     "orion"
     "neumann"
@@ -20,6 +21,15 @@ let
   peers =
     assert builtins.elem hostName fleetHosts;
     builtins.filter (h: h != hostName) fleetHosts;
+
+  caddyVirtualHosts = {
+    "t3.${hostDomain}" = {
+      useACMEHost = hostDomain;
+      extraConfig = ''
+        reverse_proxy http://127.0.0.1:${toString listenPort}
+      '';
+    };
+  };
 
   # T3's worktree setup runner sends a POSIX completion sentinel to its PTY.
   # User interactive rc hooks (e.g., exec nu) break that sentinel; keep T3's shell in Bash.
@@ -74,44 +84,38 @@ let
       codexPackage,
       antigravityPackage,
       claudeCodePackage,
-      extraJqArgs ? [ ],
-      topLevelOverlay ? "",
-      codexConfigOverlay ? "",
+      topLevelOverlay ? { },
+      codexConfigOverlay ? { },
       replaceInstances ? false,
     }:
     let
-      topLevelSuffix = if topLevelOverlay == "" then "" else " * ${topLevelOverlay}";
-      codexSuffix = if codexConfigOverlay == "" then "" else " | ${codexConfigOverlay}";
-      instancesExpr =
-        if replaceInstances then
-          "{ $instancesBody }"
-        else
-          "((.providerInstances // {}) * { $instancesBody })";
-      instancesBody = ''
-        codex: (
-          ((.providerInstances.codex | select(.driver == "codex")) // {})
-          | .driver = "codex"
-          | .enabled = true
-          | .config |= ((. // {}) | del(.enabled) | .binaryPath = $codex${codexSuffix})
-        ),
-        antigravity: (
-          ((.providerInstances.antigravity | select(.driver == "antigravity")) // {})
-          | .driver = "antigravity"
-          | .enabled = true
-          | .config |= ((. // {}) | del(.enabled) | .binaryPath = $agy)
-        ),
-        claudeAgent: (
-          ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
-          | .driver = "claudeAgent"
-          | .enabled = true
-          | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
-        )'';
       jqProgram = ''
-        ((. // {}) | del(.providers)) * {
-          enableProviderUpdateChecks: false
-        }${topLevelSuffix} | .providerInstances = ${
-          builtins.replaceStrings [ "$instancesBody" ] [ instancesBody ] instancesExpr
-        }'';
+        ((. // {}) | del(.providers))
+        * ({ enableProviderUpdateChecks: false } + $top_overlay)
+        | .providerInstances = (
+            (if $replace_instances then {} else (.providerInstances // {}) end)
+            * {
+              codex: (
+                ((.providerInstances.codex | select(.driver == "codex")) // {})
+                | .driver = "codex"
+                | .enabled = true
+                | .config |= ((. // {}) | del(.enabled) | .binaryPath = $codex | . * $codex_overlay)
+              ),
+              antigravity: (
+                ((.providerInstances.antigravity | select(.driver == "antigravity")) // {})
+                | .driver = "antigravity"
+                | .enabled = true
+                | .config |= ((. // {}) | del(.enabled) | .binaryPath = $agy)
+              ),
+              claudeAgent: (
+                ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
+                | .driver = "claudeAgent"
+                | .enabled = true
+                | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
+              )
+            }
+          )
+      '';
       allArgs = [
         "--arg"
         "codex"
@@ -122,9 +126,17 @@ let
         "--arg"
         "claude"
         (lib.getExe claudeCodePackage)
-      ]
-      ++ extraJqArgs
-      ++ [ jqProgram ];
+        "--argjson"
+        "top_overlay"
+        (builtins.toJSON topLevelOverlay)
+        "--argjson"
+        "codex_overlay"
+        (builtins.toJSON codexConfigOverlay)
+        "--argjson"
+        "replace_instances"
+        (builtins.toJSON replaceInstances)
+        jqProgram
+      ];
     in
     ''
       # jq --arg names ($codex, $agy, $claude, etc.) are intentionally single-quoted.
@@ -149,7 +161,6 @@ let
       LOCAL_PORT = toString listenPort;
       HOST_NAME = hostName;
       DOMAIN_SUFFIX = domainSuffix;
-      SELF_URL = "https://t3.${hostName}.${domainSuffix}";
       PEERS = lib.concatStringsSep " " peers;
       USER_NAME = userName;
     };
@@ -175,6 +186,7 @@ let
 in
 {
   inherit
+    caddyVirtualHosts
     cloudflaredPath
     mkClosedPortAssertion
     mkReconcileProviderSettingsCmd

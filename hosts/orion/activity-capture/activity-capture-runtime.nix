@@ -11,7 +11,9 @@ let
     secondbrainState
     conversationWorkspace
     codexHome
+    codexHomeRelative
     t3State
+    mkSecondbrainMcpServer
     ;
   t3Database = "${t3State}/userdata/statev2.sqlite";
   activityCaptureSrc = ./.;
@@ -26,7 +28,6 @@ let
   activityBatchCapacity = 512;
 
   secretaryPrompt = "${activityCaptureSrc}/weekly-secretary-synthesis.md";
-  codexHomeRelative = lib.removePrefix "${homeDirectory}/" codexHome;
   secretaryCodexProfileName = "weekly-secretary";
   secretaryCodexProfilePath = "${codexHome}/${secretaryCodexProfileName}.config.toml";
   secretaryCodexProfile =
@@ -34,26 +35,14 @@ let
       {
         approval_policy = "never";
         model_reasoning_effort = "high";
-        mcp_servers.secondbrain = {
-          command = secondbrainExecutable;
-          args = [
-            "mcp"
-            "--vault-root"
-            vaultPath
-            "--state-root"
-            secondbrainState
-            "--profile"
-            "synthesizer"
-          ];
-          default_tools_approval_mode = "approve";
-          enabled_tools = [
+        mcp_servers.secondbrain = mkSecondbrainMcpServer {
+          profile = "synthesizer";
+          required = true;
+          enabledTools = [
             "secondbrain_context"
             "secondbrain_activity_get"
             "secondbrain_activity_synthesis_apply"
           ];
-          required = true;
-          startup_timeout_sec = 15;
-          tool_timeout_sec = 120;
         };
       };
   secretaryOutputSchema = pkgs.writeText "secondbrain-weekly-secretary-output.schema.json" (

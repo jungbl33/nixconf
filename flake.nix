@@ -127,7 +127,6 @@
           niriWindowRules
           t3CodePackage
           ;
-        t3CodeDesktopPackage = t3CodePackage.desktop;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;
         noctaliaGreeterModule = noctalia-greeter.nixosModules.default;

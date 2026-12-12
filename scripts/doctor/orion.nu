@@ -185,7 +185,7 @@ def t3-runner-process-valid [executable: string, argv: list<string>] {
   (
     ($executable =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-bash(?:-interactive)?-[^/]+/bin/bash$')
     and (($argv | first) == $executable)
-    and (($argv | get 1) =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3-orion$')
+    and (($argv | get 1) =~ '^/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-t3-orion/bin/t3-orion$')
   )
 }
 

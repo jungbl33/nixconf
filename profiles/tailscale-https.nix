@@ -2,7 +2,6 @@
   agenixNixosModule,
   dnsSecretEnrollment ? null,
   hostIdentityPath ? null,
-  t3ProxyPort ? null,
 }:
 {
   config,
@@ -120,21 +119,11 @@ in
     globalConfig = ''
       auto_https disable_redirects
     '';
-    virtualHosts = {
-      ${domain} = {
-        useACMEHost = domain;
-        extraConfig = lib.mkDefault ''
-          respond "Tailscale HTTPS ready on ${domain}" 200
-        '';
-      };
-    }
-    // lib.optionalAttrs (t3ProxyPort != null) {
-      "t3.${domain}" = {
-        useACMEHost = domain;
-        extraConfig = ''
-          reverse_proxy http://127.0.0.1:${toString t3ProxyPort}
-        '';
-      };
+    virtualHosts.${domain} = {
+      useACMEHost = domain;
+      extraConfig = lib.mkDefault ''
+        respond "Tailscale HTTPS ready on ${domain}" 200
+      '';
     };
   };
 

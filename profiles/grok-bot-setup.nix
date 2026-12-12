@@ -3,8 +3,11 @@
   pkgs,
   grokBotPackage,
   routingPolicy,
-  userName ? "jungblee",
 }:
+assert builtins.elem routingPolicy [
+  "off"
+  "optional-on"
+];
 pkgs.writeShellApplication {
   name = "host-setup-grok-bot";
   runtimeInputs = [
@@ -15,7 +18,7 @@ pkgs.writeShellApplication {
   runtimeEnv = {
     GROK_BOT_BIN = lib.getExe grokBotPackage;
     ROUTING_POLICY = routingPolicy;
-    USER_NAME = userName;
+    USER_NAME = "jungblee";
   };
   text = builtins.readFile ./host-setup-grok-bot.sh;
 }
