@@ -122,6 +122,15 @@
       ;
     lib = pkgs.lib;
   };
+  zen-browser-contract = import ./zen.nix {
+    inherit
+      neumann
+      pkgs
+      torvalds
+      turing
+      ;
+    lib = pkgs.lib;
+  };
   doctor-syntax = import ./doctor.nix { inherit pkgs; };
   host-setup-contract = import ./host-setup.nix {
     inherit

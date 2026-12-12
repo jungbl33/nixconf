@@ -1,18 +1,63 @@
 { zenPackage }:
 {
   lib,
+  pkgs,
   ...
 }:
 let
+  # Discord Web detects DevTools via `outerWidth - innerWidth > 160` (and
+  # height). Zen's persistent vertical sidebar permanently exceeds that delta,
+  # causing Discord to strip `localStorage.token` during the session and lose
+  # login state whenever an Essential tab unloads or Zen restarts.
+  # Gecko's granular FPP target `+WindowOuterSize` clamps `outerWidth`/
+  # `outerHeight` to `innerWidth`/`innerHeight` strictly for first-party
+  # `discord.com` loads (including subdomains via eTLD+1) with no other RFP
+  # side effects.
+  discordOuterSizeOverride = builtins.toJSON [
+    {
+      firstPartyDomain = "discord.com";
+      overrides = "+WindowOuterSize";
+    }
+  ];
+  # Set both baseline (Standard ETP) and strict (Strict ETP / Private Browsing)
+  # granular override prefs so neither protection level drops the mitigation.
+  # `defaultPref` keeps user `prefs.js` clean (no sticky entries if removed
+  # later, and explicit `about:config` overrides still take precedence).
+  # Feed via `extraPrefsFiles` rather than `extraPrefs`, because nixpkgs'
+  # `wrapFirefox` writes `extraPrefs` through an unquoted bash heredoc that
+  # would corrupt the escaped JSON string literals.
+  zenExtraPrefsFile = pkgs.writeText "zen-discord-prefs.cfg" ''
+    defaultPref("privacy.baselineFingerprintingProtection.granularOverrides", ${builtins.toJSON discordOuterSizeOverride});
+    defaultPref("privacy.fingerprintingProtection.granularOverrides", ${builtins.toJSON discordOuterSizeOverride});
+  '';
+  # `zen-browser-flake`'s package expression does not forward `wrapFirefox`
+  # arguments, so AutoConfig prefs require re-wrapping `zenPackage.unwrapped`.
+  # `wrapFirefox` derives the FFmpeg ABI from the unwrapped `version`
+  # (`firefoxVersion`), while the outer `pname`/`version` keep Zen's own
+  # package identity and `policies.json` stays empty to avoid triggering
+  # Firefox's "managed by your organization" enterprise UI banner.
+  configuredZenPackage =
+    pkgs.wrapFirefox
+      (
+        zenPackage.unwrapped
+        // {
+          version = zenPackage.unwrapped.firefoxVersion;
+        }
+      )
+      {
+        pname = zenPackage.pname;
+        version = zenPackage.version;
+        extraPrefsFiles = [ zenExtraPrefsFile ];
+      };
   browserProgram =
     let
-      mainProgram = zenPackage.meta.mainProgram or null;
+      mainProgram = configuredZenPackage.meta.mainProgram or null;
     in
     if builtins.isString mainProgram && mainProgram != "" then
       mainProgram
     else
       throw "The trusted Zen package must declare meta.mainProgram.";
-  browserExecutable = lib.getExe' zenPackage browserProgram;
+  browserExecutable = lib.getExe' configuredZenPackage browserProgram;
   # The pinned Zen package uses nixpkgs' Firefox wrapper, which derives both
   # its launcher and desktop item names from this same main-program contract.
   browserDesktop = "${browserProgram}.desktop";
@@ -27,7 +72,7 @@ in
   };
 
   home-manager.users.jungblee = {
-    home.packages = [ zenPackage ];
+    home.packages = [ configuredZenPackage ];
     wayland.windowManager.niri.settings = {
       binds = {
         "Mod+B" = {
