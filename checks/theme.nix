@@ -36,15 +36,12 @@ in
     let
       hasExactPackage =
         expected: packages: lib.any (candidate: (candidate.outPath or null) == expected.outPath) packages;
-      gtkRootImportsPalette =
-        text:
-        let
-          trivia = ''([[:space:]]|/\*([^*]|\*+[^*/])*\*+/)'';
-          quotedPalette = ''("noctalia\.css"|'noctalia\.css')'';
-          palette = ''(${quotedPalette}|url\([[:space:]]*(${quotedPalette}|noctalia\.css)[[:space:]]*\))'';
-        in
-        builtins.isString text
-        && builtins.match "${trivia}*@import${trivia}+${palette}${trivia}*;${trivia}*" text != null;
+      # Canonical GTK root CSS and Qt5/Qt6 font/appearance format validation runs
+      # against Torvalds in checks/doctor.nix (via scripts/doctor/theme-formats.nu);
+      # assert exact workstation parity here so one parser owns those rules.
+      torvaldsGtk3RootText = (torvaldsHome.xdg.configFile."gtk-3.0/gtk.css" or { }).text or "";
+      torvaldsQt5Settings = torvaldsHome.qt.qt5ctSettings or { };
+      torvaldsQt6Settings = torvaldsHome.qt.qt6ctSettings or { };
       desktopThemeFailures = lib.concatMap (
         target:
         let
@@ -52,8 +49,6 @@ in
           interface = home.dconf.settings."org/gnome/desktop/interface" or { };
           qt5Settings = home.qt.qt5ctSettings or { };
           qt6Settings = home.qt.qt6ctSettings or { };
-          qt5 = qt5Settings.Appearance or { };
-          qt6 = qt6Settings.Appearance or { };
           homeEnvironment = home.home.sessionVariables;
           userEnvironment = home.systemd.user.sessionVariables;
           gtkThemeEnvironments = [
@@ -64,50 +59,8 @@ in
             userEnvironment
             (home.wayland.windowManager.niri.settings.environment or { })
           ];
-          gtk3Root = home.xdg.configFile."gtk-3.0/gtk.css" or { };
-          gtk4Root = home.xdg.configFile."gtk-4.0/gtk.css" or { };
-          qtAppearanceValid =
-            version: appearance:
-            (appearance.style or null) == "Fusion"
-            && (appearance.custom_palette or false)
-            && (appearance.icon_theme or null) == "WhiteSur"
-            && (appearance.standard_dialogs or null) == "xdgdesktopportal"
-            &&
-              (appearance.color_scheme_path or null)
-              == "${home.xdg.configHome}/qt${version}ct/colors/noctalia.conf";
-          qtFontsValid =
-            version: settings:
-            let
-              fonts = settings.Fonts or { };
-              fontMatches =
-                family: font:
-                let
-                  fields = lib.splitString "," (lib.removePrefix "\"" (lib.removeSuffix "\"" font));
-                  count = builtins.length fields;
-                  # QFont interprets a short description's weight on the legacy scale.
-                  normalWeight = if version == 6 && count >= 16 then "400" else "50";
-                in
-                builtins.isString font
-                && count >= 10
-                && count <= (if version == 5 then 11 else 17)
-                && builtins.head fields == family
-                && builtins.match ''12(\.0+)?'' (builtins.elemAt fields 1) != null
-                && builtins.match "(-[0-9]+|0)" (builtins.elemAt fields 2) != null
-                && builtins.elemAt fields 4 == normalWeight
-                && builtins.elemAt fields 5 == "0"
-                && (
-                  !(builtins.elem count [
-                    11
-                    17
-                  ])
-                  || builtins.elem (builtins.elemAt fields (count - 1)) [
-                    ""
-                    "Regular"
-                  ]
-                );
-            in
-            fontMatches "Sarasa Term J" (fonts.fixed or "")
-            && fontMatches "Sarasa Gothic J" (fonts.general or "");
+          gtk3RootText = (home.xdg.configFile."gtk-3.0/gtk.css" or { }).text or "";
+          gtk4RootText = (home.xdg.configFile."gtk-4.0/gtk.css" or { }).text or "";
           failures =
             lib.optional (
               !(home.gtk.enable && !home.gtk.gtk2.enable && home.gtk.gtk3.enable && home.gtk.gtk4.enable)
@@ -131,15 +84,17 @@ in
             ++ lib.optional (!hasExactPackage pkgs.adw-gtk3 home.home.packages) "adw-gtk3-package"
             ++ lib.optional (!hasExactPackage pkgs.glib home.home.packages) "gsettings-package"
             ++ lib.optional (
-              !(gtkRootImportsPalette (gtk3Root.text or "") && gtkRootImportsPalette (gtk4Root.text or ""))
+              !(
+                torvaldsGtk3RootText != "" && gtk3RootText == torvaldsGtk3RootText && gtk4RootText == gtk3RootText
+              )
             ) "gtk-root-css"
             ++ lib.optional (home.qt.style.package != null) "qt-style-package"
             ++ lib.optional (
               !(
-                qtAppearanceValid "5" qt5
-                && qtAppearanceValid "6" qt6
-                && qtFontsValid 5 qt5Settings
-                && qtFontsValid 6 qt6Settings
+                torvaldsQt5Settings != { }
+                && torvaldsQt6Settings != { }
+                && qt5Settings == torvaldsQt5Settings
+                && qt6Settings == torvaldsQt6Settings
               )
             ) "qtct-appearance"
             ++ lib.optional (

@@ -353,6 +353,77 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
             )
 
+    def test_bootstrap_expires_stalled_pending_apply_and_retries(self) -> None:
+        inspector_sha = "1" * 64
+        bat_entry = f"bat:{'a' * 64}"
+        with tempfile.TemporaryDirectory(prefix="theme-bootstrap-retry-") as tmp:
+            root = Path(tmp)
+            config_home = root / "config"
+            state_dir = root / "state" / "noctalia"
+            state_dir.mkdir(parents=True)
+            receipt_path = state_dir / "theme-apply-receipt.json"
+            status_path = state_dir / "theme-bootstrap-status.json"
+
+            calls = 0
+
+            def apply_fn() -> bool:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    # Simulate a deduplicated/dropped first apply that never updates the receipt.
+                    return True
+                payload = _make_receipt_payload(
+                    inspector_sha256=inspector_sha,
+                    frontier=[bat_entry],
+                )
+                staged = state_dir / f"receipt-retry-{calls}.tmp"
+                staged.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+                os.replace(staged, receipt_path)
+                return True
+
+            exit_code = self.runtime.run_bootstrap(
+                config_home=config_home,
+                state_dir=state_dir,
+                inspector_sha256=inspector_sha,
+                community_ids=["bat"],
+                frontier_fn=lambda _cache, _ids: [bat_entry],
+                apply_fn=apply_fn,
+                sleep_fn=lambda _s: None,
+                max_attempts=5,
+                max_pending_apply_ticks=2,
+            )
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(calls, 2)
+            status_doc = json.loads(status_path.read_text(encoding="utf-8"))
+            self.assertEqual(status_doc["frontier"], [bat_entry])
+
+    def test_publish_bootstrap_status_handles_oserror_cleanly(self) -> None:
+        inspector_sha = "1" * 64
+        bat_entry = f"bat:{'a' * 64}"
+        with tempfile.TemporaryDirectory(prefix="theme-status-oserror-") as tmp:
+            state_dir = Path(tmp) / "noctalia"
+            state_dir.mkdir(parents=True)
+            receipt_path = state_dir / "theme-apply-receipt.json"
+            receipt_path.write_text(
+                json.dumps(
+                    _make_receipt_payload(
+                        inspector_sha256=inspector_sha,
+                        frontier=[bat_entry],
+                    )
+                ),
+                encoding="utf-8",
+            )
+            # Point status path inside a regular file so atomic_write_bytes raises OSError.
+            blocker = state_dir / "not-a-dir"
+            blocker.write_text("file", encoding="utf-8")
+            ok = self.runtime.publish_bootstrap_status(
+                receipt_path=receipt_path,
+                bootstrap_status_path=blocker / "theme-bootstrap-status.json",
+                inspector_sha256=inspector_sha,
+                expected_frontier=[bat_entry],
+            )
+            self.assertFalse(ok)
+
 
 class CommunityCacheInspectorTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -579,6 +650,26 @@ output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
             self.assertFalse(state["bytes_current"])
             self.assertFalse(state["current"])
             self.assertEqual(state["reason"], "manifest_dependency_missing")
+
+    def test_null_name_falls_back_to_id_and_regular_file_root_counts_as_observed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="community-cache-edges-") as tmp:
+            cache_root = Path(tmp) / "cache"
+            self._populate_case(cache_root, VALID_MANIFEST)
+            catalog = json.loads((cache_root / "catalog.json").read_text(encoding="utf-8"))
+            catalog[0]["name"] = None
+            catalog[0]["id"] = "fixture"
+            (cache_root / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+
+            # Corrupt template root (a regular file instead of directory) must be reported observed=True.
+            (cache_root / "corrupt-root").write_text("not a directory", encoding="utf-8")
+
+            report = json.loads(
+                self._run_inspector("--json", cache_root, "fixture", "corrupt-root")
+            )
+            by_id = {entry["id"]: entry for entry in report["ids"]}
+            self.assertTrue(by_id["fixture"]["current"])
+            self.assertTrue(by_id["corrupt-root"]["observed"])
+            self.assertFalse(by_id["corrupt-root"]["current"])
 
 
 def main() -> int:

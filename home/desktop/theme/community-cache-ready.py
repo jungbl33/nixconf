@@ -51,7 +51,11 @@ def open_cache_file(root: Path, relative: Path) -> Iterator[io.BufferedReader]:
         for component in relative.parts[:-1]:
             current_fd = os.open(component, dir_flags, dir_fd=current_fd)
             dir_fds.append(current_fd)
-        leaf_fd = os.open(relative.parts[-1], os.O_RDONLY | nofollow, dir_fd=current_fd)
+        leaf_fd = os.open(
+            relative.parts[-1],
+            os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0),
+            dir_fd=current_fd,
+        )
         if not stat.S_ISREG(os.fstat(leaf_fd).st_mode):
             raise OSError("cache path is not a regular file")
         stream = os.fdopen(leaf_fd, "rb")
@@ -77,6 +81,13 @@ def cache_file_md5(root: Path, relative: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class CatalogFile:
+    relative: Path
+    name: str
+    md5: str
 
 
 @dataclass(frozen=True)
@@ -122,12 +133,12 @@ class TemplateState:
 
 
 def parse_catalog(root: Path) -> Catalog:
-    catalog_path = root / "catalog.json"
-    observed = catalog_path.is_symlink() or catalog_path.exists()
     try:
         catalog = json.loads(read_cache_bytes(root, Path("catalog.json")))
+    except FileNotFoundError:
+        return Catalog(observed=False, valid=False, entries={}, duplicates=set())
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return Catalog(observed=observed, valid=False, entries={}, duplicates=set())
+        return Catalog(observed=True, valid=False, entries={}, duplicates=set())
 
     rows = catalog.get("templates") if isinstance(catalog, dict) else catalog
     if not isinstance(rows, list):
@@ -138,7 +149,8 @@ def parse_catalog(root: Path) -> Catalog:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        template_id = row.get("name", row.get("id"))
+        raw_name = row.get("name")
+        template_id = raw_name if raw_name is not None else row.get("id")
         if not isinstance(template_id, str) or not safe_template_id(template_id):
             continue
         if template_id in entries:
@@ -149,20 +161,24 @@ def parse_catalog(root: Path) -> Catalog:
 
 
 def cache_observed(template_root: Path) -> bool:
-    if template_root.is_symlink():
-        return True
-    if not template_root.is_dir():
+    try:
+        st = os.lstat(template_root)
+    except FileNotFoundError:
         return False
+    except OSError:
+        return True
+    if not stat.S_ISDIR(st.st_mode):
+        return True
     try:
         return any(template_root.iterdir())
     except OSError:
         return True
 
 
-def catalog_files(files: object) -> list[tuple[str, str]] | None:
+def catalog_files(files: object) -> list[CatalogFile] | None:
     if not isinstance(files, list) or not files:
         return None
-    parsed: list[tuple[str, str]] = []
+    parsed: list[CatalogFile] = []
     seen: set[str] = set()
     for item in files:
         if not isinstance(item, dict):
@@ -170,9 +186,10 @@ def catalog_files(files: object) -> list[tuple[str, str]] | None:
         raw_name = item.get("name")
         expected = item.get("md5")
         try:
-            name = safe_relative_path(raw_name).as_posix()
+            relative = safe_relative_path(raw_name)
         except ValueError:
             return None
+        name = relative.as_posix()
         if (
             name in seen
             or not isinstance(expected, str)
@@ -180,7 +197,7 @@ def catalog_files(files: object) -> list[tuple[str, str]] | None:
         ):
             return None
         seen.add(name)
-        parsed.append((name, expected.lower()))
+        parsed.append(CatalogFile(relative=relative, name=name, md5=expected.lower()))
     return parsed
 
 
@@ -261,7 +278,7 @@ def inspect_manifest(
 
 def metadata_is_current(
     template_root: Path,
-    files: Sequence[tuple[str, str]],
+    files: Sequence[CatalogFile],
 ) -> bool:
     try:
         metadata_document = json.loads(
@@ -274,27 +291,27 @@ def metadata_is_current(
     metadata = metadata_document.get("files")
     if not isinstance(metadata, dict):
         return False
-    for name, expected in files:
-        if name not in metadata:
+    for item in files:
+        if item.name not in metadata:
             return False
-        recorded = metadata[name]
+        recorded = metadata[item.name]
         if isinstance(recorded, dict):
             recorded = recorded.get("md5")
-        if not isinstance(recorded, str) or recorded.lower() != expected:
+        if not isinstance(recorded, str) or recorded.lower() != item.md5:
             return False
     return True
 
 
 def bytes_are_current(
     template_root: Path,
-    files: Sequence[tuple[str, str]],
+    files: Sequence[CatalogFile],
 ) -> bool:
-    for name, expected in files:
+    for item in files:
         try:
-            actual = cache_file_md5(template_root, safe_relative_path(name))
-        except (OSError, ValueError):
+            actual = cache_file_md5(template_root, item.relative)
+        except OSError:
             return False
-        if actual != expected:
+        if actual != item.md5:
             return False
     return True
 
@@ -331,7 +348,7 @@ def inspect_id(
     files = catalog_files(catalog_entry.get("files"))
     if files is None:
         return TemplateState(id=template_id, observed=observed, reason="catalog_entry_invalid")
-    catalog_file_names = {name for name, _ in files}
+    catalog_file_names = {item.name for item in files}
     content_fingerprint = hashlib.sha256(
         json.dumps(
             catalog_entry,

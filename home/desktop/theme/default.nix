@@ -17,7 +17,6 @@ let
   communityCacheInspector = pkgs.writeText "community-cache-ready.py" (
     builtins.readFile communityCacheInspectorSource
   );
-  communityCacheInspectorSha256 = builtins.hashFile "sha256" communityCacheInspectorSource;
   themeRuntimeScript = pkgs.writeText "theme-runtime.py" (builtins.readFile ./theme-runtime.py);
 
   publishThemeApplyReceipt = pkgs.writeShellApplication {
@@ -37,7 +36,6 @@ let
         --noctalia-bin ${lib.escapeShellArg noctalia} \
         --gtk-apply-script ${lib.escapeShellArg "${noctaliaTemplateDirectory}/gtk/apply.sh"} \
         --inspector-path ${lib.escapeShellArg communityCacheInspector} \
-        --inspector-sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
         --community-ids ${lib.escapeShellArg communityThemeIdsCsv} \
         "$@"
     '';
@@ -67,7 +65,6 @@ let
         --state-dir "$state_home/noctalia" \
         --noctalia-bin ${lib.escapeShellArg noctalia} \
         --inspector-path ${lib.escapeShellArg communityCacheInspector} \
-        --inspector-sha256 ${lib.escapeShellArg communityCacheInspectorSha256} \
         --community-ids ${lib.escapeShellArg communityThemeIdsCsv} \
         "$@"
     '';

@@ -22,6 +22,7 @@ FRONTIER_ENTRY_RE = re.compile(r"^[A-Za-z0-9_.-]+:[0-9a-f]{64}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SUBPROCESS_TIMEOUT_SECONDS = 15.0
+MAX_PENDING_APPLY_TICKS = 15
 PALETTE_KEYS = (
     "primary",
     "on_primary",
@@ -34,31 +35,42 @@ PALETTE_KEYS = (
 
 
 @dataclass(frozen=True)
+class ParsedReceipt:
+    mode: str
+    palette: dict[str, str]
+    frontier: list[str]
+    inspector_sha256: str
+
+
+@dataclass(frozen=True)
 class ReceiptSnapshot:
     identity: str
     frontier: list[str]
     sha256: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class PendingApply:
     before_receipt_identity: str
     frontier: frozenset[str]
+    attempts_waited: int = 0
 
 
 def _is_schema_v1(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value == 1
 
 
-def frontier_is_valid(value: object) -> bool:
+def parse_frontier(value: object) -> list[str] | None:
     if not isinstance(value, list):
-        return False
-    if not all(
-        isinstance(item, str) and FRONTIER_ENTRY_RE.fullmatch(item) is not None
-        for item in value
-    ):
-        return False
-    return value == sorted(set(value))
+        return None
+    items: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or FRONTIER_ENTRY_RE.fullmatch(item) is None:
+            return None
+        items.append(item)
+    if items != sorted(set(items)):
+        return None
+    return items
 
 
 def _validated_palette(value: object) -> dict[str, str] | None:
@@ -73,20 +85,30 @@ def _validated_palette(value: object) -> dict[str, str] | None:
     return palette
 
 
-def receipt_is_valid(document: object, inspector_sha256: str) -> bool:
+def parse_receipt(document: object, inspector_sha256: str) -> ParsedReceipt | None:
     if SHA256_RE.fullmatch(inspector_sha256) is None:
-        return False
+        return None
     if not isinstance(document, dict):
-        return False
+        return None
     if not _is_schema_v1(document.get("schema")):
-        return False
-    if document.get("mode") not in ("dark", "light"):
-        return False
-    if _validated_palette(document.get("palette")) is None:
-        return False
-    if not frontier_is_valid(document.get("frontier")):
-        return False
-    return document.get("inspector_sha256") == inspector_sha256
+        return None
+    mode = document.get("mode")
+    if mode not in ("dark", "light"):
+        return None
+    palette = _validated_palette(document.get("palette"))
+    if palette is None:
+        return None
+    frontier = parse_frontier(document.get("frontier"))
+    if frontier is None:
+        return None
+    if document.get("inspector_sha256") != inspector_sha256:
+        return None
+    return ParsedReceipt(
+        mode=mode,
+        palette=palette,
+        frontier=frontier,
+        inspector_sha256=inspector_sha256,
+    )
 
 
 def bootstrap_status_is_valid(
@@ -105,9 +127,8 @@ def bootstrap_status_is_valid(
     receipt_sha256 = document.get("receipt_sha256")
     if not isinstance(receipt_sha256, str) or SHA256_RE.fullmatch(receipt_sha256) is None:
         return False
-    if not frontier_is_valid(document.get("frontier")):
-        return False
-    return document.get("frontier") == list(expected_frontier)
+    frontier = parse_frontier(document.get("frontier"))
+    return frontier is not None and frontier == list(expected_frontier)
 
 
 @contextlib.contextmanager
@@ -118,7 +139,10 @@ def _open_regular_file(
     *,
     encoding: str | None = None,
 ) -> Iterator[tuple[IO[Any], os.stat_result]]:
-    descriptor = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
+    descriptor = os.open(
+        path,
+        flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+    )
     stream: IO[Any] | None = None
     try:
         file_stat = os.fstat(descriptor)
@@ -166,13 +190,12 @@ def read_valid_receipt(
     if loaded is None:
         return None
     document, raw, identity = loaded
-    if not receipt_is_valid(document, inspector_sha256):
+    parsed = parse_receipt(document, inspector_sha256)
+    if parsed is None:
         return None
-    frontier = document["frontier"]
-    assert isinstance(frontier, list)
     return ReceiptSnapshot(
         identity=identity,
-        frontier=list(frontier),
+        frontier=parsed.frontier,
         sha256=hashlib.sha256(raw).hexdigest(),
     )
 
@@ -203,7 +226,8 @@ def encode_json(document: object) -> bytes:
 
 def load_frontier_inspector(
     inspector_path: Path,
-) -> Callable[[Path, Sequence[str]], list[str]]:
+) -> tuple[Callable[[Path, Sequence[str]], list[str]], str]:
+    inspector_sha256 = hashlib.sha256(inspector_path.read_bytes()).hexdigest()
     module_name = "nixconf_community_cache_ready"
     spec = importlib.util.spec_from_file_location(module_name, inspector_path)
     if spec is None or spec.loader is None:
@@ -211,7 +235,7 @@ def load_frontier_inspector(
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
-    return module.current_frontier
+    return module.current_frontier, inspector_sha256
 
 
 def parse_community_ids(raw: str) -> list[str]:
@@ -256,7 +280,10 @@ def publish_receipt(
     staged_path = state_dir / "theme-apply-receipt.json.next"
     status_path = state_dir / "theme-bootstrap-status.json"
 
-    frontier = sorted(set(frontier_fn(cache_dir, community_ids)))
+    frontier = parse_frontier(sorted(set(frontier_fn(cache_dir, community_ids))))
+    if frontier is None:
+        raise RuntimeError("Cache inspector returned an invalid community frontier")
+
     staged_loaded = read_json_regular_file(staged_path)
     if staged_loaded is None:
         raise RuntimeError(f"Staged theme receipt is missing or invalid JSON object: {staged_path}")
@@ -274,8 +301,6 @@ def publish_receipt(
         "frontier": frontier,
         "inspector_sha256": inspector_sha256,
     }
-    if not receipt_is_valid(published_doc, inspector_sha256):
-        raise RuntimeError("Rendered theme receipt failed schema validation")
 
     published_bytes = encode_json(published_doc)
     receipt_sha256 = hashlib.sha256(published_bytes).hexdigest()
@@ -429,11 +454,18 @@ def publish_bootstrap_status(
         "inspector_sha256": inspector_sha256,
         "receipt_sha256": snapshot.sha256,
     }
-    atomic_write_bytes(
-        bootstrap_status_path,
-        encode_json(payload),
-        prefix=f"{bootstrap_status_path.name}.nixconf-publish.",
-    )
+    try:
+        atomic_write_bytes(
+            bootstrap_status_path,
+            encode_json(payload),
+            prefix=f"{bootstrap_status_path.name}.nixconf-publish.",
+        )
+    except OSError as exc:
+        print(
+            f"Failed to publish Noctalia bootstrap status {bootstrap_status_path}: {exc}",
+            file=sys.stderr,
+        )
+        return False
     return True
 
 
@@ -461,6 +493,7 @@ def run_bootstrap(
     apply_fn: Callable[[], bool],
     sleep_fn: Callable[[float], None] = time.sleep,
     max_attempts: int = 90,
+    max_pending_apply_ticks: int = MAX_PENDING_APPLY_TICKS,
 ) -> int:
     ensure_bat_config(config_home)
     ensure_fastfetch_config(config_home)
@@ -478,16 +511,46 @@ def run_bootstrap(
     current_frontier_list: list[str] = []
     has_new_current_frontier = False
 
-    for _ in range(max_attempts):
-        if pending_apply is not None:
-            published = read_valid_receipt(receipt_path, inspector_sha256)
-            if published is not None and published.identity != pending_apply.before_receipt_identity:
-                # Complete only generations that were current both when the request
-                # was sent and when the terminal receipt sampled cache state.
-                completed_frontier.update(
-                    pending_apply.frontier.intersection(published.frontier)
-                )
-                pending_apply = None
+    def settle_pending_apply() -> None:
+        nonlocal pending_apply
+        if pending_apply is None:
+            return
+        published = read_valid_receipt(receipt_path, inspector_sha256)
+        if published is not None and published.identity != pending_apply.before_receipt_identity:
+            # Complete only generations that were current both when the request
+            # was sent and when the terminal receipt sampled cache state.
+            completed_frontier.update(
+                pending_apply.frontier.intersection(published.frontier)
+            )
+            pending_apply = None
+            return
+        pending_apply.attempts_waited += 1
+        if pending_apply.attempts_waited >= max_pending_apply_ticks:
+            print(
+                "Noctalia community template apply timed out waiting for receipt update; retrying.",
+                file=sys.stderr,
+            )
+            pending_apply = None
+
+    def maybe_publish_status() -> None:
+        nonlocal status_published_frontier
+        current_key = tuple(current_frontier_list)
+        if (
+            len(current_frontier_list) == selected_count
+            and pending_apply is None
+            and not has_new_current_frontier
+            and status_published_frontier != current_key
+        ):
+            if publish_bootstrap_status(
+                receipt_path=receipt_path,
+                bootstrap_status_path=bootstrap_status_path,
+                inspector_sha256=inspector_sha256,
+                expected_frontier=current_frontier_list,
+            ):
+                status_published_frontier = current_key
+
+    for attempt in range(max_attempts):
+        settle_pending_apply()
 
         try:
             current_frontier_list = sorted(set(frontier_fn(cache_dir, unique_ids)))
@@ -519,22 +582,15 @@ def run_bootstrap(
                     frontier=current_set,
                 )
 
-        current_key = tuple(current_frontier_list)
-        if (
-            len(current_frontier_list) == selected_count
-            and pending_apply is None
-            and not has_new_current_frontier
-            and status_published_frontier != current_key
-        ):
-            if publish_bootstrap_status(
-                receipt_path=receipt_path,
-                bootstrap_status_path=bootstrap_status_path,
-                inspector_sha256=inspector_sha256,
-                expected_frontier=current_frontier_list,
-            ):
-                status_published_frontier = current_key
+        maybe_publish_status()
 
-        sleep_fn(1.0)
+        if attempt + 1 < max_attempts:
+            sleep_fn(1.0)
+        elif pending_apply is not None:
+            sleep_fn(1.0)
+            settle_pending_apply()
+            has_new_current_frontier = not current_set.issubset(completed_frontier)
+            maybe_publish_status()
 
     if (
         len(current_frontier_list) != selected_count
@@ -557,12 +613,6 @@ def _positive_int(raw: str) -> int:
     return value
 
 
-def _sha256_arg(raw: str) -> str:
-    if SHA256_RE.fullmatch(raw) is None:
-        raise argparse.ArgumentTypeError("must be a 64-character lowercase hex SHA-256 digest")
-    return raw
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -572,7 +622,6 @@ def build_parser() -> argparse.ArgumentParser:
     publish_cmd.add_argument("--noctalia-bin", type=Path, required=True)
     publish_cmd.add_argument("--gtk-apply-script", type=Path, required=True)
     publish_cmd.add_argument("--inspector-path", type=Path, required=True)
-    publish_cmd.add_argument("--inspector-sha256", type=_sha256_arg, required=True)
     publish_cmd.add_argument("--community-ids", required=True)
 
     apply_cmd = subparsers.add_parser("apply-community")
@@ -580,7 +629,6 @@ def build_parser() -> argparse.ArgumentParser:
     apply_cmd.add_argument("--state-dir", type=Path, required=True)
     apply_cmd.add_argument("--noctalia-bin", type=Path, required=True)
     apply_cmd.add_argument("--inspector-path", type=Path, required=True)
-    apply_cmd.add_argument("--inspector-sha256", type=_sha256_arg, required=True)
     apply_cmd.add_argument("--community-ids", required=True)
     apply_cmd.add_argument("--max-attempts", type=_positive_int, default=90)
 
@@ -590,7 +638,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        frontier_fn = load_frontier_inspector(args.inspector_path)
+        frontier_fn, inspector_sha256 = load_frontier_inspector(args.inspector_path)
     except (OSError, RuntimeError, ImportError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -602,7 +650,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 state_dir=args.state_dir,
                 noctalia_bin=args.noctalia_bin,
                 gtk_apply_script=args.gtk_apply_script,
-                inspector_sha256=args.inspector_sha256,
+                inspector_sha256=inspector_sha256,
                 community_ids=community_ids,
                 frontier_fn=frontier_fn,
             )
@@ -620,7 +668,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return run_bootstrap(
         config_home=args.config_home,
         state_dir=args.state_dir,
-        inspector_sha256=args.inspector_sha256,
+        inspector_sha256=inspector_sha256,
         community_ids=community_ids,
         frontier_fn=frontier_fn,
         apply_fn=lambda: run_noctalia_apply(args.noctalia_bin),
