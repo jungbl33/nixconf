@@ -1,5 +1,6 @@
 {
   appearance,
+  niriPackage,
   niriWindowRules,
   config,
   lib,
@@ -18,6 +19,7 @@ in
 {
   wayland.windowManager.niri = {
     enable = true;
+    package = niriPackage;
 
     settings = {
       cursor = {
@@ -235,6 +237,9 @@ in
           "session"
           "lock-and-suspend"
         ];
+        Mod = {
+          release.toggle-overview = [ ];
+        };
         "Mod+Tab" = {
           _props.repeat = false;
           toggle-overview = [ ];
@@ -305,6 +310,25 @@ in
             "toggle"
           ];
         };
+        "Mod+V" = {
+          _props = {
+            repeat = false;
+            "allow-when-locked" = true;
+            hotkey-overlay-title = "Push-to-talk (hold to unmute mic)";
+          };
+          press.spawn = [
+            wpctl
+            "set-mute"
+            "@DEFAULT_AUDIO_SOURCE@"
+            "0"
+          ];
+          release.spawn = [
+            wpctl
+            "set-mute"
+            "@DEFAULT_AUDIO_SOURCE@"
+            "1"
+          ];
+        };
         XF86MonBrightnessUp = {
           _props."allow-when-locked" = true;
           spawn = [
@@ -365,14 +389,6 @@ in
           };
           maximize-window-to-edges = [ ];
         };
-        "Mod+G" = {
-          _props.repeat = false;
-          switch-focus-between-floating-and-tiling = [ ];
-        };
-        "Mod+Shift+G" = {
-          _props.repeat = false;
-          toggle-window-floating = [ ];
-        };
         "Mod+T" = {
           _props = {
             repeat = false;
@@ -397,14 +413,20 @@ in
           reset-window-height = [ ];
         };
 
-        # H/L: horizontal neighbours; J/K: workspaces; U/I: column members.
+        # H/L: horizontal neighbours; J/K: window/workspace down/up; U/I: tiling/floating layer.
         # Arrows always name the physical monitor direction.
         "Mod+H".focus-column-left = [ ];
         "Mod+L".focus-column-right = [ ];
-        "Mod+J".focus-workspace-down = [ ];
-        "Mod+K".focus-workspace-up = [ ];
-        "Mod+U".focus-window-down = [ ];
-        "Mod+I".focus-window-up = [ ];
+        "Mod+J".focus-window-or-workspace-down = [ ];
+        "Mod+K".focus-window-or-workspace-up = [ ];
+        "Mod+U" = {
+          _props.repeat = false;
+          focus-tiling = [ ];
+        };
+        "Mod+I" = {
+          _props.repeat = false;
+          focus-floating = [ ];
+        };
         "Mod+Left".focus-monitor-left = [ ];
         "Mod+Right".focus-monitor-right = [ ];
         "Mod+Up".focus-monitor-up = [ ];
@@ -426,29 +448,51 @@ in
           };
           consume-or-expel-window-right = [ ];
         };
-        "Mod+Shift+H".swap-window-left = [ ];
-        "Mod+Shift+L".swap-window-right = [ ];
+        "Mod+Ctrl+BracketLeft" = {
+          _props.repeat = false;
+          swap-window-left = [ ];
+        };
+        "Mod+Ctrl+BracketRight" = {
+          _props.repeat = false;
+          swap-window-right = [ ];
+        };
 
-        # Ctrl rearranges the native unit: a column horizontally, its member
-        # vertically, or the active floating window's coordinates.
+        # Ctrl rearranges the native unit: columns/windows in tiling, window
+        # coordinates in floating, and U/I layer moves.
         "Mod+Ctrl+H".move-column-left = [ ];
         "Mod+Ctrl+L".move-column-right = [ ];
-        "Mod+Ctrl+U".move-window-down = [ ];
-        "Mod+Ctrl+I".move-window-up = [ ];
-        "Mod+Ctrl+K".move-column-to-workspace-up = [ ];
-        "Mod+Ctrl+J".move-column-to-workspace-down = [ ];
+        "Mod+Ctrl+J".move-window-down-or-to-workspace-down = [ ];
+        "Mod+Ctrl+K".move-window-up-or-to-workspace-up = [ ];
+        "Mod+Ctrl+U" = {
+          _props.repeat = false;
+          move-window-to-tiling = [ ];
+        };
+        "Mod+Ctrl+I" = {
+          _props.repeat = false;
+          move-window-to-floating = [ ];
+        };
         "Mod+Ctrl+Left".move-column-to-monitor-left = [ ];
         "Mod+Ctrl+Right".move-column-to-monitor-right = [ ];
         "Mod+Ctrl+Up".move-column-to-monitor-up = [ ];
         "Mod+Ctrl+Down".move-column-to-monitor-down = [ ];
 
-        # Shift transfers only the selected window; workspace transfers follow.
-        "Mod+Shift+K".move-window-to-workspace-up = [ ];
-        "Mod+Shift+J".move-window-to-workspace-down = [ ];
+        # Shift resizes the selected window natively (H/J/K/L) or transfers
+        # only that window across monitors and workspaces.
+        "Mod+Shift+H".set-window-width = "-10%";
+        "Mod+Shift+L".set-window-width = "+10%";
+        "Mod+Shift+J".set-window-height = "+10%";
+        "Mod+Shift+K".set-window-height = "-10%";
         "Mod+Shift+Left".move-window-to-monitor-left = [ ];
         "Mod+Shift+Right".move-window-to-monitor-right = [ ];
         "Mod+Shift+Up".move-window-to-monitor-up = [ ];
         "Mod+Shift+Down".move-window-to-monitor-down = [ ];
+
+        # Alt+J/K transfer directly to adjacent workspaces, bypassing intra-column
+        # moves and floating Y-coordinate shifts. Use left Alt with kr104.
+        "Mod+Alt+J".move-column-to-workspace-down = [ ];
+        "Mod+Alt+K".move-column-to-workspace-up = [ ];
+        "Mod+Alt+Shift+J".move-window-to-workspace-down = [ ];
+        "Mod+Alt+Shift+K".move-window-to-workspace-up = [ ];
 
         # Ctrl+Shift moves the workspace itself.
         "Mod+Ctrl+Shift+K".move-workspace-up = [ ];
@@ -457,12 +501,6 @@ in
         "Mod+Ctrl+Shift+Right".move-workspace-to-monitor-right = [ ];
         "Mod+Ctrl+Shift+Up".move-workspace-to-monitor-up = [ ];
         "Mod+Ctrl+Shift+Down".move-workspace-to-monitor-down = [ ];
-
-        # Alt changes dimensions, not position. Use left Alt with kr104.
-        "Mod+Alt+H".set-window-width = "-10%";
-        "Mod+Alt+L".set-window-width = "+10%";
-        "Mod+Alt+K".set-window-height = "-10%";
-        "Mod+Alt+J".set-window-height = "+10%";
 
         "Mod+1".focus-workspace = 1;
         "Mod+2".focus-workspace = 2;

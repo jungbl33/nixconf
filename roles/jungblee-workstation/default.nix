@@ -4,6 +4,7 @@
   luciolePackage,
   niriHomeModule,
   niriNixosModule,
+  niriPackage,
   niriWindowRules,
   noctaliaGreeterModule,
   noctaliaHomeModule,
@@ -40,7 +41,7 @@ in
     niriNixosModule
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit zenPackage; })
-    (import ./system.nix { inherit luciolePackage; })
+    (import ./system.nix { inherit luciolePackage niriPackage; })
     (import ./greeter.nix { cursor = appearance.cursor; })
     ./input-method.nix
     ./onepassword.nix
@@ -76,6 +77,7 @@ in
         appearance
         grokBotPackage
         luciolePackage
+        niriPackage
         niriWindowRules
         t3CodeDesktopPackage
         ;

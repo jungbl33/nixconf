@@ -102,17 +102,18 @@
         providerPackages = [ codexPackage ];
       };
 
+      niriPackage = niri-nix.packages.${system}.niri-unstable;
       # Consume System76's released exception data through the existing
       # Nixpkgs pin. This builds only the conversion, never COSMIC itself.
       niriWindowRules = import ./roles/jungblee-workstation/window-rules {
-        inherit pkgs;
+        inherit pkgs niriPackage;
         cosmicSource = pkgs.cosmic-comp.src;
       };
 
       # Bind external implementations once. Host manifests receive complete,
       # concrete capabilities rather than an input registry or anonymous lists.
       jungbleeWorkstationRole = import ./roles/jungblee-workstation {
-        inherit grokBotPackage niriWindowRules;
+        inherit grokBotPackage niriPackage niriWindowRules;
         t3CodeDesktopPackage = t3CodePackage.desktop;
         niriNixosModule = niri-nix.nixosModules.default;
         niriHomeModule = niri-nix.homeModules.default;

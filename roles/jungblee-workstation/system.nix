@@ -1,7 +1,10 @@
-{ luciolePackage }:
+{ luciolePackage, niriPackage }:
 { lib, pkgs, ... }:
 {
-  programs.niri.enable = true;
+  programs.niri = {
+    enable = true;
+    package = niriPackage;
+  };
 
   # niri-nix replaces the NixOS module, including its switch-time session
   # protection. Keep the running compositor and its imported PATH intact.
@@ -30,6 +33,7 @@
         "luciole"
         "gtk"
       ];
+      "org.freedesktop.impl.portal.GlobalShortcuts" = [ "gnome" ];
       "org.freedesktop.impl.portal.Notification" = [ "gtk" ];
       "org.freedesktop.impl.portal.ScreenCast" = [ "gnome" ];
       "org.freedesktop.impl.portal.Screenshot" = [ "gnome" ];
