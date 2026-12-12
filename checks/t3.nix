@@ -169,6 +169,7 @@ in
             env["T3_RUNNER_CAPTURE"] = str(capture_path)
             env["T3_UNLOCK_ARGS"] = str(unlock_args_path)
             for expected_rc in (1, 78):
+                unlock_args_path.unlink(missing_ok=True)
                 env["T3_WAIT_RC"] = str(expected_rc)
                 failed = subprocess.run([str(harness)], env=env)
                 assert failed.returncode == expected_rc, (
@@ -177,6 +178,7 @@ in
                 assert json.loads(unlock_args_path.read_text(encoding="utf-8")) == [expected_secret]
                 assert not capture_path.exists()
 
+            unlock_args_path.unlink(missing_ok=True)
             env["T3_WAIT_RC"] = "0"
             subprocess.run([str(harness)], check=True, env=env)
             assert json.loads(unlock_args_path.read_text(encoding="utf-8")) == [expected_secret]

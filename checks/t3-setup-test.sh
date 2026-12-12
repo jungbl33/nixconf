@@ -316,9 +316,10 @@ run_t3_link_tests() {
     T3_STUB_ENV_JSON="$work/linked-with-id.json" T3_STUB_ENV_AFTER_LINK_JSON="$work/replaced.json" \
       T3_STUB_SSH_RC=0 T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com fresh_code_123" \
       T3_STUB_UNLINK_LOG="$work/pre-unlink.log" T3_STUB_LINK_LOG="$work/link-ok.log" \
-      "$work/t3-link" --force orion >/dev/null
+      "$work/t3-link" --force orion >"$work/replaced-status.log"
     test ! -s "$work/pre-unlink.log"
     "$GREP_EXE" -Fq -- "fresh_code_123" "$work/link-ok.log"
+    "$GREP_EXE" -Fq -- "expires=2028-01-01T00:00:00Z" "$work/replaced-status.log"
 
     # Exercise terminal echo and the invalid pasted URL diagnostic together.
     T3_STUB_ENV_JSON="$work/empty.json" "$PYTHON3_EXE" - "$work/t3-link" <<'PY'

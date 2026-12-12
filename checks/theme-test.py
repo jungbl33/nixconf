@@ -507,22 +507,27 @@ class ApplyCommunityThemesTests(unittest.TestCase):
 
     def test_same_id_replacement_invalidates_completion_even_on_fast_rollback(self):
         a, b = "bat:" + "a" * 64, "bat:" + "b" * 64
-        # Delayed receipts: tick 0 requests `a`, tick 1 observes `b` while `a` is
-        # still pending, then tick 2 receives `a`'s late receipt while cache rolled
-        # back to `a`. Pending-generation invalidation must prevent the stale
-        # receipt from certifying the post-rollback `a` without a fresh apply.
-        samples = [a, b, a, a, a]
+        # Exercise both fast-rollback invariants:
+        # 1) Ticks 0..2: tick 0 delays `a`'s receipt while tick 1 observes `b` and
+        #    tick 2 rolls back to `a`; pending_apply invalidation rejects the late receipt.
+        # 2) Ticks 3..6: once `a` settles into completed, tick 4 observes `b` whose
+        #    apply fails and tick 5 rolls back to `a`; completed invalidation must not
+        #    defer replacement like a 1-tick absence, so tick 5 must re-apply `a`.
+        samples = [a, b, a, a, b, a, a]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             clock = FakeClock()
-            applied: list[tuple[int, str]] = []
+            applied: list[str] = []
             pending_deliveries: list[tuple[int, list[str]]] = []
+            receipt_seq = 0
 
-            def write_receipt(frontier_items: list[str], seq: int) -> None:
+            def write_receipt(frontier_items: list[str]) -> None:
+                nonlocal receipt_seq
+                receipt_seq += 1
                 payload = _make_receipt_payload(
                     inspector_sha256="1" * 64,
                     frontier=frontier_items,
-                    mode="light" if seq % 2 else "dark",
+                    mode="light" if receipt_seq % 2 else "dark",
                 )
                 self.runtime.atomic_write_bytes(
                     root / "theme-apply-receipt.json",
@@ -534,20 +539,22 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 now = int(clock.now)
                 due = [item for item in pending_deliveries if item[0] <= now]
                 pending_deliveries[:] = [item for item in pending_deliveries if item[0] > now]
-                for idx, items in enumerate(due):
-                    write_receipt(items[1], now * 10 + idx)
-                sample = samples[now]
-                return [sample] if sample else []
+                for _, items in due:
+                    write_receipt(items)
+                return [samples[now]]
 
             def apply(_timeout):
                 now = int(clock.now)
                 entry = samples[now]
-                applied.append((now, entry))
+                applied.append(entry)
                 if len(applied) == 1:
                     # Deliver the first `a` receipt two ticks late (after `b` appeared).
                     pending_deliveries.append((now + 2, [a]))
+                elif len(applied) == 4:
+                    # Leave replacement `b` unsettled before the tick-5 rollback to `a`.
+                    raise subprocess.CalledProcessError(1, ["noctalia"])
                 else:
-                    write_receipt([entry], now)
+                    write_receipt([entry])
 
             self.runtime.run_bootstrap(
                 config_home=root / "config",
@@ -560,7 +567,7 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 monotonic=clock.monotonic,
                 timeout_seconds=len(samples),
             )
-            self.assertEqual([entry for _, entry in applied], [a, b, a])
+            self.assertEqual(applied, [a, b, a, b, a])
             status = json.loads((root / "theme-bootstrap-status.json").read_text())
             self.assertEqual(status["frontier"], [a])
 

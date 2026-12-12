@@ -241,8 +241,8 @@ home = work / "home"
 with socket.socket(socket.AF_UNIX) as agent:
     agent.bind(str(home / ".1password/agent.sock"))
 
-def stub(name, script, directory=stubs):
-    path = directory / name
+def stub(name, script):
+    path = stubs / name
     path.write_text(f"#!{os.environ['RUNTIME_SHELL']}\n{script}\n")
     path.chmod(0o700)
 
@@ -381,14 +381,14 @@ case "$1 $2" in
   *) exit 99 ;;
 esac""")
 
-def run_orion(exe, args, expected, stdin_text="", **flags):
+def run_orion(exe, args, expected, **flags):
     env = {
         **os.environ,
         "HOME": str(orion_work),
         "ORION_ENROLLED": str(orion_enrolled),
         **flags,
     }
-    result = subprocess.run([exe, *args], input=stdin_text, env=env, text=True, capture_output=True, timeout=10)
+    result = subprocess.run([exe, *args], input="", env=env, text=True, capture_output=True, timeout=10)
     assert result.returncode == expected, (exe, args, flags, result)
     return result
 
@@ -484,7 +484,7 @@ test_grok_bot() {
 
 test_gui_apps() {
   local gui_home="$PWD/gui-torvalds"
-  mkdir -p "$gui_home/home" "$gui_home/config" "$gui_home/data" "$gui_home/bin"
+  mkdir -p "$gui_home/home" "$gui_home/config" "$gui_home/data"
   expect_exit 1 "torvalds: host-setup-gui-apps --status (empty)" \
     env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status
   mkdir -p \
