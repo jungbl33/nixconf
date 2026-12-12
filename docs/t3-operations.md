@@ -46,7 +46,7 @@ Orion의 다른 SSH 세션에서 `t3-orion-pair --base-url http://127.0.0.1:3977
 사용자로 SSH에 접속한 뒤 Bash에서 암호를 한 번 입력한다.
 
 ```bash
-export DBUS_SESSION_BUS_ADDRESS="unix:path:$XDG_RUNTIME_DIR/bus"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 IFS= read -r -s -p 'Login keyring password: ' orion_keyring_password
 printf '\n'
 printf '%s\n' "$orion_keyring_password" | t3-orion-unlock-keyring
@@ -65,6 +65,18 @@ DB migration 뒤 이전 세대로 돌아갈 때는 그 세대와 호환되는 �
 T3와 독립된 외부 SSH를 확보한 뒤 수행한다.
 
 [exporter]: ../hosts/orion/activity-capture/activity-capture-runtime.nix
+
+## 활동 수집 오류 확인
+
+`secondbrain-activity-capture.service`의 로그에서 `quarantine_count`가 0보다 크면
+수동 확인이 필요하다. 브리지는 요청 자체가 거부된 경우 해당 교환을 격리하고
+다음 교환을 처리한다. 성공 여부가 불확실하면 2분, 4분, 8분, 16분 간격으로
+재시도하고 다섯 번째 실패 뒤에 격리한다. 수집 성공을 확인한 뒤 감사만 실패한
+경우에는 다음 실행에서 감사를 다시 시도한다.
+
+격리된 교환은 감사 대상에 남는다. `~/.local/state/t3code/orion/activity-capture/bridge-state.json`의
+`quarantine`에는 대화 발췌문도 있으므로 파일을 로그나 이슈에 붙여 넣지 않는다.
+격리 항목도 감사 한도 512개에 포함되므로 한도에 도달하기 전에 원인을 확인한다.
 
 ## Orion의 키링 등록과 Antigravity
 

@@ -48,7 +48,7 @@ if [[ "$want_status" == "true" ]]; then
     rc=1
   fi
   systemctl --user status t3code.service --no-pager || true
-  "$T3_BIN" connect status --base-dir "$T3_STATE" || true
+  "$T3_BIN" connect status --base-dir "$T3_STATE" || rc=$?
   printf '\nSSH forward command from workstation:\n'
   printf '  ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s orion\n' "$LISTEN_PORT" "$LISTEN_PORT"
   exit "$rc"

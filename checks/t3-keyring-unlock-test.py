@@ -9,6 +9,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 
 source = (
@@ -209,6 +211,17 @@ class UnlockTests(unittest.TestCase):
     def test_stdin_password(self):
         bus = FakeBus()
         self.assertEqual(self.run_program(bus, stdin=bus.password)[0], 0)
+
+    def test_interactive_input_is_rejected_before_reading(self):
+        with tempfile.TemporaryFile() as terminal:
+            terminal.write(b"fixture\n")
+            terminal.seek(0)
+            with mock.patch.object(terminal, "isatty", return_value=True):
+                with self.assertRaises(program.PermanentUnlockError):
+                    program._read_credential(
+                        None, stdin=terminal, monotonic=time.monotonic, uid=os.getuid(),
+                    )
+            self.assertEqual(terminal.tell(), 0)
 
     def test_utf8_spaces_and_maximum_password_are_preserved(self):
         for index, value in enumerate(["  비공개 시험 암호  ".encode(), b"x" * 4096]):
@@ -513,6 +526,17 @@ def run_existing_login_case(keyring):
 
 def integration(keyring, dbus):
     """Launch only new private buses with no inherited account/session paths."""
+    from gi.repository import Gio
+
+    doc = Path(os.environ.get(
+        "T3_OPERATIONS_DOC", Path(__file__).resolve().parents[1] / "docs/t3-operations.md",
+    ))
+    addresses = re.findall(r'^export DBUS_SESSION_BUS_ADDRESS="([^"]+)"$', doc.read_text(), re.M)
+    assert len(addresses) == 1
+    address = addresses[0].replace("$XDG_RUNTIME_DIR", "/run/user/1000")
+    assert address == "unix:path=/run/user/1000/bus"
+    assert Gio.dbus_is_supported_address(address)
+
     for case in ["existing", "missing"]:
         with tempfile.TemporaryDirectory(prefix="t3-private-keyring-") as directory:
             root = Path(directory)

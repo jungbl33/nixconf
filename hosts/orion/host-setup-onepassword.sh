@@ -62,22 +62,25 @@ fi
 
 op_err_file="$(mktemp)"
 trap 'rm -f -- "$op_err_file"' EXIT
-op_rc=0
-accounts_json="$(op account list --format=json 2>"$op_err_file")" || op_rc=$?
-if [[ "$op_rc" -ne 0 ]]; then
-  op_err="$(<"$op_err_file")"
-  printf 'host-setup-onepassword: op account list failed (exit %s)%s\n' \
-    "$op_rc" "${op_err:+: $op_err}" >&2
-  exit 1
-fi
-if [[ -z "$accounts_json" ]]; then
-  accounts_json='[]'
-elif ! printf '%s\n' "$accounts_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
-  printf 'host-setup-onepassword: unexpected JSON from op account list.\n' >&2
-  exit 1
-fi
-account_count="$(printf '%s\n' "$accounts_json" | jq 'length')"
-has_my="$(printf '%s\n' "$accounts_json" | jq -r 'any(.[]; .shorthand == "my")')"
+read_accounts() {
+  local op_rc=0 op_err
+  accounts_json="$(op account list --format=json 2>"$op_err_file")" || op_rc=$?
+  if [[ "$op_rc" -ne 0 ]]; then
+    op_err="$(<"$op_err_file")"
+    printf 'host-setup-onepassword: op account list failed (exit %s)%s\n' \
+      "$op_rc" "${op_err:+: $op_err}" >&2
+    exit 1
+  fi
+  if [[ -z "$accounts_json" ]]; then
+    accounts_json='[]'
+  elif ! printf '%s\n' "$accounts_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    printf 'host-setup-onepassword: unexpected JSON from op account list.\n' >&2
+    exit 1
+  fi
+  account_count="$(printf '%s\n' "$accounts_json" | jq 'length')"
+  has_my="$(printf '%s\n' "$accounts_json" | jq -r 'any(.[]; .shorthand == "my")')"
+}
+read_accounts
 
 if [[ "$mode" == "status" ]]; then
   printf "Enrolled 1Password CLI accounts: %s (shorthand 'my': %s)\n" "$account_count" "$has_my"
@@ -100,4 +103,9 @@ if [[ "$has_my" == "true" && "$force" == "false" && ${#extra_args[@]} -eq 0 ]]; 
 fi
 
 op account add "${extra_args[@]}"
+read_accounts
+if [[ "$has_my" != "true" ]]; then
+  printf "host-setup-onepassword: enrollment did not register account shorthand 'my'.\n" >&2
+  exit 1
+fi
 printf '\nNext in Nushell:\n  op-login\n  api42\n'

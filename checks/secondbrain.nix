@@ -53,6 +53,8 @@ in
         timer=${lib.escapeShellArg (toString secondbrainMaintenanceTimer)}
 
         for expected in \
+          ${lib.escapeShellArg "StandardOutput=null"} \
+          ${lib.escapeShellArg "StandardError=journal"} \
           ${lib.escapeShellArg "ConditionFileIsExecutable=/home/jungblee/Projects/SecondBrain/secondbrain"} \
           ${lib.escapeShellArg "ConditionPathIsDirectory=/home/jungblee/Projects/SecondBrain"} \
           ${lib.escapeShellArg "ConditionPathIsDirectory=/home/jungblee/.local/share/t3code/workspaces/conversation"} \
@@ -157,27 +159,29 @@ in
                         "import json, os, sys\n"
                         "req = json.loads(sys.stdin.read())\n"
                         "mode = os.environ['SB_MODE']\n"
-                        "if mode == 'existing-reconciled':\n"
-                        "    print(json.dumps({'ok': True, 'result': {'state': 'reconciled'}}))\n"
-                        "elif mode == 'fresh-reconciled':\n"
-                        "    if req['request_id'].startswith('maintenance-preflight-'):\n"
-                        "        print(json.dumps({'ok': False, 'error': {'code': 'CONVERSATION_NOT_FOUND', 'message': 'not found'}}))\n"
-                        "        sys.exit(3)\n"
-                        "    print(json.dumps({'ok': True, 'result': {'state': 'reconciled'}}))\n"
-                        "elif mode == 'mismatch-pending':\n"
-                        "    if req['request_id'].startswith('maintenance-preflight-'):\n"
-                        "        print(json.dumps({'ok': False, 'error': {'code': 'CONVERSATION_NOT_FOUND', 'message': 'not found'}}))\n"
-                        "        sys.exit(3)\n"
-                        "    print(json.dumps({'ok': True, 'result': {'state': 'pending'}}))\n"
+                        "print('SECRET child stderr', file=sys.stderr)\n"
+                        "cid = req['arguments']['conversation_id']\n"
+                        "preflight = req['request_id'].startswith('maintenance-preflight-')\n"
+                        "body = dict(schema='secondbrain.response.v1', operation=req['operation'],\n"
+                        "            request_id=req['request_id'], ok=True, exit_code=0, error=None,\n"
+                        "            result=dict(state='reconciled', conversation_id=cid, summary='SECRET'))\n"
+                        "if preflight and (mode in ('fresh-reconciled', 'mismatch-pending') or mode.startswith('post-') or mode.startswith('missing-')):\n"
+                        "    body.update(ok=False, exit_code=3, result=None, error=dict(code='CONVERSATION_NOT_FOUND',\n"
+                        "                message='conversation receipt does not exist: ' + cid))\n"
+                        "    if mode == 'missing-wrong-conversation': body['error']['message'] += 'SECRET'\n"
+                        "    if mode == 'missing-multi': print(json.dumps(body))\n"
+                        "elif mode == 'mismatch-pending': body['result']['state'] = 'pending'\n"
                         "elif mode == 'preflight-error':\n"
-                        "    print(json.dumps({'ok': False, 'error': {'code': 'INTERNAL_ERROR', 'message': 'locked'}}))\n"
-                        "    sys.exit(70)\n"
-                        "elif mode == 'unexpected-state':\n"
-                        "    print(json.dumps({'ok': True, 'result': {'state': 'failed'}}))\n"
-                        "elif mode == 'ok-false-preflight':\n"
-                        "    print(json.dumps({'ok': False, 'result': {'state': 'reconciled'}}))\n"
-                        "else:\n"
-                        "    sys.exit(2)\n",
+                        "    body.update(ok=False, exit_code=70, result=None, error=dict(code='INTERNAL_ERROR', message='SECRET'))\n"
+                        "elif mode == 'unexpected-state': body['result']['state'] = 'SECRET'\n"
+                        "elif mode == 'ok-false-preflight': body['ok'] = False\n"
+                        "elif mode.endswith('wrong-request'): body['request_id'] = 'SECRET'\n"
+                        "elif mode.endswith('wrong-conversation'): body['result']['conversation_id'] = 'SECRET'\n"
+                        "elif mode.endswith('wrong-operation'): body['operation'] = 'SECRET'\n"
+                        "elif mode.endswith('multi'): print(json.dumps(body))\n"
+                        "elif mode.endswith('malformed'): print('SECRET')\n"
+                        "print(json.dumps(body))\n"
+                        "sys.exit(body['exit_code'])\n",
                         encoding="utf-8",
                     )
                     os.chmod(target, 0o700)
@@ -196,6 +200,8 @@ in
                 "import json, os, sys\n"
                 "from pathlib import Path\n"
                 "argv = sys.argv[1:]\n"
+                "print('SECRET model stdout')\n"
+                "print('SECRET model stderr', file=sys.stderr)\n"
                 "Path(os.environ['CODEX_CAPTURE']).write_text("
                 "json.dumps({'env': dict(os.environ), 'argv': argv}), encoding='utf-8')\n"
                 "out_idx = argv.index('--output-last-message') + 1\n"
@@ -234,7 +240,9 @@ in
                     "SB_MODE": mode,
                     "CODEX_CAPTURE": str(codex_capture),
                 }
-                return subprocess.run([str(harness)], env=env, capture_output=True, text=True)
+                result = subprocess.run([str(harness)], env=env, capture_output=True, text=True)
+                assert "SECRET" not in result.stderr + result.stdout, mode
+                return result
 
             # A. Missing profile fails closed before invoking Codex.
             profile_link.unlink()
@@ -259,6 +267,16 @@ in
             assert "unexpected receipt state" in res.stderr, res.stderr
             res = run_harness("ok-false-preflight")
             assert res.returncode != 0 and not codex_capture.exists(), res.stderr
+
+            # Both reads must prove that exactly one reply belongs to this request.
+            for failure in ("multi", "wrong-request", "wrong-operation", "wrong-conversation", "malformed"):
+                res = run_harness(failure)
+                assert res.returncode != 0 and not codex_capture.exists(), failure
+                res = run_harness("post-" + failure)
+                assert res.returncode != 0 and codex_capture.exists(), failure
+            for failure in ("missing-wrong-conversation", "missing-multi"):
+                res = run_harness(failure)
+                assert res.returncode != 0 and not codex_capture.exists(), failure
 
             # C. Existing reconciled receipt short-circuits without invoking Codex.
             res = run_harness("existing-reconciled")
@@ -288,6 +306,74 @@ in
             res = run_harness("mismatch-pending")
             assert res.returncode != 0, "mismatched receipt state must fail"
         PY
+
+        # Exercise Orion setup failure paths with only fixture commands and files.
+        export PATH=${pkgs.jq}/bin:$PATH
+        export USER_NAME=test HOME_DIR="$PWD" AUTH_TOKEN="$PWD/test-auth" VAULT_PATH="$PWD/vault"
+        export OB_BIN="$PWD/ob" T3_BIN=fixture_t3 T3_STATE="$PWD/t3" LISTEN_PORT=39773
+        echo fixture > "$AUTH_TOKEN"
+        cat > "$OB_BIN" <<'OB'
+        #!${pkgs.runtimeShell}
+        echo "$1" >> calls
+        case "$1" in
+          sync-status) exit "$STATUS_RC" ;;
+          sync-list-remote|sync-setup) exit 0 ;;
+          *) exit 99 ;;
+        esac
+        OB
+        chmod +x "$OB_BIN"
+        cat > setup-test <<'SETUP'
+        set -euo pipefail
+        id() { echo 1000; }
+        systemctl() {
+          echo "$2" >> calls
+          if [[ "$2" == "$FAIL_STEP" ]]; then return 17; fi
+        }
+        fixture_t3() { [[ "$1 $2" == "connect status" ]] && return 19; }
+        op() {
+          case "$1 $2" in
+            "account add") touch enrolled ;;
+            "account list")
+              if [[ -f enrolled ]]; then
+                printf '[{"shorthand":"%s"}]\n' "$SHORTHAND"
+              else
+                echo '[]'
+              fi ;;
+            *) return 99 ;;
+          esac
+        }
+        script="$1"
+        shift
+        source "$script"
+        SETUP
+        export FAIL_STEP=none
+        sync_setup=${../hosts/orion/secondbrain/host-setup-obsidian-sync.sh}
+        for error in 1 2 70; do
+          : > calls
+          rc=0
+          STATUS_RC="$error" bash setup-test "$sync_setup" </dev/null || rc=$?
+          test "$rc" -eq "$error"
+          test "$(cat calls)" = sync-status
+        done
+        STATUS_RC=3 bash setup-test "$sync_setup" <<< remote
+        grep -qx sync-setup calls
+        for step in cat reset-failed restart status; do
+          : > calls
+          rc=0
+          FAIL_STEP="$step" STATUS_RC=0 bash setup-test "$sync_setup" || rc=$?
+          test "$rc" -eq 17
+          if grep -qx sync-setup calls; then exit 1; fi
+        done
+        op_setup=${../hosts/orion/host-setup-onepassword.sh}
+        rc=0
+        SHORTHAND=other bash setup-test "$op_setup" || rc=$?
+        test "$rc" -eq 1
+        test -f enrolled
+        rm enrolled
+        SHORTHAND=my bash setup-test "$op_setup"
+        rc=0
+        bash setup-test ${../hosts/orion/t3/host-setup-t3-pair.sh} --status || rc=$?
+        test "$rc" -eq 19
 
         touch "$out"
       '';

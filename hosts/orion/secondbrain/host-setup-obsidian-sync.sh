@@ -91,7 +91,7 @@ if [[ "$mode" == "status" ]]; then
   if ! systemctl --user is-active --quiet obsidian-sync.service; then
     rc=1
   fi
-  systemctl --user status obsidian-sync.service --no-pager || true
+  systemctl --user status obsidian-sync.service --no-pager || rc=1
   exit "$rc"
 fi
 
@@ -113,8 +113,17 @@ mkdir -p "$VAULT_PATH"
 needs_link=false
 if [[ "$force" == "true" || -n "$vault_ref" ]]; then
   needs_link=true
-elif ! "$OB_BIN" sync-status --path "$VAULT_PATH" >/dev/null 2>&1; then
-  needs_link=true
+else
+  status_rc=0
+  "$OB_BIN" sync-status --path "$VAULT_PATH" >/dev/null 2>&1 || status_rc=$?
+  case "$status_rc" in
+    0) ;;
+    3) needs_link=true ;; # Obsidian Headless found no sync configuration.
+    *)
+      printf 'host-setup-obsidian-sync: sync-status failed (exit %s). Leaving the link unchanged.\n' "$status_rc" >&2
+      exit "$status_rc"
+      ;;
+  esac
 fi
 
 if [[ "$needs_link" == "true" ]]; then
@@ -131,8 +140,7 @@ else
   printf 'Vault sync is already linked for %s (use --force to reconfigure).\n' "$VAULT_PATH"
 fi
 
-if systemctl --user cat obsidian-sync.service >/dev/null 2>&1; then
-  systemctl --user reset-failed obsidian-sync.service 2>/dev/null || true
-  systemctl --user restart obsidian-sync.service
-  systemctl --user status obsidian-sync.service --no-pager || true
-fi
+systemctl --user cat obsidian-sync.service >/dev/null
+systemctl --user reset-failed obsidian-sync.service
+systemctl --user restart obsidian-sync.service
+systemctl --user status obsidian-sync.service --no-pager

@@ -103,7 +103,7 @@ def _read_credential(
             finally:
                 os.close(descriptor)
         else:
-            if getattr(stdin, "closed", False):
+            if stdin.closed or stdin.isatty():
                 raise PermanentUnlockError(
                     "The keyring credential is unavailable or invalid."
                 )

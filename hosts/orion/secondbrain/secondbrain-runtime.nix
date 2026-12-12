@@ -125,9 +125,11 @@ let
       runtime_dir="''${XDG_RUNTIME_DIR:?}/secondbrain-maintenance"
       install -d -m 0700 "$runtime_dir"
       output="$(mktemp "$runtime_dir/result.XXXXXX.json")"
-      trap 'rm -f "$output"' EXIT
+      receipt_file="$(mktemp "$runtime_dir/receipt.XXXXXX.json")"
+      trap 'rm -f "$output" "$receipt_file"' EXIT
 
-      get_conversation_receipt() {
+      get_receipt_state() {
+        local rc=0
         jq -cn \
           --arg request_id "$1" \
           --arg conversation_id "$conversation_id" \
@@ -139,52 +141,45 @@ let
           }' \
         | ${lib.escapeShellArg secondbrainExecutable} call \
             --vault-root ${lib.escapeShellArg vaultPath} \
-            --state-root ${lib.escapeShellArg secondbrainState}
+            --state-root ${lib.escapeShellArg secondbrainState} >"$receipt_file" 2>/dev/null || rc=$?
+
+        # The pinned CLI reports a missing conversation only in its error
+        # message. Correlate that response just as strictly as a found receipt.
+        if ! jq -ser --arg rid "$1" --arg cid "$conversation_id" --argjson rc "$rc" '
+          select(length == 1) | .[0] |
+          select(type == "object" and .schema == "secondbrain.response.v1"
+                 and .operation == "conversation.get" and .request_id == $rid
+                 and .exit_code == $rc and has("result") and has("error")) |
+          if $rc == 0 and .ok == true and .error == null
+             and (.result | type) == "object" and .result.conversation_id == $cid then
+            .result.state | select(. == "open" or . == "pending" or . == "no-op"
+                                   or . == "reconciled" or . == "needs-review")
+          elif $rc == 3 and .ok == false and .result == null
+             and .error.code == "CONVERSATION_NOT_FOUND"
+             and .error.message == ("conversation receipt does not exist: " + $cid) then
+            "missing"
+          else empty end
+        ' "$receipt_file" 2>/dev/null; then
+          printf 'SecondBrain maintenance received an invalid or unexpected receipt state (exit %s).\n' "$rc" >&2
+          if [[ "$rc" -ne 0 ]]; then return "$rc"; fi
+          return 1
+        fi
       }
 
-      # A same-generation systemd retry must not spend another model turn just
-      # to rediscover an already verified final/reviewable daily receipt.  Only
-      # a verified CONVERSATION_NOT_FOUND (exit 3) or an open/pending receipt
-      # enters the normal workflow below; operational failures fail closed.
-      existing_receipt=""
-      preflight_rc=0
-      existing_receipt="$(get_conversation_receipt "maintenance-preflight-$period")" || preflight_rc=$?
-      if [[ "$preflight_rc" -eq 0 ]]; then
-        existing_state="$(printf '%s\n' "$existing_receipt" | jq -er 'select(.ok == true) | .result.state')"
-        case "$existing_state" in
-          no-op|reconciled)
-            jq -cn \
-              --arg receipt_state "$existing_state" \
-              '{
-                status: "ok",
-                receipt_state: $receipt_state,
-                summary: "Verified an existing same-generation daily maintenance receipt; no duplicate model turn was started."
-              }'
-            exit 0
-            ;;
-          needs-review)
-            jq -cn \
-              '{
-                status: "needs-review",
-                receipt_state: "needs-review",
-                summary: "Verified an existing same-generation daily maintenance receipt with outstanding review; no duplicate model turn was started."
-              }'
-            exit 0
-            ;;
-          open|pending)
-            ;;
-          *)
-            printf 'SecondBrain maintenance preflight saw unexpected receipt state: %s\n' "$existing_state" >&2
-            exit 1
-            ;;
-        esac
-      elif [[ "$preflight_rc" -eq 3 ]] \
-        && printf '%s\n' "$existing_receipt" | jq -e '.ok == false and .error.code == "CONVERSATION_NOT_FOUND"' >/dev/null 2>&1; then
-        :
-      else
-        printf 'SecondBrain maintenance preflight failed (exit %s): %s\n' "$preflight_rc" "$existing_receipt" >&2
-        exit "$preflight_rc"
-      fi
+      # Reuse verified final receipts on same-generation systemd retries.
+      existing_state="$(get_receipt_state "maintenance-preflight-$period")"
+      case "$existing_state" in
+        no-op|reconciled|needs-review)
+          jq -cn --arg receipt_state "$existing_state" '{
+            status: (if $receipt_state == "needs-review" then "needs-review" else "ok" end),
+            receipt_state: $receipt_state,
+            summary: "Verified the existing daily maintenance receipt. Skipped the duplicate model turn."
+          }'
+          exit 0
+          ;;
+        missing|open|pending) ;;
+        *) exit 1 ;;
+      esac
 
       prompt="$(sed \
         -e "s|@@CONVERSATION_ID@@|$conversation_id|g" \
@@ -203,30 +198,25 @@ let
         -s read-only \
         --output-schema ${maintenanceOutputSchema} \
         --output-last-message "$output" \
-        "$prompt"
+        "$prompt" >/dev/null 2>&1 || {
+          rc=$?
+          printf 'SecondBrain maintenance model invocation failed (exit %s).\n' "$rc" >&2
+          exit "$rc"
+        }
 
-      jq -e \
-        '(.status == "ok" or .status == "needs-review") and (.summary | length > 0)' \
-        "$output" >/dev/null
       check_provider
-
-      receipt="$(get_conversation_receipt "maintenance-receipt-$period")"
-      receipt_state="$(printf '%s\n' "$receipt" | jq -er 'select(.ok == true) | .result.state')"
-      reported_state="$(jq -r '.receipt_state' "$output")"
-      reported_status="$(jq -r '.status' "$output")"
-
-      if [[ "$reported_state" != "$receipt_state" ]]; then
-        printf 'SecondBrain maintenance receipt mismatch: reported %s but observed %s\n' "$reported_state" "$receipt_state" >&2
+      receipt_state="$(get_receipt_state "maintenance-receipt-$period")"
+      if ! jq -esc --arg state "$receipt_state" '
+        select(length == 1) | .[0] |
+        select(type == "object" and .receipt_state == $state
+               and (.summary | type == "string" and length > 0)
+               and ((.status == "ok" and ($state == "no-op" or $state == "reconciled"))
+                    or (.status == "needs-review" and $state == "needs-review"))) |
+        {status, receipt_state, summary}
+      ' "$output" 2>/dev/null; then
+        echo 'SecondBrain maintenance output does not match a verified final receipt.' >&2
         exit 1
       fi
-      case "$receipt_state:$reported_status" in
-        no-op:ok|reconciled:ok|needs-review:needs-review) ;;
-        *)
-          echo "SecondBrain maintenance receipt is not a verified completion: $receipt_state/$reported_status" >&2
-          exit 1
-          ;;
-      esac
-      jq -c . "$output"
     '';
   };
   hostSetupObsidianSync = pkgs.writeShellApplication {
@@ -299,6 +289,8 @@ in
           Service = orionContract.userServiceHardening // {
             Type = "oneshot";
             ExecStart = lib.getExe maintenanceRunner;
+            StandardOutput = "null";
+            StandardError = "journal";
             WorkingDirectory = conversationWorkspace;
             Restart = "on-failure";
             RestartSec = 300;
