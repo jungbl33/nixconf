@@ -19,7 +19,6 @@ let
     else
       config.age.secrets.tailscale-cloudflare-dns.path;
   certConfig = config.security.acme.certs.${domain};
-  needsConditionGate = certConfig.environmentFile == null || certConfig.environmentFile == secretPath;
   ageRecipients =
     if dnsSecretEnrollment == null then
       [ ]
@@ -104,8 +103,7 @@ in
 
   # Skip ACME renewal cleanly until the decrypted agenix secret exists so
   # unenrolled hosts or fresh installs switch and boot without failed units.
-  systemd.services."acme-order-renew-${domain}".unitConfig.ConditionPathExists =
-    lib.mkIf needsConditionGate secretPath;
+  systemd.services."acme-order-renew-${domain}".unitConfig.ConditionPathExists = secretPath;
 
   # Trigger certificate ordering when a host switches from unenrolled to an
   # agenix-backed environmentFile, since NixOS only watches the renew script.

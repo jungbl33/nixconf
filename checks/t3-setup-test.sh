@@ -116,14 +116,33 @@ run_t3_link_tests() {
       exit 1
     fi
 
-    # Unrecognized peer status must fail closed in both --status and --status --strict.
-    "$JQ_EXE" '.[0].status = "revoked"' "$work/all-reachable.json" >"$work/one-revoked.json"
+    # Unrecognized peer status must fail closed in --status, and setup without --force must re-link it.
+    "$JQ_EXE" '.[0].status = "revoked" | .[0].environmentId = "env_revoked"' "$work/all-reachable.json" >"$work/one-revoked.json"
     if T3_STUB_ENV_JSON="$work/one-revoked.json" "$work/t3-link" --status >/dev/null 2>&1; then
       echo "torvalds: --status succeeded with unrecognized peer status" >&2
       exit 1
     fi
     if T3_STUB_ENV_JSON="$work/one-revoked.json" "$work/t3-link" --status --strict >/dev/null 2>&1; then
       echo "torvalds: --status --strict succeeded with unrecognized peer status" >&2
+      exit 1
+    fi
+    cp "$work/one-revoked.json" "$work/revoked-relink-state.json"
+    T3_STUB_ENV_JSON="$work/revoked-relink-state.json" \
+      T3_STUB_ENV_AFTER_LINK_JSON="$work/all-reachable.json" \
+      T3_STUB_SSH_RC=0 \
+      T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com relink_revoked_tok" \
+      T3_STUB_UNLINK_LOG="$work/revoked-unlink.log" \
+      T3_STUB_LINK_LOG="$work/revoked-link.log" \
+      "$work/t3-link" orion >/dev/null
+    "$GREP_EXE" -Fq -- "env_revoked" "$work/revoked-unlink.log"
+    "$GREP_EXE" -Fq -- "relink_revoked_tok" "$work/revoked-link.log"
+
+    # Empty string status must not shift environmentId into status during jq parsing.
+    printf '%s\n' '[{"environmentId":"env_empty","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"","expiresAt":"","status":""}]' >"$work/empty-status.json"
+    empty_status_out="$(T3_STUB_ENV_JSON="$work/empty-status.json" "$work/t3-link" --status 2>&1 || true)"
+    "$GREP_EXE" -Fq -- '[INVALID (unknown)]' <<<"$empty_status_out"
+    if "$GREP_EXE" -Fq -- 'env_empty' <<<"$empty_status_out"; then
+      echo "torvalds: empty status shifted environmentId into status: $empty_status_out" >&2
       exit 1
     fi
 
@@ -223,6 +242,10 @@ EOF
   printf '#!%s\n' "$RUNTIME_SHELL" >"$work/stubs/t3"
   cat >>"$work/stubs/t3" <<'SH'
 if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "status" ]; then
+  if [ "${T3_STUB_CONNECT_STATUS_RC:-0}" -ne 0 ]; then
+    echo "stub connect status error" >&2
+    exit "$T3_STUB_CONNECT_STATUS_RC"
+  fi
   exec cat "$T3_STUB_CONNECT_JSON"
 fi
 if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "link" ]; then
@@ -278,6 +301,30 @@ run_t3_connect_tests() {
       "$work/t3-connect" >/dev/null
     "$GREP_EXE" -q '^connect link --base-dir /home/jungblee/\.t3$' "$work/links.log"
     "$GREP_EXE" -q '^--user restart t3code\.service$' "$work/restarts.log"
+
+    # t3 connect status failure must report unobservable (not synthetic linked=false) and fail closed without linking.
+    local status_err_out=""
+    if status_err_out="$(T3_STUB_CONNECT_STATUS_RC=1 "$work/t3-connect" --status 2>&1)"; then
+      echo "torvalds: t3-connect --status succeeded when connect status failed" >&2
+      exit 1
+    fi
+    "$GREP_EXE" -Fq -- 'unobservable' <<<"$status_err_out"
+    if "$GREP_EXE" -Fq -- 'linked=false' <<<"$status_err_out"; then
+      echo "torvalds: t3-connect --status fabricated linked=false on error: $status_err_out" >&2
+      exit 1
+    fi
+    if T3_STUB_CONNECT_STATUS_RC=1 T3_STUB_CONNECT_LINK_LOG="$work/err-links.log" "$work/t3-connect" >/dev/null 2>&1; then
+      echo "torvalds: t3-connect setup succeeded when connect status failed" >&2
+      exit 1
+    fi
+    test ! -s "$work/err-links.log"
+
+    # Empty string relayUrl must not shift relayClient.status into relayUrl.
+    printf '{"desired":true,"authenticated":true,"linked":true,"revoked":false,"relayUrl":"","relayClient":{"status":"available"},"linkMode":"managed","reachability":{"status":"reachable"}}\n' >"$work/empty-relay.json"
+    local empty_relay_out=""
+    empty_relay_out="$(T3_STUB_CONNECT_JSON="$work/empty-relay.json" "$work/t3-connect" --status 2>&1)"
+    "$GREP_EXE" -Fq -- 'relay:     not provisioned (client=available)' <<<"$empty_relay_out"
+    "$GREP_EXE" -Fq -- 'reach:     reachable' <<<"$empty_relay_out"
   )
 
   # Host wiring check of host-setup-t3-connect on Orion (/home/jungblee/.local/state/t3code/orion).

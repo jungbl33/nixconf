@@ -90,29 +90,20 @@ let
     }:
     let
       jqProgram = ''
+        def as_obj: if type == "object" then . else {} end;
+        def reconcile_instance($driver; $bin; $overlay):
+          ((. | as_obj | select(.driver == $driver)) // {})
+          | .driver = $driver
+          | .enabled = true
+          | .config = ((.config | as_obj) | del(.enabled) | .binaryPath = $bin | . * $overlay);
         ((. // {}) | del(.providers))
         * ({ enableProviderUpdateChecks: false } + $top_overlay)
         | .providerInstances = (
-            (if $replace_instances then {} else (.providerInstances // {}) end)
-            * {
-              codex: (
-                ((.providerInstances.codex | select(.driver == "codex")) // {})
-                | .driver = "codex"
-                | .enabled = true
-                | .config |= ((. // {}) | del(.enabled) | .binaryPath = $codex | . * $codex_overlay)
-              ),
-              antigravity: (
-                ((.providerInstances.antigravity | select(.driver == "antigravity")) // {})
-                | .driver = "antigravity"
-                | .enabled = true
-                | .config |= ((. // {}) | del(.enabled) | .binaryPath = $agy)
-              ),
-              claudeAgent: (
-                ((.providerInstances.claudeAgent | select(.driver == "claudeAgent")) // {})
-                | .driver = "claudeAgent"
-                | .enabled = true
-                | .config |= ((. // {}) | del(.enabled) | .binaryPath = $claude)
-              )
+            (if $replace_instances then {} else (.providerInstances | as_obj) end)
+            + {
+              codex: (.providerInstances | as_obj | .codex | reconcile_instance("codex"; $codex; $codex_overlay)),
+              antigravity: (.providerInstances | as_obj | .antigravity | reconcile_instance("antigravity"; $agy; {})),
+              claudeAgent: (.providerInstances | as_obj | .claudeAgent | reconcile_instance("claudeAgent"; $claude; {}))
             }
           )
       '';

@@ -46,32 +46,53 @@ in
           unit=${lib.escapeShellArg (toString t3CodeUnit)}
         runner="$(
           ${lib.getExe orion.pkgs.python3} - "$unit" <<'PY'
-        import configparser
         import sys
+        from collections import defaultdict
         from pathlib import Path
 
-        unit = configparser.ConfigParser(interpolation=None, strict=False)
-        unit.optionxform = str
-        unit.read_string(Path(sys.argv[1]).read_text(encoding="utf-8"))
-        service = unit["Service"]
-        lifecycle = unit["Unit"]
+        sections: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+        current: str | None = None
+        for raw_line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                current = line[1:-1]
+                continue
+            assert current is not None and "=" in line, line
+            key, value = line.split("=", 1)
+            sections[current][key.strip()].append(value.strip())
+
+        def one(section: str, key: str) -> str:
+            values = sections[section].get(key, [])
+            assert len(values) == 1, f"expected 1 [{section}] {key}=, got {values!r}"
+            return values[0]
+
+        def parse_bool(raw: str) -> bool:
+            low = raw.lower()
+            if low in {"true", "yes", "on", "1"}:
+                return True
+            if low in {"false", "no", "off", "0"}:
+                return False
+            raise AssertionError(f"invalid systemd boolean: {raw!r}")
+
         graphical = "graphical-session.target"
-        assert unit["Install"]["WantedBy"].split() == [graphical]
-        assert graphical in lifecycle["PartOf"].split()
-        assert lifecycle["ConditionEnvironment"] == "DISPLAY"
-        assert lifecycle["ConditionFileIsExecutable"] == "/home/jungblee/Projects/SecondBrain/secondbrain"
-        assert lifecycle["ConditionPathExists"] == "/home/jungblee/.codex/auth.json"
-        assert service["WorkingDirectory"] == "/home/jungblee/.local/share/t3code/workspaces/conversation"
-        assert service["Restart"] == "always"
-        assert service["RestartPreventExitStatus"].split() == ["78"]
-        assert int(lifecycle["StartLimitBurst"]) > 0
-        assert 0 < float(lifecycle["StartLimitIntervalSec"].removesuffix("s")) < float("inf")
-        assert 0 < float(service["RestartSec"].removesuffix("s")) < float("inf")
-        assert service["KillMode"] == "mixed"
-        assert 0 < float(service["TimeoutStopSec"].removesuffix("s")) < float("inf")
-        assert int(service["UMask"], 8) == 0o077
-        assert service.getboolean("NoNewPrivileges")
-        assert service.getboolean("RestrictSUIDSGID")
+        assert one("Install", "WantedBy").split() == [graphical]
+        assert graphical in one("Unit", "PartOf").split()
+        assert one("Unit", "ConditionEnvironment") == "DISPLAY"
+        assert one("Unit", "ConditionFileIsExecutable") == "/home/jungblee/Projects/SecondBrain/secondbrain"
+        assert one("Unit", "ConditionPathExists") == "/home/jungblee/.codex/auth.json"
+        assert one("Service", "WorkingDirectory") == "/home/jungblee/.local/share/t3code/workspaces/conversation"
+        assert one("Service", "Restart") == "always"
+        assert one("Service", "RestartPreventExitStatus").split() == ["78"]
+        assert int(one("Unit", "StartLimitBurst")) > 0
+        assert 0 < float(one("Unit", "StartLimitIntervalSec").removesuffix("s")) < float("inf")
+        assert 0 < float(one("Service", "RestartSec").removesuffix("s")) < float("inf")
+        assert one("Service", "KillMode") == "mixed"
+        assert 0 < float(one("Service", "TimeoutStopSec").removesuffix("s")) < float("inf")
+        assert int(one("Service", "UMask"), 8) == 0o077
+        assert parse_bool(one("Service", "NoNewPrivileges"))
+        assert parse_bool(one("Service", "RestrictSUIDSGID"))
 
         # These flags imply user namespaces for per-user units. OpenSSH must
         # still observe the root-owned NixOS configuration as UID 0.
@@ -79,9 +100,9 @@ in
             "PrivateTmp", "PrivateUsers", "ProtectControlGroups", "ProtectKernelLogs",
             "ProtectKernelModules", "ProtectKernelTunables",
         ):
-            assert service.get(option, "").lower() in {"", "false", "no", "off", "0"}, \
-                f"{option} creates an incompatible user namespace"
-        print(service["ExecStart"])
+            for val in sections["Service"].get(option, []):
+                assert not parse_bool(val), f"{option} creates an incompatible user namespace"
+        print(one("Service", "ExecStart"))
         PY
         )"
         if ! test -x "$runner"; then
@@ -615,7 +636,7 @@ in
         substitute "$ws_prepare" "$PWD/ws-prepare/harness" \
           --replace-fail ${lib.escapeShellArg "/home/jungblee/.t3/userdata"} "$PWD/ws-prepare/userdata"
         chmod 700 "$PWD/ws-prepare/harness"
-        printf '{"keepSetting":42,"providers":{"codex":{"enabled":false}},"providerInstances":{"custom":{"driver":"custom"}}}\n' \
+        printf '{"keepSetting":42,"providers":{"codex":{"enabled":false}},"providerInstances":{"custom":{"driver":"custom"},"codex":{"driver":"codex","enabled":false,"config":{"enabled":false,"customFlag":true}},"antigravity":{"driver":"wrong","staleField":true,"config":{"enabled":false}}}}\n' \
           > "$PWD/ws-prepare/userdata/settings.json"
         "$PWD/ws-prepare/harness"
         test "$(stat -c '%a' "$PWD/ws-prepare/userdata/settings.json")" = "600"
@@ -625,8 +646,13 @@ in
           and .enableProviderUpdateChecks == false
           and .providerInstances.custom.driver == "custom"
           and .providerInstances.codex.enabled == true
+          and .providerInstances.codex.config.customFlag == true
+          and (.providerInstances.codex.config | has("enabled") | not)
           and (.providerInstances.codex.config.binaryPath | startswith("/nix/store/"))
+          and .providerInstances.antigravity.driver == "antigravity"
           and .providerInstances.antigravity.enabled == true
+          and (.providerInstances.antigravity | has("staleField") | not)
+          and (.providerInstances.antigravity.config | has("enabled") | not)
           and (.providerInstances.antigravity.config.binaryPath | startswith("/nix/store/"))
           and .providerInstances.claudeAgent.enabled == true
           and (.providerInstances.claudeAgent.config.binaryPath | startswith("/nix/store/"))

@@ -75,7 +75,15 @@ service_active() {
 }
 
 fetch_status_json() {
-  "$T3_BIN" connect status --base-dir "$T3_STATE" --json </dev/null 2>/dev/null || true
+  local raw=""
+  if ! raw="$("$T3_BIN" connect status --base-dir "$T3_STATE" --json </dev/null)"; then
+    return 1
+  fi
+  if [[ -z "$raw" ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$raw"; then
+    printf 'host-setup-t3-connect: t3 connect status returned malformed JSON.\n' >&2
+    return 1
+  fi
+  printf '%s\n' "$raw"
 }
 
 is_linked_json() {
@@ -99,33 +107,46 @@ is_healthy_json() {
 
 print_status() {
   local ok=0 svc_state="inactive" json=""
-  local desired="false" authenticated="false" linked="false" revoked="false"
-  local relay_url="not provisioned" relay_client="unknown" reach="none" link_mode="unknown"
+  local desired="" authenticated="" linked="" revoked=""
+  local relay_url="" relay_client="" reach="" link_mode=""
 
   if ! svc_state="$(service_state)"; then
     ok=1
   fi
 
-  json="$(fetch_status_json)"
-  if [[ -n "$json" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$json"; then
-    IFS=$'\t' read -r desired authenticated linked revoked relay_url relay_client reach link_mode < <(
-      jq -r '[
+  printf 'host:      %s\n' "$HOST_NAME"
+  printf 'service:   t3code.service (%s)\n' "$svc_state"
+
+  if ! json="$(fetch_status_json)"; then
+    printf 'connect:   unobservable (t3 connect status failed)\n'
+    return 1
+  fi
+
+  {
+    IFS= read -r -d '' desired
+    IFS= read -r -d '' authenticated
+    IFS= read -r -d '' linked
+    IFS= read -r -d '' revoked
+    IFS= read -r -d '' relay_url
+    IFS= read -r -d '' relay_client
+    IFS= read -r -d '' reach
+    IFS= read -r -d '' link_mode
+  } < <(
+    jq -j '
+      def non_empty($fb): if . == null or . == "" then $fb else tostring end;
+      [
         (.desired // false | tostring),
         (.authenticated // false | tostring),
         (.linked // false | tostring),
         (.revoked // false | tostring),
-        (.relayUrl // "not provisioned"),
-        (.relayClient.status // "unknown"),
-        (.reachability.status // "none"),
-        (.linkMode // "unknown")
-      ] | @tsv' <<<"$json"
-    )
-  else
-    ok=1
-  fi
+        (.relayUrl | non_empty("not provisioned")),
+        (.relayClient.status | non_empty("unknown")),
+        (.reachability.status | non_empty("none")),
+        (.linkMode | non_empty("unknown"))
+      ] | map(. + "\u0000") | add
+    ' <<<"$json"
+  )
 
-  printf 'host:      %s\n' "$HOST_NAME"
-  printf 'service:   t3code.service (%s)\n' "$svc_state"
   printf 'connect:   linked=%s desired=%s auth=%s revoked=%s mode=%s\n' \
     "$linked" "$desired" "$authenticated" "$revoked" "$link_mode"
   printf 'relay:     %s (client=%s)\n' "$relay_url" "$relay_client"
@@ -151,7 +172,7 @@ restart_and_wait() {
   fi
 
   while [[ "$i" -le "$wait_secs" ]]; do
-    json="$(fetch_status_json)"
+    json="$(fetch_status_json 2>/dev/null)" || json=""
     if service_active && is_healthy_json "$json"; then
       return 0
     fi
@@ -185,14 +206,19 @@ if [[ "$(id -u)" -eq 0 ]]; then
   exit 1
 fi
 
-current_json="$(fetch_status_json)"
-if [[ "$force" == "false" ]] && is_linked_json "$current_json"; then
-  if service_active && is_healthy_json "$current_json"; then
-    print_status
-    printf '\nT3 Connect is already active for %s (use --force to re-link).\n' "$HOST_NAME"
-    exit 0
+if [[ "$force" == "false" ]]; then
+  if ! current_json="$(fetch_status_json)"; then
+    printf "host-setup-t3-connect: cannot determine current T3 Connect state (use --force to link anyway).\n" >&2
+    exit 1
   fi
-  finish_after_restart
+  if is_linked_json "$current_json"; then
+    if service_active && is_healthy_json "$current_json"; then
+      print_status
+      printf '\nT3 Connect is already active for %s (use --force to re-link).\n' "$HOST_NAME"
+      exit 0
+    fi
+    finish_after_restart
+  fi
 fi
 
 link_args=(connect link --base-dir "$T3_STATE")

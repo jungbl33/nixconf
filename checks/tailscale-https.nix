@@ -82,10 +82,7 @@ let
           || (expectedEnvFile == null && builtins.elem expectedSecretPath (baseUnit.restartTriggers or [ ]))
         ) "${name}-acme-env-restart-trigger-missing"
         ++ lib.optional (
-          if expectedEnvFile == null || expectedEnvFile == expectedSecretPath then
-            renewUnit == null || (renewUnit.unitConfig.ConditionPathExists or null) != expectedSecretPath
-          else
-            (renewUnit.unitConfig.ConditionPathExists or null) == expectedSecretPath
+          renewUnit == null || (renewUnit.unitConfig.ConditionPathExists or null) != expectedSecretPath
         ) "${name}-acme-condition-path-drifted"
         ++ lib.optional (!caddy.enable) "${name}-caddy-disabled"
         ++ lib.optional (
@@ -261,21 +258,21 @@ in
               echo "sudo: a password is required" >&2
               exit 1
             fi
-            # Strip root ownership flags so install succeeds under the unprivileged sandbox UID.
-            if [ "''${1:-}" = "install" ]; then
-              shift
-              args=()
-              while [ "$#" -gt 0 ]; do
-                case "$1" in
-                  -o|-g) shift 2 ;;
-                  *) args+=("$1"); shift ;;
-                esac
-              done
-              exec install "''${args[@]}"
-            fi
             exec "$@"
             SH
-            chmod +x "$age_work/stubs/sudo"
+            cat > "$age_work/stubs/install" <<'SH'
+            #!${pkgs.runtimeShell}
+            # Strip root ownership flags so install succeeds under the unprivileged sandbox UID.
+            args=()
+            while [ "$#" -gt 0 ]; do
+              case "$1" in
+                -o|-g) shift 2 ;;
+                *) args+=("$1"); shift ;;
+              esac
+            done
+            exec ${pkgs.coreutils}/bin/install "''${args[@]}"
+            SH
+            chmod +x "$age_work/stubs/sudo" "$age_work/stubs/install"
             ${lib.getExe pkgs.python3} - \
               ${lib.escapeShellArg (lib.getExe ageKeyPkg)} \
               "$age_work/stubs" \

@@ -65,11 +65,10 @@ mode="${mode:-setup}"
 age_keygen_bin="$(command -v age-keygen)"
 
 probe_paths() {
-  local out=""
   # Inspect directory, key type, and public key derivation in one root call so
   # sudo failure is never misreported as a missing or corrupt key.
   # shellcheck disable=SC2016
-  if ! out="$(run_as_root "$BASH" -euo pipefail -c '
+  if ! run_as_root "$BASH" -euo pipefail -c '
     age_keygen="$1"
     key_dir="$2"
     key_path="$3"
@@ -97,25 +96,21 @@ probe_paths() {
       key_state="empty"
     fi
     printf "%s\n%s\n%s\n%s\n" "$dir_state" "$key_state" "$pub_key" "$key_detail"
-  ' _ "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH")"; then
+  ' _ "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH"; then
     printf 'host-setup-age-key: failed to inspect %s as root (sudo cancelled or unavailable).\n' "$KEY_PATH" >&2
     return 1
   fi
-  {
-    IFS= read -r dir_state || true
-    IFS= read -r key_state || true
-    IFS= read -r pub_key || true
-    IFS= read -r key_detail || true
-  } <<<"$out"
 }
 
 case "$mode" in
   status)
-    dir_state=""
-    key_state=""
-    pub_key=""
-    key_detail=""
-    probe_paths || exit 1
+    probe_out="$(probe_paths)" || exit 1
+    {
+      IFS= read -r dir_state || true
+      IFS= read -r key_state || true
+      IFS= read -r pub_key || true
+      IFS= read -r key_detail || true
+    } <<<"$probe_out"
     if [[ "$dir_state" == "present" ]]; then
       printf 'Identity directory: present (%s)\n' "$KEY_DIR"
     else
@@ -148,11 +143,13 @@ case "$mode" in
     esac
     ;;
   public-key)
-    dir_state=""
-    key_state=""
-    pub_key=""
-    key_detail=""
-    probe_paths || exit 1
+    probe_out="$(probe_paths)" || exit 1
+    {
+      IFS= read -r dir_state || true
+      IFS= read -r key_state || true
+      IFS= read -r pub_key || true
+      IFS= read -r key_detail || true
+    } <<<"$probe_out"
     case "$key_state" in
       present)
         printf '%s\n' "$pub_key"
@@ -169,16 +166,18 @@ case "$mode" in
     esac
     ;;
   setup)
-    run_as_root install -d -m 0700 -o root -g root "$KEY_DIR"
-    # After ensuring $KEY_DIR exists, check, atomically generate if missing or
-    # empty, enforce 0400, and derive the public key in one root call without
+    install_bin="$(command -v install)"
+    # Ensure $KEY_DIR exists, check, atomically generate if missing or empty,
+    # enforce 0400, and derive the public key in one root call without
     # clobbering a concurrent non-empty key.
     # shellcheck disable=SC2016
     setup_out="$(run_as_root "$BASH" -euo pipefail -c '
       umask 0077
-      age_keygen="$1"
-      key_dir="$2"
-      key_path="$3"
+      install_bin="$1"
+      age_keygen="$2"
+      key_dir="$3"
+      key_path="$4"
+      "$install_bin" -d -m 0700 -o root -g root "$key_dir"
       if [[ -L "$key_path" ]]; then
         printf "host-setup-age-key: refusing to touch %s (symlink is not a regular file).\n" "$key_path" >&2
         exit 1
@@ -191,14 +190,17 @@ case "$mode" in
         chmod 0400 "$key_path"
         install_state="kept"
       else
+        tmp_key=""
+        tmp_err=""
+        trap '\''rm -f -- "$tmp_key" "$tmp_err"'\'' EXIT
         tmp_key="$(mktemp "$key_dir/.host.key.XXXXXX")"
         tmp_err="$(mktemp "$key_dir/.host.key.err.XXXXXX")"
-        trap '\''rm -f -- "$tmp_key" "$tmp_err"'\'' EXIT
         if ! "$age_keygen" > "$tmp_key" 2>"$tmp_err"; then
           cat "$tmp_err" >&2
           exit 1
         fi
         rm -f -- "$tmp_err"
+        tmp_err=""
         chmod 0400 "$tmp_key"
         if [[ -L "$key_path" ]] || { [[ -e "$key_path" ]] && [[ ! -f "$key_path" ]]; }; then
           printf "host-setup-age-key: refusing to touch %s (target is not a regular file).\n" "$key_path" >&2
@@ -207,19 +209,25 @@ case "$mode" in
         if [[ -f "$key_path" && ! -s "$key_path" ]]; then
           rm -f -- "$key_path"
         fi
-        mv -n -- "$tmp_key" "$key_path"
-        if [[ -e "$tmp_key" ]]; then
+        if ln -- "$tmp_key" "$key_path" 2>/dev/null; then
           rm -f -- "$tmp_key"
+          tmp_key=""
+          install_state="created"
+        else
+          rm -f -- "$tmp_key"
+          tmp_key=""
+          if [[ -L "$key_path" || ! -f "$key_path" ]]; then
+            printf "host-setup-age-key: refusing to touch %s (target is not a regular file).\n" "$key_path" >&2
+            exit 1
+          fi
           chmod 0400 "$key_path"
           install_state="kept"
-        else
-          install_state="created"
         fi
         trap - EXIT
       fi
       pub_key="$("$age_keygen" -y "$key_path")"
       printf "%s %s\n" "$install_state" "$pub_key"
-    ' _ "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH")"
+    ' _ "$install_bin" "$age_keygen_bin" "$KEY_DIR" "$KEY_PATH")"
     read -r install_state pub_key <<<"$setup_out"
     if [[ "$install_state" == "created" ]]; then
       printf 'Created new host age identity at %s\n' "$KEY_PATH"

@@ -152,7 +152,7 @@ test_ai_and_gh() {
 }
 
 run_onepassword_agent_case() {
-  local op_ws="$1" case_name="$2" mode="$3" expected_rc="$4" check_exposed="$5"
+  local op_ws="$1" case_name="$2" mode="$3" expected_rc="$4" expected_text="$5"
   local case_dir="$op_ws/$case_name"
   local agent_pid="" actual=0 status_out=""
   (
@@ -184,11 +184,7 @@ run_onepassword_agent_case() {
       echo "torvalds: host-setup-onepassword --status ($mode) expected exit $expected_rc, got $actual: $status_out" >&2
       exit 1
     fi
-    if [ "$check_exposed" = "true" ]; then
-      grep -Fq -- 'JJ signing key:   exposed' <<<"$status_out"
-    else
-      grep -Fq -- 'JJ signing key:   not exposed by 1Password agent' <<<"$status_out"
-    fi
+    grep -Fq -- "$expected_text" <<<"$status_out"
   )
 }
 
@@ -198,8 +194,8 @@ test_onepassword_agent() {
   expect_exit 1 "torvalds: host-setup-onepassword --status (empty HOME)" \
     env HOME="$op_ws/empty-home" PATH="$TORVALDS_BIN" host-setup-onepassword --status
 
-  run_onepassword_agent_case "$op_ws" "exact" "exact" 0 "true"
-  run_onepassword_agent_case "$op_ws" "mismatch" "mismatch" 1 "false"
+  run_onepassword_agent_case "$op_ws" "exact" "exact" 0 'JJ signing key:   exposed'
+  run_onepassword_agent_case "$op_ws" "mismatch" "mismatch" 1 'JJ signing key:   not exposed by 1Password agent'
   rm -rf "$op_ws"
 }
 

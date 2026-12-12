@@ -270,8 +270,16 @@ run_status() {
       printf '  %-10s [NOT LINKED] %s\n' "$peer" "$(peer_url "$peer")"
       ok=1
     else
-      IFS=$'\t' read -r p_status p_access p_expires < <(
-        jq -r '[(.status // "unknown"), (.access // "unknown"), (.expiresAt // "-")] | @tsv' <<<"$entry"
+      {
+        IFS= read -r -d '' p_status
+        IFS= read -r -d '' p_access
+        IFS= read -r -d '' p_expires
+      } < <(
+        jq -j '
+          def non_empty($fb): if . == null or . == "" then $fb else tostring end;
+          [(.status | non_empty("unknown")), (.access | non_empty("unknown")), (.expiresAt | non_empty("-"))]
+          | map(. + "\u0000") | add
+        ' <<<"$entry"
       )
       case "$p_status" in
         reachable)
@@ -416,10 +424,17 @@ case "$mode" in
       entry="$(find_peer_entry_json "$links_json" "$peer")"
       existing_env_id=""
       if [[ -n "$entry" ]]; then
-        IFS=$'\t' read -r p_status env_id < <(
-          jq -r '[(.status // "unknown"), (.environmentId // "")] | @tsv' <<<"$entry"
+        {
+          IFS= read -r -d '' p_status
+          IFS= read -r -d '' env_id
+        } < <(
+          jq -j '
+            def non_empty($fb): if . == null or . == "" then $fb else tostring end;
+            [(.status | non_empty("unknown")), (.environmentId | non_empty(""))]
+            | map(. + "\u0000") | add
+          ' <<<"$entry"
         )
-        if [[ "$force" == "false" && "$p_status" != "expired" ]]; then
+        if [[ "$force" == "false" && ( "$p_status" == "reachable" || "$p_status" == "unreachable" ) ]]; then
           printf 'Peer %s is already linked (%s; use --force to re-link).\n' "$peer" "$p_status"
           continue
         fi
