@@ -4,6 +4,9 @@ local P = {}
 
 P.JMAP_CORE = "urn:ietf:params:jmap:core"
 P.JMAP_MAIL = "urn:ietf:params:jmap:mail"
+P.PANEL_ID = "jungblee/fastmail-jmap:inbox-panel"
+P.DEFAULT_ACCOUNT = "me@jungbl33.com"
+P.DEFAULT_OPEN_COMMAND = "aerc-open-mail"
 P.MAX_INBOX_ITEMS = 25
 P.MAX_BODY_CHARS = 8000
 P.MAX_BODY_VALUE_BYTES = 65536
@@ -51,6 +54,45 @@ function P.nonEmptyString(v)
 		return v
 	end
 	return nil
+end
+
+function P.parseIsoTimestamp(iso)
+	if type(iso) ~= "string" then
+		return nil
+	end
+	local y, m, d, hh, mm, ss, rest =
+		string.match(iso, "^(%d%d%d%d)%-(%d%d)%-(%d%d)[Tt ](%d%d):(%d%d):(%d%d)(.*)$")
+	if y == nil then
+		return nil
+	end
+	local suffix = string.gsub(rest or "", "^%.%d+", "")
+	local offsetSec = 0
+	if suffix == "" or suffix == "Z" or suffix == "z" then
+		offsetSec = 0
+	else
+		local sign, zh, zm = string.match(suffix, "^([%+%-])(%d%d):?(%d%d)$")
+		if sign == nil then
+			return nil
+		end
+		local hNum = tonumber(zh)
+		local mNum = tonumber(zm)
+		if hNum == nil or mNum == nil or hNum > 23 or mNum > 59 then
+			return nil
+		end
+		offsetSec = (hNum * 3600 + mNum * 60) * (sign == "+" and 1 or -1)
+	end
+	local base = os.time({
+		year = tonumber(y),
+		month = tonumber(m),
+		day = tonumber(d),
+		hour = tonumber(hh),
+		min = tonumber(mm),
+		sec = tonumber(ss),
+	})
+	if type(base) ~= "number" then
+		return nil
+	end
+	return base - offsetSec
 end
 
 -- Replace malformed UTF-8 sequences bytewise before truncation or D-Bus delivery
@@ -229,6 +271,10 @@ function P.formatRecipients(addrList)
 	return P.truncate(table.concat(parts, ", "), 200)
 end
 
+local function validHtmlCodePoint(code)
+	return code ~= nil and code >= 32 and code <= 0x10FFFF and (code < 0xD800 or code > 0xDFFF)
+end
+
 local function decodeHtmlEntity(ent)
 	local lower = string.lower(ent)
 	local named = HTML_ENTITIES[lower]
@@ -238,14 +284,14 @@ local function decodeHtmlEntity(ent)
 	local dec = string.match(lower, "^#(%d+)$")
 	if dec ~= nil then
 		local code = tonumber(dec)
-		if code ~= nil and code >= 32 and code <= 0x10FFFF then
+		if validHtmlCodePoint(code) then
 			return utf8.char(code)
 		end
 	end
 	local hex = string.match(lower, "^#x(%x+)$")
 	if hex ~= nil then
 		local code = tonumber(hex, 16)
-		if code ~= nil and code >= 32 and code <= 0x10FFFF then
+		if validHtmlCodePoint(code) then
 			return utf8.char(code)
 		end
 	end

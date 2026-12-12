@@ -42,35 +42,44 @@ stage_file() {
   staged_targets+=("$target_path")
 }
 
-# Prints JSON array of enrolled host names to stdout; returns 2 on evaluation/schema failure.
-# Callers verify enrollment_file and nix-instantiate exist before invoking.
-eval_enrolled_hosts_json() {
+# Prints JSON object of enrolled host -> age1 public key to stdout; returns 2 on
+# evaluation or schema failure. Callers verify enrollment_file and nix-instantiate exist.
+eval_enrollment_hosts_json() {
+  local enrollment_file="$1"
   local hosts_json=""
-  if ! hosts_json="$(nix-instantiate --json --eval --strict --argstr file "$enrollment_file" -E '{ file }: builtins.attrNames (import (/. + file)).hosts')"; then
+  if ! hosts_json="$(nix-instantiate --json --eval --strict --argstr file "$enrollment_file" -E '{ file }: (import (/. + file)).hosts')"; then
     printf 'host-setup-fastmail: failed to evaluate %s\n' "$enrollment_file" >&2
     return 2
   fi
-  if ! jq -e 'type == "array"' >/dev/null <<<"$hosts_json"; then
-    printf 'host-setup-fastmail: unexpected host list from %s\n' "$enrollment_file" >&2
+  if ! jq -e 'type == "object" and ([.[] | type == "string" and startswith("age1")] | all)' >/dev/null <<<"$hosts_json"; then
+    printf 'host-setup-fastmail: unexpected or non-age1 host key map in %s\n' "$enrollment_file" >&2
     return 2
   fi
   printf '%s' "$hosts_json"
 }
 
 load_recipients() {
-  local secret_name="$1"
-  local enrolled_count="$2"
+  local rules_file="$1"
+  local secret_name="$2"
+  local hosts_json="$3"
   local keys_json=""
-  keys_json="$(nix-instantiate --json --eval --strict \
+  if ! keys_json="$(nix-instantiate --json --eval --strict \
     --argstr rules "$rules_file" \
     --argstr secret "$secret_name" \
-    -E '{ rules, secret }: (builtins.getAttr secret (import (/. + rules))).publicKeys')"
+    -E '{ rules, secret }: (builtins.getAttr secret (import (/. + rules))).publicKeys')"; then
+    printf 'host-setup-fastmail: failed to evaluate recipients for %s in %s\n' "$secret_name" "$rules_file" >&2
+    return 1
+  fi
 
-  local unique_age_count=""
-  unique_age_count="$(jq -r '[.[] | select(startswith("age1"))] | unique | length' <<<"$keys_json")"
-  if [[ "$unique_age_count" -le "$enrolled_count" ]]; then
-    printf 'host-setup-fastmail: %s requires an independent administrator age1 recovery recipient in addition to all %s enrolled hosts.\n' \
-      "$secret_name" "$enrolled_count" >&2
+  if ! jq -e --argjson hosts "$hosts_json" '
+    type == "array"
+    and length > 0
+    and ([.[] | type == "string" and startswith("age1")] | all)
+    and ([$hosts[] as $hk | index($hk) != null] | all)
+    and (any(.[]; . as $r | ([$hosts[]] | index($r)) == null))
+  ' >/dev/null <<<"$keys_json"; then
+    printf 'host-setup-fastmail: %s requires every enrolled host key plus an independent administrator age1 recovery recipient.\n' \
+      "$secret_name" >&2
     return 1
   fi
 
@@ -85,8 +94,19 @@ recipients_to_age_args() {
   out_args=()
   local recipient=""
   for recipient in "${recipients[@]}"; do
-    [[ -n "$recipient" ]] && out_args+=(-r "$recipient")
+    if [[ -z "$recipient" ]]; then
+      continue
+    fi
+    if [[ "$recipient" != age1* ]]; then
+      printf 'host-setup-fastmail: invalid age recipient: %s\n' "$recipient" >&2
+      return 1
+    fi
+    out_args+=(-r "$recipient")
   done
+  if [[ ${#out_args[@]} -eq 0 ]]; then
+    printf 'host-setup-fastmail: no age recipients found\n' >&2
+    return 1
+  fi
 }
 
 read_token() {
@@ -111,14 +131,45 @@ read_token() {
   printf '%s' "$token"
 }
 
+check_identity_key_as_root() {
+  local key_path="$1"
+  local probe_state=""
+  # Inspect the root-only identity key in one sudo call so sudo cancellation
+  # is never misreported as a missing key.
+  # shellcheck disable=SC2016
+  if ! probe_state="$(sudo "$BASH" -euo pipefail -c '
+    if [[ -L "$1" ]]; then
+      printf "symlink\n"
+    elif [[ ! -e "$1" ]]; then
+      printf "missing\n"
+    elif [[ ! -f "$1" ]]; then
+      printf "non-regular\n"
+    elif [[ -s "$1" ]]; then
+      printf "present\n"
+    else
+      printf "empty\n"
+    fi
+  ' _ "$key_path")"; then
+    printf 'host-setup-fastmail: failed to inspect %s as root (sudo cancelled or unavailable).\n' "$key_path" >&2
+    return 2
+  fi
+  if [[ "$probe_state" != "present" ]]; then
+    printf 'host-setup-fastmail: %s is %s.\n' "$key_path" "$probe_state" >&2
+    return 1
+  fi
+  return 0
+}
+
 sync_jj_state() {
+  local flake_dir="$1"
   if [[ -d "$flake_dir/.jj" ]] && command -v jj >/dev/null 2>&1; then
     (cd "$flake_dir" && jj --no-pager status >/dev/null)
   fi
 }
 
 commit_staged_files() {
-  local verb="$1"
+  local flake_dir="$1"
+  local verb="$2"
   local idx=0
   for idx in "${!staged_targets[@]}"; do
     mv -f "${staged_files[$idx]}" "${staged_targets[$idx]}"
@@ -126,15 +177,20 @@ commit_staged_files() {
   done
   staged_files=()
   staged_targets=()
-  sync_jj_state
+  sync_jj_state "$flake_dir"
 }
 
 run_status() {
+  local rules_dir="$1"
+  local enrollment_file="$2"
+  local notify_age="$3"
+  local mail_age="$4"
+
   local live_enrolled="$HOST_ENROLLED"
   if [[ -f "$enrollment_file" ]] && command -v nix-instantiate >/dev/null 2>&1; then
     local hosts_json=""
-    if hosts_json="$(eval_enrolled_hosts_json)"; then
-      if jq -e --arg host "$HOST_NAME" 'index($host) != null' >/dev/null <<<"$hosts_json"; then
+    if hosts_json="$(eval_enrollment_hosts_json "$enrollment_file")"; then
+      if jq -e --arg host "$HOST_NAME" 'has($host)' >/dev/null <<<"$hosts_json"; then
         live_enrolled="true"
       else
         live_enrolled="false"
@@ -193,15 +249,26 @@ run_status() {
 }
 
 run_rekey() {
-  local enrolled_count="$1"
+  local flake_dir="$1"
+  local rules_dir="$2"
+  local rules_file="$3"
+  local hosts_json="$4"
+  local identity_path="$5"
+
   if [[ -n "$identity_path" ]]; then
     if [[ ! -r "$identity_path" ]]; then
       printf 'host-setup-fastmail: cannot read identity key: %s\n' "$identity_path" >&2
       return 1
     fi
-  elif ! sudo test -s "$AGE_IDENTITY_PATH"; then
-    printf "host-setup-fastmail: missing %s; pass -i <recovery.key> or run 'host-setup age-key'.\n" "$AGE_IDENTITY_PATH" >&2
-    return 1
+  else
+    local key_rc=0
+    check_identity_key_as_root "$AGE_IDENTITY_PATH" || key_rc=$?
+    if [[ "$key_rc" -eq 1 ]]; then
+      printf "Pass -i <recovery.key> or run 'host-setup age-key'.\n" >&2
+      return 1
+    elif [[ "$key_rc" -ne 0 ]]; then
+      return 1
+    fi
   fi
 
   local -a rekey_files=(fastmail-jmap-notify.age fastmail-jmap-mail.age)
@@ -214,7 +281,7 @@ run_rekey() {
       printf 'host-setup-fastmail: missing %s to rekey.\n' "$target_path" >&2
       return 1
     fi
-    rekey_recipients[idx]="$(load_recipients "$local_file" "$enrolled_count")"
+    rekey_recipients[idx]="$(load_recipients "$rules_file" "$local_file" "$hosts_json")"
   done
 
   local age_bin=""
@@ -235,24 +302,34 @@ run_rekey() {
     chmod 0644 "$tmp_out"
   done
 
-  commit_staged_files "Rekeyed"
+  commit_staged_files "$flake_dir" "Rekeyed"
   printf '\nNext:\n  nh os switch\n  host-setup fastmail --status\n'
 }
 
 run_setup() {
-  local hosts_json="$1"
-  local enrolled_count="$2"
+  local flake_dir="$1"
+  local rules_dir="$2"
+  local rules_file="$3"
+  local enrollment_file="$4"
+  local notify_age="$5"
+  local mail_age="$6"
+  local hosts_json="$7"
+  local force="$8"
+  local scope="$9"
 
-  if ! jq -e --arg host "$HOST_NAME" 'index($host) != null' >/dev/null <<<"$hosts_json"; then
+  if ! jq -e --arg host "$HOST_NAME" 'has($host)' >/dev/null <<<"$hosts_json"; then
     printf "host-setup-fastmail: host '%s' is not in %s.\n" "$HOST_NAME" "$enrollment_file" >&2
     printf "Run 'host-setup age-key', add '%s = \"age1...\";' to %s, then re-run 'host-setup fastmail' or '--rekey'.\n" \
       "$HOST_NAME" "$enrollment_file" >&2
     return 1
   fi
 
-  if ! sudo test -s "$AGE_IDENTITY_PATH"; then
-    printf "host-setup-fastmail: missing %s.\n" "$AGE_IDENTITY_PATH" >&2
+  local key_rc=0
+  check_identity_key_as_root "$AGE_IDENTITY_PATH" || key_rc=$?
+  if [[ "$key_rc" -eq 1 ]]; then
     printf "Run 'host-setup age-key' first, ensure %s matches its public key, then retry.\n" "$enrollment_file" >&2
+    return 1
+  elif [[ "$key_rc" -ne 0 ]]; then
     return 1
   fi
 
@@ -264,16 +341,24 @@ run_setup() {
     if [[ -s "$notify_age" && -s "$mail_age" ]]; then
       local age_bin=""
       age_bin="$(command -v age)"
-      if sudo "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$notify_age" >/dev/null 2>&1 \
-        && sudo "$age_bin" -d -i "$AGE_IDENTITY_PATH" "$mail_age" >/dev/null 2>&1; then
+      local decrypt_err=""
+      # shellcheck disable=SC2016
+      if decrypt_err="$(sudo "$BASH" -euo pipefail -c '
+        age_bin="$1"
+        key_path="$2"
+        notify_age="$3"
+        mail_age="$4"
+        "$age_bin" -d -i "$key_path" "$notify_age" >/dev/null
+        "$age_bin" -d -i "$key_path" "$mail_age" >/dev/null
+      ' _ "$age_bin" "$AGE_IDENTITY_PATH" "$notify_age" "$mail_age" 2>&1)"; then
         printf 'Encrypted Fastmail JMAP secrets are decryptable by %s:\n  %s\n  %s\n' \
           "$HOST_NAME" "$notify_age" "$mail_age"
         printf "Run 'nh os switch' to decrypt them (or re-run with --force to overwrite tokens).\n"
         return 0
       fi
-      printf 'host-setup-fastmail: existing .age files cannot be decrypted by %s (%s).\n' \
-        "$HOST_NAME" "$AGE_IDENTITY_PATH" >&2
-      printf "Run 'host-setup fastmail --rekey -i <recovery.key>' (or rekey from an already-enrolled workstation), or pass --force to overwrite tokens.\n" >&2
+      printf 'host-setup-fastmail: failed to decrypt existing .age files on %s (%s): %s\n' \
+        "$HOST_NAME" "$AGE_IDENTITY_PATH" "${decrypt_err:-unknown error}" >&2
+      printf "If sudo was cancelled, retry. Otherwise run 'host-setup fastmail --rekey -i <recovery.key>' or pass --force to overwrite tokens.\n" >&2
       return 1
     fi
   fi
@@ -297,7 +382,7 @@ run_setup() {
   local -a target_recipients=()
   local idx=0
   for idx in "${!targets[@]}"; do
-    target_recipients[idx]="$(load_recipients "${targets[$idx]}" "$enrolled_count")"
+    target_recipients[idx]="$(load_recipients "$rules_file" "${targets[$idx]}" "$hosts_json")"
   done
 
   for idx in "${!targets[@]}"; do
@@ -316,16 +401,16 @@ run_setup() {
     chmod 0644 "$tmp_out"
   done
 
-  commit_staged_files "Encrypted"
+  commit_staged_files "$flake_dir" "Encrypted"
   printf '\nNext:\n  nh os switch\n  host-setup fastmail --status\n'
   printf '  Disable in-app desktop notifications in Fastmail Desktop so Noctalia stays the single owner.\n'
 }
 
 main() {
-  mode="setup"
-  force=false
-  scope="both"
-  identity_path=""
+  local mode="setup"
+  local force=false
+  local scope="both"
+  local identity_path=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -403,18 +488,18 @@ main() {
   fi
 
   local flake_dir_raw="${NH_FLAKE:-$DEFAULT_FLAKE_DIR}"
-  flake_dir="$flake_dir_raw"
+  local flake_dir="$flake_dir_raw"
   if [[ -d "$flake_dir_raw" ]]; then
     flake_dir="$(cd "$flake_dir_raw" && pwd -P)"
   fi
-  rules_dir="$flake_dir/roles/jungblee-workstation"
-  rules_file="$rules_dir/fastmail-agenix-rules.nix"
-  enrollment_file="$rules_dir/fastmail-enrollment.nix"
-  notify_age="$rules_dir/fastmail-jmap-notify.age"
-  mail_age="$rules_dir/fastmail-jmap-mail.age"
+  local rules_dir="$flake_dir/roles/jungblee-workstation"
+  local rules_file="$rules_dir/fastmail-agenix-rules.nix"
+  local enrollment_file="$rules_dir/fastmail-enrollment.nix"
+  local notify_age="$rules_dir/fastmail-jmap-notify.age"
+  local mail_age="$rules_dir/fastmail-jmap-mail.age"
 
   if [[ "$mode" == "status" ]]; then
-    run_status
+    run_status "$rules_dir" "$enrollment_file" "$notify_age" "$mail_age"
     return $?
   fi
 
@@ -433,13 +518,11 @@ main() {
   fi
 
   local hosts_json=""
-  hosts_json="$(eval_enrolled_hosts_json)" || return 1
-  local enrolled_host_count=""
-  enrolled_host_count="$(jq -r 'length' <<<"$hosts_json")"
+  hosts_json="$(eval_enrollment_hosts_json "$enrollment_file")" || return 1
 
   case "$mode" in
-    rekey) run_rekey "$enrolled_host_count" ;;
-    setup) run_setup "$hosts_json" "$enrolled_host_count" ;;
+    rekey) run_rekey "$flake_dir" "$rules_dir" "$rules_file" "$hosts_json" "$identity_path" ;;
+    setup) run_setup "$flake_dir" "$rules_dir" "$rules_file" "$enrollment_file" "$notify_age" "$mail_age" "$hosts_json" "$force" "$scope" ;;
   esac
 }
 
