@@ -37,13 +37,9 @@ let
       antigravityPackage
       claudeCodePackage
       ;
-    desktopSettingsJq = ''
-      . * {
-        localEnvironmentEnabled: false,
-        serverExposureMode: "local-only",
-        tailscaleServeEnabled: false
-      }
-    '';
+    desktopSettingsOverlay = {
+      localEnvironmentEnabled = false;
+    };
   };
 in
 {
@@ -74,6 +70,8 @@ in
     systemd.user.services.t3code = {
       Unit = {
         Description = "T3 Code loopback backend on workstation";
+        StartLimitIntervalSec = 60;
+        StartLimitBurst = 5;
       };
 
       Service = {

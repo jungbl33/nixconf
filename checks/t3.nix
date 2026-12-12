@@ -508,14 +508,15 @@ in
           assert p1.returncode != 0 and p2 is None and not (t3_state / "userdata").exists()
           os.chmod(t3_state, 0o700)
 
-          # 3. Permissive or non-object codex auth fails preflight before writing settings.
+          # 3. Permissive, non-object, or multi-document codex auth fails preflight before writing settings.
           os.chmod(codex_auth, 0o644)
           p1, p2 = run_sequence()
           assert p1.returncode != 0 and p2 is None
           os.chmod(codex_auth, 0o600)
-          codex_auth.write_text('[]\n', encoding="utf-8")
-          p1, p2 = run_sequence()
-          assert p1.returncode != 0 and p2 is None
+          for bad_auth in ('[]\n', '[]\n{"token":"ok"}\n', '{"a":1}{"b":2}\n'):
+              codex_auth.write_text(bad_auth, encoding="utf-8")
+              p1, p2 = run_sequence()
+              assert p1.returncode != 0 and p2 is None, (bad_auth, p1, p2)
           codex_auth.write_text('{"token":"ok"}\n', encoding="utf-8")
 
           # 4. Valid preflight invokes strict codex check, then prepare writes both JSON files.
@@ -605,10 +606,24 @@ in
             cfg = host.config;
             hm = cfg.home-manager.users.jungblee;
             t3Service = hm.systemd.user.services.t3code or null;
+            unit = if t3Service == null then { } else t3Service.Unit or { };
             svc = if t3Service == null then { } else t3Service.Service or { };
+            startLimitOk =
+              let
+                interval = unit.StartLimitIntervalSec or null;
+                burst = unit.StartLimitBurst or null;
+                restartSec = svc.RestartSec or null;
+              in
+              builtins.isInt interval
+              && builtins.isInt burst
+              && builtins.isInt restartSec
+              && burst > 0
+              && restartSec > 0
+              && interval > burst * restartSec;
           in
           lib.optional (!(cfg.users.users.jungblee.linger or false)) "${name}-linger-disabled"
           ++ lib.optional (t3Service == null) "${name}-workstation-t3code-unit-missing"
+          ++ lib.optional (!startLimitOk) "${name}-workstation-t3code-start-limit-unreachable"
           ++ lib.optional (
             (svc.PrivateUsers or false)
             || (svc.PrivateTmp or false)

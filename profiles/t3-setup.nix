@@ -87,12 +87,17 @@ let
       codexPackage,
       antigravityPackage,
       claudeCodePackage,
-      desktopSettingsJq,
+      desktopSettingsOverlay ? { },
       topLevelOverlay ? { },
       codexConfigOverlay ? { },
       replaceInstances ? false,
     }:
     let
+      desktopSettings = {
+        serverExposureMode = "local-only";
+        tailscaleServeEnabled = false;
+      }
+      // desktopSettingsOverlay;
       jqProgram = ''
         def as_obj: if type == "object" then . else {} end;
         def reconcile_instance($driver; $bin; $overlay):
@@ -153,8 +158,10 @@ let
         write_checked_json_file "$settings_dir/settings.json" \
           ${lib.concatMapStringsSep " \\\n  " lib.escapeShellArg allArgs}
 
+        # shellcheck disable=SC2016
         write_checked_json_file "$settings_dir/desktop-settings.json" \
-          ${lib.escapeShellArg desktopSettingsJq}
+          '. * $desktop_overlay' \
+          --argjson desktop_overlay ${lib.escapeShellArg (builtins.toJSON desktopSettings)}
       '';
     };
 

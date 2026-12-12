@@ -132,14 +132,10 @@ let
       shadowHomePath = "";
       launchArgs = "--strict-config";
     };
-    desktopSettingsJq = ''
-      (. // {}) * {
-        localEnvironmentEnabled: true,
-        linuxPasswordStore: "gnome-libsecret",
-        serverExposureMode: "local-only",
-        tailscaleServeEnabled: false
-      }
-    '';
+    desktopSettingsOverlay = {
+      localEnvironmentEnabled = true;
+      linuxPasswordStore = "gnome-libsecret";
+    };
   };
 
   providerPath = lib.makeBinPath [
@@ -201,7 +197,7 @@ let
       test ! -L ${lib.escapeShellArg codexAuth}
       test -s ${lib.escapeShellArg codexAuth}
       test "$(stat -c '%U:%a' ${lib.escapeShellArg codexAuth})" = ${lib.escapeShellArg "${userName}:600"}
-      jq -e 'type == "object"' ${lib.escapeShellArg codexAuth} >/dev/null
+      jq -es 'length == 1 and (.[0] | type == "object")' ${lib.escapeShellArg codexAuth} >/dev/null
       # Codex validates strict config on App Server startup and exits
       # cleanly on stdin EOF without creating a conversation or making an API call.
       HOME=${lib.escapeShellArg homeDirectory} \
