@@ -127,9 +127,14 @@ def test_live_socket(root: pathlib.Path) -> None:
         )
         res = run_cmd(["M123"], env)
         assert res.returncode == 0, res.stderr
-        assert reqs == [[":view-uid", "-a", "Fastmail", "-f", "Inbox", "M123"]], reqs
+        assert reqs == [[":view-uid", "-a", "Fastmail", "-f", "Inbox", "--", "M123"]], reqs
         assert not ghostty_log.exists(), "should not launch ghostty when socket is live"
         assert "action focus-window --id 42" in niri_log.read_text(encoding="utf-8")
+
+        for email_id in ("-p", "__inbox__", "A" * 255):
+            result = run_cmd(["--", email_id], env)
+            assert result.returncode == 0, result.stderr
+            assert reqs[-1][-2:] == ["--", email_id], reqs
 
         # Focusing without an email_id pings the live instance without calling :view-uid.
         res_ping = run_cmd([], env)
@@ -178,7 +183,7 @@ def test_cold_start(root: pathlib.Path) -> None:
         starter.join(timeout=2)
 
     assert recorded and len(recorded[0]) == 2, f"expected 2 attempts (not ready + ok), got {recorded}"
-    assert recorded[0][0] == [":view-uid", "-a", "Fastmail", "-f", "Inbox", "M456"]
+    assert recorded[0][0] == [":view-uid", "-a", "Fastmail", "-f", "Inbox", "--", "M456"]
     g_args = cold_ghostty_log.read_text(encoding="utf-8")
     assert "--class=com.jungbl33.aerc" in g_args, g_args
     assert "--gtk-single-instance=false" in g_args, g_args
@@ -287,8 +292,29 @@ def test_post_connect_ipc_io_error(root: pathlib.Path) -> None:
         assert not ghostty_log.exists(), "post-connect I/O error must not launch a duplicate aerc"
 
 
+def test_ipc_failures_do_not_launch(root: pathlib.Path) -> None:
+    runtime = root / "unusable"
+    runtime.mkdir()
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), PATH="", AERC_OPEN_MAIL_WAIT_SECONDS="0")
+    with mock_ipc(runtime / "aerc.sock", [{}, {"error": None}, {"error": False}]) as reqs:
+        for _ in range(3):
+            res = run_cmd(["M1"], env)
+            assert res.returncode == 1 and "IPC error field type" in res.stderr, res
+        res = run_cmd([], env)
+        assert res.returncode == 1 and "could not focus" in res.stderr, res
+        assert len(reqs) == 4, reqs
+    if os.geteuid() != 0:
+        runtime.chmod(0o600)
+        try:
+            res = run_cmd(["M2"], env)
+            assert res.returncode == 1 and "IPC connection error" in res.stderr, res
+            assert "Permission denied" in res.stderr, res
+        finally:
+            runtime.chmod(0o700)
+
+
 def test_arg_and_env_validation(root: pathlib.Path) -> None:
-    """Validation rejects whitespace/control chars, leading dashes, bogus flags, and invalid wait seconds with exit 2."""
+    """Validation rejects invalid JMAP IDs, template expressions, bogus flags, and invalid wait seconds with exit 2."""
     val_dir = root / "validation"
     val_dir.mkdir()
     env = dict(
@@ -298,10 +324,11 @@ def test_arg_and_env_validation(root: pathlib.Path) -> None:
         AERC_OPEN_MAIL_GHOSTTY="/bin/false",
         AERC_OPEN_MAIL_AERC="/bin/false",
     )
-    res_bad_id = run_cmd(["bad id"], env)
-    assert res_bad_id.returncode == 2, res_bad_id.returncode
-    res_dash_id = run_cmd(["--", "-p"], env)
-    assert res_dash_id.returncode == 2, res_dash_id.returncode
+    for bad_id in ("", "bad id", "x\n", "a.b", "한", "{{.Account}}", "M" * 256):
+        result = run_cmd(["--", bad_id], env)
+        assert result.returncode == 2 and "invalid email ID" in result.stderr, result
+    for option in ("--folder", "--account"):
+        assert run_cmd([option, "{{.Account}}", "M1"], env).returncode == 2
     res_bad_flag = run_cmd(["--bogus-flag"], env)
     assert res_bad_flag.returncode == 2, res_bad_flag.returncode
     for bad_wait in ("not-a-number", "-1", "nan", "inf"):
@@ -318,6 +345,7 @@ def main() -> int:
         test_non_dict_ipc_reply(root)
         test_no_email_id_ipc_error(root)
         test_post_connect_ipc_io_error(root)
+        test_ipc_failures_do_not_launch(root)
         test_arg_and_env_validation(root)
     return 0
 

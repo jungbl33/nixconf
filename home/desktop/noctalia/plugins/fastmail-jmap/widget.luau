@@ -2,13 +2,12 @@
 
 local protocol = require("./lib/protocol.luau")
 
-local unreadCount = noctalia.state.get("unread_count")
-local unreadEmails = noctalia.state.get("unread_emails")
+local inbox = noctalia.state.get("inbox") or {}
 local status = noctalia.state.get("status") or "starting"
 local account = noctalia.state.get("account") or noctalia.getConfig("account") or protocol.DEFAULT_ACCOUNT
 
 local function render()
-	local count = type(unreadCount) == "number" and unreadCount or 0
+	local count = type(inbox.count) == "number" and inbox.count or 0
 	if count > 0 then
 		barWidget.setGlyph("mail-filled")
 		barWidget.setText(tostring(count))
@@ -21,22 +20,17 @@ local function render()
 
 	local rows = {
 		{ key = "Fastmail", value = account },
-		{ key = "Unread", value = type(unreadCount) == "number" and tostring(unreadCount) or "—" },
+		{ key = "Unread", value = type(inbox.count) == "number" and tostring(inbox.count) or "—" },
 		{ key = "Status", value = tostring(status) },
 	}
-	if count > 0 and type(unreadEmails) == "table" and #unreadEmails > 0 and type(unreadEmails[1].subject) == "string" then
-		table.insert(rows, { key = "Latest", value = unreadEmails[1].subject })
+	if count > 0 and type(inbox.emails) == "table" and #inbox.emails > 0 and type(inbox.emails[1].subject) == "string" then
+		table.insert(rows, { key = "Latest", value = inbox.emails[1].subject })
 	end
 	barWidget.setTooltip(rows)
 end
 
-noctalia.state.watch("unread_count", function(value)
-	unreadCount = value
-	render()
-end)
-
-noctalia.state.watch("unread_emails", function(value)
-	unreadEmails = value
+noctalia.state.watch("inbox", function(value)
+	inbox = value
 	render()
 end)
 
