@@ -2287,4 +2287,197 @@ runTest("panel-account-switch-invalidates-same-id-bodies-and-captured-actions", 
 	assertEq(env.ranAsync[1][2], "same")
 end)
 
+runTest("bootstrap-failed-changes-does-not-persist-empty-history-or-spam", function()
+	local env = makeMockHost({})
+	local phase = "fail-changes"
+	env.setJmapHandler(function(method, payload)
+		if method == "Mailbox/get" then
+			return jmapOk({ { "Mailbox/get", { list = { { role = "inbox", id = "mb-inbox" } } }, "mb" } })
+		elseif method == "Email/query" then
+			if phase == "fail-changes" then
+				return scanPage({ ids = { "hist-1", "hist-2" }, total = 2, position = 0, queryState = "q1" }, "s-before")
+			end
+			return jmapOk({
+				{ "Email/get", { state = "s-settled", list = {} }, "before" },
+				{ "Email/query", { ids = { "hist-1", "hist-2" }, total = 2, position = 0, queryState = "q2" }, "q" },
+				{
+					"Email/get",
+					{
+						state = "s-settled",
+						list = { makeEmail({ id = "hist-1" }), makeEmail({ id = "hist-2" }) },
+					},
+					"g",
+				},
+			})
+		elseif method == "Email/changes" then
+			assertEq(payload.methodCalls[1][2].sinceState, "s-before")
+			return jmapOk({ { "error", { type = "cannotCalculateChanges" }, "c" } })
+		end
+		error("unexpected method: " .. tostring(method))
+	end)
+	local svc = createService(env.host)
+	svc.init()
+	assertEq(env.sharedState.status, "retrying")
+	assertEq(env.files["/mock-data/state.json"], nil, "failed bootstrap reconciliation must not persist empty history")
+	assertEq(#env.notifications, 0)
+
+	phase = "settled"
+	env.advanceMs(2000)
+	svc.update()
+	assertEq(env.sharedState.status, "connected")
+	assertEq(#env.notifications, 0, "retry re-bootstraps silently without spamming history")
+	local saved = json.decode(env.files["/mock-data/state.json"])
+	assertEq(saved.emailState, "s-settled")
+	assertEq(#saved.notifiedIds, 2)
+
+	-- Partial notification failure after bootstrap reconciliation persists suppressed history alongside before cursor.
+	local env2 = makeMockHost({})
+	local notifyAttempt = 0
+	env2.setNotifyBehavior(function()
+		notifyAttempt += 1
+		return notifyAttempt ~= 2
+	end)
+	local secondAttempt = false
+	env2.setJmapHandler(function(method, payload)
+		if method == "Mailbox/get" then
+			return jmapOk({ { "Mailbox/get", { list = { { role = "inbox", id = "mb-inbox" } } }, "mb" } })
+		elseif method == "Email/query" then
+			return scanPage(
+				{ ids = { "arr-2", "arr-1", "hist-1" }, total = 3, position = 0, queryState = "q" },
+				secondAttempt and "s-after" or "s-before"
+			)
+		elseif method == "Email/changes" then
+			local since = payload.methodCalls[1][2].sinceState
+			if not secondAttempt then
+				assertEq(since, "s-before")
+				return jmapOk({
+					{ "Email/changes", { newState = "s-next", created = { "arr-1", "arr-2" }, hasMoreChanges = false }, "c" },
+					{ "Email/get", { list = { makeEmail({ id = "arr-1" }), makeEmail({ id = "arr-2" }) } }, "g" },
+				})
+			elseif since == "s-before" then
+				return jmapOk({ { "error", { type = "cannotCalculateChanges" }, "c" } })
+			end
+			return emptyChangesOk("s-after")
+		end
+		error("unexpected method: " .. tostring(method))
+	end)
+	local svc2 = createService(env2.host)
+	svc2.init()
+	assertEq(env2.sharedState.status, "retrying")
+	assertEq(#env2.notifications, 1, "first arrival notified before second failed")
+	local partial = json.decode(env2.files["/mock-data/state.json"])
+	assertEq(partial.emailState, "s-before")
+	assertEq(#partial.notifiedIds, 2, "persists hist-1 and arr-1 before retry")
+
+	secondAttempt = true
+	env2.advanceMs(2000)
+	svc2.update()
+	assertEq(env2.sharedState.status, "connected")
+	assertEq(#env2.notifications, 2, "fallback notifies only arr-2 without duplicating hist-1 or arr-1")
+	assertEq(env2.notifications[2].body, "arr-2")
+end)
+
+runTest("full-scan-caps-at-max-notified-ids-and-page-limit", function()
+	local totalUnread = 550
+	local function pageIds(pos, lim)
+		local ids = {}
+		for i = pos + 1, math.min(totalUnread, pos + lim) do
+			table.insert(ids, "m-" .. tostring(i))
+		end
+		return ids
+	end
+	local env = makeMockHost({})
+	local pagesFetched = 0
+	local phase = "bootstrap"
+	env.setJmapHandler(function(method, payload)
+		local calls = payload.methodCalls
+		if method == "Mailbox/get" then
+			return jmapOk({ { "Mailbox/get", { list = { { role = "inbox", id = "mb-inbox" } } }, "mb" } })
+		elseif method == "Email/changes" then
+			local since = calls[1][2].sinceState
+			if phase == "fallback" and since == "s-boot" then
+				return jmapOk({ { "error", { type = "cannotCalculateChanges" }, "c" } })
+			end
+			return jmapOk({
+				{ "Email/changes", { newState = "s-reconciled", created = {}, hasMoreChanges = false }, "c" },
+				{ "Email/get", { list = {} }, "g" },
+			})
+		elseif method == "Email/query" then
+			pagesFetched += 1
+			local queryCall = calls[1][3] == "q" and calls[1] or calls[3]
+			local pos = queryCall[2].position
+			local lim = queryCall[2].limit
+			local ids = pageIds(pos, lim)
+			if phase == "bootstrap" then
+				local list = {}
+				for _, id in ipairs(ids) do
+					table.insert(list, makeEmail({ id = id, subject = id }))
+				end
+				local responses = {
+					{ "Email/query", { ids = ids, total = totalUnread, position = pos, queryState = "q-boot" }, "q" },
+					{ "Email/get", { state = "s-boot", list = list }, "g" },
+				}
+				if pos == 0 then
+					table.insert(responses, { "Email/get", { state = "s-boot", list = {} }, "before" })
+				end
+				return jmapOk(responses)
+			end
+			return scanPage({ ids = ids, total = totalUnread, position = pos, queryState = "q-fb" }, pos == 0 and "s-fb" or nil)
+		end
+		error("unexpected method: " .. tostring(method))
+	end)
+
+	local svc = createService(env.host)
+	svc.init()
+	assertEq(env.sharedState.status, "connected")
+	assertEq(pagesFetched, 10, "bootstrap stops at 500 ids (10 pages of 50)")
+	assertEq(env.sharedState.inbox.count, totalUnread, "preserves true unread total above 500")
+	assertEq(#env.notifications, 0)
+
+	pagesFetched = 0
+	phase = "fallback"
+	svc.onIpc("refresh")
+	assertEq(env.sharedState.status, "connected")
+	assertEq(pagesFetched, 10, "fallback scan also caps at 500 ids")
+	assertEq(env.sharedState.inbox.count, totalUnread)
+	assertEq(#env.notifications, 0, "no eviction-thrash notifications when unread exceeds 500")
+
+	-- Small pages from server must hit MAX_SCAN_PAGES instead of paginating unboundedly.
+	local envCap = makeMockHost({})
+	local smallPages = 0
+	envCap.setJmapHandler(function(method, payload)
+		if method == "Mailbox/get" then
+			return jmapOk({ { "Mailbox/get", { list = { { role = "inbox", id = "mb-inbox" } } }, "mb" } })
+		end
+		smallPages += 1
+		local calls = payload.methodCalls
+		local queryCall = calls[1][3] == "q" and calls[1] or calls[3]
+		local pos = queryCall[2].position
+		return scanPage({ ids = { "tiny-" .. tostring(pos + 1) }, total = 25, position = pos, queryState = "q-tiny" }, pos == 0 and "s0" or nil)
+	end)
+	createService(envCap.host).init()
+	assertEq(smallPages, 20, "stops at MAX_SCAN_PAGES")
+	assertEq(envCap.sharedState.status, "retrying")
+end)
+
+runTest("zero-byte-state-file-recovers-via-bootstrap", function()
+	local env = makeMockHost({ ["/mock-data/state.json"] = "" })
+	env.setJmapHandler(function(method)
+		if method == "Mailbox/get" then
+			return jmapOk({ { "Mailbox/get", { list = { { role = "inbox", id = "mb-inbox" } } }, "mb" } })
+		end
+		return jmapOk({
+			{ "Email/get", { state = "s-clean", list = {} }, "before" },
+			{ "Email/query", { ids = { "old-1" }, total = 1, position = 0, queryState = "q" }, "q" },
+			{ "Email/get", { state = "s-clean", list = { makeEmail({ id = "old-1" }) } }, "g" },
+		})
+	end)
+	createService(env.host).init()
+	assertEq(env.sharedState.status, "connected", "0-byte state.json recovers cleanly via bootstrap")
+	assertEq(#env.notifications, 0)
+	local saved = json.decode(env.files["/mock-data/state.json"])
+	assertEq(saved.emailState, "s-clean")
+	assertEq(saved.notifiedIds[1], "old-1")
+end)
+
 print("FASTMAIL_JMAP_LUAU_TESTS_PASSED")

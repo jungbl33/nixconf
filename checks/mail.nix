@@ -279,8 +279,8 @@ in
             rm "$mail"
             setup --mail-only <<<fmu1-mail
             test "$(age -d -i "$AGE_IDENTITY_PATH" "$mail")" = fmu1-mail
-            reject --force --notify-only </dev/null
-            reject --force --mail-only </dev/null
+            reject "use --force to overwrite" --notify-only </dev/null
+            reject "use --force to overwrite" --mail-only </dev/null
             cp "$mail" mail.original
             setup --force --notify-only <<<fmu1-rotated
             test "$(age -d -i "$recovery" "$notify")" = fmu1-rotated

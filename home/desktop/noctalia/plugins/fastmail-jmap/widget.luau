@@ -30,6 +30,9 @@ local function render()
 end
 
 noctalia.state.watch("inbox", function(value)
+	if type(value) ~= "table" then
+		return
+	end
 	inbox = value
 	render()
 end)

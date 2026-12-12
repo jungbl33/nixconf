@@ -128,35 +128,6 @@ read_token() {
   printf '%s' "$token"
 }
 
-check_identity_key_as_root() {
-  local key_path="$1"
-  local probe_state=""
-  # Inspect the root-only identity key in one sudo call so sudo cancellation
-  # is never misreported as a missing key.
-  # shellcheck disable=SC2016
-  if ! probe_state="$(sudo "$BASH" -euo pipefail -c '
-    if [[ -L "$1" ]]; then
-      printf "symlink\n"
-    elif [[ ! -e "$1" ]]; then
-      printf "missing\n"
-    elif [[ ! -f "$1" ]]; then
-      printf "non-regular\n"
-    elif [[ -s "$1" ]]; then
-      printf "present\n"
-    else
-      printf "empty\n"
-    fi
-  ' _ "$key_path")"; then
-    printf 'host-setup-fastmail: failed to inspect %s as root (sudo cancelled or unavailable).\n' "$key_path" >&2
-    return 2
-  fi
-  if [[ "$probe_state" != "present" ]]; then
-    printf 'host-setup-fastmail: %s is %s.\n' "$key_path" "$probe_state" >&2
-    return 1
-  fi
-  return 0
-}
-
 sync_jj_state() {
   local flake_dir="$1"
   if [[ -d "$flake_dir/.jj" ]] && command -v jj >/dev/null 2>&1; then
@@ -281,7 +252,7 @@ run_status() {
 }
 
 verify_host_identity() {
-  local enrollment_file="$1" enrollment_json="$2" public_key
+  local enrollment_file="$1" enrollment_json="$2"
   if ! jq -e --arg host "$HOST_NAME" '.hosts | has($host)' >/dev/null <<<"$enrollment_json"; then
     printf "host-setup-fastmail: host '%s' is not in %s.\n" "$HOST_NAME" "$enrollment_file" >&2
     printf "Run 'host-setup age-key', add '%s = \"age1...\";' to %s, then re-run 'host-setup fastmail' or '--rekey'.\n" \
@@ -289,16 +260,59 @@ verify_host_identity() {
     return 1
   fi
 
-  local key_rc=0
-  check_identity_key_as_root "$AGE_IDENTITY_PATH" || key_rc=$?
-  if [[ "$key_rc" -eq 1 ]]; then
-    printf "Run 'host-setup age-key' first, ensure %s matches its public key, then retry.\n" "$enrollment_file" >&2
-    return 1
-  elif [[ "$key_rc" -ne 0 ]]; then
+  local age_keygen_bin="" probe_out=""
+  age_keygen_bin="$(command -v age-keygen)"
+  # Inspect the root-only identity key and derive its public key in one sudo
+  # call so sudo cancellation is never misreported as a missing or corrupt key.
+  # shellcheck disable=SC2016
+  if ! probe_out="$(sudo "$BASH" -euo pipefail -c '
+    age_keygen="$1"
+    key_path="$2"
+    pub_key=""
+    key_detail=""
+    if [[ -L "$key_path" ]]; then
+      key_state="symlink"
+    elif [[ ! -e "$key_path" ]]; then
+      key_state="missing"
+    elif [[ ! -f "$key_path" ]]; then
+      key_state="non-regular"
+    elif [[ -s "$key_path" ]]; then
+      if pub_key="$("$age_keygen" -y "$key_path" 2>&1)"; then
+        key_state="present"
+      else
+        key_state="corrupt"
+        key_detail="${pub_key//$'\''\n'\''/ }"
+        pub_key=""
+      fi
+    else
+      key_state="empty"
+    fi
+    printf "%s\n%s\n%s\n" "$key_state" "$pub_key" "$key_detail"
+  ' _ "$age_keygen_bin" "$AGE_IDENTITY_PATH")"; then
+    printf 'host-setup-fastmail: failed to inspect %s as root (sudo cancelled or unavailable).\n' "$AGE_IDENTITY_PATH" >&2
     return 1
   fi
 
-  public_key="$(sudo "$(command -v age-keygen)" -y "$AGE_IDENTITY_PATH")"
+  local key_state="" public_key="" key_detail=""
+  {
+    IFS= read -r key_state || true
+    IFS= read -r public_key || true
+    IFS= read -r key_detail || true
+  } <<<"$probe_out"
+
+  case "$key_state" in
+    present) ;;
+    corrupt)
+      printf 'host-setup-fastmail: %s is corrupt (%s)\n' "$AGE_IDENTITY_PATH" "$key_detail" >&2
+      return 1
+      ;;
+    *)
+      printf 'host-setup-fastmail: %s is %s.\n' "$AGE_IDENTITY_PATH" "$key_state" >&2
+      printf "Run 'host-setup age-key' first, ensure %s matches its public key, then retry.\n" "$enrollment_file" >&2
+      return 1
+      ;;
+  esac
+
   if ! jq -e --arg host "$HOST_NAME" --arg key "$public_key" '.hosts[$host] == $key' >/dev/null <<<"$enrollment_json"; then
     printf 'host-setup-fastmail: %s does not match the public key for %s in %s\n' "$AGE_IDENTITY_PATH" "$HOST_NAME" "$enrollment_file" >&2
     return 1

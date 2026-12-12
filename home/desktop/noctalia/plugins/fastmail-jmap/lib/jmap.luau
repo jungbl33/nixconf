@@ -4,6 +4,7 @@ local M = {}
 
 local STATE_VERSION = 1
 local MAX_NOTIFIED_IDS = 500
+local MAX_SCAN_PAGES = 20
 local MAX_BODY_CACHE = 12
 local MAX_FOLLOW_UP_SYNCS = 10
 local HTTP_TIMEOUT_MS = 60000
@@ -13,7 +14,8 @@ local BACKOFF_SECONDS = { 2, 5, 15, 30, 60 }
 
 local DEFAULT_SESSION_URL = "https://api.fastmail.com/jmap/session"
 local DEFAULT_TOKEN_FILE = "/run/agenix/fastmail-jmap-notify"
-local DEFAULT_POLL_FALLBACK_MS = 300000
+local DEFAULT_POLL_FALLBACK_SECONDS = 300
+local DEFAULT_POLL_FALLBACK_MS = DEFAULT_POLL_FALLBACK_SECONDS * 1000
 local DEFAULT_MAX_NOTIFICATIONS_PER_SYNC = 25
 
 local function createStateStore(host, log, protocol)
@@ -100,7 +102,7 @@ local function createStateStore(host, log, protocol)
 			return true
 		end
 		local raw = host.readFile(path)
-		if type(raw) ~= "string" or raw == "" then
+		if type(raw) ~= "string" then
 			return false
 		end
 		local decoded = host.json.decode(raw)
@@ -180,9 +182,16 @@ local function createStateStore(host, log, protocol)
 		end
 	end
 
-	function store.commitBootstrap(inboxId, emailState)
+	function store.stageBootstrap(inboxId, emailState)
 		state.inboxId = inboxId
+		if emailState ~= nil then
+			state.emailState = emailState
+		end
 		dirty = true
+	end
+
+	function store.commitBootstrap(inboxId, emailState)
+		store.stageBootstrap(inboxId, nil)
 		store.commitSyncState(emailState)
 	end
 
@@ -430,6 +439,7 @@ function M.createService(host, protocol)
 		inbox = { generation = 1, emails = {} },
 		syncDeadlineMs = 0,
 		sessionWaiters = nil,
+		continueSync = nil,
 	}
 
 	local lastPublished = {}
@@ -496,7 +506,7 @@ function M.createService(host, protocol)
 		cfg.account = strCfg("account", protocol.DEFAULT_ACCOUNT)
 		cfg.sessionUrl = strCfg("session_url", DEFAULT_SESSION_URL)
 		cfg.tokenFile = strCfg("token_file", DEFAULT_TOKEN_FILE)
-		cfg.pollFallbackMs = intCfg("poll_fallback_seconds", 300, 30, 3600) * 1000
+		cfg.pollFallbackMs = intCfg("poll_fallback_seconds", DEFAULT_POLL_FALLBACK_SECONDS, 30, 3600) * 1000
 		cfg.maxNotificationsPerSync = intCfg(
 			"max_notifications_per_sync",
 			DEFAULT_MAX_NOTIFICATIONS_PER_SYNC,
@@ -755,6 +765,7 @@ function M.createService(host, protocol)
 		local emails = {}
 		local scanned = false
 		local initialIds
+		local bootstrapBefore
 		local visitedStates = {}
 		local fetchChanges
 
@@ -763,10 +774,13 @@ function M.createService(host, protocol)
 			emails = {}
 			local firstQuery, before
 			local ids, seen, list = {}, {}, {}
+			local pageCount = 0
 
 			local function fetchPage()
 				local position = #ids
-				local calls = protocol.unreadEmailsFetchCalls(accountId, inboxId, 50, position)
+				local limit = math.min(50, MAX_NOTIFIED_IDS - position)
+				pageCount = pageCount + 1
+				local calls = protocol.unreadEmailsFetchCalls(accountId, inboxId, limit, position)
 				postJmap(calls, function(ok, responses, err)
 					if not ok then
 						finishSyncFailure("unread scan: " .. tostring(err))
@@ -794,7 +808,12 @@ function M.createService(host, protocol)
 					for _, email in ipairs(result.list) do
 						table.insert(list, email)
 					end
-					if #ids < query.total then
+					local targetCount = math.min(query.total, MAX_NOTIFIED_IDS)
+					if #ids < targetCount then
+						if pageCount >= MAX_SCAN_PAGES then
+							finishSyncFailure("unread scan page cap reached")
+							return
+						end
 						fetchPage()
 						return
 					end
@@ -810,7 +829,7 @@ function M.createService(host, protocol)
 							return
 						end
 						initialIds = ids
-						stateStore.commitBootstrap(inboxId, before)
+						bootstrapBefore = before
 					else
 						emails = list
 					end
@@ -851,6 +870,7 @@ function M.createService(host, protocol)
 				if not parsed.hasMoreChanges then
 					if initialIds then
 						stateStore.suppressHistory(initialIds, emails)
+						stateStore.stageBootstrap(inboxId, bootstrapBefore)
 					end
 					enqueueAndCommit(accountId, inboxId, emails, parsed.newState)
 					return

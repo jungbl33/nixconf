@@ -360,6 +360,9 @@ render = function()
 end
 
 noctalia.state.watch("inbox", function(value)
+	if type(value) ~= "table" then
+		return
+	end
 	if inbox.generation ~= value.generation then
 		selectedEmail = nil
 		hoveredId = nil
