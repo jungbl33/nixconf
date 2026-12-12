@@ -319,6 +319,28 @@ class UnlockTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Usage:", result.stderr)
 
+    def test_programming_errors_propagate_out_of_unlock_keyring(self):
+        class BuggyBus(FakeBus):
+            def call_sync(self, *args, **kwargs):
+                raise AssertionError("contract check failed")
+
+        bus = BuggyBus()
+        with self.assertRaisesRegex(AssertionError, "contract check failed"):
+            self.run_program(bus, stdin=bus.password)
+        self.assertTrue(bus.closed, "owned bus connection must close on unexpected error")
+
+    def test_malformed_reply_arity_fails_as_stage_error(self):
+        class ShortReplyBus(FakeBus):
+            def call_sync(self, destination, path, interface, method, parameters, *rest):
+                if method == "ReadAlias":
+                    return Variant("()", ())
+                return super().call_sync(destination, path, interface, method, parameters, *rest)
+
+        bus = ShortReplyBus()
+        code, _, _ = self.run_program(bus, stdin=bus.password)
+        self.assertEqual(code, program.EXIT_CONFIG)
+        self.assertNotIn("OpenSession", bus.methods())
+
 
 @contextlib.contextmanager
 def running_fixture_keyring(keyring, *, unlock_password: bytes | None):

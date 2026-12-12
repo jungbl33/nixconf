@@ -15,7 +15,7 @@ import sqlite3
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TypedDict, cast, final
+from typing import cast, final
 from urllib.parse import quote
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
@@ -23,6 +23,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from private_io import (  # noqa: E402
+    PrivateIoError,
     atomic_write_text,
     exclusive_lock,
     fsync_directory,
@@ -54,12 +55,16 @@ JsonObject = dict[str, object]
 SqlRow = dict[str, object]
 
 
-class ExportState(TypedDict):
-    """Durable anchored source cursor."""
+@dataclass(frozen=True)
+class CursorAnchor:
+    """Durable non-empty source cursor anchor."""
 
-    schema: str
     sequence: int
-    event_id: str | None
+    event_id: str
+
+    def __post_init__(self) -> None:
+        if self.sequence < 1 or not self.event_id:
+            raise ExportError("cursor anchor requires a positive sequence and non-empty event_id")
 
 
 @dataclass(frozen=True)
@@ -67,8 +72,7 @@ class Snapshot:
     """One bounded SQLite snapshot result."""
 
     rows: list[SqlRow]
-    through_sequence: int
-    through_event_id: str | None
+    frontier: CursorAnchor | None
     high_water: int
     more_events: bool
 
@@ -93,12 +97,12 @@ class ExportDeferredError(ExportError):
 
 
 def _private_database(path: Path) -> None:
-    require_private_directory(path.parent, "T3 database parent", error_cls=ExportError)
+    require_private_directory(path.parent, "T3 database parent")
     try:
         details = path.lstat()
     except FileNotFoundError as error:
         raise ExportError(f"T3 database does not exist: {path}") from error
-    require_private_file_details(details, "T3 database", error_cls=ExportError)
+    require_private_file_details(details, "T3 database")
 
 
 def _install_event(path: Path, contents: str) -> None:
@@ -111,16 +115,15 @@ def _install_event(path: Path, contents: str) -> None:
             ) from error
 
 
-def _load_state(path: Path) -> ExportState:
+def _load_state(path: Path) -> CursorAnchor | None:
     try:
         raw = read_private_text(
             path,
             "export cursor",
             unreadable_message="export cursor is unreadable",
-            error_cls=ExportError,
         )
     except FileNotFoundError:
-        return {"schema": STATE_SCHEMA, "sequence": 0, "event_id": None}
+        return None
     try:
         decoded = cast(object, json.loads(raw))
     except json.JSONDecodeError as error:
@@ -140,7 +143,9 @@ def _load_state(path: Path) -> ExportState:
         or (sequence == 0) != (event_id is None)
     ):
         raise ExportError("export cursor is malformed")
-    return {"schema": STATE_SCHEMA, "sequence": sequence, "event_id": event_id}
+    if sequence == 0:
+        return None
+    return CursorAnchor(sequence=sequence, event_id=cast(str, event_id))
 
 
 def _text(value: object, field: str) -> str:
@@ -244,7 +249,7 @@ def _positive_sequence(value: object, field: str) -> int:
     return value
 
 
-def _read_snapshot(database: Path, state: ExportState, limit: int) -> Snapshot:
+def _read_snapshot(database: Path, anchor: CursorAnchor | None, limit: int) -> Snapshot:
     uri = f"file:{quote(str(database), safe='/')}?mode=ro"
     connection = sqlite3.connect(uri, uri=True, timeout=5.0)
     connection.row_factory = sqlite3.Row
@@ -263,18 +268,22 @@ def _read_snapshot(database: Path, state: ExportState, limit: int) -> Snapshot:
             connection.execute(high_query).fetchone(),
         )
         if high_value is None:
-            high_sequence, high_event_id = 0, None
+            high_anchor: CursorAnchor | None = None
+            high_sequence = 0
         else:
             high = _row(high_value)
             high_sequence = _positive_sequence(
                 high.get("sequence"), "high-water"
             )
-            high_event_id = _text(high.get("event_id"), "high-water event_id")
+            high_anchor = CursorAnchor(
+                sequence=high_sequence,
+                event_id=_text(high.get("event_id"), "high-water event_id"),
+            )
 
-        cursor = state["sequence"]
+        cursor = anchor.sequence if anchor is not None else 0
         if cursor > high_sequence:
             raise ExportError("export cursor is ahead of the T3 event store")
-        if cursor:
+        if anchor is not None:
             anchor_value = cast(
                 object,
                 connection.execute(
@@ -283,11 +292,11 @@ def _read_snapshot(database: Path, state: ExportState, limit: int) -> Snapshot:
                     FROM orchestration_events
                     WHERE sequence = ?
                     """,
-                    (cursor,),
+                    (anchor.sequence,),
                 ).fetchone(),
             )
-            anchor = _row(anchor_value) if anchor_value is not None else None
-            if anchor is None or anchor.get("event_id") != state["event_id"]:
+            row_anchor = _row(anchor_value) if anchor_value is not None else None
+            if row_anchor is None or row_anchor.get("event_id") != anchor.event_id:
                 raise ExportError(
                     "T3 event-store ancestry changed at the cursor"
                 )
@@ -341,19 +350,20 @@ def _read_snapshot(database: Path, state: ExportState, limit: int) -> Snapshot:
         more_events = len(fetched) > limit
         rows = fetched[:limit]
         if more_events:
-            through_sequence = _positive_sequence(
-                rows[-1].get("sequence"), "page frontier"
-            )
-            through_event_id = _text(
-                rows[-1].get("event_id"), "page frontier event_id"
+            frontier: CursorAnchor | None = CursorAnchor(
+                sequence=_positive_sequence(
+                    rows[-1].get("sequence"), "page frontier"
+                ),
+                event_id=_text(
+                    rows[-1].get("event_id"), "page frontier event_id"
+                ),
             )
         else:
-            through_sequence, through_event_id = high_sequence, high_event_id
+            frontier = high_anchor
         connection.rollback()
         return Snapshot(
             rows=rows,
-            through_sequence=through_sequence,
-            through_event_id=through_event_id,
+            frontier=frontier,
             high_water=high_sequence,
             more_events=more_events,
         )
@@ -407,61 +417,60 @@ def export_events(
     """Export one durable page and return its source frontier."""
     if limit < 1 or limit > MAX_PAGE_SIZE:
         raise ExportError(f"limit must be between 1 and {MAX_PAGE_SIZE}")
-    _private_database(database)
-    require_private_directory(inbox, "activity inbox", error_cls=ExportError)
-    require_private_directory(state_path.parent, "activity runtime", error_cls=ExportError)
-    if lock_path.parent != state_path.parent:
-        raise ExportError(
-            "transport lock and cursor must share a private parent"
-        )
-
-    with exclusive_lock(lock_path, label="transport lock", error_cls=ExportError):
-        state = _load_state(state_path)
-        if next(inbox.glob("*.json"), None) is not None:
-            raise ExportDeferredError(
-                "activity inbox still has an undrained page"
+    try:
+        _private_database(database)
+        require_private_directory(inbox, "activity inbox")
+        require_private_directory(state_path.parent, "activity runtime")
+        if lock_path.parent != state_path.parent:
+            raise ExportError(
+                "transport lock and cursor must share a private parent"
             )
 
-        snapshot = _read_snapshot(database, state, limit)
-        projected: list[tuple[int, str]] = []
-        for row in snapshot.rows:
-            event = _project_event(row)
-            sequence = cast(int, event["sequence"])
-            projected.append(
-                (sequence, serialize_json({"contractVersion": 1, "event": event}))
-            )
-        for sequence, payload in projected:
-            _install_event(inbox / f"{sequence:020d}.json", payload)
-        if projected:
-            fsync_directory(inbox)
-
-        if snapshot.through_sequence != state["sequence"]:
-            if (
-                snapshot.through_sequence == 0
-                or snapshot.through_event_id is None
-            ):
-                raise ExportError(
-                    "non-empty source frontier has no event anchor"
+        with exclusive_lock(lock_path, label="transport lock"):
+            anchor = _load_state(state_path)
+            if next(inbox.glob("*.json"), None) is not None:
+                raise ExportDeferredError(
+                    "activity inbox still has an undrained page"
                 )
-            atomic_write_text(
-                state_path,
-                serialize_json(
-                    {
-                        "schema": STATE_SCHEMA,
-                        "sequence": snapshot.through_sequence,
-                        "event_id": snapshot.through_event_id,
-                    }
-                ),
-                parent_label="activity runtime",
-                error_cls=ExportError,
+
+            snapshot = _read_snapshot(database, anchor, limit)
+            projected: list[tuple[int, str]] = []
+            for row in snapshot.rows:
+                event = _project_event(row)
+                sequence = cast(int, event["sequence"])
+                projected.append(
+                    (sequence, serialize_json({"contractVersion": 1, "event": event}))
+                )
+            for sequence, payload in projected:
+                _install_event(inbox / f"{sequence:020d}.json", payload)
+            if projected:
+                fsync_directory(inbox)
+
+            from_sequence = anchor.sequence if anchor is not None else 0
+            through_sequence = (
+                snapshot.frontier.sequence if snapshot.frontier is not None else 0
             )
-        return ExportReport(
-            from_sequence=state["sequence"],
-            through_sequence=snapshot.through_sequence,
-            snapshot_high_water=snapshot.high_water,
-            exported_events=len(snapshot.rows),
-            more_events=snapshot.more_events,
-        )
+            if snapshot.frontier is not None and snapshot.frontier != anchor:
+                atomic_write_text(
+                    state_path,
+                    serialize_json(
+                        {
+                            "schema": STATE_SCHEMA,
+                            "sequence": snapshot.frontier.sequence,
+                            "event_id": snapshot.frontier.event_id,
+                        }
+                    ),
+                    parent_label="activity runtime",
+                )
+            return ExportReport(
+                from_sequence=from_sequence,
+                through_sequence=through_sequence,
+                snapshot_high_water=snapshot.high_water,
+                exported_events=len(snapshot.rows),
+                more_events=snapshot.more_events,
+            )
+    except PrivateIoError as error:
+        raise ExportError(str(error)) from error
 
 
 @final

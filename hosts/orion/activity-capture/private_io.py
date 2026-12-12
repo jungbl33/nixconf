@@ -36,7 +36,6 @@ def require_private_directory(
     label: str,
     *,
     create: bool = False,
-    error_cls: type[Exception] = PrivateIoError,
 ) -> None:
     """Verify (and optionally create) a caller-owned 0700 non-symlink directory."""
     if create:
@@ -47,30 +46,25 @@ def require_private_directory(
     try:
         details = path.lstat()
     except FileNotFoundError as error:
-        raise error_cls(f"{label} does not exist: {path}") from error
+        raise PrivateIoError(f"{label} does not exist: {path}") from error
     if (
         not stat.S_ISDIR(details.st_mode)
         or details.st_uid != os.geteuid()
         or stat.S_IMODE(details.st_mode) != 0o700
     ):
-        raise error_cls(
+        raise PrivateIoError(
             f"{label} must be a caller-owned real directory with mode 0700"
         )
 
 
-def require_private_file_details(
-    details: os.stat_result,
-    label: str,
-    *,
-    error_cls: type[Exception] = PrivateIoError,
-) -> None:
+def require_private_file_details(details: os.stat_result, label: str) -> None:
     """Verify stat metadata for a caller-owned 0600 regular file."""
     if (
         not stat.S_ISREG(details.st_mode)
         or details.st_uid != os.geteuid()
         or stat.S_IMODE(details.st_mode) != 0o600
     ):
-        raise error_cls(
+        raise PrivateIoError(
             f"{label} must be a caller-owned regular file with mode 0600"
         )
 
@@ -80,7 +74,6 @@ def read_private_text(
     label: str,
     *,
     unreadable_message: str,
-    error_cls: type[Exception] = PrivateIoError,
 ) -> str:
     """Read a caller-owned 0600 non-symlink UTF-8 text file; propagates FileNotFoundError."""
     flags = os.O_RDONLY | os.O_CLOEXEC
@@ -91,11 +84,11 @@ def read_private_text(
     except FileNotFoundError:
         raise
     except OSError as error:
-        raise error_cls(
+        raise PrivateIoError(
             f"{label} must be a caller-owned regular file with mode 0600"
         ) from error
     try:
-        require_private_file_details(os.fstat(descriptor), label, error_cls=error_cls)
+        require_private_file_details(os.fstat(descriptor), label)
         stream = os.fdopen(descriptor, "r", encoding="utf-8")
     except BaseException:
         os.close(descriptor)
@@ -104,7 +97,7 @@ def read_private_text(
         with stream:
             return stream.read()
     except (OSError, UnicodeDecodeError) as error:
-        raise error_cls(unreadable_message) from error
+        raise PrivateIoError(unreadable_message) from error
 
 
 def fsync_directory(path: Path) -> None:
@@ -140,10 +133,9 @@ def atomic_write_text(
     contents: str,
     *,
     parent_label: str = "state parent",
-    error_cls: type[Exception] = PrivateIoError,
 ) -> None:
     """Atomically replace a private 0600 file inside an existing 0700 parent."""
-    require_private_directory(path.parent, parent_label, create=False, error_cls=error_cls)
+    require_private_directory(path.parent, parent_label, create=False)
     with staged_private_file(path, contents) as temporary:
         _ = temporary.replace(path)
         fsync_directory(path.parent)
@@ -155,14 +147,12 @@ def exclusive_lock(
     *,
     label: str,
     create_parent: bool = False,
-    error_cls: type[Exception] = PrivateIoError,
 ) -> Iterator[None]:
     """Acquire an exclusive flock on a caller-owned 0600 non-symlink lock file."""
     require_private_directory(
         lock_path.parent,
         f"{label} parent",
         create=create_parent,
-        error_cls=error_cls,
     )
     flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
@@ -170,11 +160,11 @@ def exclusive_lock(
     try:
         descriptor = os.open(lock_path, flags, 0o600)
     except OSError as error:
-        raise error_cls(
+        raise PrivateIoError(
             f"{label} must be a caller-owned regular file with mode 0600"
         ) from error
     try:
-        require_private_file_details(os.fstat(descriptor), label, error_cls=error_cls)
+        require_private_file_details(os.fstat(descriptor), label)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
     finally:

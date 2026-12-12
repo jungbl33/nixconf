@@ -12,19 +12,61 @@ import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
 from zoneinfo import ZoneInfo
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from private_io import PrivateIoError, require_private_directory  # noqa: E402
 
 KST = ZoneInfo("Asia/Seoul")
 REQUEST_SCHEMA = "secondbrain.request.v1"
 ATTENTION_LIMIT = 32
+SUBPROCESS_TIMEOUT_SECONDS = 60
 VALID_STATUSES = {"no-op", "applied", "needs-review"}
 
 JsonObject = dict[str, object]
 
 
+class OwnerInventory(TypedDict):
+    owners: list[str]
+    capture_gaps: list[str]
+    omitted: int
+    truncated: bool
+
+
 class SecretaryError(RuntimeError):
     """Raised when weekly secretary preconditions or readback verification fail."""
+
+    def __init__(self, message: str, *, exit_code: int = 1) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def _require_object(value: object, field: str) -> JsonObject:
+    if not isinstance(value, dict):
+        raise SecretaryError(f"{field} must be a JSON object.")
+    return cast(JsonObject, value)
+
+
+def _require_str_list(value: object, field: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise SecretaryError(f"{field} must be a list of strings.")
+    return cast(list[str], value)
+
+
+def _require_nonneg_int(value: object, field: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise SecretaryError(f"{field} must be a non-negative integer.")
+    return value
+
+
+def _require_bool(value: object, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise SecretaryError(f"{field} must be a boolean.")
+    return value
 
 
 def owner_for_date(moment: dt.datetime) -> str:
@@ -38,15 +80,30 @@ def build_owner_inventory(
     current_owner: str,
     previous_owner: str,
     attention_limit: int = ATTENTION_LIMIT,
-) -> dict[str, object]:
+) -> OwnerInventory:
     """Bound attention owners, separating capture gaps from synthesis candidates."""
-    raw_attention = cast(list[str], audit_result["attention_owners"])
+    raw_attention = _require_str_list(
+        audit_result.get("attention_owners"), "audit.attention_owners"
+    )
     attention = sorted(set(raw_attention))
     selected = set(
         attention[-attention_limit:] if len(attention) > attention_limit else attention
     )
-    gaps = sorted(set(cast(list[str], audit_result["capture_gap_owners"])))
-    stale = sorted(set(cast(list[str], audit_result["synthesis_stale_owners"])))
+    gaps = sorted(
+        set(
+            _require_str_list(
+                audit_result.get("capture_gap_owners"), "audit.capture_gap_owners"
+            )
+        )
+    )
+    stale = sorted(
+        set(
+            _require_str_list(
+                audit_result.get("synthesis_stale_owners"),
+                "audit.synthesis_stale_owners",
+            )
+        )
+    )
 
     capture_gaps = [owner for owner in gaps if owner in selected]
     capture_gap_set = set(capture_gaps)
@@ -58,11 +115,14 @@ def build_owner_inventory(
         - capture_gap_set
     )
 
-    attention_count = int(cast(int, audit_result["attention_owner_count"]))
-    omitted = max(attention_count - attention_limit, 0)
-    truncated = bool(audit_result["attention_owners_truncated"]) or (
-        attention_count > attention_limit
+    attention_count = _require_nonneg_int(
+        audit_result.get("attention_owner_count"), "audit.attention_owner_count"
     )
+    omitted = max(attention_count - attention_limit, 0)
+    truncated = _require_bool(
+        audit_result.get("attention_owners_truncated"),
+        "audit.attention_owners_truncated",
+    ) or (attention_count > attention_limit)
     return {
         "owners": owners,
         "capture_gaps": capture_gaps,
@@ -193,7 +253,11 @@ def verify_clean_owners(
     for owner in owners:
         rc, response = get_activity(owner, purpose)
         result = response.get("result")
-        result_obj = cast(JsonObject, result) if isinstance(result, dict) else {}
+        if not isinstance(result, dict):
+            raise SecretaryError(
+                f"Typed readback ({purpose}) returned non-object result for {owner}."
+            )
+        result_obj = cast(JsonObject, result)
         diagnostics = result_obj.get("diagnostics")
         if (
             rc != 0
@@ -208,17 +272,26 @@ def verify_clean_owners(
 
 
 def _call_bridge_audit(bridge_cli: Path, phase: str) -> JsonObject:
-    proc = subprocess.run(
-        [str(bridge_cli), "--mode", "audit", "--audit-phase", phase],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [str(bridge_cli), "--mode", "audit", "--audit-phase", phase],
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SecretaryError(f"activity audit ({phase}) could not run: {error}") from error
     if proc.returncode != 0:
-        if proc.stderr:
-            _ = sys.stderr.write(proc.stderr)
-        raise SecretaryError(f"activity audit ({phase}) failed with exit {proc.returncode}")
-    decoded = cast(object, json.loads(proc.stdout))
+        detail = proc.stderr.strip()
+        suffix = f": {detail}" if detail else ""
+        raise SecretaryError(
+            f"activity audit ({phase}) failed with exit {proc.returncode}{suffix}"
+        )
+    try:
+        decoded = cast(object, json.loads(proc.stdout))
+    except json.JSONDecodeError as error:
+        raise SecretaryError(f"activity audit ({phase}) returned invalid JSON") from error
     if not isinstance(decoded, dict):
         raise SecretaryError(f"activity audit ({phase}) returned non-object JSON")
     return cast(JsonObject, decoded)
@@ -245,29 +318,33 @@ def _call_get_activity(
             "max_chars": 64000,
         },
     }
-    proc = subprocess.run(
-        [
-            str(secondbrain_cli),
-            "call",
-            "--vault-root",
-            str(vault_root),
-            "--state-root",
-            str(state_root),
-        ],
-        input=json.dumps(request, ensure_ascii=False, allow_nan=False) + "\n",
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                str(secondbrain_cli),
+                "call",
+                "--vault-root",
+                str(vault_root),
+                "--state-root",
+                str(state_root),
+            ],
+            input=json.dumps(request, ensure_ascii=False, allow_nan=False) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SecretaryError(
+            f"activity.get ({purpose}, {owner}) could not run: {error}"
+        ) from error
     try:
         decoded = cast(object, json.loads(proc.stdout))
     except json.JSONDecodeError as error:
-        if proc.stdout:
-            _ = sys.stderr.write(proc.stdout)
-        if proc.stderr:
-            _ = sys.stderr.write(proc.stderr)
+        detail = (proc.stderr.strip() or proc.stdout.strip())[:400]
+        suffix = f": {detail}" if detail else ""
         raise SecretaryError(
-            f"activity.get ({purpose}, {owner}) returned invalid JSON"
+            f"activity.get ({purpose}, {owner}) returned invalid JSON{suffix}"
         ) from error
     if not isinstance(decoded, dict):
         raise SecretaryError(f"activity.get ({purpose}, {owner}) returned non-object JSON")
@@ -284,46 +361,59 @@ def run_secretary(
     runtime_parent: Path,
 ) -> JsonObject:
     """Execute one bounded weekly secretary synthesis pass."""
-    now = now_dt.astimezone(KST).isoformat(timespec="seconds")
-    current_owner = owner_for_date(now_dt.astimezone(KST))
-    previous_owner = owner_for_date(now_dt.astimezone(KST) - dt.timedelta(days=7))
+    now_kst = now_dt.astimezone(KST)
+    now = now_kst.isoformat(timespec="seconds")
+    current_owner = owner_for_date(now_kst)
+    previous_owner = owner_for_date(now_kst - dt.timedelta(days=7))
 
-    pre_audit = audit_fn("pre-synthesis")
-    pre_result = cast(Mapping[str, object], pre_audit["result"])
+    pre_audit = _require_object(audit_fn("pre-synthesis"), "pre-synthesis audit")
+    pre_result = _require_object(pre_audit.get("result"), "pre-synthesis audit.result")
     inventory = build_owner_inventory(
         pre_result,
         current_owner=current_owner,
         previous_owner=previous_owner,
     )
-    candidate_owners = cast(list[str], inventory["owners"])
-    review_owners = list(cast(list[str], inventory["capture_gaps"]))
-    attention_truncated = bool(inventory["truncated"])
-    omitted_attention_count = int(cast(int, inventory["omitted"]))
+    candidate_owners = inventory["owners"]
+    review_owners = list(inventory["capture_gaps"])
+    attention_truncated = inventory["truncated"]
+    omitted_attention_count = inventory["omitted"]
 
     dirty_owners: list[str] = []
     for owner in candidate_owners:
         rc, response = get_activity_fn(owner, "preflight")
         result = response.get("result")
-        result_obj = cast(JsonObject, result) if isinstance(result, dict) else {}
-        diagnostics = result_obj.get("diagnostics")
+        result_obj = cast(JsonObject, result) if isinstance(result, dict) else None
+        diagnostics = result_obj.get("diagnostics") if result_obj is not None else None
         has_diagnostics = isinstance(diagnostics, list) and len(diagnostics) > 0
         if rc != 0:
             if not (
                 response.get("ok") is True
                 and response.get("exit_code") == 6
+                and result_obj is not None
                 and has_diagnostics
             ):
-                _ = sys.stderr.write(json.dumps(response, ensure_ascii=False) + "\n")
-                raise SystemExit(rc)
+                raise SecretaryError(
+                    f"activity.get (preflight, {owner}) failed with exit {rc}: "
+                    + json.dumps(response, ensure_ascii=False),
+                    exit_code=rc,
+                )
+        elif result_obj is None:
+            raise SecretaryError(
+                f"activity.get (preflight, {owner}) returned non-object result."
+            )
         if has_diagnostics:
             review_owners.append(owner)
-        elif (
-            result_obj.get("exists") is True
-            and result_obj.get("dirty") is True
-            and isinstance(result_obj.get("event_count"), int)
-            and cast(int, result_obj["event_count"]) > 0
-        ):
-            dirty_owners.append(owner)
+        else:
+            assert result_obj is not None
+            event_count = result_obj.get("event_count")
+            if (
+                result_obj.get("exists") is True
+                and result_obj.get("dirty") is True
+                and isinstance(event_count, int)
+                and not isinstance(event_count, bool)
+                and event_count > 0
+            ):
+                dirty_owners.append(owner)
 
     if not dirty_owners:
         _ = audit_fn("post-synthesis")
@@ -343,8 +433,10 @@ def run_secretary(
     )
 
     runtime_dir = runtime_parent / "secondbrain-weekly-secretary"
-    runtime_dir.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(runtime_dir, 0o700)
+    try:
+        require_private_directory(runtime_dir, "weekly secretary runtime", create=True)
+    except PrivateIoError as error:
+        raise SecretaryError(str(error)) from error
     fd, tmp_name = tempfile.mkstemp(
         dir=runtime_dir, prefix="result.", suffix=".json"
     )
@@ -446,7 +538,10 @@ def main(argv: list[str] | None = None) -> int:
             now_dt=now_dt,
             runtime_parent=Path(runtime_dir_env),
         )
-    except (SecretaryError, subprocess.CalledProcessError, OSError, json.JSONDecodeError) as error:
+    except SecretaryError as error:
+        print(f"secondbrain-weekly-secretary: {error}", file=sys.stderr)
+        return error.exit_code
+    except (subprocess.CalledProcessError, OSError, json.JSONDecodeError) as error:
         print(f"secondbrain-weekly-secretary: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))

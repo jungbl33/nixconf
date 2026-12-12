@@ -36,6 +36,26 @@ sys.modules[SPEC.name] = SECRETARY
 SPEC.loader.exec_module(SECRETARY)
 
 
+def _clean_audit_factory(phases: list[str]):
+    def clean_audit(phase: str) -> dict[str, object]:
+        phases.append(phase)
+        return {
+            "ok": True,
+            "operation": "activity.audit",
+            "result": {
+                "status": "audited",
+                "checked_owners": [],
+                "attention_owners": [],
+                "capture_gap_owners": [],
+                "synthesis_stale_owners": [],
+                "attention_owner_count": 0,
+                "attention_owners_truncated": False,
+            },
+        }
+
+    return clean_audit
+
+
 class WeeklySecretaryTests(unittest.TestCase):
     def test_build_owner_inventory_bounds_attention_and_holds_capture_gaps(self) -> None:
         audit_result = {
@@ -100,29 +120,12 @@ class WeeklySecretaryTests(unittest.TestCase):
                 attention_truncated=False,
             )
 
-    def test_run_secretary_noop_and_applied_readback_paths(self) -> None:
+    def test_run_secretary_noop_skips_codex_and_audits_both_phases(self) -> None:
         now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
         audit_phases: list[str] = []
-
-        def clean_audit(phase: str) -> dict[str, object]:
-            audit_phases.append(phase)
-            return {
-                "ok": True,
-                "operation": "activity.audit",
-                "result": {
-                    "status": "audited",
-                    "checked_owners": [],
-                    "attention_owners": [],
-                    "capture_gap_owners": [],
-                    "synthesis_stale_owners": [],
-                    "attention_owner_count": 0,
-                    "attention_owners_truncated": False,
-                },
-            }
-
         with tempfile.TemporaryDirectory() as td:
             res = SECRETARY.run_secretary(
-                audit_fn=clean_audit,
+                audit_fn=_clean_audit_factory(audit_phases),
                 get_activity_fn=lambda _owner, _purpose: (
                     0,
                     {"ok": True, "result": {"exists": True, "dirty": False, "event_count": 0, "diagnostics": []}},
@@ -132,70 +135,155 @@ class WeeklySecretaryTests(unittest.TestCase):
                 now_dt=now_dt,
                 runtime_parent=Path(td),
             )
-            self.assertEqual(res["status"], "no-op")
-            self.assertEqual(audit_phases, ["pre-synthesis", "post-synthesis"])
+        self.assertEqual(res["status"], "no-op")
+        self.assertEqual(audit_phases, ["pre-synthesis", "post-synthesis"])
 
-            # Now simulate one dirty owner that becomes clean after Codex applies synthesis.
-            state = {"dirty": True}
-            captured_prompts: list[str] = []
+    def test_run_secretary_applied_renders_prompt_and_verifies_readback(self) -> None:
+        now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
+        current_owner = SECRETARY.owner_for_date(now_dt)
+        audit_phases: list[str] = []
+        state = {"dirty": True}
+        captured_prompts: list[str] = []
 
-            def get_activity(owner: str, purpose: str) -> tuple[int, dict[str, object]]:
-                is_current = owner == SECRETARY.owner_for_date(now_dt)
-                return (
-                    0,
-                    {
-                        "ok": True,
-                        "result": {
-                            "exists": True,
-                            "dirty": state["dirty"] if is_current else False,
-                            "event_count": 3 if is_current else 0,
-                            "diagnostics": [],
-                        },
+        def get_activity(owner: str, _purpose: str) -> tuple[int, dict[str, object]]:
+            is_current = owner == current_owner
+            return (
+                0,
+                {
+                    "ok": True,
+                    "result": {
+                        "exists": True,
+                        "dirty": state["dirty"] if is_current else False,
+                        "event_count": 3 if is_current else 0,
+                        "diagnostics": [],
                     },
-                )
+                },
+            )
 
-            def fake_codex(prompt: str, out_path: Path) -> None:
-                captured_prompts.append(prompt)
-                state["dirty"] = False
-                out_path.write_text(
-                    json.dumps({
-                        "status": "applied",
-                        "processed_owners": [SECRETARY.owner_for_date(now_dt)],
-                        "summary": "Synthesized weekly log.",
-                    }),
-                    encoding="utf-8",
-                )
+        def fake_codex(prompt: str, out_path: Path) -> None:
+            captured_prompts.append(prompt)
+            state["dirty"] = False
+            out_path.write_text(
+                json.dumps({
+                    "status": "applied",
+                    "processed_owners": [current_owner],
+                    "summary": "Synthesized weekly log.",
+                }),
+                encoding="utf-8",
+            )
 
+        with tempfile.TemporaryDirectory() as td:
             applied = SECRETARY.run_secretary(
-                audit_fn=clean_audit,
+                audit_fn=_clean_audit_factory(audit_phases),
                 get_activity_fn=get_activity,
                 invoke_codex_fn=fake_codex,
                 prompt_template="now=@@NOW@@ owners=@@OWNERS_JSON@@ rev=@@REVIEW_OWNERS_JSON@@ trunc=@@ATTENTION_TRUNCATED@@ omit=@@OMITTED_ATTENTION_COUNT@@",
                 now_dt=now_dt,
                 runtime_parent=Path(td),
             )
-            self.assertEqual(applied["status"], "applied")
-            self.assertEqual(len(captured_prompts), 1)
-            self.assertIn(SECRETARY.owner_for_date(now_dt), captured_prompts[0])
+        self.assertEqual(applied["status"], "applied")
+        self.assertEqual(len(captured_prompts), 1)
+        self.assertIn(current_owner, captured_prompts[0])
+        self.assertEqual(audit_phases, ["pre-synthesis", "post-synthesis"])
 
-            # Reject no-op output when the dirty owner is still dirty on readback.
-            state["dirty"] = True
+    def test_run_secretary_rejects_noop_when_dirty_owner_remains_dirty(self) -> None:
+        now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
+        current_owner = SECRETARY.owner_for_date(now_dt)
 
-            def fake_noop_codex(_prompt: str, out_path: Path) -> None:
-                out_path.write_text(
-                    json.dumps({
-                        "status": "no-op",
-                        "processed_owners": [],
-                        "summary": "Claimed no-op while still dirty.",
-                    }),
-                    encoding="utf-8",
-                )
+        def get_activity(owner: str, _purpose: str) -> tuple[int, dict[str, object]]:
+            is_current = owner == current_owner
+            return (
+                0,
+                {
+                    "ok": True,
+                    "result": {
+                        "exists": True,
+                        "dirty": is_current,
+                        "event_count": 3 if is_current else 0,
+                        "diagnostics": [],
+                    },
+                },
+            )
 
+        def fake_noop_codex(_prompt: str, out_path: Path) -> None:
+            out_path.write_text(
+                json.dumps({
+                    "status": "no-op",
+                    "processed_owners": [],
+                    "summary": "Claimed no-op while still dirty.",
+                }),
+                encoding="utf-8",
+            )
+
+        with tempfile.TemporaryDirectory() as td:
             with self.assertRaisesRegex(SECRETARY.SecretaryError, "noop-readback"):
                 SECRETARY.run_secretary(
-                    audit_fn=clean_audit,
+                    audit_fn=_clean_audit_factory([]),
                     get_activity_fn=get_activity,
                     invoke_codex_fn=fake_noop_codex,
+                    prompt_template="owners=@@OWNERS_JSON@@",
+                    now_dt=now_dt,
+                    runtime_parent=Path(td),
+                )
+
+    def test_run_secretary_routes_exit_6_diagnostics_to_needs_review(self) -> None:
+        now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
+        current_owner = SECRETARY.owner_for_date(now_dt)
+
+        def get_activity(owner: str, _purpose: str) -> tuple[int, dict[str, object]]:
+            if owner == current_owner:
+                return (
+                    6,
+                    {
+                        "ok": True,
+                        "exit_code": 6,
+                        "result": {
+                            "exists": True,
+                            "dirty": False,
+                            "event_count": 0,
+                            "diagnostics": ["marker conflict"],
+                        },
+                    },
+                )
+            return (
+                0,
+                {"ok": True, "result": {"exists": True, "dirty": False, "event_count": 0, "diagnostics": []}},
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            res = SECRETARY.run_secretary(
+                audit_fn=_clean_audit_factory([]),
+                get_activity_fn=get_activity,
+                invoke_codex_fn=lambda _p, _o: self.fail("codex must not run without dirty owners"),
+                prompt_template="owners=@@OWNERS_JSON@@",
+                now_dt=now_dt,
+                runtime_parent=Path(td),
+            )
+        self.assertEqual(res["status"], "needs-review")
+        self.assertIn(current_owner, str(res["summary"]))
+
+    def test_run_secretary_propagates_preflight_failure_exit_code_and_rejects_non_object_result(self) -> None:
+        now_dt = dt.datetime(2026, 10, 22, 21, 30, tzinfo=KST)
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(SECRETARY.SecretaryError) as ctx:
+                SECRETARY.run_secretary(
+                    audit_fn=_clean_audit_factory([]),
+                    get_activity_fn=lambda _owner, _purpose: (
+                        7,
+                        {"ok": False, "error": {"code": "vault_locked"}},
+                    ),
+                    invoke_codex_fn=lambda _p, _o: self.fail("codex must not run"),
+                    prompt_template="owners=@@OWNERS_JSON@@",
+                    now_dt=now_dt,
+                    runtime_parent=Path(td),
+                )
+            self.assertEqual(ctx.exception.exit_code, 7)
+
+            with self.assertRaisesRegex(SECRETARY.SecretaryError, "non-object result"):
+                SECRETARY.run_secretary(
+                    audit_fn=_clean_audit_factory([]),
+                    get_activity_fn=lambda _owner, _purpose: (0, {"ok": True, "result": "bad"}),
+                    invoke_codex_fn=lambda _p, _o: self.fail("codex must not run"),
                     prompt_template="owners=@@OWNERS_JSON@@",
                     now_dt=now_dt,
                     runtime_parent=Path(td),

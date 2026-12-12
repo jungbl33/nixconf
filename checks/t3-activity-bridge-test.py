@@ -1124,6 +1124,82 @@ class ActivityBridgeTests(unittest.TestCase):
             ])
             self.assertEqual(rc, 255)
 
+    def test_audit_exits_65_when_secondbrain_cli_is_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state = root / "state" / "bridge.json"
+            rc = BRIDGE.main([
+                "--inbox", str(inbox),
+                "--state", str(state),
+                "--secondbrain-cli", str(root / "missing-secondbrain"),
+                "--vault-root", str(root),
+                "--secondbrain-state-root", str(root),
+                "--mode", "audit",
+            ])
+            self.assertEqual(rc, 65)
+
+    def test_rejects_state_where_pending_and_ready_share_event_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "inbox"
+            inbox.mkdir(mode=0o700)
+            state_dir = root / "state"
+            state_dir.mkdir(mode=0o700)
+            state = state_dir / "bridge.json"
+            occurred_at = dt.datetime(2026, 8, 30, 1, 0, tzinfo=KST).isoformat()
+            shared_activity_id = "t3:event:dup-1"
+            write_private_json(
+                state,
+                {
+                    "schema": "t3.activity-bridge-state.v2",
+                    "last_sequence": 1,
+                    "pending": {
+                        "dup-1": {
+                            "user_event_id": "dup-1",
+                            "thread_id": "thread-1",
+                            "user_message_id": "m1",
+                            "source_sequence": 1,
+                            "occurred_at": occurred_at,
+                            "surface": "t3",
+                            "provider": "codex",
+                            "user_text": "hello",
+                            "assistant_text": "",
+                            "assistant_message_ids": [],
+                            "attachment_count": 0,
+                            "attachment_summaries": [],
+                            "turn_requested": False,
+                            "turn_id": None,
+                            "last_observed_at": occurred_at,
+                        }
+                    },
+                    "active_turns": {},
+                    "ready": [
+                        {
+                            "event_id": shared_activity_id,
+                            "occurred_at": occurred_at,
+                        }
+                    ],
+                    "source_manifest": {
+                        shared_activity_id: {
+                            "event_id": shared_activity_id,
+                            "occurred_at": occurred_at,
+                        }
+                    },
+                },
+            )
+            bridge = BRIDGE.ActivityBridge(
+                inbox=inbox,
+                state_path=state,
+                capture=lambda _payload: None,
+                clock=lambda: dt.datetime(2026, 8, 30, 1, tzinfo=KST),
+            )
+            with self.assertRaisesRegex(
+                BRIDGE.BridgeDataError, "pending and ready queues share"
+            ):
+                _ = bridge.inspect_once()
+
 
 if __name__ == "__main__":
     _ = unittest.main()

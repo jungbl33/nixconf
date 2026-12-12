@@ -15,22 +15,40 @@ import datetime as dt
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TypedDict, cast, final
-from urllib.parse import quote
-from zoneinfo import ZoneInfo
+from typing import cast, final
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
+from bridge_state import (  # noqa: E402
+    BOUND_PENDING_TIMEOUT,
+    KST,
+    MAX_EXCERPT,
+    MAX_SOURCE_MANIFEST,
+    STATE_SCHEMA,
+    UNBOUND_PENDING_TIMEOUT,
+    BridgeDataError,
+    BridgeError,
+    BridgeState,
+    CaptureDeferred,
+    InboxRecord,
+    JsonObject,
+    PendingExchange,
+    SourceManifestEntry,
+    UserMessageEvent,
+    parse_inbox_event,
+    require_string,
+    validate_origin,
+)
 from private_io import (  # noqa: E402
+    PrivateIoError,
     atomic_write_text,
     exclusive_lock,
     read_private_text,
@@ -38,85 +56,31 @@ from private_io import (  # noqa: E402
     serialize_json,
 )
 
-
-STATE_SCHEMA = "t3.activity-bridge-state.v2"
 INSPECTION_SCHEMA = "t3.activity-bridge-inspection.v1"
 REQUEST_SCHEMA = "secondbrain.request.v1"
-KST = ZoneInfo("Asia/Seoul")
-PORTABLE_ID = re.compile(r"^[A-Za-z0-9._:@/+~-]{1,180}$")
-MAX_EXCERPT = 600
-MAX_SOURCE_MANIFEST = 512
-UNBOUND_PENDING_TIMEOUT = dt.timedelta(minutes=30)
-BOUND_PENDING_TIMEOUT = dt.timedelta(hours=12)
 
-
-JsonObject = dict[str, object]
-
-
-@dataclass(frozen=True)
-class InboxRecord:
-    event: JsonObject
-    surface_override: object
-    provider_override: object
-
-
-@dataclass(frozen=True)
-class ParsedUserMessage:
-    event_id: str
-    activity_event_id: str
-    thread_id: str
-    message_id: str
-    occurred_at: str
-    surface: str
-    provider: str
-    user_text: str
-    attachment_count: int
-    attachment_summaries: list[str]
-    turn_id: str | None
-
-
-class PendingExchange(TypedDict):
-    user_event_id: str
-    thread_id: str
-    user_message_id: str
-    source_sequence: int
-    occurred_at: str
-    surface: str
-    provider: str
-    user_text: str
-    assistant_text: str
-    assistant_message_ids: list[str]
-    attachment_count: int
-    attachment_summaries: list[str]
-    turn_requested: bool
-    turn_id: str | None
-    last_observed_at: str
-
-
-class SourceManifestEntry(TypedDict):
-    event_id: str
-    occurred_at: str
-
-
-class BridgeState(TypedDict):
-    schema: str
-    last_sequence: int
-    pending: dict[str, PendingExchange]
-    active_turns: dict[str, str]
-    ready: list[JsonObject]
-    source_manifest: dict[str, SourceManifestEntry]
-
-
-class BridgeError(RuntimeError):
-    """Base class for a local bridge boundary failure."""
-
-
-class BridgeDataError(BridgeError):
-    """An inbox event or private state file violated the bridge contract."""
-
-
-class CaptureDeferred(BridgeError):
-    """A capture failed after its retry payload was durably preserved."""
+__all__ = [
+    "ActivityBridge",
+    "BOUND_PENDING_TIMEOUT",
+    "BridgeDataError",
+    "BridgeError",
+    "BridgeState",
+    "CaptureDeferred",
+    "INSPECTION_SCHEMA",
+    "InspectionReport",
+    "KST",
+    "MAX_EXCERPT",
+    "MAX_SOURCE_MANIFEST",
+    "PendingExchange",
+    "REQUEST_SCHEMA",
+    "RunReport",
+    "STATE_SCHEMA",
+    "SecondBrainCliCapture",
+    "SourceManifestEntry",
+    "UNBOUND_PENDING_TIMEOUT",
+    "main",
+    "run_bounded_capture",
+]
 
 
 @dataclass(frozen=True)
@@ -152,120 +116,8 @@ Clock = Callable[[], dt.datetime]
 AuditFn = Callable[[str, list[SourceManifestEntry]], JsonObject]
 
 
-def _default_state() -> BridgeState:
-    return {
-        "schema": STATE_SCHEMA,
-        "last_sequence": 0,
-        "pending": {},
-        "active_turns": {},
-        "ready": [],
-        "source_manifest": {},
-    }
-
-
-def _single_line(value: str, *, limit: int) -> str:
-    collapsed = " ".join(value.split())
-    return collapsed[:limit].strip()
-
-
-def _marker_safe(value: str) -> str:
-    return value.replace("<!-- secondbrain:", "<!-- second-brain:")
-
-
-def _safe_excerpt(value: str) -> str:
-    # Activity markers are parser-owned; conversational text cannot introduce
-    # one even inside a bounded excerpt.
-    return _marker_safe(value.strip())[:MAX_EXCERPT]
-
-
-def _attachment_metadata(
-    value: object, count_override: object = None
-) -> tuple[int, list[str]]:
-    if value is None:
-        if count_override is not None:
-            raise BridgeDataError("attachmentCount requires an attachments array")
-        return 0, []
-    if not isinstance(value, list):
-        raise BridgeDataError("user message attachments must be an array")
-    attachments = cast(list[object], value)
-    summaries: list[str] = []
-    for index, raw_attachment in enumerate(attachments):
-        if not isinstance(raw_attachment, dict):
-            raise BridgeDataError(f"attachment {index} must be an object")
-        attachment = cast(JsonObject, raw_attachment)
-        attachment_type = _single_line(
-            _marker_safe(_require_string(attachment.get("type"), "attachment.type")),
-            limit=50,
-        )
-        name = _single_line(
-            _marker_safe(_require_string(attachment.get("name"), "attachment.name")),
-            limit=120,
-        )
-        mime_type = _single_line(
-            _marker_safe(
-                _require_string(attachment.get("mimeType"), "attachment.mimeType")
-            ),
-            limit=100,
-        )
-        if index < 8:
-            summaries.append(f"{name} [{attachment_type}; {mime_type}]")
-    total_count = len(attachments)
-    if count_override is not None:
-        if (
-            not isinstance(count_override, int)
-            or isinstance(count_override, bool)
-            or count_override < total_count
-        ):
-            raise BridgeDataError("attachmentCount must be an integer >= len(attachments)")
-        total_count = count_override
-    return total_count, summaries
-
-
-def _portable_fragment(value: str) -> str:
-    if PORTABLE_ID.fullmatch(value):
-        return value
-    return "sha256-" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _source_token(value: str) -> str:
-    encoded = quote(value, safe="._:@+~-")
-    if len(encoded) <= 120:
-        return encoded
-    return "sha256-" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _activity_identity(surface: str, kind: str, raw_event_id: str) -> str:
-    namespace = _portable_fragment(surface)
-    candidate = f"{namespace}:{kind}:{_portable_fragment(raw_event_id)}"
-    if len(candidate) <= 240:
-        return candidate
-    digest = hashlib.sha256(raw_event_id.encode("utf-8")).hexdigest()
-    return f"{namespace}:{kind}:sha256-{digest}"
-
-
 def _now() -> dt.datetime:
     return dt.datetime.now(tz=KST)
-
-
-def _require_string(value: object, field: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise BridgeDataError(f"{field} must be a non-empty string")
-    return value
-
-
-def _parse_timestamp(value: object, field: str) -> dt.datetime:
-    timestamp = _require_string(value, field)
-    try:
-        parsed = dt.datetime.fromisoformat(timestamp)
-    except ValueError as error:
-        raise BridgeDataError(f"{field} must be an ISO timestamp") from error
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise BridgeDataError(f"{field} must include a UTC offset")
-    return parsed
-
-
-def _require_timestamp(value: object, field: str) -> str:
-    return _parse_timestamp(value, field).isoformat()
 
 
 def _load_json_file(path: Path) -> InboxRecord:
@@ -274,7 +126,6 @@ def _load_json_file(path: Path) -> InboxRecord:
             path,
             f"inbox entry {path.name}",
             unreadable_message=f"cannot decode inbox entry: {path.name}",
-            error_cls=BridgeDataError,
         )
         decoded = cast(object, json.loads(raw))
     except (FileNotFoundError, json.JSONDecodeError) as error:
@@ -305,185 +156,23 @@ def _load_json_file(path: Path) -> InboxRecord:
     )
 
 
-def _pending_from_json(value: object) -> PendingExchange:
-    if not isinstance(value, dict):
-        raise BridgeDataError("pending exchange is malformed")
-    item = cast(JsonObject, value)
-    source_sequence = item.get("source_sequence")
-    message_ids = item.get("assistant_message_ids")
-    attachment_count = item.get("attachment_count")
-    attachment_summaries = item.get("attachment_summaries")
-    user_text = item.get("user_text")
-    assistant_text = item.get("assistant_text")
-    turn_requested = item.get("turn_requested")
-    turn_id_value = item.get("turn_id")
-    if (
-        not isinstance(source_sequence, int)
-        or isinstance(source_sequence, bool)
-        or not isinstance(message_ids, list)
-        or not isinstance(attachment_count, int)
-        or isinstance(attachment_count, bool)
-        or attachment_count < 0
-        or not isinstance(attachment_summaries, list)
-        or not isinstance(user_text, str)
-        or not isinstance(assistant_text, str)
-        or not isinstance(turn_requested, bool)
-    ):
-        raise BridgeDataError("pending exchange is malformed")
-    parsed_message_ids: list[str] = []
-    for message_id in cast(list[object], message_ids):
-        if not isinstance(message_id, str):
-            raise BridgeDataError("pending exchange is malformed")
-        parsed_message_ids.append(message_id)
-    parsed_attachment_summaries: list[str] = []
-    for summary in cast(list[object], attachment_summaries):
-        if not isinstance(summary, str):
-            raise BridgeDataError("pending exchange is malformed")
-        parsed_attachment_summaries.append(summary)
-    if len(parsed_attachment_summaries) > 8:
-        raise BridgeDataError("pending attachment metadata exceeds its bound")
-    return {
-        "user_event_id": _require_string(item.get("user_event_id"), "user_event_id"),
-        "thread_id": _require_string(item.get("thread_id"), "thread_id"),
-        "user_message_id": _require_string(
-            item.get("user_message_id"), "user_message_id"
-        ),
-        "source_sequence": source_sequence,
-        "occurred_at": _require_timestamp(item.get("occurred_at"), "occurred_at"),
-        "surface": _validate_origin(item.get("surface"), "surface"),
-        "provider": _validate_origin(item.get("provider"), "provider"),
-        "user_text": user_text,
-        "assistant_text": assistant_text,
-        "assistant_message_ids": parsed_message_ids,
-        "attachment_count": attachment_count,
-        "attachment_summaries": parsed_attachment_summaries,
-        "turn_requested": turn_requested,
-        "turn_id": (
-            _require_string(turn_id_value, "turn_id")
-            if turn_id_value is not None
-            else None
-        ),
-        "last_observed_at": _require_timestamp(
-            item.get("last_observed_at"), "last_observed_at"
-        ),
-    }
-
-
-def _manifest_entry_from_json(value: object) -> SourceManifestEntry:
-    if not isinstance(value, dict):
-        raise BridgeDataError("source manifest entry is malformed")
-    item = cast(JsonObject, value)
-    if set(item) != {"event_id", "occurred_at"}:
-        raise BridgeDataError("source manifest entry is malformed")
-    return {
-        "event_id": _require_string(item.get("event_id"), "manifest.event_id"),
-        "occurred_at": _require_timestamp(
-            item.get("occurred_at"), "manifest.occurred_at"
-        ),
-    }
-
-
 def _load_state(path: Path, *, manifest_capacity: int = MAX_SOURCE_MANIFEST) -> BridgeState:
     try:
         raw = read_private_text(
             path,
             "bridge state",
             unreadable_message="cannot decode bridge state",
-            error_cls=BridgeDataError,
         )
     except FileNotFoundError:
-        return _default_state()
-    try:
-        decoded = cast(object, json.loads(raw))
-    except json.JSONDecodeError as error:
-        raise BridgeDataError("cannot decode bridge state") from error
-    if not isinstance(decoded, dict):
-        raise BridgeDataError("unsupported bridge state schema")
-    value = cast(JsonObject, decoded)
-    if value.get("schema") != STATE_SCHEMA:
-        raise BridgeDataError("unsupported bridge state schema")
-    last_sequence = value.get("last_sequence")
-    pending_value = value.get("pending")
-    active_turns_value = value.get("active_turns")
-    ready_value = value.get("ready")
-    manifest_value = value.get("source_manifest")
-    if (
-        not isinstance(last_sequence, int)
-        or isinstance(last_sequence, bool)
-        or last_sequence < 0
-        or not isinstance(pending_value, dict)
-        or not isinstance(active_turns_value, dict)
-        or not isinstance(ready_value, list)
-        or not isinstance(manifest_value, dict)
-    ):
-        raise BridgeDataError("malformed bridge state")
-    pending: dict[str, PendingExchange] = {}
-    for user_event_id, raw_pending in cast(dict[object, object], pending_value).items():
-        if not isinstance(user_event_id, str):
-            raise BridgeDataError("pending exchange key is malformed")
-        parsed_pending = _pending_from_json(raw_pending)
-        if parsed_pending["user_event_id"] != user_event_id:
-            raise BridgeDataError("pending exchange key does not match its user event")
-        pending[user_event_id] = parsed_pending
-    active_turns: dict[str, str] = {}
-    for thread_id, turn_id in cast(dict[object, object], active_turns_value).items():
-        active_turns[_require_string(thread_id, "active thread id")] = _require_string(
-            turn_id, "active turn id"
-        )
-    ready: list[JsonObject] = []
-    for raw_payload in cast(list[object], ready_value):
-        if not isinstance(raw_payload, dict):
-            raise BridgeDataError("ready capture payload is malformed")
-        ready.append(cast(JsonObject, raw_payload))
-    source_manifest: dict[str, SourceManifestEntry] = {}
-    manifest_object = cast(dict[object, object], manifest_value)
-    if len(manifest_object) > manifest_capacity:
-        raise BridgeDataError("source manifest exceeds the audit boundary")
-    for event_id, raw_entry in manifest_object.items():
-        if not isinstance(event_id, str):
-            raise BridgeDataError("source manifest key is malformed")
-        entry = _manifest_entry_from_json(raw_entry)
-        if entry["event_id"] != event_id:
-            raise BridgeDataError("source manifest key does not match its event")
-        source_manifest[event_id] = entry
-
-    expected_manifest_ids = {
-        _activity_identity(item["surface"], "event", item["user_event_id"])
-        for item in pending.values()
-    }
-    ready_ids: set[str] = set()
-    for payload in ready:
-        ready_ids.add(_require_string(payload.get("event_id"), "ready.event_id"))
-    if len(ready_ids) != len(ready):
-        raise BridgeDataError("ready queue contains a duplicate event identity")
-    expected_manifest_ids.update(ready_ids)
-    if set(source_manifest) != expected_manifest_ids:
-        raise BridgeDataError("source manifest does not match pending capture work")
-
-    # V2 steering messages may share a run with the initial user message.
-    mapped_turns = {
-        (item["thread_id"], item["turn_id"])
-        for item in pending.values()
-        if item["turn_id"] is not None
-    }
-    if not set(active_turns.items()).issubset(mapped_turns):
-        raise BridgeDataError("active turn mapping has no pending user exchange")
-    return {
-        "schema": STATE_SCHEMA,
-        "last_sequence": last_sequence,
-        "pending": pending,
-        "active_turns": active_turns,
-        "ready": ready,
-        "source_manifest": source_manifest,
-    }
+        return BridgeState()
+    return BridgeState.from_json(raw, manifest_capacity=manifest_capacity)
 
 
 def _atomic_state_write(path: Path, state_value: BridgeState) -> None:
     atomic_write_text(
         path,
-        serialize_json(state_value),
+        serialize_json(state_value.to_json()),
         parent_label="bridge state parent",
-        error_cls=BridgeDataError,
     )
 
 
@@ -492,32 +181,6 @@ def _event_sequence(event: Mapping[str, object], path: Path) -> int:
     if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
         raise BridgeDataError(f"event sequence is invalid: {path.name}")
     return sequence
-
-
-def _validate_origin(value: object, field: str) -> str:
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or len(value.strip()) > 80
-        or any(character in value for character in "\r\n")
-    ):
-        raise BridgeDataError(f"event {field} must be a bounded single-line string")
-    normalized = value.strip()
-    if (
-        "`" in normalized
-        or "-->" in normalized
-        or "<!-- secondbrain:" in normalized.casefold()
-    ):
-        raise BridgeDataError(f"event {field} contains a reserved Markdown token")
-    return normalized
-
-
-def _record_origin(record: InboxRecord, field: str, default: str) -> str:
-    override = (
-        record.surface_override if field == "surface" else record.provider_override
-    )
-    value = override if override is not None else record.event.get(field, default)
-    return _validate_origin(value, field)
 
 
 @final
@@ -542,109 +205,10 @@ class ActivityBridge:
         self.state_path = state_path
         self.lock_path = lock_path or state_path.with_name(state_path.name + ".lock")
         self.capture = capture
-        self.surface = _validate_origin(surface, "surface")
-        self.provider = _validate_origin(provider, "provider")
+        self.surface = validate_origin(surface, "surface")
+        self.provider = validate_origin(provider, "provider")
         self.manifest_capacity = manifest_capacity
         self.clock = clock
-
-    def _capture_payload(self, pending: PendingExchange) -> JsonObject:
-        raw_event_id = pending["user_event_id"]
-        thread_id = pending["thread_id"]
-        message_id = pending["user_message_id"]
-        occurred_at = pending["occurred_at"]
-        user_text = pending["user_text"]
-        assistant_text = pending["assistant_text"]
-        attachment_count = pending["attachment_count"]
-        attachment_summaries = pending["attachment_summaries"]
-        source_sequence = pending["source_sequence"]
-        surface = pending["surface"]
-        provider = pending["provider"]
-
-        attachment_text = "; ".join(attachment_summaries)
-        if attachment_count > len(attachment_summaries):
-            attachment_text += (
-                ("; " if attachment_text else "")
-                + f"그 외 {attachment_count - len(attachment_summaries)}개"
-            )
-        user_excerpt = _safe_excerpt(user_text)
-        if not user_excerpt and attachment_count:
-            user_excerpt = _safe_excerpt(f"첨부 {attachment_count}개: {attachment_text}")
-        assistant_excerpt = _safe_excerpt(assistant_text)
-        obvious_question = "?" in user_text or "？" in user_text
-        headline = _single_line(_marker_safe(user_text), limit=150)
-        if not headline and attachment_count:
-            headline = _single_line(
-                _marker_safe(f"첨부 {attachment_count}개: {attachment_text}"), limit=150
-            )
-        headline = headline or "내용 없는 사용자 발화"
-        action = "물었다" if obvious_question else "말했다"
-        response = f" {provider} 제공자가 응답했다." if assistant_excerpt else ""
-        utterances: list[dict[str, str]] = [
-            {
-                "role": "user",
-                "act": "question" if obvious_question else "utterance",
-                "summary": (
-                    "사용자가 질문을 남겼다. 신념이나 결정의 증거가 아니다."
-                    if obvious_question
-                    else "사용자가 발화를 남겼다. 수행·완료·실제 시간의 증거가 아니다."
-                ),
-                **({"excerpt": user_excerpt} if user_excerpt else {}),
-            }
-        ]
-        if assistant_excerpt:
-            utterances.append(
-                {
-                    "role": "assistant",
-                    "act": "utterance",
-                    "summary": f"{provider} 제공자의 응답이다. 검증 전 후보다.",
-                    "excerpt": assistant_excerpt,
-                }
-            )
-
-        source_namespace = _portable_fragment(surface)
-        return {
-            "event_id": _activity_identity(surface, "event", raw_event_id),
-            "exchange_id": _activity_identity(surface, "exchange", raw_event_id),
-            "occurred_at": occurred_at,
-            "now": self._now_aware().astimezone(KST).isoformat(timespec="seconds"),
-            "timezone": "Asia/Seoul",
-            "surface": surface,
-            "provider": provider,
-            "source_ref": (
-                f"{source_namespace}:thread:{_source_token(thread_id)}"
-                f"/message:{_source_token(message_id)}"
-                f"/event:{_source_token(raw_event_id)}"
-            ),
-            "source_sequence": source_sequence,
-            "admission": "ambiguous",
-            "exclusion_reason": None,
-            "topic": headline,
-            "summary": f"사용자가 ‘{headline}’에 관해 {action}.{response}",
-            "utterances": utterances,
-            "related_owners": [],
-            "correction_of": None,
-        }
-
-    @staticmethod
-    def _prune_active_turn(
-        state_value: BridgeState, thread_id: str, turn_id: str
-    ) -> None:
-        active_turns = state_value["active_turns"]
-        if active_turns.get(thread_id) != turn_id:
-            return
-        if not ActivityBridge._pending_for_turn(state_value, thread_id, turn_id):
-            _ = active_turns.pop(thread_id, None)
-
-    def _finalize(self, state_value: BridgeState, user_event_id: str) -> None:
-        pending_by_event = state_value["pending"]
-        ready = state_value["ready"]
-        pending = pending_by_event.pop(user_event_id, None)
-        if pending is None:
-            return
-        turn_id = pending["turn_id"]
-        if turn_id is not None:
-            self._prune_active_turn(state_value, pending["thread_id"], turn_id)
-        ready.append(self._capture_payload(pending))
 
     def _now_aware(self) -> dt.datetime:
         now = self.clock()
@@ -654,365 +218,10 @@ class ActivityBridge:
             )
         return now
 
-    def _wait_frontier(self, value: object, field: str) -> str:
-        observed_at = _parse_timestamp(value, field)
-        admitted_at = self._now_aware()
-        if admitted_at > observed_at:
-            return admitted_at.isoformat(timespec="seconds")
-        return observed_at.isoformat()
-
-    def _observe(
-        self,
-        pending: PendingExchange,
-        event: Mapping[str, object],
-        payload: Mapping[str, object],
-    ) -> None:
-        observed_value = payload.get("updatedAt")
-        if observed_value is None:
-            observed_value = event.get("occurredAt")
-        observed = self._wait_frontier(observed_value, "observed_at")
-        if _parse_timestamp(observed, "observed_at") > _parse_timestamp(
-            pending["last_observed_at"], "last_observed_at"
-        ):
-            pending["last_observed_at"] = observed
-
-    @staticmethod
-    def _pending_for_turn(
-        state_value: BridgeState, thread_id: str, turn_id: str
-    ) -> list[tuple[str, PendingExchange]]:
-        return [
-            (event_id, item)
-            for event_id, item in state_value["pending"].items()
-            if item["thread_id"] == thread_id and item["turn_id"] == turn_id
-        ]
-
-    def _finalize_thread(self, state_value: BridgeState, thread_id: str) -> None:
-        event_ids = [
-            event_id
-            for event_id, item in state_value["pending"].items()
-            if item["thread_id"] == thread_id
-        ]
-        for event_id in event_ids:
-            self._finalize(state_value, event_id)
-
-    def _map_running_turn(
-        self,
-        state_value: BridgeState,
-        *,
-        thread_id: str,
-        turn_id: str,
-        provider: str | None,
-        event: Mapping[str, object],
-        payload: Mapping[str, object],
-    ) -> None:
-        existing = self._pending_for_turn(state_value, thread_id, turn_id)
-        candidates = existing or [
-            (event_id, item)
-            for event_id, item in state_value["pending"].items()
-            if item["thread_id"] == thread_id
-            and item["turn_requested"]
-            and item["turn_id"] is None
-        ]
-        # More than one pre-turn candidate is genuinely ambiguous. Preserve
-        # each user event for timeout capture instead of guessing which one an
-        # assistant delta belongs to.
-        if len(candidates) != 1:
-            return
-        pending = candidates[0][1]
-        pending["turn_id"] = turn_id
-        if provider is not None:
-            pending["provider"] = provider
-        self._observe(pending, event, payload)
-        state_value["active_turns"][thread_id] = turn_id
-
-    @staticmethod
-    def _pending_deadline(pending: PendingExchange) -> dt.datetime:
-        timeout = (
-            BOUND_PENDING_TIMEOUT
-            if pending["turn_id"] is not None
-            else UNBOUND_PENDING_TIMEOUT
-        )
-        return _parse_timestamp(pending["last_observed_at"], "last_observed_at") + timeout
-
-    def _finalize_expired(self, state_value: BridgeState) -> int:
-        now = self._now_aware()
-        expired = [
-            event_id
-            for event_id, pending in state_value["pending"].items()
-            if self._pending_deadline(pending) <= now
-        ]
-        for event_id in expired:
-            self._finalize(state_value, event_id)
-        return len(expired)
-
-    def _parse_user_message(self, record: InboxRecord) -> ParsedUserMessage | None:
-        event = record.event
-        if event.get("type") != "thread.message-sent":
-            return None
-        payload_value = event.get("payload")
-        if not isinstance(payload_value, dict):
-            raise BridgeDataError("event payload must be an object")
-        payload = cast(JsonObject, payload_value)
-        if payload.get("role") != "user":
-            return None
-        event_id = _require_string(event.get("eventId"), "eventId")
-        surface = _record_origin(record, "surface", self.surface)
-        provider = _record_origin(record, "provider", self.provider)
-        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-        message_id = _require_string(payload.get("messageId"), "payload.messageId")
-        occurred_at = payload.get("createdAt")
-        if occurred_at is None:
-            occurred_at = event.get("occurredAt")
-        normalized_occurred_at = _require_timestamp(occurred_at, "occurred_at")
-        text = payload.get("text")
-        if not isinstance(text, str):
-            raise BridgeDataError("user message text must be a string")
-        attachment_count, attachment_summaries = _attachment_metadata(
-            payload.get("attachments"), payload.get("attachmentCount")
-        )
-        turn_value = payload.get("turnId")
-        turn_id = (
-            _require_string(turn_value, "payload.turnId")
-            if turn_value is not None
-            else None
-        )
-        return ParsedUserMessage(
-            event_id=event_id,
-            activity_event_id=_activity_identity(surface, "event", event_id),
-            thread_id=thread_id,
-            message_id=message_id,
-            occurred_at=normalized_occurred_at,
-            surface=surface,
-            provider=provider,
-            user_text=text[:MAX_EXCERPT],
-            attachment_count=attachment_count,
-            attachment_summaries=attachment_summaries,
-            turn_id=turn_id,
-        )
-
-    def _apply_run_event(
-        self,
-        state_value: BridgeState,
-        event: Mapping[str, object],
-        payload: JsonObject,
-    ) -> None:
-        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-        run_id = _require_string(payload.get("id"), "payload.id")
-        message_id = _require_string(
-            payload.get("userMessageId"), "payload.userMessageId"
-        )
-        status = _require_string(payload.get("status"), "payload.status")
-        provider_value = payload.get("providerInstanceId")
-        provider = (
-            _validate_origin(provider_value, "provider")
-            if provider_value is not None
-            else None
-        )
-        rebound_from: set[str] = set()
-        for pending in state_value["pending"].values():
-            if pending["thread_id"] != thread_id:
-                continue
-            if pending["user_message_id"] == message_id:
-                previous_turn_id = pending["turn_id"]
-                if previous_turn_id is not None and previous_turn_id != run_id:
-                    rebound_from.add(previous_turn_id)
-                pending["turn_id"] = run_id
-            if pending["turn_id"] == run_id:
-                if provider is not None:
-                    pending["provider"] = provider
-                self._observe(pending, event, payload)
-        for previous_turn_id in rebound_from:
-            self._prune_active_turn(state_value, thread_id, previous_turn_id)
-        if status in {"completed", "interrupted", "failed", "cancelled", "rolled_back"}:
-            # Steering can put several human messages in one V2 run.
-            # Preserve every utterance, without guessing which ambiguous
-            # assistant response belongs to which human message.
-            for event_id, _ in self._pending_for_turn(state_value, thread_id, run_id):
-                self._finalize(state_value, event_id)
-
-    def _apply_turn_start(
-        self,
-        state_value: BridgeState,
-        event: Mapping[str, object],
-        payload: JsonObject,
-    ) -> None:
-        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-        message_id = _require_string(payload.get("messageId"), "payload.messageId")
-        matches = [
-            item
-            for item in state_value["pending"].values()
-            if item["thread_id"] == thread_id and item["user_message_id"] == message_id
-        ]
-        if len(matches) == 1:
-            matches[0]["turn_requested"] = True
-            self._observe(matches[0], event, payload)
-
-    def _apply_turn_interrupt(
-        self,
-        state_value: BridgeState,
-        payload: JsonObject,
-    ) -> None:
-        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-        turn_value = payload.get("turnId")
-        turn_id = (
-            _require_string(turn_value, "payload.turnId")
-            if turn_value is not None
-            else state_value["active_turns"].get(thread_id)
-        )
-        if turn_id is not None:
-            matches = self._pending_for_turn(state_value, thread_id, turn_id)
-            if len(matches) == 1:
-                self._finalize(state_value, matches[0][0])
-
-    def _apply_session_set(
-        self,
-        state_value: BridgeState,
-        event: Mapping[str, object],
-        payload: JsonObject,
-    ) -> None:
-        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-        session_value = payload.get("session")
-        if not isinstance(session_value, dict):
-            raise BridgeDataError("payload.session must be an object")
-        session = cast(JsonObject, session_value)
-        status = _require_string(session.get("status"), "payload.session.status")
-        turn_value = session.get("activeTurnId")
-        active_turn_id = (
-            _require_string(turn_value, "payload.session.activeTurnId")
-            if turn_value is not None
-            else None
-        )
-        provider_value = session.get("providerName")
-        provider = (
-            _validate_origin(provider_value, "provider")
-            if provider_value is not None
-            else None
-        )
-        if status in {"starting", "running"} and active_turn_id is not None:
-            self._map_running_turn(
-                state_value,
-                thread_id=thread_id,
-                turn_id=active_turn_id,
-                provider=provider,
-                event=event,
-                payload=payload,
-            )
-            return
-        if status in {"ready", "interrupted", "stopped", "error"}:
-            terminal_turn = active_turn_id or state_value["active_turns"].get(thread_id)
-            if terminal_turn is not None:
-                matches = self._pending_for_turn(state_value, thread_id, terminal_turn)
-                if len(matches) == 1:
-                    if provider is not None:
-                        matches[0][1]["provider"] = provider
-                    self._observe(matches[0][1], event, payload)
-                    self._finalize(state_value, matches[0][0])
-            _ = state_value["active_turns"].pop(thread_id, None)
-
-    def _admit_user_message(
-        self,
-        state_value: BridgeState,
-        message: ParsedUserMessage,
-        sequence: int,
-    ) -> None:
-        pending_by_event = state_value["pending"]
-        manifest = state_value["source_manifest"]
-        if (
-            message.event_id in pending_by_event
-            or message.activity_event_id in manifest
-        ):
-            raise BridgeDataError("duplicate active event identity")
-        pending_by_event[message.event_id] = {
-            "user_event_id": message.event_id,
-            "thread_id": message.thread_id,
-            "user_message_id": message.message_id,
-            "source_sequence": sequence,
-            "occurred_at": message.occurred_at,
-            "surface": message.surface,
-            "provider": message.provider,
-            "user_text": message.user_text,
-            "assistant_text": "",
-            "assistant_message_ids": [],
-            "attachment_count": message.attachment_count,
-            "attachment_summaries": message.attachment_summaries,
-            "turn_requested": False,
-            # V2 may emit run.created before the initial message; queued
-            # messages are bound later by run.userMessageId instead.
-            "turn_id": message.turn_id,
-            # Keep occurred_at as source evidence, but start inactivity at
-            # admission so an old backfill page can meet its following page.
-            "last_observed_at": self._wait_frontier(message.occurred_at, "occurred_at"),
-        }
-        manifest[message.activity_event_id] = {
-            "event_id": message.activity_event_id,
-            "occurred_at": message.occurred_at,
-        }
-
-    def _apply_assistant_message(
-        self,
-        state_value: BridgeState,
-        event: Mapping[str, object],
-        payload: JsonObject,
-    ) -> None:
-        thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-        turn_value = payload.get("turnId")
-        if turn_value is None:
-            return
-        turn_id = _require_string(turn_value, "payload.turnId")
-        matches = self._pending_for_turn(state_value, thread_id, turn_id)
-        if len(matches) != 1:
-            return
-        current_pending = matches[0][1]
-        text = payload.get("text")
-        streaming = payload.get("streaming")
-        if not isinstance(text, str) or not isinstance(streaming, bool):
-            raise BridgeDataError("assistant message fields are malformed")
-        self._observe(current_pending, event, payload)
-        message_id = _require_string(payload.get("messageId"), "payload.messageId")
-        message_ids = current_pending["assistant_message_ids"]
-        if message_id not in message_ids:
-            message_ids.append(message_id)
-        if streaming or text:
-            accumulated = current_pending["assistant_text"]
-            current_pending["assistant_text"] = (accumulated + text)[:MAX_EXCERPT]
-
-    def _apply_event(
-        self,
-        state_value: BridgeState,
-        record: InboxRecord,
-        sequence: int,
-        *,
-        user_message: ParsedUserMessage | None,
-    ) -> None:
-        event = record.event
-        event_type = event.get("type")
-        payload_value = event.get("payload")
-        if not isinstance(payload_value, dict):
-            raise BridgeDataError("event payload must be an object")
-        payload = cast(JsonObject, payload_value)
-
-        if event_type == "thread.settled":
-            thread_id = _require_string(payload.get("threadId"), "payload.threadId")
-            self._finalize_thread(state_value, thread_id)
-        elif event_type in {"run.created", "run.updated"}:
-            self._apply_run_event(state_value, event, payload)
-        elif event_type == "thread.turn-start-requested":
-            self._apply_turn_start(state_value, event, payload)
-        elif event_type == "thread.turn-interrupt-requested":
-            self._apply_turn_interrupt(state_value, payload)
-        elif event_type == "thread.session-set":
-            self._apply_session_set(state_value, event, payload)
-        elif event_type == "thread.message-sent":
-            if user_message is not None:
-                self._admit_user_message(state_value, user_message, sequence)
-            elif payload.get("role") == "assistant":
-                self._apply_assistant_message(state_value, event, payload)
-
     def _retry_ready(self, state_value: BridgeState) -> int:
-        ready = state_value["ready"]
         captured = 0
-        while ready:
-            payload = ready[0]
+        while state_value.ready:
+            payload = state_value.ready[0]
             try:
                 result = self.capture(payload)
                 if result is False:
@@ -1021,37 +230,30 @@ class ActivityBridge:
                 raise
             except (OSError, RuntimeError) as error:
                 raise CaptureDeferred(str(error)) from error
-            captured_payload = ready.pop(0)
-            event_id = _require_string(
-                captured_payload.get("event_id"), "ready.event_id"
-            )
-            removed_manifest = state_value["source_manifest"].pop(event_id, None)
-            if removed_manifest is None:
-                raise BridgeDataError("capture ACK has no source manifest entry")
+            _ = state_value.ready.pop(0)
             _atomic_state_write(self.state_path, state_value)
             captured += 1
         return captured
 
     @contextlib.contextmanager
     def _locked_state(self) -> Iterator[BridgeState]:
-        require_private_directory(
-            self.inbox, "activity inbox", create=True, error_cls=BridgeDataError
-        )
-        require_private_directory(
-            self.state_path.parent,
-            "bridge state parent",
-            create=True,
-            error_cls=BridgeDataError,
-        )
-        with exclusive_lock(
-            self.lock_path,
-            label="bridge state lock",
-            create_parent=True,
-            error_cls=BridgeDataError,
-        ):
-            yield _load_state(
-                self.state_path, manifest_capacity=self.manifest_capacity
+        try:
+            require_private_directory(self.inbox, "activity inbox", create=True)
+            require_private_directory(
+                self.state_path.parent,
+                "bridge state parent",
+                create=True,
             )
+            with exclusive_lock(
+                self.lock_path,
+                label="bridge state lock",
+                create_parent=True,
+            ):
+                yield _load_state(
+                    self.state_path, manifest_capacity=self.manifest_capacity
+                )
+        except PrivateIoError as error:
+            raise BridgeDataError(str(error)) from error
 
     def _prepare_state(self, state_value: BridgeState) -> tuple[int, int, bool]:
         loaded: list[tuple[int, Path, InboxRecord]] = []
@@ -1078,23 +280,26 @@ class ActivityBridge:
                     f"conflicting inbox entries share sequence {sequence}"
                 )
             seen_batch[sequence] = fingerprint
-            if sequence > state_value["last_sequence"]:
-                user_message = self._parse_user_message(record)
-                manifest = state_value["source_manifest"]
-                if user_message is not None:
-                    if user_message.activity_event_id in manifest:
+            if sequence > state_value.last_sequence:
+                event = parse_inbox_event(
+                    record,
+                    default_surface=self.surface,
+                    default_provider=self.provider,
+                )
+                if isinstance(event, UserMessageEvent):
+                    if state_value.has_active_event(event.activity_event_id):
                         raise BridgeDataError("duplicate active event identity")
-                    if len(manifest) >= self.manifest_capacity:
+                    if state_value.active_event_count() >= self.manifest_capacity:
                         more_input = True
                         break
-                self._apply_event(
-                    state_value, record, sequence, user_message=user_message
+                state_value.apply_event(
+                    event, sequence=sequence, now=self._now_aware()
                 )
-                state_value["last_sequence"] = sequence
+                state_value.last_sequence = sequence
                 processed += 1
             unlink_paths.append(path)
 
-        expired = self._finalize_expired(state_value)
+        expired = state_value.finalize_expired(self._now_aware())
         if processed > 0 or expired > 0 or not self.state_path.exists():
             _atomic_state_write(self.state_path, state_value)
         # Unlink only after the updated cursor is durably renamed onto disk;
@@ -1112,16 +317,11 @@ class ActivityBridge:
         expired_finalized: int = 0,
         more_input: bool = False,
     ) -> InspectionReport:
-        manifest = sorted(
-            state_value["source_manifest"].values(),
-            key=lambda item: (item["occurred_at"], item["event_id"]),
-        )
-        deadlines = [
-            self._pending_deadline(item) for item in state_value["pending"].values()
-        ]
-        next_deadline = min(deadlines).isoformat() if deadlines else None
-        pending_count = len(state_value["pending"])
-        ready_count = len(state_value["ready"])
+        manifest = state_value.sorted_manifest()
+        next_deadline_dt = state_value.next_pending_deadline()
+        next_deadline = next_deadline_dt.isoformat() if next_deadline_dt else None
+        pending_count = len(state_value.pending)
+        ready_count = len(state_value.ready)
         return InspectionReport(
             schema=INSPECTION_SCHEMA,
             has_work=bool(raw_inbox_events or pending_count or ready_count or manifest),
@@ -1165,9 +365,9 @@ class ActivityBridge:
             return RunReport(
                 processed_files=0,
                 captured_exchanges=captured,
-                awaiting_completion=len(state_value["pending"]),
-                ready_retries=len(state_value["ready"]),
-                source_event_count=len(state_value["source_manifest"]),
+                awaiting_completion=len(state_value.pending),
+                ready_retries=len(state_value.ready),
+                source_event_count=state_value.active_event_count(),
                 more_input=sum(1 for _ in self.inbox.glob("*.json")) > 0,
             )
 
@@ -1178,9 +378,9 @@ class ActivityBridge:
             return RunReport(
                 processed_files=processed,
                 captured_exchanges=captured,
-                awaiting_completion=len(state_value["pending"]),
-                ready_retries=len(state_value["ready"]),
-                source_event_count=len(state_value["source_manifest"]),
+                awaiting_completion=len(state_value.pending),
+                ready_retries=len(state_value.ready),
+                source_event_count=state_value.active_event_count(),
                 more_input=more_input,
             )
 
@@ -1227,7 +427,9 @@ class SecondBrainCliCapture:
         ]
         self.clock = clock
 
-    def _invoke(self, request: JsonObject) -> tuple[subprocess.CompletedProcess[str], JsonObject | None]:
+    def _invoke(
+        self, request: JsonObject
+    ) -> tuple[subprocess.CompletedProcess[str], JsonObject | None]:
         try:
             process = subprocess.run(
                 self.command,
@@ -1238,7 +440,7 @@ class SecondBrainCliCapture:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise CaptureDeferred("SecondBrain CLI is unavailable") from error
+            raise BridgeError("SecondBrain CLI is unavailable") from error
         try:
             decoded = cast(object, json.loads(process.stdout))
         except json.JSONDecodeError:
@@ -1246,7 +448,7 @@ class SecondBrainCliCapture:
         return process, cast(JsonObject, decoded) if isinstance(decoded, dict) else None
 
     def __call__(self, arguments: JsonObject) -> JsonObject:
-        event_id = _require_string(arguments.get("event_id"), "event_id")
+        event_id = require_string(arguments.get("event_id"), "event_id")
         request_id = "t3-bridge:" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()
         request: JsonObject = {
             "schema": REQUEST_SCHEMA,
@@ -1254,7 +456,10 @@ class SecondBrainCliCapture:
             "operation": "activity.capture",
             "arguments": arguments,
         }
-        process, response = self._invoke(request)
+        try:
+            process, response = self._invoke(request)
+        except BridgeError as error:
+            raise CaptureDeferred(str(error)) from error
         if response is None:
             raise CaptureDeferred("SecondBrain CLI returned malformed JSON")
         if (
@@ -1480,7 +685,9 @@ def main(argv: list[str] | None = None) -> int:
                 preflight_fn=preflight_fn,
             )
             stream = sys.stdout if exit_code == 0 else sys.stderr
-            _ = stream.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+            _ = stream.write(
+                json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
+            )
             return exit_code
         else:
             payload = asdict(bridge.drain_once())
