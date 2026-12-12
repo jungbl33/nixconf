@@ -55,6 +55,16 @@
     ;
   lib = pkgs.lib;
 })
+// (import ./tailscale-https.nix {
+  inherit
+    neumann
+    orion
+    pkgs
+    torvalds
+    turing
+    ;
+  lib = pkgs.lib;
+})
 // {
   t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
   nix-cache-trust = import ./nix-cache-trust.nix {

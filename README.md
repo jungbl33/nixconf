@@ -791,6 +791,65 @@ exit node or enabling IP forwarding on those machines. See the
 Tailscale provides private networking independently of Orion's T3 Connect and
 SSH access.
 
+### Tailscale HTTPS (`*.tailscale.jungbl33.com`)
+
+`profiles/tailscale-https.nix` imports `agenix` and configures Tailscale-only
+HTTPS on each NixOS host (`<host>.tailscale.jungbl33.com` and wildcard
+`*.<host>.tailscale.jungbl33.com`):
+
+- `security.acme` obtains a Let's Encrypt certificate covering both
+  `<host>.tailscale.jungbl33.com` and `*.<host>.tailscale.jungbl33.com` via
+  Cloudflare DNS-01 (`1.1.1.1:53`, backed by wildcard `*.<host>.tailscale.jungbl33.com`
+  `A` records) using an `agenix`-encrypted credential (`dnsSecretEnrollment` ->
+  `/run/agenix/tailscale-cloudflare-dns`). Unenrolled hosts without an explicit
+  override gate `acme-order-renew-<host>.tailscale.jungbl33.com.service` with
+  `ConditionPathExists` so switches and boots succeed cleanly before enrollment.
+- Workstations (`neumann`, `torvalds`, `turing`) use a native `age` host identity
+  at `/etc/age/host.key` (`age.identityPaths`) so `sshd` stays off on desktops
+  and laptops; `orion` uses its SSH host key.
+- `services.caddy` terminates TLS on TCP `443` with `auto_https disable_redirects`,
+  serves a `200` readiness response on `<host>.tailscale.jungbl33.com`, and
+  when `t3ProxyPort` is set, proxies `t3.<host>.tailscale.jungbl33.com` to
+  `http://127.0.0.1:<t3ProxyPort>` (`39773` on `orion`).
+- The firewall opens TCP `443` only on `tailscale0`, keeping ports `80` and
+  `443` closed on public and LAN interfaces.
+
+On each workstation (`neumann`, `torvalds`, `turing`), run `host-setup age-key`
+(`host-setup-age-key`, with `--status` or `--public-key`) once to generate
+`/etc/age/host.key` idempotently and print its `age1...` public key without
+installing `.env` files manually:
+
+```nu
+host-setup age-key
+# Equivalent underlying steps:
+# let k = (nix build --no-link --print-out-paths nixpkgs#age | str trim | path join bin age-keygen)
+# sudo install -d -m 0700 -o root -g root /etc/age
+# if (sudo test -s /etc/age/host.key | complete).exit_code != 0 {
+#   sudo $k -o /etc/age/host.key
+#   sudo chmod 0400 /etc/age/host.key
+# }
+# sudo $k -y /etc/age/host.key
+```
+
+Then enroll `hosts/<host>/tailscale-cloudflare-dns.age` with rules in
+`hosts/<host>/tailscale-agenix-rules.nix` (naming the host's `age1...` key and
+the independent administrator recovery key), pass `dnsSecretEnrollment` to
+`profiles/tailscale-https.nix` in `hosts/<host>/default.nix`, and run `nh os switch`.
+
+To expose another local service behind `<host>.tailscale.jungbl33.com`, override
+`services.caddy.virtualHosts."<host>.tailscale.jungbl33.com".extraConfig` in that
+host or feature module (for example `reverse_proxy http://127.0.0.1:<port>`). To
+split additional services by subdomain, add virtual hosts for
+`<service>.<host>.tailscale.jungbl33.com` reusing
+`useACMEHost = "<host>.tailscale.jungbl33.com"`.
+
+For Windows host `ritchie` (`ritchie.tailscale.jungbl33.com`), build or download
+Caddy with the `caddy-dns/cloudflare` plugin, supply
+`CLOUDFLARE_DNS_API_TOKEN` from `~/.config/cloudflare/acme/ritchie.env`, use a
+`Caddyfile` with `auto_https disable_redirects` and
+`tls { dns cloudflare {env.CLOUDFLARE_DNS_API_TOKEN} }`, and restrict Windows
+Defender Firewall inbound TCP `443` to the `Tailscale` interface.
+
 ### Ritchie Remote Desktop
 
 Neumann, Torvalds, and Turing install the declarative `ritchie-rdp` launcher. Search for

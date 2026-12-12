@@ -20,7 +20,7 @@ host-setup <name>          # 멱등 실행 또는 대화형 안내·검증
 host-setup <name> --help   # 옵션 및 CLI 이후 수동 후속 단계 확인
 ```
 
-공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, 설치 시 `agy`), `host-setup gh`, `host-setup grok-bot`이 제공되며, 워크스테이션에는 `host-setup gui-apps`가 추가된다. 활성화된 선택 기능이나 `exp/*` 토픽의 `host-setup-*` 커맨드도 같은 목록에 포함된다.
+공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, 설치 시 `agy`), `host-setup gh`, `host-setup grok-bot`이 제공되며, 워크스테이션에는 `host-setup age-key`와 `host-setup gui-apps`가 추가된다. 활성화된 선택 기능이나 `exp/*` 토픽의 `host-setup-*` 커맨드도 같은 목록에 포함된다.
 
 ## 3. 워크스테이션 공통 설정 (`neumann`, `torvalds`, `turing`)
 

@@ -154,6 +154,7 @@
               ;
             hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
             homeManagerModule = home-manager.nixosModules.home-manager;
+            agenixNixosModule = agenix.nixosModules.default;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
           })
         ];
@@ -172,6 +173,7 @@
               nixos-hardware.nixosModules.common-pc-ssd
             ];
             homeManagerModule = home-manager.nixosModules.home-manager;
+            agenixNixosModule = agenix.nixosModules.default;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
           })
         ];
@@ -188,6 +190,7 @@
               nixos-hardware.nixosModules.common-pc-ssd
             ];
             homeManagerModule = home-manager.nixosModules.home-manager;
+            agenixNixosModule = agenix.nixosModules.default;
             nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
           })
         ];

@@ -3,6 +3,7 @@
   claudeCodePackage,
   hardwareModule,
   homeManagerModule,
+  agenixNixosModule,
   jungbleeWorkstationRole,
   nixIndexDatabaseHomeModule,
 }:
@@ -14,6 +15,14 @@
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
     ../../profiles/tailscale-client.nix
+    (import ../../profiles/tailscale-https.nix {
+      inherit agenixNixosModule;
+      hostIdentityPath = "/etc/age/host.key";
+      dnsSecretEnrollment = {
+        file = ./tailscale-cloudflare-dns.age;
+        recipients = (import ./tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;
+      };
+    })
     (import ../../users/jungblee {
       inherit codexPackage claudeCodePackage homeManagerModule;
       homeStateVersion = "26.05";
