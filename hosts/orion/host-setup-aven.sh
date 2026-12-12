@@ -95,7 +95,7 @@ fi
 
 if [[ "$mode" == "join" ]]; then
   status_json="$("$AVEN_BIN" sync status --json 2>/dev/null || true)"
-  if [[ -n "$status_json" ]] && jq -e '.state != "not-set-up" and (.server | type == "string" and length > 0)' <<<"$status_json" >/dev/null 2>&1; then
+  if [[ -n "$status_json" ]] && jq -ef "$SYNC_JOINED_JQ_FILE" <<<"$status_json" >/dev/null 2>&1; then
     printf 'Orion Aven client sync is already configured.\n'
     "$AVEN_BIN" sync status || true
   else
@@ -105,14 +105,19 @@ if [[ "$mode" == "join" ]]; then
   # Re-evaluate the actual condition paths rather than systemd's cached
   # ConditionResult (which stays "no" from boot before CLIENT_DATA_PATH existed).
   if [[ "$MCP_ENROLLED" == "true" && -f "$CLIENT_DATA_PATH" ]]; then
-    if sudo test -f "$MCP_TOKEN_SECRET_PATH"; then
-      sudo systemctl reset-failed aven-mcp 2>/dev/null || true
-      sudo systemctl restart aven-mcp
-      if sudo test -f "$MCP_TUNNEL_SECRET_PATH"; then
-        sudo systemctl reset-failed aven-mcp-tunnel 2>/dev/null || true
-        sudo systemctl restart aven-mcp-tunnel
+    # shellcheck disable=SC2016
+    sudo "$BASH" -euo pipefail -c '
+      mcp_token="$1"
+      tunnel_token="$2"
+      if [[ -f "$mcp_token" ]]; then
+        systemctl reset-failed aven-mcp 2>/dev/null || true
+        systemctl restart aven-mcp
+        if [[ -f "$tunnel_token" ]]; then
+          systemctl reset-failed aven-mcp-tunnel 2>/dev/null || true
+          systemctl restart aven-mcp-tunnel
+        fi
       fi
-    fi
+    ' _ "$MCP_TOKEN_SECRET_PATH" "$MCP_TUNNEL_SECRET_PATH"
   fi
   systemctl status aven-mcp aven-mcp-tunnel --no-pager || true
   exit 0
