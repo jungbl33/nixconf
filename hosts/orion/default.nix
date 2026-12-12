@@ -41,7 +41,6 @@
     })
     (import ../../users/jungblee {
       inherit
-        avenPackage
         codexPackage
         antigravityPackage
         claudeCodePackage

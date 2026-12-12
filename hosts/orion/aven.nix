@@ -1,5 +1,7 @@
 {
   avenPackage,
+  # Staged rollout shim: remove the `null` branch once aven-mcp-token.age and
+  # aven-mcp-tunnel-token.age are enrolled in hosts/orion/.
   mcpEnrollment ? null,
 }:
 {
@@ -15,6 +17,7 @@ let
   syncDomain = "orion.tailscale.jungbl33.com";
   serverDataPath = "/home/jungblee/.local/state/aven/server/sync-server.sqlite";
   clientDataPath = "/home/jungblee/.local/state/aven/db.sqlite";
+  agenixRules = import ./aven-agenix-rules.nix;
   mcpTokenSecretPath =
     if mcpEnrollment == null then
       "/run/agenix/aven-mcp-token"
@@ -25,20 +28,35 @@ let
       "/run/agenix/aven-mcp-tunnel-token"
     else
       config.age.secrets.aven-mcp-tunnel-token.path;
+  mcpTokenRecipients =
+    if mcpEnrollment == null then
+      [ ]
+    else
+      mcpEnrollment.tokenRecipients or agenixRules."aven-mcp-token.age".publicKeys;
+  mcpTunnelRecipients =
+    if mcpEnrollment == null then
+      [ ]
+    else
+      mcpEnrollment.tunnelTokenRecipients or agenixRules."aven-mcp-tunnel-token.age".publicKeys;
   ageRecipients = recipients: lib.unique (builtins.filter (lib.hasPrefix "age1") recipients);
-  syncJoinedJqFile = pkgs.writeText "aven-sync-joined.jq" ''
-    .state != "not-set-up" and (.server | type == "string" and length > 0)
-  '';
+  syncJoinedJqFile = ../../profiles/aven-sync-joined.jq;
   avenMcpPreflight = pkgs.writeShellApplication {
     name = "aven-mcp-preflight";
     runtimeInputs = [ pkgs.jq ];
     text = ''
       status_json="$(${lib.escapeShellArg aven} sync status --json)"
-      if ! jq -ef ${lib.escapeShellArg syncJoinedJqFile} \
-        <<<"$status_json" >/dev/null; then
+      jq_rc=0
+      jq -ef ${lib.escapeShellArg syncJoinedJqFile} \
+        <<<"$status_json" >/dev/null || jq_rc=$?
+      if [[ "$jq_rc" -eq 0 ]]; then
+        exit 0
+      fi
+      if [[ "$jq_rc" -eq 1 ]]; then
         printf 'aven-mcp: Orion client sync is not joined yet; run "host-setup-aven --join" first.\n' >&2
         exit 78
       fi
+      printf 'aven-mcp: unexpected or malformed JSON from "aven sync status --json" (jq exit %s).\n' "$jq_rc" >&2
+      exit 1
     '';
   };
   hostSetupAven = pkgs.writeShellApplication {
@@ -62,18 +80,9 @@ let
   };
 in
 {
-  # Scoped Cloudflare DNS-01 token (jungbl33.com Zone:Read + DNS:Edit) for
-  # issuing a Let's Encrypt certificate without exposing public port 80/443.
   # Optional MCP enrollment adds bearer and Cloudflare Tunnel tokens for Grok Bot.
-  age.secrets = {
-    aven-cloudflare-dns = {
-      file = ./aven-cloudflare-dns.age;
-      owner = "root";
-      group = "root";
-      mode = "0400";
-    };
-  }
-  // lib.optionalAttrs (mcpEnrollment != null) {
+  # Orion's Tailscale HTTPS DNS-01 credential is owned by profiles/tailscale-https.nix.
+  age.secrets = lib.optionalAttrs (mcpEnrollment != null) {
     aven-mcp-token = {
       file = mcpEnrollment.tokenFile;
       owner = "root";
@@ -93,8 +102,8 @@ in
       assertion =
         mcpEnrollment == null
         || (
-          builtins.length (ageRecipients mcpEnrollment.tokenRecipients) >= 1
-          && builtins.length (ageRecipients mcpEnrollment.tunnelTokenRecipients) >= 1
+          builtins.length (ageRecipients mcpTokenRecipients) >= 1
+          && builtins.length (ageRecipients mcpTunnelRecipients) >= 1
         );
       message = "Orion Aven MCP agenix enrollment requires an independent administrator age recovery recipient for both secrets.";
     }
@@ -137,7 +146,8 @@ in
         "caddy.service"
       ];
       wants = [ "network-online.target" ];
-      wantedBy = [ "multi-user.target" ];
+      wantedBy = lib.optionals (mcpEnrollment != null) [ "multi-user.target" ];
+      restartTriggers = lib.optional (mcpEnrollment != null) mcpEnrollment.tokenFile;
       unitConfig.ConditionPathExists = [
         mcpTokenSecretPath
         clientDataPath
@@ -174,11 +184,10 @@ in
         "network-online.target"
         "aven-mcp.service"
       ];
-      wants = [
-        "network-online.target"
-        "aven-mcp.service"
-      ];
-      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      requires = [ "aven-mcp.service" ];
+      wantedBy = lib.optionals (mcpEnrollment != null) [ "multi-user.target" ];
+      restartTriggers = lib.optional (mcpEnrollment != null) mcpEnrollment.tunnelTokenFile;
       unitConfig.ConditionPathExists = [
         mcpTunnelSecretPath
         mcpTokenSecretPath
@@ -208,13 +217,13 @@ in
   };
 
   # Shared ACME, Caddy, and tailscale0 firewall defaults come from
-  # profiles/tailscale-https.nix; Aven supplies Orion's DNS-01 credential and
-  # overrides the root virtual host with the loopback sync reverse proxy.
-  security.acme.certs.${syncDomain}.environmentFile = config.age.secrets.aven-cloudflare-dns.path;
-
+  # profiles/tailscale-https.nix; Aven overrides only the root virtual host
+  # with the loopback sync reverse proxy.
   services.caddy.virtualHosts.${syncDomain}.extraConfig = ''
     reverse_proxy http://${bindAddress}
   '';
+
+  home-manager.users.jungblee.home.packages = [ avenPackage ];
 
   environment.systemPackages = [ hostSetupAven ];
 }
