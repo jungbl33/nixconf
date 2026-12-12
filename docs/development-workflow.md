@@ -99,13 +99,25 @@ configuration. Verify every commit on its own tree, including intermediate
 commits in a topic being adopted. Fix known regressions before landing. If
 a series only works as a unit, combine its steps into one commit or make
 each intermediate state valid first. Fold temporary trial settings and
-reversals into the final implementation before promotion. Use the commit
-message to record the reason for the lasting change.
+reversals into the final implementation before promotion.
 
-Document the current behavior, reasons that affect maintenance, and procedures
-for configuring, using, or recovering the feature. Keep rollout narratives,
-one-time verification reports, and status snapshots in the owning topic or
-change history. Read exact versions and store paths from the selected flake.
+Separate change rationale from code rationale across commits, comments, and
+documentation:
+
+- **Commit messages (why the change was made):** record the transition
+  context—what problem or goal triggered the change, the primary evidence or
+  root cause, alternatives considered and why this trade-off was chosen, and
+  any verification boundaries or runtime preconditions.
+- **Code comments (why the code is written this way):** state timeless,
+  present-tense invariants at the point of maintenance—external constraints,
+  non-obvious contracts, escaping, ordering, or version traps, and what breaks
+  if the code is simplified or removed. Do not narrate diffs ("previously X,
+  now Y"), repeat syntax, or record rollout history in comments.
+- **Living docs and ADRs:** document current behavior, maintenance reasons,
+  procedures for configuring, using, or recovering the feature, and lasting
+  decisions with their revisit conditions. Keep rollout narratives, one-time
+  verification reports, and status snapshots in the owning topic or change
+  history. Read exact versions and store paths from the selected flake.
 
 Choose the smallest independently useful change. Before refactoring an apparent
 seam, check whether it is a genuine co-change invariant or coincidental
