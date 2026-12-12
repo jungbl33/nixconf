@@ -1486,7 +1486,7 @@ canonical file, then abandon or refine the JJ change.
   invariants in the narrowest concrete capability.
 - Apply DRY to values that must change together, not to things that merely look
   identical today. Unify shared internal protocols inside one subsystem
-  (`hosts/orion/secondbrain/contract.nix`, `home/desktop/theme/protocol.nix`),
+  (`hosts/orion/secondbrain/contract.nix`, `home/desktop/theme/default.nix`),
   but keep independent host manifests, hardware policies, and lifecycles
   separate even when their current values match.
 - Weigh the cost of removing friction before refactoring. Keep small explicit

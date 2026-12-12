@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import importlib.util
@@ -14,11 +15,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import IO, Any
 
 
 FRONTIER_ENTRY_RE = re.compile(r"^[A-Za-z0-9_.-]+:[0-9a-f]{64}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SUBPROCESS_TIMEOUT_SECONDS = 15.0
 PALETTE_KEYS = (
     "primary",
     "on_primary",
@@ -37,6 +40,12 @@ class ReceiptSnapshot:
     sha256: str
 
 
+@dataclass(frozen=True)
+class PendingApply:
+    before_receipt_identity: str
+    frontier: frozenset[str]
+
+
 def _is_schema_v1(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value == 1
 
@@ -52,20 +61,29 @@ def frontier_is_valid(value: object) -> bool:
     return value == sorted(set(value))
 
 
+def _validated_palette(value: object) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    palette: dict[str, str] = {}
+    for key in PALETTE_KEYS:
+        color = value.get(key)
+        if not isinstance(color, str) or HEX_COLOR_RE.fullmatch(color) is None:
+            return None
+        palette[key] = color
+    return palette
+
+
 def receipt_is_valid(document: object, inspector_sha256: str) -> bool:
+    if SHA256_RE.fullmatch(inspector_sha256) is None:
+        return False
     if not isinstance(document, dict):
         return False
     if not _is_schema_v1(document.get("schema")):
         return False
     if document.get("mode") not in ("dark", "light"):
         return False
-    palette = document.get("palette")
-    if not isinstance(palette, dict):
+    if _validated_palette(document.get("palette")) is None:
         return False
-    for key in PALETTE_KEYS:
-        color = palette.get(key)
-        if not isinstance(color, str) or HEX_COLOR_RE.fullmatch(color) is None:
-            return False
     if not frontier_is_valid(document.get("frontier")):
         return False
     return document.get("inspector_sha256") == inspector_sha256
@@ -76,6 +94,8 @@ def bootstrap_status_is_valid(
     inspector_sha256: str,
     expected_frontier: Sequence[str],
 ) -> bool:
+    if SHA256_RE.fullmatch(inspector_sha256) is None:
+        return False
     if not isinstance(document, dict):
         return False
     if not _is_schema_v1(document.get("schema")):
@@ -90,36 +110,42 @@ def bootstrap_status_is_valid(
     return document.get("frontier") == list(expected_frontier)
 
 
-def read_regular_file(path: Path) -> tuple[bytes, str] | None:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(path, flags)
-    except OSError:
-        return None
-    stream = None
+@contextlib.contextmanager
+def _open_regular_file(
+    path: Path,
+    flags: int,
+    stream_mode: str,
+    *,
+    encoding: str | None = None,
+) -> Iterator[tuple[IO[Any], os.stat_result]]:
+    descriptor = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
+    stream: IO[Any] | None = None
     try:
         file_stat = os.fstat(descriptor)
         if not stat.S_ISREG(file_stat.st_mode):
-            return None
-        stream = os.fdopen(descriptor, "rb")
+            raise OSError(f"Path is not a regular file: {path}")
+        stream = os.fdopen(descriptor, stream_mode, encoding=encoding)
         descriptor = -1
-        raw = stream.read()
-    except OSError:
-        return None
+        yield stream, file_stat
     finally:
         if stream is not None:
             stream.close()
         elif descriptor >= 0:
             os.close(descriptor)
+
+
+def read_regular_file(path: Path) -> tuple[bytes, str] | None:
+    try:
+        with _open_regular_file(path, os.O_RDONLY, "rb") as (stream, file_stat):
+            raw = stream.read()
+    except OSError:
+        return None
     identity = f"{file_stat.st_dev}:{file_stat.st_ino}:{file_stat.st_mtime_ns}:{file_stat.st_size}"
     return raw, identity
 
 
-def read_valid_receipt(
-    receipt_path: Path,
-    inspector_sha256: str,
-) -> ReceiptSnapshot | None:
-    loaded = read_regular_file(receipt_path)
+def read_json_regular_file(path: Path) -> tuple[dict[str, object], bytes, str] | None:
+    loaded = read_regular_file(path)
     if loaded is None:
         return None
     raw, identity = loaded
@@ -127,11 +153,26 @@ def read_valid_receipt(
         document = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
+    if not isinstance(document, dict):
+        return None
+    return document, raw, identity
+
+
+def read_valid_receipt(
+    receipt_path: Path,
+    inspector_sha256: str,
+) -> ReceiptSnapshot | None:
+    loaded = read_json_regular_file(receipt_path)
+    if loaded is None:
+        return None
+    document, raw, identity = loaded
     if not receipt_is_valid(document, inspector_sha256):
         return None
+    frontier = document["frontier"]
+    assert isinstance(frontier, list)
     return ReceiptSnapshot(
         identity=identity,
-        frontier=list(document["frontier"]),
+        frontier=list(frontier),
         sha256=hashlib.sha256(raw).hexdigest(),
     )
 
@@ -140,7 +181,12 @@ def atomic_write_bytes(target: Path, payload: bytes, prefix: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, staged_name = tempfile.mkstemp(prefix=prefix, dir=target.parent)
     try:
-        with os.fdopen(descriptor, "wb") as stream:
+        try:
+            stream = os.fdopen(descriptor, "wb")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with stream:
             stream.write(payload)
         os.replace(staged_name, target)
     except BaseException:
@@ -169,7 +215,7 @@ def load_frontier_inspector(
 
 
 def parse_community_ids(raw: str) -> list[str]:
-    return [item for item in raw.split(",") if item]
+    return list(dict.fromkeys(item for item in raw.split(",") if item))
 
 
 def sync_gtk_appearance(noctalia_bin: Path, gtk_apply_script: Path) -> None:
@@ -181,11 +227,16 @@ def sync_gtk_appearance(noctalia_bin: Path, gtk_apply_script: Path) -> None:
         capture_output=True,
         text=True,
         check=True,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
     mode = result.stdout.strip()
     if mode not in ("dark", "light"):
         raise RuntimeError(f"Noctalia returned an invalid resolved theme mode: {mode}")
-    subprocess.run(["bash", str(gtk_apply_script), mode], check=True)
+    subprocess.run(
+        ["bash", str(gtk_apply_script), mode],
+        check=True,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
+    )
 
 
 def publish_receipt(
@@ -197,22 +248,29 @@ def publish_receipt(
     community_ids: Sequence[str],
     frontier_fn: Callable[[Path, Sequence[str]], list[str]],
 ) -> None:
+    if SHA256_RE.fullmatch(inspector_sha256) is None:
+        raise ValueError(f"Invalid inspector sha256: {inspector_sha256}")
+
     cache_dir = state_dir / "community-templates"
     final_path = state_dir / "theme-apply-receipt.json"
     staged_path = state_dir / "theme-apply-receipt.json.next"
     status_path = state_dir / "theme-bootstrap-status.json"
 
     frontier = sorted(set(frontier_fn(cache_dir, community_ids)))
-    staged_loaded = read_regular_file(staged_path)
+    staged_loaded = read_json_regular_file(staged_path)
     if staged_loaded is None:
-        raise RuntimeError(f"Staged theme receipt is missing or not a regular file: {staged_path}")
-    staged_raw, _ = staged_loaded
-    staged_doc = json.loads(staged_raw)
-    if not isinstance(staged_doc, dict):
-        raise RuntimeError("Staged theme receipt must be a JSON object")
+        raise RuntimeError(f"Staged theme receipt is missing or invalid JSON object: {staged_path}")
+    staged_doc, _, _ = staged_loaded
 
-    published_doc = {
-        **staged_doc,
+    palette = _validated_palette(staged_doc.get("palette"))
+    mode = staged_doc.get("mode")
+    if not _is_schema_v1(staged_doc.get("schema")) or mode not in ("dark", "light") or palette is None:
+        raise RuntimeError("Rendered theme receipt failed schema validation")
+
+    published_doc: dict[str, object] = {
+        "schema": 1,
+        "mode": mode,
+        "palette": palette,
         "frontier": frontier,
         "inspector_sha256": inspector_sha256,
     }
@@ -238,16 +296,17 @@ def publish_receipt(
 
     # Keep an already-valid bootstrap proof correlated with later normal palette
     # receipts only while the exact cache frontier is unchanged.
-    status_loaded = read_regular_file(status_path)
+    status_loaded = read_json_regular_file(status_path)
     if status_loaded is None:
         return
-    status_raw, _ = status_loaded
-    try:
-        status_doc = json.loads(status_raw)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return
+    status_doc, _, _ = status_loaded
     if bootstrap_status_is_valid(status_doc, inspector_sha256, frontier):
-        updated_status = {**status_doc, "receipt_sha256": receipt_sha256}
+        updated_status = {
+            "schema": 1,
+            "frontier": frontier,
+            "inspector_sha256": inspector_sha256,
+            "receipt_sha256": receipt_sha256,
+        }
         atomic_write_bytes(
             status_path,
             encode_json(updated_status),
@@ -258,8 +317,8 @@ def publish_receipt(
 def ensure_bat_config(config_home: Path) -> None:
     bat_config = config_home / "bat" / "config"
     bat_mapping = f"--map-syntax={config_home / 'ghostty' / 'config'}:Ghostty Config"
-    bat_config.parent.mkdir(parents=True, exist_ok=True)
     try:
+        bat_config.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(
             bat_config,
             os.O_CREAT | os.O_EXCL | os.O_WRONLY,
@@ -293,30 +352,19 @@ def ensure_bat_config(config_home: Path) -> None:
         return
     if bat_mapping not in existing.splitlines():
         prefix = "\n" if existing and not existing.endswith("\n") else ""
-        flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = -1
-        stream = None
         try:
-            descriptor = os.open(bat_config, flags)
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                print(
-                    "Bat config is not a mutable regular file; its community hook may be degraded",
-                    file=sys.stderr,
-                )
-                return
-            stream = os.fdopen(descriptor, "w", encoding="utf-8")
-            descriptor = -1
-            stream.write(f"{prefix}{bat_mapping}\n")
+            with _open_regular_file(
+                bat_config,
+                os.O_WRONLY | os.O_APPEND,
+                "w",
+                encoding="utf-8",
+            ) as (stream, _):
+                stream.write(f"{prefix}{bat_mapping}\n")
         except OSError:
             print(
                 "Bat config could not be updated; its community hook may be degraded",
                 file=sys.stderr,
             )
-        finally:
-            if stream is not None:
-                stream.close()
-            elif descriptor >= 0:
-                os.close(descriptor)
 
 
 def ensure_fastfetch_config(config_home: Path) -> None:
@@ -331,13 +379,19 @@ def ensure_fastfetch_config(config_home: Path) -> None:
         return
     if fastfetch_config.exists():
         return
-    fastfetch_config.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, staged_name = tempfile.mkstemp(
-        prefix=".nixconf-fastfetch.",
-        dir=fastfetch_config.parent,
-    )
+    staged_name: str | None = None
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        fastfetch_config.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, staged_name = tempfile.mkstemp(
+            prefix=".nixconf-fastfetch.",
+            dir=fastfetch_config.parent,
+        )
+        try:
+            stream = os.fdopen(descriptor, "w", encoding="utf-8")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with stream:
             stream.write("{}\n")
         try:
             os.link(staged_name, fastfetch_config)
@@ -346,11 +400,17 @@ def ensure_fastfetch_config(config_home: Path) -> None:
                 "Fastfetch config appeared during initialization; preserving the existing path",
                 file=sys.stderr,
             )
+    except OSError:
+        print(
+            "Fastfetch config could not be initialized; only its community hook may be degraded",
+            file=sys.stderr,
+        )
     finally:
-        try:
-            os.unlink(staged_name)
-        except OSError:
-            pass
+        if staged_name is not None:
+            try:
+                os.unlink(staged_name)
+            except OSError:
+                pass
 
 
 def publish_bootstrap_status(
@@ -384,8 +444,9 @@ def run_noctalia_apply(noctalia_bin: Path) -> bool:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+            timeout=SUBPROCESS_TIMEOUT_SECONDS,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0
 
@@ -404,36 +465,33 @@ def run_bootstrap(
     ensure_bat_config(config_home)
     ensure_fastfetch_config(config_home)
 
+    unique_ids = list(dict.fromkeys(community_ids))
     cache_dir = state_dir / "community-templates"
     receipt_path = state_dir / "theme-apply-receipt.json"
     bootstrap_status_path = state_dir / "theme-bootstrap-status.json"
 
     completed_frontier: set[str] = set()
     missing_once_frontier: set[str] = set()
-    request_pending = False
-    pending_receipt_identity = ""
-    pending_current_frontier: frozenset[str] = frozenset()
+    pending_apply: PendingApply | None = None
     status_published_frontier: tuple[str, ...] | None = None
-    selected_count = len(community_ids)
+    selected_count = len(unique_ids)
     current_frontier_list: list[str] = []
     has_new_current_frontier = False
 
     for _ in range(max_attempts):
-        if request_pending:
+        if pending_apply is not None:
             published = read_valid_receipt(receipt_path, inspector_sha256)
-            if published is not None and published.identity != pending_receipt_identity:
+            if published is not None and published.identity != pending_apply.before_receipt_identity:
                 # Complete only generations that were current both when the request
                 # was sent and when the terminal receipt sampled cache state.
                 completed_frontier.update(
-                    pending_current_frontier.intersection(published.frontier)
+                    pending_apply.frontier.intersection(published.frontier)
                 )
-                request_pending = False
-                pending_receipt_identity = ""
-                pending_current_frontier = frozenset()
+                pending_apply = None
 
         try:
-            current_frontier_list = sorted(set(frontier_fn(cache_dir, community_ids)))
-        except Exception:
+            current_frontier_list = sorted(set(frontier_fn(cache_dir, unique_ids)))
+        except OSError:
             current_frontier_list = []
         current_set = frozenset(current_frontier_list)
 
@@ -452,18 +510,19 @@ def run_bootstrap(
 
         has_new_current_frontier = not current_set.issubset(completed_frontier)
 
-        if not request_pending and has_new_current_frontier:
+        if pending_apply is None and has_new_current_frontier:
             before = read_valid_receipt(receipt_path, inspector_sha256)
             before_identity = before.identity if before is not None else ""
             if apply_fn():
-                request_pending = True
-                pending_receipt_identity = before_identity
-                pending_current_frontier = current_set
+                pending_apply = PendingApply(
+                    before_receipt_identity=before_identity,
+                    frontier=current_set,
+                )
 
         current_key = tuple(current_frontier_list)
         if (
             len(current_frontier_list) == selected_count
-            and not request_pending
+            and pending_apply is None
             and not has_new_current_frontier
             and status_published_frontier != current_key
         ):
@@ -479,7 +538,7 @@ def run_bootstrap(
 
     if (
         len(current_frontier_list) != selected_count
-        or request_pending
+        or pending_apply is not None
         or has_new_current_frontier
     ):
         unready_count = selected_count - len(current_frontier_list)
@@ -491,6 +550,19 @@ def run_bootstrap(
     return 0
 
 
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return value
+
+
+def _sha256_arg(raw: str) -> str:
+    if SHA256_RE.fullmatch(raw) is None:
+        raise argparse.ArgumentTypeError("must be a 64-character lowercase hex SHA-256 digest")
+    return raw
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -500,7 +572,7 @@ def build_parser() -> argparse.ArgumentParser:
     publish_cmd.add_argument("--noctalia-bin", type=Path, required=True)
     publish_cmd.add_argument("--gtk-apply-script", type=Path, required=True)
     publish_cmd.add_argument("--inspector-path", type=Path, required=True)
-    publish_cmd.add_argument("--inspector-sha256", required=True)
+    publish_cmd.add_argument("--inspector-sha256", type=_sha256_arg, required=True)
     publish_cmd.add_argument("--community-ids", required=True)
 
     apply_cmd = subparsers.add_parser("apply-community")
@@ -508,16 +580,20 @@ def build_parser() -> argparse.ArgumentParser:
     apply_cmd.add_argument("--state-dir", type=Path, required=True)
     apply_cmd.add_argument("--noctalia-bin", type=Path, required=True)
     apply_cmd.add_argument("--inspector-path", type=Path, required=True)
-    apply_cmd.add_argument("--inspector-sha256", required=True)
+    apply_cmd.add_argument("--inspector-sha256", type=_sha256_arg, required=True)
     apply_cmd.add_argument("--community-ids", required=True)
-    apply_cmd.add_argument("--max-attempts", type=int, default=90)
+    apply_cmd.add_argument("--max-attempts", type=_positive_int, default=90)
 
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    frontier_fn = load_frontier_inspector(args.inspector_path)
+    try:
+        frontier_fn = load_frontier_inspector(args.inspector_path)
+    except (OSError, RuntimeError, ImportError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     community_ids = parse_community_ids(args.community_ids)
 
     if args.command == "publish-receipt":
@@ -530,7 +606,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 community_ids=community_ids,
                 frontier_fn=frontier_fn,
             )
-        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+        ) as exc:
             print(str(exc), file=sys.stderr)
             return 1
         return 0

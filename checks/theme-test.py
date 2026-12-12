@@ -77,7 +77,7 @@ class ThemeReceiptHookTests(unittest.TestCase):
             self.inspector_path.read_bytes()
         ).hexdigest()
 
-    def _prepare_fixture(self, root: Path) -> dict[str, Path]:
+    def _prepare_fixture(self, root: Path, *, mode: str = "dark") -> dict[str, Path]:
         state_home = root / "state"
         config_home = root / "config"
         noctalia_state = state_home / "noctalia"
@@ -100,7 +100,7 @@ class ThemeReceiptHookTests(unittest.TestCase):
         stub_noctalia.write_text(
             f"#!{self.runtime_shell}\n"
             f'printf \'%s\\n\' "$*" >> {json.dumps(str(mode_log))}\n'
-            "printf 'dark\\n'\n",
+            f"printf '{mode}\\n'\n",
             encoding="utf-8",
         )
         os.chmod(stub_noctalia, 0o700)
@@ -110,7 +110,7 @@ class ThemeReceiptHookTests(unittest.TestCase):
             json.dumps(
                 {
                     "schema": 1,
-                    "mode": "dark",
+                    "mode": mode,
                     "palette": _valid_palette(),
                 }
             ),
@@ -142,7 +142,7 @@ class ThemeReceiptHookTests(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory(prefix="theme-receipt-test-") as tmp:
-            paths = self._prepare_fixture(Path(tmp))
+            paths = self._prepare_fixture(Path(tmp), mode="dark")
             paths["status"].write_text(
                 json.dumps(
                     {
@@ -211,8 +211,8 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             Path(os.environ["THEME_RUNTIME_SCRIPT"]),
         )
 
-    def test_initializes_bat_and_fastfetch_without_clobbering(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="theme-init-test-") as tmp:
+    def test_ensure_bat_config_idempotent_and_private(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="theme-bat-init-") as tmp:
             config_home = Path(tmp) / "config"
             self.runtime.ensure_bat_config(config_home)
             self.runtime.ensure_bat_config(config_home)
@@ -226,6 +226,9 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             )
             self.assertEqual(stat.S_IMODE(bat_config.stat().st_mode), 0o600)
 
+    def test_ensure_fastfetch_config_creates_and_preserves_existing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="theme-fastfetch-init-") as tmp:
+            config_home = Path(tmp) / "config"
             self.runtime.ensure_fastfetch_config(config_home)
             fastfetch_config = config_home / "fastfetch" / "config.jsonc"
             self.assertEqual(fastfetch_config.read_text(encoding="utf-8"), "{}\n")
@@ -237,6 +240,8 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 '{"custom": true}\n',
             )
 
+    def test_ensure_configs_skip_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="theme-symlink-init-") as tmp:
             symlink_home = Path(tmp) / "symlink-config"
             (symlink_home / "bat").mkdir(parents=True)
             (symlink_home / "fastfetch").mkdir(parents=True)
@@ -249,6 +254,8 @@ class ApplyCommunityThemesTests(unittest.TestCase):
             self.assertTrue((symlink_home / "bat" / "config").is_symlink())
             self.assertTrue((symlink_home / "fastfetch" / "config.jsonc").is_symlink())
 
+    def test_ensure_bat_config_preserves_invalid_utf8(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="theme-utf8-init-") as tmp:
             invalid_utf8_home = Path(tmp) / "invalid-utf8-config"
             (invalid_utf8_home / "bat").mkdir(parents=True)
             (invalid_utf8_home / "bat" / "config").write_bytes(b"\xff\xfe")
@@ -257,6 +264,18 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                 (invalid_utf8_home / "bat" / "config").read_bytes(),
                 b"\xff\xfe",
             )
+
+    def test_ensure_fastfetch_config_tolerates_unwritable_parent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="theme-fastfetch-ro-") as tmp:
+            config_home = Path(tmp) / "config"
+            fastfetch_dir = config_home / "fastfetch"
+            fastfetch_dir.mkdir(parents=True)
+            fastfetch_dir.chmod(0o500)
+            try:
+                self.runtime.ensure_fastfetch_config(config_home)
+                self.assertFalse((fastfetch_dir / "config.jsonc").exists())
+            finally:
+                fastfetch_dir.chmod(0o700)
 
     def test_bootstrap_advances_receipt_tolerates_single_miss_and_prunes_after_two(
         self,
@@ -297,11 +316,9 @@ class ApplyCommunityThemesTests(unittest.TestCase):
                     inspector_sha256=inspector_sha,
                     frontier=snapshot,
                 )
-                self.runtime.atomic_write_bytes(
-                    receipt_path,
-                    self.runtime.encode_json(payload),
-                    prefix="receipt-test.",
-                )
+                staged = state_dir / f"receipt-test-{len(apply_calls)}.tmp"
+                staged.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+                os.replace(staged, receipt_path)
                 return True
 
             def sleep_fn(_seconds: float) -> None:
@@ -490,6 +507,15 @@ input_path = "theme.css"
 input_path_modes = { dark = "theme.css" }
 output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
 """,
+            "nul-byte": """\
+[catalog.fixture]
+name = "Fixture"
+category = "test"
+
+[templates.fixture]
+input_path = "theme\\u0000.css"
+output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+""",
             "unparsed-config-dir": """\
 [catalog.fixture]
 name = "Fixture"
@@ -513,6 +539,46 @@ post_hook = "bash '{{ config_dir }}/apply.sh' && echo '{{ config_dir }}/$var'"
                     self.assertFalse(state["rerender_ready"])
                     self.assertFalse(state["current"])
                     self.assertEqual(state["reason"], "manifest_invalid")
+
+    def test_symlinked_subdirectory_rejected(self) -> None:
+        manifest = """\
+[catalog.fixture]
+name = "Fixture"
+category = "test"
+
+[templates.fixture]
+input_path = "sub/theme.css"
+output_path = "$XDG_CONFIG_HOME/fixture/theme.css"
+"""
+        with tempfile.TemporaryDirectory(prefix="community-cache-symlink-dir-") as tmp:
+            root = Path(tmp)
+            cache_root = root / "cache"
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "theme.css").write_text(THEME_TEXT, encoding="utf-8")
+            fixture_dir = cache_root / "fixture"
+            fixture_dir.mkdir(parents=True)
+            (fixture_dir / "sub").symlink_to(outside)
+            files = [
+                {"name": "template.toml", "md5": _md5_hex(manifest)},
+                {"name": "sub/theme.css", "md5": _md5_hex(THEME_TEXT)},
+            ]
+            (cache_root / "catalog.json").write_text(
+                json.dumps([{"name": "fixture", "files": files}]),
+                encoding="utf-8",
+            )
+            (fixture_dir / "template.toml").write_text(manifest, encoding="utf-8")
+            (fixture_dir / ".noctalia-cache.json").write_text(
+                json.dumps({"files": {item["name"]: item["md5"] for item in files}}),
+                encoding="utf-8",
+            )
+
+            report = json.loads(self._run_inspector("--json", cache_root, "fixture"))
+            state = report["ids"][0]
+            self.assertFalse(state["rerender_ready"])
+            self.assertFalse(state["bytes_current"])
+            self.assertFalse(state["current"])
+            self.assertEqual(state["reason"], "manifest_dependency_missing")
 
 
 def main() -> int:

@@ -16,7 +16,7 @@
 | Helix 공통 편집 설정 / 그래픽 연결 | `apps/helix/base.nix` / `desktop.nix` |
 | Niri의 창 규칙·단축키·키보드 배치 | `desktop/niri.nix` |
 | Noctalia shell·lockscreen·startup 순서 | `desktop/noctalia.nix` |
-| 공통 theme 프로토콜·bootstrap worker·receipt·검증 | `desktop/theme/` (`protocol.nix`, `default.nix`) |
+| 공통 theme 프로토콜·bootstrap worker·receipt·검증 | `desktop/theme/default.nix` · `theme-runtime.py` |
 | GTK·Qt endpoint / 공통 모양·폰트 | `desktop/toolkits.nix` / `appearance.nix` |
 | 공통 언어 검사 / 설치 도구 | `language-policy.nix` / `common.nix` |
 | 프롬프트 문법 | `prompt-policy.nix` |
@@ -41,7 +41,7 @@ manifest에 직접 적는다.
 모양 맞추기를 위해 작은 단일 파일(예: `apps/btop.nix`)을 `base`/`desktop` 폴더로
 쪼개지 않으며, `ghostty.nix`의 1Password 환경변수처럼 옮겨 봐야 결합 방향만 뒤집히는
 2줄 중복이나 변경 빈도가 극히 낮은 값(`appearance` 이름과 패키지 분리)은 억지로
-추상화하지 않는다. 대신 반드시 함께 변해야 하는 내부 프로토콜(예: `desktop/theme/protocol.nix`)만
+추상화하지 않는다. 대신 반드시 함께 변해야 하는 내부 프로토콜(예: `desktop/theme/default.nix`)만
 한 소유자로 모은다.
 
 선언 파일에서 설정의 책임을 찾고, [구성 조회](../docs/inspection.md)에서 합쳐진 설정을 확인한다.
