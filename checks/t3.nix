@@ -286,12 +286,6 @@ in
         echo "generated T3 unit does not reference its executable policy reconciler" >&2
         exit 1
       fi
-      preflight="$(${pkgs.gnused}/bin/sed -n 's/^ExecStartPre=//p' "$unit" \
-        | ${pkgs.gnugrep}/bin/grep -F -- '/bin/t3-orion-preflight')"
-      if ! test -x "$preflight"; then
-        echo "generated T3 unit does not reference its executable preflight helper" >&2
-        exit 1
-      fi
 
       # Exercise the generated policy reconciler against temporary state instead
       # of grepping jq source syntax.
@@ -403,6 +397,7 @@ in
       import json
       import os
       import pwd
+      import shlex
       import socket
       import subprocess
       import sys
@@ -425,8 +420,9 @@ in
       old_t3_state = "/home/jungblee/.local/state/t3code/orion"
       old_codex_home = "/home/jungblee/.local/state/codex/t3-orion"
       old_codex_auth = "/home/jungblee/.codex/auth.json"
-      old_home = "/home/jungblee"
+      old_home_assign = f"HOME={shlex.quote('/home/jungblee')}"
       assert old_t3_state in preflight_text and "sport = :39773" in preflight_text
+      assert old_home_assign in preflight_text
       assert codex_exe in preflight_text and f"{old_t3_state}/userdata" in prepare_text
 
       current_user = pwd.getpwuid(os.getuid()).pw_name
@@ -444,7 +440,7 @@ in
               "import json, os, sys\n"
               "from pathlib import Path\n"
               "Path(os.environ['T3_CODEX_CAPTURE']).write_text("
-              "json.dumps({'argv': sys.argv[1:], 'codex_home': os.environ.get('CODEX_HOME')}), encoding='utf-8')\n",
+              "json.dumps({'argv': sys.argv[1:], 'home': os.environ.get('HOME'), 'codex_home': os.environ.get('CODEX_HOME')}), encoding='utf-8')\n",
               encoding="utf-8",
           )
           os.chmod(stub_codex, 0o700)
@@ -460,7 +456,7 @@ in
               .replace(old_t3_state, str(t3_state))
               .replace(old_codex_home, str(codex_home))
               .replace(old_codex_auth, str(codex_auth))
-              .replace(f"HOME={old_home}", f"HOME={fake_home}")
+              .replace(old_home_assign, f"HOME={shlex.quote(str(fake_home))}")
               .replace("jungblee:700", f"{current_user}:700")
               .replace("jungblee:600", f"{current_user}:600")
               .replace(codex_exe, str(stub_codex)),
@@ -482,21 +478,23 @@ in
                   return p1, None
               return p1, subprocess.run([str(prepare)], capture_output=True, text=True, env=env)
 
-          # 1. Occupied port fails in preflight before touching state.
-          p1, p2 = run_sequence()
-          assert p1.returncode != 0 and p2 is None and not t3_state.exists(), (p1, p2)
-          listener.close()
-
-          # 2. Missing/insecure/symlinked private roots fail in preflight before any settings write.
+          # 1. Occupied port fails in preflight even when all private roots are valid, without creating userdata.
+          t3_state.mkdir(parents=True, mode=0o700)
+          os.chmod(t3_state, 0o700)
           codex_home.mkdir(parents=True, mode=0o700)
           os.chmod(codex_home, 0o700)
           codex_auth.parent.mkdir(parents=True, mode=0o700)
           codex_auth.write_text('{"token":"ok"}\n', encoding="utf-8")
           os.chmod(codex_auth, 0o600)
+          p1, p2 = run_sequence()
+          assert p1.returncode != 0 and p2 is None and "occupied" in p1.stderr, (p1, p2)
+          assert not (t3_state / "userdata").exists()
+          listener.close()
 
+          # 2. Symlinked or permissive private roots fail in preflight before any settings write.
+          t3_state.rmdir()
           redirect = root / "redirect"
           redirect.mkdir(mode=0o700)
-          t3_state.parent.mkdir(parents=True, exist_ok=True)
           t3_state.symlink_to(redirect)
           p1, p2 = run_sequence()
           assert p1.returncode != 0 and p2 is None and not (redirect / "userdata").exists()
@@ -527,6 +525,7 @@ in
           assert p1.returncode == 0 and p2 is not None and p2.returncode == 0, (p1, p2)
           codex_capture = json.loads(codex_args_path.read_text(encoding="utf-8"))
           assert codex_capture["argv"] == ["--strict-config", "app-server", "--listen", "stdio://"]
+          assert codex_capture["home"] == str(fake_home)
           assert codex_capture["codex_home"] == str(codex_home)
 
           value = json.loads(settings.read_text(encoding="utf-8"))

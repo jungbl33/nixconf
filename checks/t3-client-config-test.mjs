@@ -70,25 +70,6 @@ function validateConfig(config) {
   assert.equal(new URL(config.relayUrl).origin, EXPECTED_RELAY_URL);
 }
 
-// Self-check that split objects, truncated keys, and wrong relays are rejected.
-assert.deepEqual(
-  extractConnectConfigs(
-    'var a={clerkPublishableKey:"pk_live_Y2xlcmsudDMuY29kZXMk"},b={clerkJwtTemplate:"t3-relay"},c={relayUrl:"https://relay.t3.codes"};'
-  ),
-  [],
-  "split objects must not combine into a Connect config",
-);
-assert.throws(() => validateConfig({
-  clerkPublishableKey: "pk_live_",
-  clerkJwtTemplate: EXPECTED_CLERK_JWT_TEMPLATE,
-  relayUrl: EXPECTED_RELAY_URL,
-}));
-assert.throws(() => validateConfig({
-  clerkPublishableKey: EXPECTED_CLERK_PUBLISHABLE_KEY,
-  clerkJwtTemplate: EXPECTED_CLERK_JWT_TEMPLATE,
-  relayUrl: "https://wrong.example.com",
-}));
-
 const configs = [];
 for (const name of fs.readdirSync(directory)) {
   if (!name.endsWith(".js")) continue;

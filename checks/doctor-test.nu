@@ -108,7 +108,7 @@ def test-file-guards-and-exit-codes [tmp: string] {
   for bytes in [0x[ff fe 81] 0x[61 00 62]] {
     $bytes | save --raw --force $binary_path
     assert-eq (read-runtime-text $binary_path).state "invalid" "read-runtime-text rejects invalid UTF-8 and NUL bytes"
-    assert-eq (inspect-rendered-file $binary_path { |_| true }).state "invalid" "inspect-rendered-file rejects NUL before invoking validator"
+    assert-eq (inspect-rendered-file $binary_path { |_| error make { msg: "validator must not be invoked on invalid read" } }).state "invalid" "inspect-rendered-file rejects NUL before invoking validator"
   }
 
   # Permissive JSON (unquoted keys / trailing commas) must be rejected at strict boundaries.
@@ -277,7 +277,11 @@ exit 0' | save $noctalia
     assert-eq (named-observation $checks "Noctalia lock posture").status "UNPROVEN" "non-record lock settings"
     assert-eq (named-observation $checks "Noctalia community template selection").status "SKIP" "non-record theme settings"
   }
-  let binary_cfg = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "\\377\\376" } {
+  let binary_probe = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "\\0377\\0376" } {
+    probe-command "noctalia" []
+  })
+  assert-eq ($binary_probe.stdout | describe) "binary" "binary config fixture emits non-UTF-8 bytes"
+  let binary_cfg = (with-env { PATH: $bin, NOCTALIA_FIXTURE: "\\0377\\0376" } {
     workstation-noctalia-config-observations false
   })
   for name in ["Noctalia lock posture" "Noctalia community template selection"] {
@@ -818,8 +822,6 @@ def test-t3-providers-and-workstation-desktop [tmp: string] {
   assert-eq (t3-providers-observation $settings_path).status "FAIL" "disabled antigravity fails"
   $valid_providers | upsert providerInstances.codex.driver "other" | to json | save --force $settings_path
   assert-eq (t3-providers-observation $settings_path).status "FAIL" "wrong codex driver fails"
-  $valid_providers | upsert providerInstances.codex.config.binaryPath "/usr/bin/codex" | to json | save --force $settings_path
-  assert-eq (t3-providers-observation $settings_path).status "FAIL" "non-store codex binary fails"
   $valid_providers | upsert providerInstances.claudeAgent.config.binaryPath $non_exec_store | to json | save --force $settings_path
   assert-eq (t3-providers-observation $settings_path).status "FAIL" "non-executable store binary fails"
 

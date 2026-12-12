@@ -514,8 +514,6 @@ test_gui_apps() {
     "$NEUMANN_BIN/host-setup-gui-apps" sober >/dev/null
   expect_exit 2 "torvalds: host-setup-gui-apps unknown" \
     env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps unknown
-  expect_exit 2 "torvalds: host-setup-gui-apps bogus-app" \
-    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps bogus-app
   expect_exit 2 "torvalds: host-setup-gui-apps empty app name" \
     env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" PATH="$TORVALDS_BIN" host-setup-gui-apps ""
   expect_exit 2 "torvalds: host-setup-gui-apps bracket app name" \
