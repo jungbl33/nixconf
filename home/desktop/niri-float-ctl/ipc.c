@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <jansson.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,45 +57,6 @@ bool id_list_push(id_list_t *list, uint64_t id) {
 void id_list_remove(id_list_t *list, uint64_t id) {
     for (size_t i = 0; i < list->len; i++) {
         if (list->items[i] == id) {
-            if (i + 1 < list->len) {
-                memmove(&list->items[i], &list->items[i + 1], (list->len - i - 1) * sizeof(list->items[0]));
-            }
-            list->len--;
-            return;
-        }
-    }
-}
-
-void parked_list_free(parked_list_t *list) {
-    free(list->items);
-    list->items = NULL;
-    list->len = 0;
-    list->cap = 0;
-}
-
-bool parked_list_set(parked_list_t *list, uint64_t id, uint64_t ws_id) {
-    for (size_t i = 0; i < list->len; i++) {
-        if (list->items[i].id == id) {
-            list->items[i].ws_id = ws_id;
-            return true;
-        }
-    }
-    if (list->len == list->cap) {
-        size_t next_cap = list->cap ? list->cap * 2 : 16;
-        parked_entry_t *next = realloc(list->items, next_cap * sizeof(parked_entry_t));
-        if (!next) {
-            return false;
-        }
-        list->items = next;
-        list->cap = next_cap;
-    }
-    list->items[list->len++] = (parked_entry_t){.id = id, .ws_id = ws_id};
-    return true;
-}
-
-void parked_list_remove(parked_list_t *list, uint64_t id) {
-    for (size_t i = 0; i < list->len; i++) {
-        if (list->items[i].id == id) {
             if (i + 1 < list->len) {
                 memmove(&list->items[i], &list->items[i + 1], (list->len - i - 1) * sizeof(list->items[0]));
             }
@@ -196,11 +158,14 @@ static int connect_unix_socket(const char *path, int timeout_sec) {
 static bool write_all(int fd, const char *buf, size_t len) {
     size_t sent = 0;
     while (sent < len) {
-        ssize_t n = write(fd, buf + sent, len - sent);
+        ssize_t n = send(fd, buf + sent, len - sent, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
             }
+            return false;
+        }
+        if (n == 0) {
             return false;
         }
         sent += (size_t)n;
@@ -230,7 +195,7 @@ static char *conn_read_line(niri_conn_t *c) {
         if (c->len >= MAX_LINE) {
             return NULL;
         }
-        if (c->cap - c->len < 4096) {
+        if (c->cap < MAX_LINE && c->cap - c->len < 4096) {
             size_t next_cap = c->cap ? c->cap * 2 : 8192;
             if (next_cap > MAX_LINE) {
                 next_cap = MAX_LINE;
@@ -506,7 +471,7 @@ dims_t niri_query_focused_output_size(niri_conn_t *c) {
     if (json_is_object(logical)) {
         double lw = json_number_value(json_object_get(logical, "width"));
         double lh = json_number_value(json_object_get(logical, "height"));
-        if (lw > 0.0 && lh > 0.0) {
+        if (isfinite(lw) && isfinite(lh) && lw > 0.0 && lh > 0.0 && lw <= 32768.0 && lh <= 32768.0) {
             out.w = lw;
             out.h = lh;
         }
@@ -559,27 +524,31 @@ bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta) {
     return niri_action(c, cmd);
 }
 
-void niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct) {
+bool niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct) {
     char cmd[256];
-    snprintf(
+    int n = snprintf(
         cmd,
         sizeof(cmd),
         "{\"Action\":{\"SetWindowWidth\":{\"id\":%llu,\"change\":{\"SetProportion\":%.3f}}}}",
         (unsigned long long)win_id,
         size_pct.w
     );
-    (void)niri_action(c, cmd);
+    if (n <= 0 || (size_t)n >= sizeof(cmd) || !niri_action(c, cmd)) {
+        return false;
+    }
 
-    snprintf(
+    n = snprintf(
         cmd,
         sizeof(cmd),
         "{\"Action\":{\"SetWindowHeight\":{\"id\":%llu,\"change\":{\"SetProportion\":%.3f}}}}",
         (unsigned long long)win_id,
         size_pct.h
     );
-    (void)niri_action(c, cmd);
+    if (n <= 0 || (size_t)n >= sizeof(cmd) || !niri_action(c, cmd)) {
+        return false;
+    }
 
-    snprintf(
+    n = snprintf(
         cmd,
         sizeof(cmd),
         "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"SetProportion\":%.3f},\"y\":{\"SetProportion\":%.3f}}}}",
@@ -587,40 +556,43 @@ void niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pc
         pos_pct.x,
         pos_pct.y
     );
-    (void)niri_action(c, cmd);
+    if (n <= 0 || (size_t)n >= sizeof(cmd)) {
+        return false;
+    }
+    return niri_action(c, cmd);
 }
 
 /* --- Nirius IPC --- */
 
-static bool nirius_request(const char *sock_path, const char *json_payload, char **ok_text_out) {
+static nirius_status_t nirius_request(const char *sock_path, const char *json_payload, char **ok_text_out) {
     if (ok_text_out) {
         *ok_text_out = NULL;
     }
     int fd = connect_unix_socket(sock_path, 1);
     if (fd < 0) {
-        return false;
+        return NIRIUS_UNAVAILABLE;
     }
     if (!write_all(fd, json_payload, strlen(json_payload))) {
         close(fd);
-        return false;
+        return NIRIUS_ERR;
     }
     (void)shutdown(fd, SHUT_WR);
     char *raw = read_until_eof(fd);
     close(fd);
     if (!raw) {
-        return false;
+        return NIRIUS_ERR;
     }
 
     json_error_t jerr;
     json_t *root = json_loads(raw, 0, &jerr);
     free(raw);
     if (!root) {
-        return false;
+        return NIRIUS_ERR;
     }
     json_t *ok_val = json_object_get(root, "Ok");
     if (!ok_val || !json_is_string(ok_val)) {
         json_decref(root);
-        return false;
+        return NIRIUS_ERR;
     }
     if (ok_text_out) {
         const char *s = json_string_value(ok_val);
@@ -628,12 +600,12 @@ static bool nirius_request(const char *sock_path, const char *json_payload, char
         *ok_text_out = malloc(slen + 1);
         if (!*ok_text_out) {
             json_decref(root);
-            return false;
+            return NIRIUS_ERR;
         }
         memcpy(*ok_text_out, s, slen + 1);
     }
     json_decref(root);
-    return true;
+    return NIRIUS_OK;
 }
 
 bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move) {
@@ -649,7 +621,7 @@ bool nirius_toggle_id(const char *sock_path, uint64_t id, bool no_move) {
     if (n <= 0 || (size_t)n >= sizeof(payload)) {
         return false;
     }
-    return nirius_request(sock_path, payload, NULL);
+    return nirius_request(sock_path, payload, NULL) == NIRIUS_OK;
 }
 
 bool nirius_scratchpad_remove(const char *sock_path, uint64_t id) {
@@ -663,13 +635,14 @@ bool nirius_scratchpad_remove(const char *sock_path, uint64_t id) {
     if (n <= 0 || (size_t)n >= sizeof(payload)) {
         return false;
     }
-    return nirius_request(sock_path, payload, NULL);
+    return nirius_request(sock_path, payload, NULL) == NIRIUS_OK;
 }
 
-bool nirius_list_scratchpad(const char *sock_path, id_list_t *ids_out) {
+nirius_status_t nirius_list_scratchpad(const char *sock_path, id_list_t *ids_out) {
     char *text = NULL;
-    if (!nirius_request(sock_path, "\"ListScratchpad\"", &text)) {
-        return false;
+    nirius_status_t st = nirius_request(sock_path, "\"ListScratchpad\"", &text);
+    if (st != NIRIUS_OK) {
+        return st;
     }
 
     const char *p = text;
@@ -685,15 +658,15 @@ bool nirius_list_scratchpad(const char *sock_path, id_list_t *ids_out) {
         p = nl ? nl + 1 : NULL;
     }
     free(text);
-    return true;
+    return NIRIUS_OK;
 }
 
 bool nirius_scratchpad_hide_all(const char *sock_path) {
-    return nirius_request(sock_path, "\"ScratchpadHideAll\"", NULL);
+    return nirius_request(sock_path, "\"ScratchpadHideAll\"", NULL) == NIRIUS_OK;
 }
 
 bool nirius_scratchpad_show_all(const char *sock_path) {
-    return nirius_request(sock_path, "\"ScratchpadShowAll\"", NULL);
+    return nirius_request(sock_path, "\"ScratchpadShowAll\"", NULL) == NIRIUS_OK;
 }
 
 bool nirius_float_park(const char *sock_path, uint64_t home_ws_id, const id_list_t *ids) {
@@ -718,15 +691,27 @@ bool nirius_float_park(const char *sock_path, uint64_t home_ws_id, const id_list
             return false;
         }
     }
-    json_object_set_new(inner, "home_ws_id", jhome);
-    json_object_set_new(inner, "ids", arr);
-    json_object_set_new(root, "FloatPark", inner);
+    if (json_object_set_new(inner, "home_ws_id", jhome) != 0) {
+        json_decref(arr);
+        json_decref(inner);
+        json_decref(root);
+        return false;
+    }
+    if (json_object_set_new(inner, "ids", arr) != 0) {
+        json_decref(inner);
+        json_decref(root);
+        return false;
+    }
+    if (json_object_set_new(root, "FloatPark", inner) != 0) {
+        json_decref(root);
+        return false;
+    }
     char *payload = json_dumps(root, JSON_COMPACT);
     json_decref(root);
     if (!payload) {
         return false;
     }
-    bool ok = nirius_request(sock_path, payload, NULL);
+    bool ok = nirius_request(sock_path, payload, NULL) == NIRIUS_OK;
     free(payload);
     return ok;
 }
@@ -742,5 +727,5 @@ bool nirius_float_restore(const char *sock_path, uint64_t ws_id) {
     if (n <= 0 || (size_t)n >= sizeof(payload)) {
         return false;
     }
-    return nirius_request(sock_path, payload, NULL);
+    return nirius_request(sock_path, payload, NULL) == NIRIUS_OK;
 }

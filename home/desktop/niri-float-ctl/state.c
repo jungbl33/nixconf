@@ -2,6 +2,7 @@
 
 #include "state.h"
 
+#include <errno.h>
 #include <jansson.h>
 #include <limits.h>
 #include <stdio.h>
@@ -9,6 +10,45 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+void parked_list_free(parked_list_t *list) {
+    free(list->items);
+    list->items = NULL;
+    list->len = 0;
+    list->cap = 0;
+}
+
+bool parked_list_set(parked_list_t *list, uint64_t id, uint64_t ws_id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i].id == id) {
+            list->items[i].ws_id = ws_id;
+            return true;
+        }
+    }
+    if (list->len == list->cap) {
+        size_t next_cap = list->cap ? list->cap * 2 : 16;
+        parked_entry_t *next = realloc(list->items, next_cap * sizeof(parked_entry_t));
+        if (!next) {
+            return false;
+        }
+        list->items = next;
+        list->cap = next_cap;
+    }
+    list->items[list->len++] = (parked_entry_t){.id = id, .ws_id = ws_id};
+    return true;
+}
+
+void parked_list_remove(parked_list_t *list, uint64_t id) {
+    for (size_t i = 0; i < list->len; i++) {
+        if (list->items[i].id == id) {
+            if (i + 1 < list->len) {
+                memmove(&list->items[i], &list->items[i + 1], (list->len - i - 1) * sizeof(list->items[0]));
+            }
+            list->len--;
+            return;
+        }
+    }
+}
 
 static void load_id_array(json_t *obj, const char *key, id_list_t *out) {
     json_t *arr = json_object_get(obj, key);
@@ -96,8 +136,17 @@ static json_t *build_pruned_parked_array(const parked_list_t *src, const win_lis
                 json_decref(arr);
                 return NULL;
             }
-            json_object_set_new(entry, "id", jid);
-            json_object_set_new(entry, "ws", jws);
+            if (json_object_set_new(entry, "id", jid) != 0) {
+                json_decref(jws);
+                json_decref(entry);
+                json_decref(arr);
+                return NULL;
+            }
+            if (json_object_set_new(entry, "ws", jws) != 0) {
+                json_decref(entry);
+                json_decref(arr);
+                return NULL;
+            }
             if (json_array_append_new(arr, entry) != 0) {
                 json_decref(arr);
                 return NULL;
@@ -107,11 +156,12 @@ static json_t *build_pruned_parked_array(const parked_list_t *src, const win_lis
     return arr;
 }
 
-void local_state_save(const char *path, const local_state_t *st, const win_list_t *live_wins) {
+bool local_state_save(const char *path, const local_state_t *st, const win_list_t *live_wins) {
     char tmp_path[PATH_MAX];
     int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", path);
     if (n <= 0 || (size_t)n >= sizeof(tmp_path)) {
-        return;
+        fprintf(stderr, "niri-float-ctl: state path too long: %s\n", path);
+        return false;
     }
 
     json_t *root = json_object();
@@ -123,37 +173,54 @@ void local_state_save(const char *path, const local_state_t *st, const win_list_
         if (jfloated) json_decref(jfloated);
         if (jhidden) json_decref(jhidden);
         if (jparked) json_decref(jparked);
-        return;
+        return false;
     }
 
-    json_object_set_new(root, "floated_ids", jfloated);
-    json_object_set_new(root, "hidden_ids", jhidden);
-    json_object_set_new(root, "parked_floats", jparked);
+    if (json_object_set_new(root, "floated_ids", jfloated) != 0) {
+        json_decref(jhidden);
+        json_decref(jparked);
+        json_decref(root);
+        return false;
+    }
+    if (json_object_set_new(root, "hidden_ids", jhidden) != 0) {
+        json_decref(jparked);
+        json_decref(root);
+        return false;
+    }
+    if (json_object_set_new(root, "parked_floats", jparked) != 0) {
+        json_decref(root);
+        return false;
+    }
 
     int fd = mkstemp(tmp_path);
     if (fd < 0) {
+        fprintf(stderr, "niri-float-ctl: failed to stage state file %s: %s\n", path, strerror(errno));
         json_decref(root);
-        return;
+        return false;
     }
     (void)fchmod(fd, 0600);
     FILE *fp = fdopen(fd, "w");
     if (!fp) {
+        fprintf(stderr, "niri-float-ctl: failed to open staged state file: %s\n", strerror(errno));
         close(fd);
         (void)unlink(tmp_path);
         json_decref(root);
-        return;
+        return false;
     }
 
     int rc = json_dumpf(root, fp, JSON_COMPACT);
     int close_rc = fclose(fp);
     json_decref(root);
     if (rc == 0 && close_rc == 0) {
-        if (rename(tmp_path, path) != 0) {
-            (void)unlink(tmp_path);
+        if (rename(tmp_path, path) == 0) {
+            return true;
         }
+        fprintf(stderr, "niri-float-ctl: failed to commit state file %s: %s\n", path, strerror(errno));
     } else {
-        (void)unlink(tmp_path);
+        fprintf(stderr, "niri-float-ctl: failed to write state file %s\n", path);
     }
+    (void)unlink(tmp_path);
+    return false;
 }
 
 void local_state_free(local_state_t *st) {

@@ -32,6 +32,7 @@ class MockDesktop:
         self.hidden_scratchpad_ids = set()
         self.parked_floats = {}
         self.fail_rpc = False
+        self.fail_list_rpc = False
         self.state = {
             "output_w": 1920.0,
             "output_h": 1080.0,
@@ -74,6 +75,7 @@ class MockDesktop:
         hidden_scratchpad_ids=None,
         parked_floats=None,
         fail_rpc=False,
+        fail_list_rpc=False,
     ):
         self.niri_reqs.clear()
         self.nirius_reqs.clear()
@@ -81,6 +83,7 @@ class MockDesktop:
         self.hidden_scratchpad_ids = set(hidden_scratchpad_ids or ())
         self.parked_floats = dict(parked_floats or {})
         self.fail_rpc = fail_rpc
+        self.fail_list_rpc = fail_list_rpc
         self.state["workspaces"] = list(
             workspaces
             if workspaces is not None
@@ -109,6 +112,24 @@ class MockDesktop:
         w = self._win(wid)
         w["layout"]["tile_pos_in_workspace_view"] = list(pos)
         w["restored_pos"] = list(pos)
+
+    def workspace_of(self, wid):
+        return self._win(wid)["workspace_id"]
+
+    def is_focused(self, wid):
+        return bool(self._win(wid)["is_focused"])
+
+    def is_floating(self, wid):
+        return bool(self._win(wid)["is_floating"])
+
+    def set_floating(self, wid, floating, *, restored_pos=None):
+        w = self._win(wid)
+        w["is_floating"] = floating
+        if restored_pos is not None:
+            w["restored_pos"] = list(restored_pos)
+
+    def remove_workspace(self, ws_id):
+        self.state["workspaces"] = [ws for ws in self.state["workspaces"] if ws["id"] != ws_id]
 
     def niri_actions(self):
         return [r["Action"] for r in self.niri_reqs if isinstance(r, dict) and "Action" in r]
@@ -233,6 +254,8 @@ class MockDesktop:
     def _handle_nirius_cmd(self, cmd):
         self.nirius_reqs.append(cmd)
         if cmd == "ListScratchpad":
+            if self.fail_list_rpc:
+                return {"Err": "simulated nirius list rpc failure"}
             text = "\n".join(
                 f'id: {i}, app-id: Some("app"), title: Some("t"), on workspace: Some(1)'
                 for i in self.scratchpad_ids
@@ -437,9 +460,7 @@ class NiriFloatCtlTests(unittest.TestCase):
         ])
         self.assertEqual(run_ctl(["float"], self.env).returncode, 0)
 
-        w10 = self.desk._win(10)
-        w10["is_floating"] = False
-        w10["restored_pos"] = list(peer_pos)
+        self.desk.set_floating(10, False, restored_pos=peer_pos)
         self.desk.niri_reqs.clear()
 
         res = run_ctl(["float"], self.env)
@@ -474,8 +495,8 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.desk.scratchpad_ids, [])
         self.assertEqual(self.desk.niri_actions(), [])
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 1)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(self.desk.workspace_of(20), 1)
 
     def test_scratchpad_toggle_enrolls_tiled_and_floating_windows(self):
         self.reset_case([
@@ -487,14 +508,14 @@ class NiriFloatCtlTests(unittest.TestCase):
         res_a = run_ctl(["scratchpad-toggle"], self.env)
         self.assertEqual(res_a.returncode, 0, res_a.stderr)
         self.assertEqual(self.desk.scratchpad_ids, [40])
-        self.assertTrue(self.desk._win(40)["is_floating"])
-        self.assertEqual(self.desk._win(40)["workspace_id"], 9)
-        self.assertTrue(self.desk._win(30)["is_focused"])
+        self.assertTrue(self.desk.is_floating(40))
+        self.assertEqual(self.desk.workspace_of(40), 9)
+        self.assertTrue(self.desk.is_focused(30))
         acts_a = self.desk.niri_action_names()
         self.assertIn("SetWindowWidth", acts_a)
         self.assertIn("SetWindowHeight", acts_a)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 1)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(self.desk.workspace_of(20), 1)
 
         self.desk.focus_window(20)
         self.desk.niri_reqs.clear()
@@ -504,9 +525,9 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.assertNotIn("SetWindowWidth", acts_b)
         self.assertNotIn("SetWindowHeight", acts_b)
         self.assertEqual(self.desk.scratchpad_ids, [40, 20])
-        self.assertEqual(self.desk._win(20)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertTrue(self.desk._win(30)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(20), 9)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertTrue(self.desk.is_focused(30))
 
     def test_scratchpad_hide_cycles_deoverlaps_and_focuses_tiling(self):
         pos10 = [300.0, 150.0]
@@ -525,19 +546,19 @@ class NiriFloatCtlTests(unittest.TestCase):
         )
         res_hide = run_ctl(["scratchpad-hide"], self.env)
         self.assertEqual(res_hide.returncode, 0, res_hide.stderr)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(11)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(12)["workspace_id"], 1)
-        self.assertTrue(self.desk._win(10)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(40), 9)
+        self.assertEqual(self.desk.workspace_of(20), 9)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(self.desk.workspace_of(11), 1)
+        self.assertEqual(self.desk.workspace_of(12), 1)
+        self.assertTrue(self.desk.is_focused(10))
 
         self.desk.set_pos(20, pos10)
         self.desk.set_pos(40, pos10)
         res_show = run_ctl(["scratchpad-hide"], self.env)
         self.assertEqual(res_show.returncode, 0, res_show.stderr)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 1)
+        self.assertEqual(self.desk.workspace_of(20), 1)
+        self.assertEqual(self.desk.workspace_of(40), 1)
         self.assertEqual(self.desk.pos(10), pos10)
         self.assertEqual(self.desk.pos(11), pos11)
         p20, p40 = self.desk.pos(20), self.desk.pos(40)
@@ -549,7 +570,7 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.desk.focus_window(40)
         res_refocus = run_ctl(["scratchpad-hide"], self.env)
         self.assertEqual(res_refocus.returncode, 0, res_refocus.stderr)
-        self.assertTrue(self.desk._win(30)["is_focused"])
+        self.assertTrue(self.desk.is_focused(30))
 
     def test_scratchpad_toggle_releases_visible_scratchpad(self):
         self.reset_case(
@@ -564,13 +585,13 @@ class NiriFloatCtlTests(unittest.TestCase):
         res = run_ctl(["scratchpad-toggle"], self.env)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.desk.scratchpad_ids, [20])
-        self.assertEqual(self.desk._win(40)["workspace_id"], 1)
-        self.assertTrue(self.desk._win(40)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(40), 1)
+        self.assertTrue(self.desk.is_focused(40))
 
         self.assertEqual(run_ctl(["scratchpad-hide"], self.env).returncode, 0)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
+        self.assertEqual(self.desk.workspace_of(20), 9)
+        self.assertEqual(self.desk.workspace_of(40), 1)
+        self.assertEqual(self.desk.workspace_of(10), 1)
 
     def test_scratchpad_hide_prunes_retiled_scratchpad_window(self):
         self.reset_case(
@@ -587,8 +608,8 @@ class NiriFloatCtlTests(unittest.TestCase):
             any(isinstance(req, dict) and "ScratchpadToggle" in req for req in self.desk.nirius_reqs),
             self.desk.nirius_reqs,
         )
-        self.assertEqual(self.desk._win(20)["workspace_id"], 2)
-        self.assertTrue(self.desk._win(30)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(20), 2)
+        self.assertTrue(self.desk.is_focused(30))
 
     def test_scratchpad_fallback_without_niriusd(self):
         overlap = [300.0, 150.0]
@@ -599,33 +620,33 @@ class NiriFloatCtlTests(unittest.TestCase):
             make_win(40, floating=True, pos=[500.0, 260.0]),
         ])
         self.assertEqual(run_ctl(["scratchpad-toggle"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 1)
-        self.assertTrue(self.desk._win(30)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(20), 9)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(self.desk.workspace_of(40), 1)
+        self.assertTrue(self.desk.is_focused(30))
 
         self.assertEqual(run_ctl(["scratchpad-hide"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 1)
-        self.assertTrue(self.desk._win(20)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(20), 1)
+        self.assertTrue(self.desk.is_focused(20))
         self.assertFalse(collides(self.desk.pos(20), overlap))
 
         self.assertEqual(run_ctl(["scratchpad-hide"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 1)
-        self.assertTrue(self.desk._win(30)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(20), 9)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(self.desk.workspace_of(40), 1)
+        self.assertTrue(self.desk.is_focused(30))
 
         self.assertEqual(run_ctl(["scratchpad-hide"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 1)
-        self.assertTrue(self.desk._win(20)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(20), 1)
+        self.assertTrue(self.desk.is_focused(20))
         self.assertEqual(run_ctl(["scratchpad-toggle"], self.no_nirius_env).returncode, 0)
         self.assertEqual(run_ctl(["scratchpad-hide"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
+        self.assertEqual(self.desk.workspace_of(20), 1)
+        self.assertEqual(self.desk.workspace_of(10), 1)
 
-        # Even without a bottom workspace to hide onto, stale IDs are pruned on disk.
-        self.desk.reset(
-            [make_win(20, ws=1, floating=True, pos=overlap)],
+    def test_scratchpad_fallback_prunes_dead_ids_without_bottom_workspace(self):
+        self.reset_case(
+            [make_win(20, ws=1, floating=True, pos=[300.0, 150.0])],
             workspaces=[
                 {"id": 1, "idx": 1, "name": None, "output": "eDP-1", "is_urgent": False, "is_active": True, "is_focused": True},
             ],
@@ -651,23 +672,23 @@ class NiriFloatCtlTests(unittest.TestCase):
         )
         self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
         self.assertEqual(self.desk.parked_floats, {10: 1, 40: 1})
-        self.assertEqual(self.desk._win(10)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(20)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(12)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(50)["workspace_id"], 2)
-        self.assertTrue(self.desk._win(30)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(10), 9)
+        self.assertEqual(self.desk.workspace_of(40), 9)
+        self.assertEqual(self.desk.workspace_of(20), 1)
+        self.assertEqual(self.desk.workspace_of(12), 1)
+        self.assertEqual(self.desk.workspace_of(50), 2)
+        self.assertTrue(self.desk.is_focused(30))
 
         self.desk.focus_workspace(2)
         self.desk.focus_window(50)
         self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
         self.assertEqual(self.desk.parked_floats, {10: 1, 40: 1, 50: 2})
-        self.assertEqual(self.desk._win(50)["workspace_id"], 9)
-        self.assertTrue(self.desk._win(60)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(50), 9)
+        self.assertTrue(self.desk.is_focused(60))
         self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
-        self.assertEqual(self.desk._win(50)["workspace_id"], 2)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 9)
+        self.assertEqual(self.desk.workspace_of(50), 2)
+        self.assertEqual(self.desk.workspace_of(10), 9)
+        self.assertEqual(self.desk.workspace_of(40), 9)
 
         self.desk.focus_workspace(1)
         self.desk.set_pos(10, sp20_pos)
@@ -675,8 +696,8 @@ class NiriFloatCtlTests(unittest.TestCase):
         self.desk.focus_window(30)
         self.assertEqual(run_ctl(["float-hide"], self.env).returncode, 0)
         self.assertEqual(self.desk.parked_floats, {})
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 1)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(self.desk.workspace_of(40), 1)
         self.assertEqual(self.desk.pos(20), sp20_pos)
         p10, p40 = self.desk.pos(10), self.desk.pos(40)
         self.assertFalse(collides(p10, sp20_pos))
@@ -693,53 +714,57 @@ class NiriFloatCtlTests(unittest.TestCase):
         ])
         self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 0)
         self.assertEqual(self.state_file.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 9)
-        self.assertTrue(self.desk._win(30)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(10), 9)
+        self.assertEqual(self.desk.workspace_of(40), 9)
+        self.assertTrue(self.desk.is_focused(30))
 
         self.desk.focus_workspace(2)
         self.desk.focus_window(60)
         self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 9)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 9)
+        self.assertEqual(self.desk.workspace_of(10), 9)
+        self.assertEqual(self.desk.workspace_of(40), 9)
 
         self.desk.focus_workspace(1)
         self.desk.focus_window(30)
         self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(10)["workspace_id"], 1)
-        self.assertEqual(self.desk._win(40)["workspace_id"], 1)
+        self.assertEqual(self.desk.workspace_of(10), 1)
+        self.assertEqual(self.desk.workspace_of(40), 1)
         self.assertFalse(collides(self.desk.pos(10), self.desk.pos(40)))
 
-        self.desk.state["windows"].append(make_win(50, ws=2, floating=True, pos=[260.0, 260.0]))
+    def test_float_hide_fallback_restores_orphaned_parked_window(self):
+        self.reset_case([
+            make_win(30, ws=1, focused=False, floating=False, pos=[0.0, 33.0]),
+            make_win(50, ws=2, focused=True, floating=True, pos=[260.0, 260.0]),
+            make_win(60, ws=2, floating=False, pos=[0.0, 33.0]),
+        ])
         self.desk.focus_workspace(2)
-        self.desk.focus_window(50)
         self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(50)["workspace_id"], 9)
-        self.assertTrue(self.desk._win(60)["is_focused"])
+        self.assertEqual(self.desk.workspace_of(50), 9)
+        self.assertTrue(self.desk.is_focused(60))
 
-        self.desk.state["workspaces"] = [ws for ws in self.desk.state["workspaces"] if ws["id"] != 2]
+        self.desk.remove_workspace(2)
         self.desk.focus_workspace(1)
-        self.desk._win(10)["is_floating"] = False
-        self.desk._win(40)["is_floating"] = False
+        self.desk.focus_window(30)
         self.assertEqual(run_ctl(["float-hide"], self.no_nirius_env).returncode, 0)
-        self.assertEqual(self.desk._win(50)["workspace_id"], 1)
+        self.assertEqual(self.desk.workspace_of(50), 1)
 
     def test_nirius_post_connect_rpc_error_does_not_split_brain_to_state(self):
-        self.reset_case(
-            [
-                make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
-                make_win(20, ws=1, floating=True, pos=[220.0, 220.0]),
-                make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
-            ],
-            scratchpad_ids=[20],
-            fail_rpc=True,
-        )
-        for cmd in (["float-hide"], ["scratchpad-hide"], ["scratchpad-toggle"]):
-            res = run_ctl(cmd, self.env)
-            self.assertEqual(res.returncode, 1, cmd)
-            self.assertFalse(self.state_file.exists(), cmd)
-            self.assertEqual(self.desk._win(10)["workspace_id"], 1, cmd)
-            self.assertEqual(self.desk._win(20)["workspace_id"], 1, cmd)
+        for fail_kwargs in ({"fail_rpc": True}, {"fail_list_rpc": True}):
+            self.reset_case(
+                [
+                    make_win(10, ws=1, focused=True, floating=True, pos=[180.0, 180.0]),
+                    make_win(20, ws=1, floating=True, pos=[220.0, 220.0]),
+                    make_win(30, ws=1, floating=False, pos=[0.0, 33.0]),
+                ],
+                scratchpad_ids=[20],
+                **fail_kwargs,
+            )
+            for cmd in (["float-hide"], ["scratchpad-hide"], ["scratchpad-toggle"]):
+                res = run_ctl(cmd, self.env)
+                self.assertEqual(res.returncode, 1, (fail_kwargs, cmd))
+                self.assertFalse(self.state_file.exists(), (fail_kwargs, cmd))
+                self.assertEqual(self.desk.workspace_of(10), 1, (fail_kwargs, cmd))
+                self.assertEqual(self.desk.workspace_of(20), 1, (fail_kwargs, cmd))
 
     def test_unset_runtime_dir_skips_tmp_state_file(self):
         self.reset_case([make_win(10, focused=True, floating=False)])
