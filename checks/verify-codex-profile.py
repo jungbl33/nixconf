@@ -78,6 +78,9 @@ def main() -> int:
         assert layered["transport"]["args"] == mcp["args"], layered
         assert layered["enabled_tools"] == enabled_tools, layered
 
+        # Pass a dummy API key inside the offline Nix sandbox so Codex 0.177+
+        # advances past its pre-session login check into required-MCP startup.
+        strict_env = {**env, "CODEX_API_KEY": "sk-sandbox-preflight"}
         strict = subprocess.run(
             [
                 args.codex_bin,
@@ -93,7 +96,8 @@ def main() -> int:
                 "read-only",
                 "preflight",
             ],
-            env=env,
+            env=strict_env,
+            input="",
             capture_output=True,
             text=True,
         )
