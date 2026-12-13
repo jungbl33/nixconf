@@ -122,8 +122,6 @@ if [[ "$mode" == "setup" ]]; then
 fi
 
 client=("$AVEN_BIN" --db "$CLIENT_DATA_PATH")
-status_json="$("${client[@]}" sync status --json)" || exit 1
-state="$(jq -ersf "$SYNC_JOINED_JQ_FILE" <<<"$status_json")" || exit 1
 if [[ "$MCP_ENROLLED" == "true" ]]; then
   workers=(aven-mcp aven-mcp-tunnel)
 else
@@ -131,6 +129,8 @@ else
 fi
 
 if [[ "$mode" == "join" ]]; then
+  status_json="$("${client[@]}" sync status --json)" || exit 1
+  state="$(jq -ersf "$SYNC_JOINED_JQ_FILE" <<<"$status_json")" || exit 1
   case "$state" in
     ready)
       printf 'Orion Aven client sync is already configured.\n'
@@ -172,6 +172,18 @@ if [[ "$mode" == "join" ]]; then
   exit 0
 fi
 
+# Skip invoking `aven --db ... sync status` when the client DB is absent because
+# upstream opens SQLite with create_if_missing + WAL/migrations, which would create
+# an empty DB and satisfy ConditionPathExists on an unjoined host.
+client_db_present=false
+if [[ -f "$CLIENT_DATA_PATH" ]]; then
+  client_db_present=true
+  status_json="$("${client[@]}" sync status --json)" || exit 1
+  state="$(jq -ersf "$SYNC_JOINED_JQ_FILE" <<<"$status_json")" || exit 1
+else
+  state="not-set-up"
+fi
+
 rc=0
 if [[ -f "$SERVER_DATA_PATH" ]]; then
   printf 'Server database: present (%s)\n' "$SERVER_DATA_PATH"
@@ -207,7 +219,11 @@ for unit in aven-sync aven-mcp aven-mcp-tunnel; do
   fi
 done
 printf '\nOrion client sync:\n'
-"${client[@]}" sync status || rc=1
+if [[ "$client_db_present" == "true" ]]; then
+  "${client[@]}" sync status || rc=1
+else
+  printf 'Client database: not joined yet (%s)\n' "$CLIENT_DATA_PATH"
+fi
 printf '\nSystemd units:\n'
 systemctl status "acme-$SYNC_DOMAIN" caddy aven-server aven-sync aven-mcp aven-mcp-tunnel --no-pager || true
 exit "$rc"

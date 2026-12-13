@@ -11,7 +11,7 @@ Options:
   --join         Run 'aven sync join' to pair this workstation with an existing device invite
   --invite       Run 'aven sync invite' to pair another laptop or phone
   --daemon-only  Enable sync and install/refresh the background daemon without sync setup
-  --force        Re-run 'aven sync setup' even when sync is already joined
+  --force        Retained for compatibility; refuses already-joined clients (use --daemon-only)
   -h, --help     Show this help
 EOF
 }
@@ -81,8 +81,8 @@ if [[ "$mode" == "invite" ]]; then
 fi
 
 # Desktop can host the database while a running daemon waits to take over.
-# Classify daemon status into healthy, repairable, or unobservable so failed
-# probes or unknown schemas never trigger blind auto-repair.
+# Classify daemon status into healthy, repairable, blocked, or unobservable so
+# sync faults, failed probes, or unknown schemas never trigger blind reinstalls.
 inspect_daemon_status() {
   local report="" verdict=""
   if ! report="$("$AVEN_BIN" daemon status --json)"; then
@@ -96,17 +96,19 @@ inspect_daemon_status() {
           and (.installed | type == "boolean")
           and (.loaded | type == "boolean")
           and (.running | type == "boolean")
-          and (.executable_matches | type == "boolean")
+          and (.executable_matches | type == "null" or type == "boolean")
           and (.paths | type == "object")
           and (.paths.program | type == "null" or type == "string")
           and (.state | type == "string")
         then
-          if .installed == true and .loaded == true and .running == true
-            and .paths.program == $program
-            and .executable_matches == true
-            and (.state == "healthy" or .state == "waiting")
+          if .installed == false or .loaded == false or .running == false
+            or .paths.program != $program or .executable_matches != true
+          then "repairable"
+          elif .state == "healthy" or .state == "waiting"
           then "healthy"
-          else "repairable"
+          elif .state == "blocked" or .state == "degraded"
+          then "blocked"
+          else "unobservable"
           end
         else "unobservable"
         end
@@ -120,6 +122,7 @@ inspect_daemon_status() {
 }
 
 if [[ "$mode" != "daemon-only" ]]; then
+  # Note: upstream `aven sync status` opens the client SQLite DB (creating/migrating it if absent).
   status_json="$("$AVEN_BIN" sync status --json)" || exit 1
   state="$(jq -ersf "$SYNC_JOINED_JQ_FILE" <<<"$status_json")" || exit 1
 
@@ -137,6 +140,10 @@ if [[ "$mode" != "daemon-only" ]]; then
         printf 'host-setup-aven: check "aven daemon status" or run --daemon-only to repair the service.\n' >&2
         exit 1
         ;;
+      blocked)
+        printf 'host-setup-aven: daemon is installed and running, but sync is blocked/degraded. Check "aven daemon status" and "aven sync status".\n' >&2
+        exit 1
+        ;;
       *)
         printf 'host-setup-aven: cannot observe daemon status from "aven daemon status --json".\n' >&2
         exit 1
@@ -147,18 +154,27 @@ if [[ "$mode" != "daemon-only" ]]; then
   case "$state" in
     ready)
       if [[ "$force" == "true" ]]; then
-        "$AVEN_BIN" sync setup
+        printf 'host-setup-aven: client sync is already configured; upstream "aven sync setup" refuses already-enrolled clients. Check "aven sync status" or run --daemon-only to refresh the daemon.\n' >&2
+        exit 1
       else
         sync_enabled="$("$AVEN_BIN" config get sync.enabled | tr -d '[:space:]')"
         daemon_state="$(inspect_daemon_status)"
-        if [[ "$daemon_state" == "unobservable" ]]; then
-          printf 'host-setup-aven: cannot observe daemon status; refusing automatic repair. Check "aven daemon status" or run --daemon-only.\n' >&2
-          exit 1
-        fi
-        if [[ "$sync_enabled" == "true" && "$daemon_state" == "healthy" ]]; then
-          printf 'Aven client sync is already configured and its daemon is running.\n'
-          exit 0
-        fi
+        case "$daemon_state" in
+          unobservable)
+            printf 'host-setup-aven: cannot observe daemon status; refusing automatic repair. Check "aven daemon status" or run --daemon-only.\n' >&2
+            exit 1
+            ;;
+          blocked)
+            printf 'host-setup-aven: daemon is installed and running, but sync is blocked/degraded; refusing reinstall. Check "aven daemon status" and "aven sync status".\n' >&2
+            exit 1
+            ;;
+          healthy)
+            if [[ "$sync_enabled" == "true" ]]; then
+              printf 'Aven client sync is already configured and its daemon is running.\n'
+              exit 0
+            fi
+            ;;
+        esac
       fi
       ;;
     not-set-up|"$mode"-incomplete)
