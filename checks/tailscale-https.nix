@@ -17,7 +17,7 @@ let
   };
   expectedSecretPath = "/run/agenix/tailscale-cloudflare-dns";
   expectedEnvFileByHost = {
-    orion = null;
+    orion = expectedSecretPath;
     neumann = null;
     torvalds = expectedSecretPath;
     turing = null;
@@ -117,7 +117,8 @@ let
   recoveryKey = import ../profiles/recovery-key.nix;
   torvaldsKeys =
     (import ../hosts/torvalds/tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;
-  orionKeys = (import ../hosts/orion/t3/agenix-rules.nix)."login-keyring.age".publicKeys;
+  orionKeys =
+    (import ../hosts/orion/tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;
   hostKey = builtins.head torvaldsKeys;
   otherClassicAgeKey = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
   hasRecoveryRejection =
@@ -145,6 +146,7 @@ let
   workstationRejects = hasRecoveryRejection "/etc/age/host.key";
 
   torvaldsSecret = torvalds.config.age.secrets.tailscale-cloudflare-dns or null;
+  orionSecret = orion.config.age.secrets.tailscale-cloudflare-dns or null;
 
   failures =
     lib.concatMap (entry: entry.failures) hostChecks
@@ -181,7 +183,11 @@ let
     ++ lib.optional (!torvalds.config.age.enable) "torvalds-agenix-disabled"
     ++ lib.optional (
       torvaldsSecret == null || (torvaldsSecret.mode or null) != "0400"
-    ) "torvalds-tailscale-secret-missing-or-permissive";
+    ) "torvalds-tailscale-secret-missing-or-permissive"
+    ++ lib.optional (!orion.config.age.enable) "orion-agenix-disabled"
+    ++ lib.optional (
+      orionSecret == null || (orionSecret.mode or null) != "0400"
+    ) "orion-tailscale-secret-missing-or-permissive";
 in
 {
   tailscale-https-contract =

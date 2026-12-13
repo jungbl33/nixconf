@@ -1,6 +1,8 @@
 {
   appearance,
   config,
+  lib,
+  pkgs,
   ...
 }:
 let
@@ -59,6 +61,16 @@ in
       input_path = "${noctaliaTemplateDirectory}/gtk/gtk4.css";
       output_path = "${config.xdg.configHome}/gtk-4.0/noctalia.css";
       index = 310;
+    };
+    # Hook-only synchronous barrier (no output_path, so Noctalia never skips it
+    # on unchanged CSS) applying adw-gtk3/adw-gtk3-dark for the exact rendered
+    # generation mode; color-scheme itself is owned by Noctalia's sync_color_scheme.
+    nix_gtk_apply = {
+      enabled = true;
+      input_path = "${noctaliaTemplateDirectory}/gtk/gtk4.css";
+      post_hook = "${lib.getExe pkgs.bash} '${noctaliaTemplateDirectory}/gtk/apply.sh' {{ mode }}";
+      hook_async = false;
+      index = 320;
     };
     nix_qt = {
       enabled = true;

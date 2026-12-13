@@ -5,8 +5,6 @@
 
 source ./doctor/common.nu
 source ./doctor/t3.nu
-source ./doctor/theme-formats.nu
-source ./doctor/theme-pipeline.nu
 source ./doctor/workstation.nu
 source ./doctor/orion.nu
 

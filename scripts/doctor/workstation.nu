@@ -2,6 +2,17 @@
 
 const orion_ssh_host = "91.200.242.43"
 
+const noctalia_community_template_ids = [
+  "bat"
+  "discord"
+  "fastfetch"
+  "lazygit"
+  "obsidian"
+  "yazi"
+  "zed"
+  "zen-browser"
+]
+
 const finger_names = [
   "left-thumb"
   "left-index-finger"
@@ -35,7 +46,7 @@ def has-enrolled-fingerprint [detail: string] {
     if ($parsed | is-empty) {
       false
     } else {
-      (($parsed | first).finger | str downcase) in $finger_names
+      (($parsed | first).finger | str lowercase) in $finger_names
     }
   }
 }
@@ -84,7 +95,7 @@ def workstation-access-observations [env_ctx: record, expected_signing_key: stri
   }
 
   let ssh_config = (probe-command "ssh" ["-G" "orion"])
-  let ssh_lines = ($ssh_config.stdout | lines | each { |line| $line | str downcase })
+  let ssh_lines = ($ssh_config.stdout | lines | each { |line| $line | str lowercase })
   let ssh_alias_ok = (
     ($ssh_config.exit_code == 0)
     and ($ssh_lines | any { |line| $line == $"hostname ($orion_ssh_host)" })
@@ -284,11 +295,11 @@ def has-noctalia-sleep-inhibitor-entries [entries: list<any>] {
     if not (($entry | describe) | str starts-with "record") {
       false
     } else {
-      let who = try { $entry.who | into string | str downcase } catch { "" }
-      let comm = try { $entry.comm | into string | str downcase } catch { "" }
-      let what_ops = try { $entry.what | into string | str downcase | split row ":" } catch { [] }
-      let why = try { $entry.why | into string | str downcase } catch { "" }
-      let mode = try { $entry.mode | into string | str downcase } catch { "" }
+      let who = try { $entry.who | into string | str lowercase } catch { "" }
+      let comm = try { $entry.comm | into string | str lowercase } catch { "" }
+      let what_ops = try { $entry.what | into string | str lowercase | split row ":" } catch { [] }
+      let why = try { $entry.why | into string | str lowercase } catch { "" }
+      let mode = try { $entry.mode | into string | str lowercase } catch { "" }
       (
         (($who | str contains "noctalia") or ($comm | str contains "noctalia"))
         and ("sleep" in $what_ops)
@@ -357,6 +368,45 @@ def workstation-noctalia-mutable-settings-observation [state_home: string] {
   }
 }
 
+def workstation-theme-health-observations [env_ctx: record, graphical_session: string] {
+  if $graphical_session != "active" {
+    let reason = if $graphical_session == "inactive" {
+      "graphical-session.target is not active"
+    } else {
+      "graphical-session.target is unobservable"
+    }
+    return [
+      (observation "Noctalia theme mode" "UNPROVEN" $reason)
+      (observation "GTK Noctalia palettes" "UNPROVEN" $reason)
+    ]
+  }
+
+  let mode_probe = (probe-command "noctalia" ["msg" "theme-mode-get"])
+  let mode_val = ($mode_probe.stdout | str trim | str lowercase)
+  let mode_check = if $mode_probe.exit_code != 0 {
+    observation "Noctalia theme mode" "UNPROVEN" (command-detail $mode_probe)
+  } else if $mode_val in ["dark" "light"] {
+    observation "Noctalia theme mode" "PASS" $"active mode is ($mode_val)"
+  } else {
+    observation "Noctalia theme mode" "FAIL" $"unexpected theme mode: ($mode_val)"
+  }
+
+  let gtk_paths = [
+    ($env_ctx.config_home | path join "gtk-3.0" "noctalia.css")
+    ($env_ctx.config_home | path join "gtk-4.0" "noctalia.css")
+  ]
+  let gtk_states = ($gtk_paths | each { |p| read-runtime-text $p })
+  let gtk_check = if ($gtk_states | any { |s| $s.state == "unsafe" or $s.state == "invalid" }) {
+    observation "GTK Noctalia palettes" "FAIL" "gtk-3.0 or gtk-4.0 noctalia.css is unsafe or invalid"
+  } else if ($gtk_states | all { |s| $s.state == "ok" and ($s.text | str trim | is-not-empty) }) {
+    observation "GTK Noctalia palettes" "PASS" "gtk-3.0 and gtk-4.0 noctalia.css are present"
+  } else {
+    observation "GTK Noctalia palettes" "UNPROVEN" "one or both GTK noctalia.css palettes are absent or unreadable"
+  }
+
+  [$mode_check $gtk_check]
+}
+
 def workstation-observations [
   target_host: string
   env_ctx: record
@@ -373,7 +423,7 @@ def workstation-observations [
       (workstation-noctalia-mutable-settings-observation $env_ctx.state_home)
     ]
   )
-  let theme_checks = (workstation-theme-pipeline-observations $env_ctx $graphical_session)
+  let theme_checks = (workstation-theme-health-observations $env_ctx $graphical_session)
   let laptop_power_checks = (workstation-laptop-power-observations $target_host)
 
   $access_checks ++ $noctalia_checks ++ $theme_checks ++ $laptop_power_checks ++ (workstation-t3-observations $env_ctx)

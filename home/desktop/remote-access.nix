@@ -132,7 +132,9 @@ in
 
   # Remmina saves profile preferences and the keyring marker beside its
   # separate mutable FreeRDP certificate state. Seed a private mutable copy
-  # once and leave all subsequent edits under the user's control.
+  # once and leave all subsequent edits under the user's control. Warn and skip
+  # seeding on unreadable or colliding paths rather than aborting Home Manager
+  # activation for an optional RDP profile.
   home.activation.seedRitchieRemminaProfile = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     profile_dir=${lib.escapeShellArg ritchieRemminaProfileDir}
     profile_marker=${lib.escapeShellArg ritchieRemminaProfileMarker}
@@ -140,18 +142,15 @@ in
     ${discoverRitchieProfiles}
 
     if ! discover_ritchie_profiles "$profile_dir" "$profile_marker"; then
-      errorEcho "Refusing to seed Ritchie Remmina profile while an existing .remmina profile is unreadable"
-      exit 1
-    fi
-
-    if [ "''${#discovered_profiles[@]}" -eq 0 ]; then
+      warnEcho "Skipping Ritchie Remmina profile seed while an existing .remmina profile is unreadable"
+    elif [ "''${#discovered_profiles[@]}" -eq 0 ]; then
       if [ -e "$seed_path" ] || [ -L "$seed_path" ]; then
-        errorEcho "Refusing to overwrite the unmarked Ritchie Remmina seed path: $seed_path"
-        exit 1
+        warnEcho "Skipping Ritchie Remmina profile seed; refusing to overwrite unmarked path: $seed_path"
+      else
+        verboseEcho "Seeding the Ritchie Remmina profile"
+        run ${lib.getExe' pkgs.coreutils "install"} -d -m 0700 "$profile_dir"
+        run ${seedRitchieProfile} "$profile_dir" "$seed_path"
       fi
-      verboseEcho "Seeding the Ritchie Remmina profile"
-      run ${lib.getExe' pkgs.coreutils "install"} -d -m 0700 "$profile_dir"
-      run ${seedRitchieProfile} "$profile_dir" "$seed_path"
     else
       verboseEcho "Preserving the existing Ritchie Remmina profile"
     fi

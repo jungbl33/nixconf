@@ -16,7 +16,7 @@
 | Helix 공통 편집 설정 / 그래픽 연결 | `apps/helix/base.nix` / `desktop.nix` |
 | Niri의 창 규칙·단축키·키보드 배치 | `desktop/niri.nix` |
 | Noctalia shell·lockscreen·startup 순서 | `desktop/noctalia.nix` |
-| 공통 theme 프로토콜·bootstrap worker·receipt·검증 | `desktop/theme/default.nix` · `theme-runtime.py` |
+| 공통 theme 프로토콜·cold-cache bootstrap worker | `desktop/theme/default.nix` · `theme-runtime.py` |
 | GTK·Qt endpoint / 공통 모양·폰트 | `desktop/toolkits.nix` / `appearance.nix` |
 | 공통 언어 검사 / 설치 도구 | `language-policy.nix` / `common.nix` |
 | 프롬프트 문법 | `prompt-policy.nix` |

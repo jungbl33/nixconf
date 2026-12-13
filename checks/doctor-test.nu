@@ -2,8 +2,6 @@
 
 source doctor/common.nu
 source doctor/t3.nu
-source doctor/theme-formats.nu
-source doctor/theme-pipeline.nu
 source doctor/workstation.nu
 source doctor/orion.nu
 
@@ -103,12 +101,11 @@ def test-file-guards-and-exit-codes [tmp: string] {
   assert-eq (read-runtime-text $env.NIXCONF_MISSING_RUNTIME_PATH).state "absent" "runtime text absent"
   assert-eq (read-runtime-text $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "runtime text symlink unsafe"
 
-  # Exercise the shared binary/NUL read boundary directly and with an accepting validator.
+  # Exercise the shared binary/NUL read boundary directly.
   let binary_path = ($tmp | path join "binary")
   for bytes in [0x[ff fe 81] 0x[61 00 62]] {
     $bytes | save --raw --force $binary_path
     assert-eq (read-runtime-text $binary_path).state "invalid" "read-runtime-text rejects invalid UTF-8 and NUL bytes"
-    assert-eq (inspect-rendered-file $binary_path { |_| error make { msg: "validator must not be invoked on invalid read" } }).state "invalid" "inspect-rendered-file rejects NUL before invoking validator"
   }
 
   # Permissive JSON (unquoted keys / trailing commas) must be rejected at strict boundaries.
@@ -138,43 +135,6 @@ def test-file-guards-and-exit-codes [tmp: string] {
   ^ln -s $tmp $dir_link
   assert-eq (read-runtime-text --allow-symlink $dir_link).state "unsafe" "read-runtime-text --allow-symlink rejects symlink to directory"
   assert-eq (read-runtime-text --allow-symlink $env.NIXCONF_BROKEN_RUNTIME_LINK).state "unsafe" "read-runtime-text --allow-symlink rejects dangling symlink"
-
-  let gtk_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_FIXTURE { |text| gtk-settings-valid $text })
-  assert-eq $gtk_rendered.state "ok" "inspect-rendered-file accepts regular file"
-  let gtk_symlink_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_LINK { |text| gtk-settings-valid $text })
-  assert-eq $gtk_symlink_rendered.state "unsafe" "inspect-rendered-file rejects symlink as unsafe"
-  let broken_rendered = (inspect-rendered-file $env.NIXCONF_BROKEN_RUNTIME_LINK { |text| true })
-  assert-eq $broken_rendered.state "unsafe" "inspect-rendered-file flags dangling symlink as unsafe"
-  let missing_rendered = (inspect-rendered-file $env.NIXCONF_MISSING_RUNTIME_PATH { |text| true })
-  assert-eq $missing_rendered.state "absent" "inspect-rendered-file absent file"
-  let invalid_rendered = (inspect-rendered-file $env.NIXCONF_GTK_SETTINGS_FIXTURE { |text| false })
-  assert-eq $invalid_rendered.state "invalid" "inspect-rendered-file flags failing validator as invalid"
-
-  let missing_strict_json = (strict-json-object-inspection $env.NIXCONF_MISSING_RUNTIME_PATH)
-  assert-eq $missing_strict_json.state "absent" "strict-json-object-inspection absent state"
-  let broken_strict_json = (strict-json-object-inspection $env.NIXCONF_BROKEN_RUNTIME_LINK)
-  assert-eq $broken_strict_json.state "unsafe" "strict-json-object-inspection symlink unsafe state"
-  assert-true (not $broken_strict_json.ok) "strict-json-object-inspection marks dangling symlink not ok"
-  let ok_json_path = ($tmp | path join "strict-ok.json")
-  "{}\n" | save --force $ok_json_path
-  let no_jq_strict = (with-env { PATH: $env.NIXCONF_DOCTOR_NO_T3_BIN } {
-    strict-json-object-inspection $ok_json_path
-  })
-  assert-eq $no_jq_strict.state "jq-absent" "strict-json-object-inspection jq-absent state"
-
-  let gtk_store_inspection = (inspect-store-projection
-    $env.NIXCONF_GTK_SETTINGS_LINK
-    { |text| gtk-settings-valid $text })
-  assert-true $gtk_store_inspection.ok "store projection symlink accepted"
-  assert-eq (store-backed-selector-observation "fixture" [$gtk_store_inspection]).status "PASS" "store selector pass"
-  let unlinked_store_inspection = (inspect-store-projection
-    $env.NIXCONF_GTK_SETTINGS_FIXTURE
-    { |text| gtk-settings-valid $text })
-  assert-true (not $unlinked_store_inspection.ok) "unlinked store file rejected as projection"
-  let missing_store_inspection = (inspect-store-projection
-    $env.NIXCONF_MISSING_RUNTIME_PATH
-    { |text| gtk-settings-valid $text })
-  assert-eq (store-backed-selector-observation "fixture" [$missing_store_inspection]).status "FAIL" "missing store selector fail"
 
   let bad_observation = try { observation "typo" "PAS" "fixture"; false } catch { true }
   let bad_result = try { result-exit-code [$pass $fail { status: "PAS" }]; false } catch { true }
@@ -359,453 +319,37 @@ def test-t3-connect-status [tmp: string] {
   assert-eq (do $run_connect "" "t3 error" 1).status "UNPROVEN" "connect exit nonzero unproven"
 }
 
-def fixture-vesktop-css [] {
-  "/** @name Noctalia Midnight */\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { --font: \"\"; }\n:root {\n  --text-0: #112233;\n  --text-1: #445566;\n  --bg-4: #556677;\n  --accent-1: #334455;\n}\n"
-}
+def test-theme-health-observations [tmp: string] {
+  assert-eq $noctalia_community_template_ids ($env.NIXCONF_COMMUNITY_INVENTORY | from json) "community inventory parity"
 
-def fixture-zed-json [] {
-  {
-    name: "Noctalia"
-    themes: [
-      { name: "Noctalia Dark", appearance: "dark", style: { background: "#112233" } }
-      { name: "Noctalia Light", appearance: "light", style: { background: "#223344" } }
-      { name: "Noctalia Dark Transparent", appearance: "dark", style: { background: "#112233B6" } }
-      { name: "Noctalia Light Transparent", appearance: "light", style: { background: "#223344B6" } }
-    ]
-  } | to json
-}
+  let inactive = (workstation-theme-health-observations { config_home: $tmp } "inactive")
+  assert-eq (named-observation $inactive "Noctalia theme mode").status "UNPROVEN" "inactive session theme mode unproven"
+  assert-eq (named-observation $inactive "GTK Noctalia palettes").status "UNPROVEN" "inactive session gtk palettes unproven"
 
-def test-community-theme-formats [tmp: string] {
-  let absent = [{ state: "absent" }]
-  assert-eq (rendered-projection-observation "theme" false $absent).status "UNPROVEN" "uninitialized rendered projection"
-  assert-eq (rendered-projection-observation "theme" true $absent).status "FAIL" "initialized missing rendered projection"
-  assert-eq (rendered-projection-observation "theme" true [{ state: "unreadable" }]).status "UNPROVEN" "unreadable rendered projection is unproven"
-  assert-eq (rendered-projection-observation "theme" false [{ state: "unsafe" }]).status "FAIL" "unsafe rendered projection fails"
-
-  let yazi = "[mgr]\ncwd = { fg = \"#112233\" }\n[status]\noverall = { fg = \"#223344\" }\n[mode]\nnormal_main = { bg = \"#334455\" }\n[input]\nborder = { fg = \"#445566\" }\n[tabs]\nactive = { bg = \"#556677\" }\n"
-  let tmtheme = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>name</key><string>Noctalia</string>\n  <key>semanticClass</key><string>theme.noctalia</string>\n  <key>settings</key><array><dict><key>settings</key><dict>\n    <key>background</key><string>#112233</string>\n  </dict></dict></array>\n</dict></plist>\n"
-  let vesktop = (fixture-vesktop-css)
-  let marker_only = "/** @name Noctalia Midnight */\n"
-  let commented_vesktop = "/*\n@name Noctalia Midnight\n@import url('https://refact0r.github.io/midnight-discord/build/midnight.css');\nbody { }\n:root {\n  --text-0: #112233;\n  --bg-4: #223344;\n  --accent-1: #334455;\n}\n*/\n"
-  let zen_chrome = "@media (prefers-color-scheme: dark) {\n  * {\n    --base: #112233;\n    --primary: #223344;\n  }\n}\n@media (prefers-color-scheme: light) {\n  * {\n    --base: #334455;\n    --primary: #445566;\n  }\n}\n:root { --zen-primary-color: var(--primary) !important; }\n#navigator-toolbox,\n#zen-tabbox-wrapper { background: var(--base); }\n"
-  let zen_content = "@media (prefers-color-scheme: dark) {\n  * {\n    --base: #112233;\n    --primary: #223344;\n  }\n}\n@media (prefers-color-scheme: light) {\n  * {\n    --base: #334455;\n    --primary: #445566;\n  }\n}\n@-moz-document url-prefix(\"about:\") {\n  :root { --in-content-page-background: var(--overlay) !important; }\n}\n"
-  let obsidian = ".theme-dark{\n  --background-primary: #112233;\n  --text-normal: #223344;\n  --interactive-accent: #334455;\n}\n.theme-light {\n  --background-primary: #445566;\n  --text-normal: #556677;\n  --interactive-accent: #667788;\n}\n"
-  let zed = (fixture-zed-json)
-  let zed_incomplete = '{"themes":[{"name":"Noctalia Dark","appearance":"dark","style":{"background":"#112233"}}]}'
-  let lazygit_valid = "gui:\n  theme:\n    activeBorderColor:\n      - \"#112233\"\n    inactiveBorderColor:\n      - \"#223344\"\n    searchingActiveBorderColor:\n      - \"#334455\"\n    defaultFgColor:\n      - \"#445566\"\n"
-  let lazygit_non_string = ($lazygit_valid | str replace '"#112233"' '123')
-
-  assert-true (yazi-flavor-toml-valid $yazi) "yazi valid"
-  assert-true (tmtheme-valid $tmtheme) "tmtheme valid"
-  assert-true (vesktop-css-valid $vesktop) "vesktop valid"
-  assert-true (not (vesktop-css-valid $marker_only)) "vesktop marker only invalid"
-  assert-true (not (vesktop-css-valid $commented_vesktop)) "vesktop commented invalid"
-  assert-true (not (vesktop-css-valid ($vesktop | str replace "@import url" "/* unterminated\n@import url"))) "vesktop unterminated comment invalid"
-  assert-true (not (vesktop-css-valid ($vesktop + "\n:root {\n  --accent-1: #000000;\n}"))) "vesktop duplicate root override invalid"
-  assert-true (not (vesktop-css-valid ($vesktop + "\n:root { --accent-1: #000000; }"))) "vesktop inline override invalid"
-  assert-true (zen-chrome-css-valid $zen_chrome) "zen chrome valid"
-  assert-true (not (zen-chrome-css-valid $zen_content)) "zen content rejected as chrome"
-  assert-true (not (zen-chrome-css-valid ($zen_chrome + "\n:root {\n  --primary: #000000;\n}"))) "zen chrome duplicate root invalid"
-  assert-true (not (zen-chrome-css-valid ($zen_chrome + "\n:root { --primary: #000000; }"))) "zen chrome inline override invalid"
-  assert-true (zen-content-css-valid $zen_content) "zen content valid"
-  assert-true (not (zen-content-css-valid $zen_chrome)) "zen chrome rejected as content"
-  assert-true (obsidian-css-valid $obsidian) "obsidian valid"
-  assert-true (not (obsidian-css-valid "/* Obsidian theme snippet generated by noctalia */")) "obsidian stub invalid"
-  assert-true (not (obsidian-css-valid ($obsidian + "\n.theme-dark {\n  --interactive-accent: #000000;\n}"))) "obsidian override invalid"
-  assert-true (not (obsidian-css-valid ($obsidian + "\n.theme-dark { --interactive-accent: #000000; }"))) "obsidian inline override invalid"
-  assert-true (zed-theme-json-valid $zed) "zed valid"
-  assert-true (not (zed-theme-json-valid $zed_incomplete)) "zed incomplete invalid"
-  assert-true (not (zed-theme-json-valid ($zed | str replace "#112233B6" "#112233XX"))) "zed invalid hex rejected"
-  for bad_zed in ["7" "\"x\"" "[]" "null" '{"themes": 123}'] {
-    assert-true (not (zed-theme-json-valid $bad_zed)) $"zed non-record/non-list rejected: ($bad_zed)"
-  }
-  assert-true (resolved-template-text "# : Icons {{{\n") "yazi brace comment resolved"
-  assert-true (not (resolved-template-text "color = \"{{ colors.primary.default.hex }}\"\n")) "unresolved template rejected"
-
-  assert-true (bat-theme-selector-valid "--theme=noctalia\n") "bat selector valid"
-  assert-true (not (bat-theme-selector-valid "--theme=noctalia\n--theme=TwoDark\n")) "bat conflicting selector invalid"
-  assert-true (not (bat-theme-selector-valid "--theme TwoDark\n--theme=noctalia\n")) "bat space selector invalid"
-  assert-true (bat-theme-selector-valid "# --theme=ignored\n--theme=noctalia\n") "bat comment ignored"
-
-  let true_pref = "user_pref(\"devtools.chrome.enabled\", true);"
-  let competing_prefs = $true_pref + "\n" + "user_pref(\"devtools.chrome.enabled\", false);"
-  let spaced_competitor = $true_pref + "\n" + "user_pref ( \"devtools.chrome.enabled\", false);"
-  let commented_pref = "/*\n" + $true_pref + "\n*/"
-  assert-true (zen-user-pref-valid $true_pref "devtools.chrome.enabled") "zen user pref valid"
-  assert-true (not (zen-user-pref-valid $competing_prefs "devtools.chrome.enabled")) "zen competing pref invalid"
-  assert-true (not (zen-user-pref-valid $spaced_competitor "devtools.chrome.enabled")) "zen spaced competing pref invalid"
-  assert-true (not (zen-user-pref-valid $commented_pref "devtools.chrome.enabled")) "zen commented pref invalid"
-  assert-true (not (zen-user-pref-valid ("/* unterminated\n" + $true_pref) "devtools.chrome.enabled")) "zen unterminated comment invalid"
-  assert-eq (exact-trimmed-line-count "@import \"leaf.css\";\n@import \"leaf.css\";" "@import \"leaf.css\";") 2 "exact line count 2"
-  assert-eq (exact-trimmed-line-count "/*\n@import \"leaf.css\";\n*/" "@import \"leaf.css\";") 0 "exact line count commented"
-
-  let fastfetch_theme_path = ($tmp | path join "fastfetch-theme.jsonc")
-  let fastfetch_root_path = ($tmp | path join "fastfetch-root.jsonc")
-  let fastfetch_jsonc_path = ($tmp | path join "fastfetch-invalid.jsonc")
-  ({
-    logo: { color: { "1": "#fff59b", "2": "#c8a0dc" } }
-    display: {
-      color: { keys: "#112233", title: "#223344" }
-      percent: { color: { green: "#334455", yellow: "#445566", red: "#556677" } }
-    }
-  } | to json) | save --force $fastfetch_theme_path
-  ({
-    logo: { color: { "1": "#fff563", "2": "#c863dc" } }
-    display: {
-      color: { keys: "#112233", title: "#223344" }
-      percent: { color: { green: "#334455", yellow: "#445566", red: "#556677" } }
-    }
-    modules: ["title"]
-  } | to json) | save --force $fastfetch_root_path
-  "{ \"logo\": {}, // JSONC is deliberately outside the hook contract\n  \"display\": {} }\n" | save --force $fastfetch_jsonc_path
-
-  let fastfetch_theme = (strict-json-object-inspection $fastfetch_theme_path)
-  let fastfetch_root = (strict-json-object-inspection $fastfetch_root_path)
-  let fastfetch_jsonc = (strict-json-object-inspection $fastfetch_jsonc_path)
-  assert-eq $fastfetch_theme.state "ok" "fastfetch theme state ok"
-  assert-true ($fastfetch_theme.ok and (fastfetch-theme-record-valid $fastfetch_theme.raw $fastfetch_theme.value)) "fastfetch theme json valid"
-  assert-true (not (fastfetch-theme-record-valid ($fastfetch_theme.raw + " {{ colors.primary.default.hex }}") $fastfetch_theme.value)) "fastfetch unresolved template placeholder rejected"
-  assert-true ($fastfetch_root.ok and (fastfetch-theme-applied $fastfetch_root.value $fastfetch_theme.value)) "fastfetch root matches theme"
-  assert-true (not (fastfetch-theme-applied $fastfetch_theme.value $fastfetch_theme.value)) "fastfetch un-nudged root rejected"
-  assert-eq $fastfetch_jsonc.state "invalid" "fastfetch jsonc state invalid"
-  assert-true (not $fastfetch_jsonc.ok) "fastfetch jsonc rejected"
-
-  let lg_cfg_home = ($tmp | path join "lazygit-case")
-  mkdir ($lg_cfg_home | path join "lazygit" "themes")
-  let lg_cache = [{ id: "lazygit", observed: true, current: true }]
-  $lazygit_valid | save --force ($lg_cfg_home | path join "lazygit" "config.yml")
-  $lazygit_valid | save --force ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
-  let lg_ok = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
-  assert-eq (named-observation $lg_ok "Lazygit theme root").status "PASS" "lazygit valid root passes"
-  assert-eq (named-observation $lg_ok "Lazygit theme projection").status "PASS" "lazygit valid projection passes"
-
-  for invalid in [$lazygit_non_string "7"] {
-    $invalid | save --force ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
-    let rejected = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
-    for name in ["Lazygit theme root" "Lazygit theme projection"] {
-      assert-eq (named-observation $rejected $name).status "FAIL" $"($name) rejects non-string colors and scalar themes"
-    }
-  }
-  let lazygit_unresolved = ($lazygit_valid + "# {{ colors.primary.default.hex }}\n")
-  $lazygit_unresolved | save --force ($lg_cfg_home | path join "lazygit" "config.yml")
-  $lazygit_unresolved | save --force ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
-  let lg_unresolved = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
-  assert-eq (named-observation $lg_unresolved "Lazygit theme root").status "FAIL" "lazygit root rejects unresolved rendered theme even when equal"
-  assert-eq (named-observation $lg_unresolved "Lazygit theme projection").status "FAIL" "lazygit projection rejects unresolved theme"
-
-  rm ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
-  run-external "ln" "-s" ($lg_cfg_home | path join "lazygit" "config.yml") ($lg_cfg_home | path join "lazygit" "themes" "noctalia.yml")
-  $lazygit_valid | save --force ($lg_cfg_home | path join "lazygit" "config.yml")
-  let lg_symlink = (workstation-lazygit-observations $lg_cache $lg_cfg_home)
-  let lg_root = (named-observation $lg_symlink "Lazygit theme root")
-  assert-eq $lg_root.status "FAIL" "lazygit symlink theme fails root check"
-  assert-true ($lg_root.detail | str contains "regular non-symlink") "lazygit symlink theme reports symlink instead of invalid YAML"
-
-  let mutable_cfg_home = ($tmp | path join "mutable-root-symlinks")
-  mkdir ($mutable_cfg_home | path join "bat") ($mutable_cfg_home | path join "yazi") ($mutable_cfg_home | path join "zed")
-  let regular_target = ($tmp | path join "regular-target")
-  "--theme=noctalia\n" | save --force $regular_target
-  run-external "ln" "-s" $regular_target ($mutable_cfg_home | path join "bat" "config")
-  let yazi_target = ($tmp | path join "yazi-target.toml")
-  "[flavor]\ndark = \"noctalia\"\nlight = \"noctalia\"\n" | save --force $yazi_target
-  run-external "ln" "-s" $yazi_target ($mutable_cfg_home | path join "yazi" "theme.toml")
-  let zed_target = ($tmp | path join "zed-target.json")
-  ({ theme: { mode: "system", dark: "Noctalia Dark", light: "Noctalia Light" } } | to json) | save --force $zed_target
-  run-external "ln" "-s" $zed_target ($mutable_cfg_home | path join "zed" "settings.json")
-  let bat_symlink = (workstation-bat-observations [{ id: "bat", observed: true, current: true }] {
-    config_home: $mutable_cfg_home, bat_theme: "", bat_config_path: ""
+  let cfg = ($tmp | path join "theme-health-cfg")
+  mkdir ($cfg | path join "gtk-3.0") ($cfg | path join "gtk-4.0")
+  "@define-color window_bg_color #112233;
+" | save --force ($cfg | path join "gtk-3.0" "noctalia.css")
+  "@define-color window_bg_color #112233;
+" | save --force ($cfg | path join "gtk-4.0" "noctalia.css")
+  let ok_obs = (with-env { PATH: $env.NIXCONF_DOCTOR_NO_T3_BIN } {
+    workstation-theme-health-observations { config_home: $cfg } "active"
   })
-  let bat_root = (named-observation $bat_symlink "Bat theme selector")
-  assert-eq $bat_root.status "FAIL" "bat symlink config fails"
-  assert-true ($bat_root.detail | str contains "regular non-symlink") "bat symlink reports non-regular file"
-  let yazi_symlink = (workstation-yazi-observations [{ id: "yazi", observed: true, current: true }] $mutable_cfg_home)
-  let yazi_root = (named-observation $yazi_symlink "Yazi flavor selector")
-  assert-eq $yazi_root.status "FAIL" "yazi symlink theme.toml fails"
-  assert-true ($yazi_root.detail | str contains "regular non-symlink") "yazi symlink reports non-regular file"
-  let zed_symlink = (workstation-zed-observations [{ id: "zed", observed: true, current: true }] $mutable_cfg_home)
-  let zed_root = (named-observation $zed_symlink.checks "Zed theme selector")
-  assert-eq $zed_root.status "FAIL" "zed symlink settings.json fails"
-  assert-true ($zed_root.detail | str contains "regular non-symlink") "zed symlink reports non-regular file"
-}
+  assert-eq (named-observation $ok_obs "Noctalia theme mode").status "UNPROVEN" "missing noctalia binary mode unproven"
+  assert-eq (named-observation $ok_obs "GTK Noctalia palettes").status "PASS" "present gtk noctalia palettes pass"
 
-def test-community-cache-contract [tmp: string] {
-  let cache_unobserved = (community-cache-observation {
-    ok: true, reason: "", catalog_observed: false, catalog_valid: false,
-    states: [{ id: "bat", observed: false, current: false }]
+  rm ($cfg | path join "gtk-4.0" "noctalia.css")
+  ^ln -s $env.NIXCONF_NON_EXEC_STORE_FILE ($cfg | path join "gtk-4.0" "noctalia.css")
+  let sym_obs = (with-env { PATH: $env.NIXCONF_DOCTOR_NO_T3_BIN } {
+    workstation-theme-health-observations { config_home: $cfg } "active"
   })
-  let cache_drift = (community-cache-observation {
-    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
-    states: [{ id: "bat", observed: true, current: false }]
-  })
-  let cache_current = (community-cache-observation {
-    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
-    states: [{ id: "bat", observed: true, current: true }]
-  })
-  let cache_invalid_catalog = (community-cache-observation {
-    ok: true, reason: "", catalog_observed: true, catalog_valid: false,
-    states: [{ id: "bat", observed: false, current: false }]
-  })
-  let cache_missing_catalog_entry = (community-cache-observation {
-    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
-    states: [{ id: "bat", observed: false, current: false, reason: "catalog_entry_absent" }]
-  })
-  let cache_not_catalogued = (community-cache-observation {
-    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
-    states: [{ id: "bat", observed: false, current: false, reason: "manifest_not_catalogued" }]
-  })
-  let cache_not_downloaded = (community-cache-observation {
-    ok: true, reason: "", catalog_observed: true, catalog_valid: true,
-    states: [{ id: "bat", observed: false, current: false, reason: "manifest_dependency_missing" }]
-  })
-  assert-eq $cache_unobserved.status "UNPROVEN" "cache unobserved"
-  assert-eq $cache_drift.status "FAIL" "cache drift"
-  assert-eq $cache_current.status "PASS" "cache current"
-  assert-eq $cache_invalid_catalog.status "FAIL" "cache invalid catalog"
-  assert-eq $cache_missing_catalog_entry.status "FAIL" "cache missing catalog entry"
-  assert-eq $cache_not_catalogued.status "FAIL" "cache manifest_not_catalogued fails even when unobserved"
-  assert-eq $cache_not_downloaded.status "UNPROVEN" "cache not downloaded"
-
-  let declared_inventory = ($env.NIXCONF_COMMUNITY_INVENTORY | from json)
-  assert-eq $noctalia_community_template_ids $declared_inventory "community inventory sync"
-
-  let helper_report = (community-cache-inspection
-    $env.NIXCONF_COMMUNITY_CACHE_INSPECTOR
-    "/nonexistent/nixconf-doctor-community-cache"
-    $noctalia_community_template_ids
-  )
-  assert-true $helper_report.ok "community cache helper ok"
-  assert-true (not $helper_report.catalog_observed) "missing dir reports unobserved catalog"
-  assert-eq ($helper_report.states | length) ($noctalia_community_template_ids | length) "community cache helper state count"
-
-  # Drifted inspector output omitting required top-level keys or using float version must fail closed.
-  let fake_inspector = ($tmp | path join "fake-cache-inspector.py")
-  "import os; print(os.environ['FAKE_CACHE_JSON'])\n" | save --force $fake_inspector
-  for bad_json in [
-    '{"version": 1, "selected_ids": [], "catalog_valid": false, "ids": []}'
-    '{"version": 1, "selected_ids": [], "catalog_observed": true, "ids": []}'
-    '{"version": 1, "catalog_observed": false, "catalog_valid": false, "ids": []}'
-    '{"version": 1.0, "selected_ids": [], "catalog_observed": false, "catalog_valid": false, "ids": []}'
-  ] {
-    let bad_report = (with-env { FAKE_CACHE_JSON: $bad_json } {
-      community-cache-inspection $fake_inspector $tmp []
-    })
-    assert-true (not $bad_report.ok) $"drifted cache inspector contract rejected: ($bad_json)"
-  }
-
-  # Fingerprint observation must parse stdout only (stderr warnings must neither break nor spoof matches).
-  let fp_bin = ($tmp | path join "fp-bin")
-  mkdir $fp_bin
-  "#!/bin/sh\nexit 0\n" | save --force ($fp_bin | path join "systemctl")
-  "#!/bin/sh\nprintf '%s\\n' \"$FP_STDOUT\"\nprintf '%s\\n' \"$FP_STDERR\" >&2\nexit 0\n" | save --force ($fp_bin | path join "fprintd-list")
-  ^chmod +x ($fp_bin | path join "systemctl") ($fp_bin | path join "fprintd-list")
-  let fp_with_warn = (with-env {
-    PATH: $"($fp_bin):($env.PATH)"
-    FP_STDOUT: "Fingerprints for user jungblee:\n - #0: right-index-finger"
-    FP_STDERR: "GLib-WARNING: harmless diagnostic"
-  } { workstation-fingerprint-observation true })
-  assert-eq $fp_with_warn.status "PASS" "fingerprint observation ignores stderr warnings on stdout match"
-  let fp_stderr_only = (with-env {
-    PATH: $"($fp_bin):($env.PATH)"
-    FP_STDOUT: "No fingers enrolled"
-    FP_STDERR: " - #0: right-index-finger"
-  } { workstation-fingerprint-observation true })
-  assert-eq $fp_stderr_only.status "UNPROVEN" "fingerprint observation does not parse stderr as enrolled slot"
-}
-
-def test-pinned-theme-and-toolkit-formats [] {
-  let btop = "theme[main_bg]=\"#112233\"\ntheme[main_fg]=\"#223344\"\ntheme[title]=\"#334455\"\n"
-  let ghostty = ((0..15 | each { |index| $"palette = ($index)=#112233" }) | append [
-    "background = #112233" "foreground = #223344"
-    "cursor-color = #334455" "cursor-text = #445566"
-  ] | str join "\n")
-  let gtk = "@define-color accent_color #112233;\n@define-color window_bg_color #223344;\n@define-color window_fg_color #334455;\n"
-  let helix = "[palette]\nprimary = \"#112233\"\nbackground = \"#223344\"\nerror = \"#334455\"\nonSurface = \"#445566\"\n"
-  let luciole = "[colors]\nprimary = \"#112233\"\nsurface = \"#223344\"\non_surface = \"#334455\"\nerror = \"#445566\"\n"
-  let niri = "layout {\n focus-ring {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n border {\n active-color \"#112233\"\n inactive-color \"#223344\"\n urgent-color \"#334455\"\n }\n}\n"
-  let qt = "[ColorScheme]\nactive_colors=#112233, #223344\ndisabled_colors=#112233, #223344\ninactive_colors=#112233, #223344\n"
-  let gtk_settings = (open --raw $env.NIXCONF_GTK_SETTINGS_FIXTURE)
-  let gtk_root_css = (open --raw $env.NIXCONF_GTK_ROOT_CSS_FIXTURE)
-  let qt5_color_path = "/home/jungblee/.config/qt5ct/colors/noctalia.conf"
-  let qt6_color_path = "/home/jungblee/.config/qt6ct/colors/noctalia.conf"
-  let qt5_settings = (open --raw $env.NIXCONF_QT5CT_FIXTURE)
-  let qt6_settings = (open --raw $env.NIXCONF_QT6CT_FIXTURE)
-  let starship = {
-    palette: "noctalia"
-    palettes: { noctalia: {
-      blue: "#112233", red: "#112233", green: "#112233", yellow: "#112233",
-      cyan: "#112233", magenta: "#112233", white: "#112233", black: "#112233",
-      text: "#112233", base: "#112233"
-    } }
-  }
-
-  assert-true (btop-theme-valid $btop) "btop valid"
-  assert-true (ghostty-theme-valid $ghostty) "ghostty valid"
-  assert-true (not (ghostty-theme-valid ($ghostty | str replace "15=" "0="))) "ghostty duplicate palette index"
-  assert-true (not (ghostty-theme-valid ($ghostty | str replace "cursor-text" "foreground"))) "ghostty duplicate scalar"
-  assert-true (not (ghostty-theme-valid ($ghostty + "\npalette = 16=#abcdef"))) "ghostty extra palette index"
-  assert-true (not (ghostty-theme-valid ((0..19 | each { |_| "background = #112233" }) | str join "\n"))) "ghostty 20 scalars with zero palette lines fails cleanly"
-  assert-true (gtk-theme-valid $gtk) "gtk valid"
-  assert-true (gtk-settings-valid $gtk_settings) "gtk settings valid"
-  assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-theme-name=adw-gtk3\n"))) "gtk settings rejects theme override"
-  assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-application-prefer-dark-theme=true\n"))) "gtk settings rejects dark-theme override"
-  assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-interface-color-scheme=2\n"))) "gtk settings rejects color-scheme override"
-  assert-true (not (gtk-settings-valid ($gtk_settings + "gtk-icon-theme-name=WhiteSur\n"))) "gtk settings rejects duplicate key"
-  assert-true (not (gtk-settings-valid ($gtk_settings + "not-an-assignment\n"))) "gtk settings rejects non-assignment"
-  assert-true (gtk-root-css-valid $gtk_root_css) "gtk root css valid"
-  assert-true (gtk-root-css-valid "@import url( noctalia.css );\n") "gtk root css url spaces valid"
-  assert-true (gtk-root-css-valid "@import \"noctalia.css\";\n") "gtk root css double quotes valid"
-  assert-true (gtk-root-css-valid ("@import " + (char single_quote) + "noctalia.css" + (char single_quote) + ";")) "gtk root css single quotes valid"
-  assert-true (not (gtk-root-css-valid "@import \"another.css\";")) "gtk root css wrong target rejected"
-  assert-true (not (gtk-root-css-valid "")) "gtk root css empty rejected"
-  assert-true (not (gtk-root-css-valid ($gtk_root_css + "@import url(\"noctalia.css\");\n"))) "gtk root css duplicate rejected"
-  assert-true (not (gtk-root-css-valid ($gtk_root_css + "window { color: red; }\n"))) "gtk root css extra rules rejected"
-  assert-true (helix-theme-valid $helix) "helix valid"
-  assert-true (luciole-theme-valid $luciole) "luciole valid"
-  assert-true (niri-theme-valid $niri) "niri valid"
-  assert-true (qt-theme-valid $qt) "qt valid"
-  assert-true (qtct-settings-valid $qt5_settings $qt5_color_path 5) "qt5ct live fixture valid"
-  assert-true (qtct-settings-valid $qt6_settings $qt6_color_path 6) "qt6ct live fixture valid"
-  assert-true (qtct-settings-valid (replace-required $qt6_settings "J,12," "J,12.0,") $qt6_color_path 6) "qt6ct decimal font size valid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_settings "J,12," "J,10,") $qt6_color_path 6)) "qt6ct wrong font size invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_settings "400,0,0,0,0,0,0,0,0,0,100,1" "50,0,0,0,0") $qt6_color_path 6)) "qt6ct 9-field truncated font tuple invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_settings ",400," ",50,") $qt6_color_path 6)) "qt6ct extended tuple rejects legacy weight 50"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_settings ",12,-1," ",12,24,") $qt6_color_path 6)) "qt6ct bad pixel size invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt6_settings "100,1\"" "100,1,Bold\"") $qt6_color_path 6)) "qt6ct extra style invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_settings ",50," ",400,") $qt5_color_path 5)) "qt5ct rejects OpenType weight 400"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "style=Fusion" "style=kvantum") $qt5_color_path 5)) "qt5ct wrong style invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "custom_palette=true" "custom_palette=false") $qt5_color_path 5)) "qt5ct custom_palette false invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "icon_theme=WhiteSur" "icon_theme=Adwaita") $qt5_color_path 5)) "qt5ct wrong icon_theme invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "standard_dialogs=xdgdesktopportal" "standard_dialogs=default") $qt5_color_path 5)) "qt5ct wrong dialogs invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "fixed=\"Sarasa Term J,12,-1,5,50,0,0,0,0,0\"" "fixed=\"monospace,12,-1,5,50,0,0,0,0,0\"") $qt5_color_path 5)) "qt5ct wrong fixed font invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "general=\"Sarasa Gothic J,12,-1,5,50,0,0,0,0,0\"\n" "") $qt5_color_path 5)) "qt5ct missing general font invalid"
-  assert-true (not (qtct-settings-valid $qt5_settings $qt6_color_path 5)) "qt5ct cross-version color path invalid"
-  assert-true (not (qtct-settings-valid (replace-required $qt5_settings "style=Fusion\n\n[Fonts]" "style=Fusion\nstyle=Fusion\n\n[Fonts]") $qt5_color_path 5)) "qt5ct duplicate key invalid"
-
-  let starship_raw = ($starship | to toml)
-  assert-true (starship-theme-valid $starship_raw $starship) "starship valid"
-  assert-true (not (starship-theme-valid ($starship_raw + "# {{ colors.primary.default.hex }}\n") $starship)) "starship unresolved rejected"
-  for bad_starship in [7 "x" [] null { palettes: { noctalia: 123 } }] {
-    assert-true (not (starship-theme-valid $starship_raw $bad_starship)) $"starship malformed value rejected: ($bad_starship | to nuon)"
-  }
-
-  assert-true (not (resolved-template-text "")) "empty template rejected"
-  assert-true (not (btop-theme-valid ($btop + "# {{ colors.primary.default.hex }}\n"))) "btop unresolved rejected"
-  assert-true (not (ghostty-theme-valid ($ghostty + "\n# {{ colors.primary.default.hex }}\n"))) "ghostty unresolved rejected"
-  assert-true (not (gtk-theme-valid ($gtk + "/* {{ colors.primary.default.hex }} */\n"))) "gtk unresolved rejected"
-  assert-true (not (helix-theme-valid ($helix + "# {{ colors.primary.default.hex }}\n"))) "helix unresolved rejected"
-  assert-true (not (luciole-theme-valid ($luciole + "# {{ colors.primary.default.hex }}\n"))) "luciole unresolved rejected"
-  assert-true (not (niri-theme-valid ($niri + "// {{ colors.primary.default.hex }}\n"))) "niri unresolved rejected"
-  assert-true (not (qt-theme-valid ($qt + "# {{ colors.primary.default.hex }}\n"))) "qt unresolved rejected"
-}
-
-def test-gtk-appearance-observation [] {
-  let quote = (char single_quote)
-  let dark_theme_result = { exit_code: 0, stdout: $"($quote)adw-gtk3-dark($quote)\n", stderr: "" }
-  let dark_scheme_result = { exit_code: 0, stdout: $"($quote)prefer-dark($quote)\n", stderr: "" }
-  let light_theme_result = { exit_code: 0, stdout: $"($quote)adw-gtk3($quote)\n", stderr: "" }
-  let light_scheme_result = { exit_code: 0, stdout: $"($quote)prefer-light($quote)\n", stderr: "" }
-  let failed_gsettings = { exit_code: 1, stdout: "", stderr: "D-Bus unavailable" }
-  assert-eq (gtk-appearance-observation "active" true "dark" $dark_theme_result $dark_scheme_result).status "PASS" "gtk dark pass"
-  assert-eq (gtk-appearance-observation "active" true "light" $light_theme_result $light_scheme_result).status "PASS" "gtk light pass"
-  assert-eq (gtk-appearance-observation "active" true "dark" $light_theme_result $dark_scheme_result).status "FAIL" "gtk mismatch fail"
-  assert-eq (gtk-appearance-observation "inactive" true "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk inactive unproven"
-  assert-eq (gtk-appearance-observation "unobservable" true "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk unobservable unproven"
-  assert-eq (gtk-appearance-observation "active" false "dark" $dark_theme_result $dark_scheme_result).status "UNPROVEN" "gtk non-current receipt unproven"
-  assert-eq (gtk-appearance-observation "active" true "dark" $failed_gsettings $dark_scheme_result).status "UNPROVEN" "gtk failed cmd unproven"
-}
-
-def test-receipt-bootstrap-and-live-projections [tmp: string] {
-  let valid_receipt = {
-    schema: 1
-    mode: "dark"
-    inspector_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    frontier: ["bat:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
-    palette: {
-      primary: "#112233", on_primary: "#223344",
-      background: "#334455", on_background: "#445566",
-      surface: "#556677", on_surface: "#667788", error: "#778899"
-    }
-  }
-  assert-true (theme-apply-receipt-valid $valid_receipt) "receipt valid"
-  assert-true (not (theme-apply-receipt-valid ($valid_receipt | upsert schema 1.0))) "receipt float schema 1.0 rejected"
-  assert-true (not (theme-apply-receipt-valid ($valid_receipt | upsert palette.error "unresolved"))) "receipt unresolved color invalid"
-  assert-true (not (theme-apply-receipt-valid ($valid_receipt | upsert palette "bad"))) "receipt non-record palette invalid"
-  for bad_receipt in [7 "x" [] null] {
-    assert-true (not (theme-apply-receipt-valid $bad_receipt)) $"receipt scalar/list rejected: ($bad_receipt | to nuon)"
-  }
-
-  let valid_bootstrap_status = {
-    schema: 1
-    inspector_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    receipt_sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-    frontier: ["bat:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
-  }
-  assert-true (theme-bootstrap-status-valid $valid_bootstrap_status) "bootstrap status valid"
-  assert-true (not (theme-bootstrap-status-valid ($valid_bootstrap_status | upsert schema 1.0))) "bootstrap float schema 1.0 rejected"
-  assert-true (not (theme-bootstrap-status-valid ($valid_bootstrap_status | upsert receipt_sha256 "stale"))) "bootstrap stale hash invalid"
-  assert-true (not (theme-bootstrap-status-valid ($valid_bootstrap_status | upsert receipt_sha256 7))) "bootstrap numeric hash invalid"
-  for bad_bootstrap in [7 "x" [] null] {
-    assert-true (not (theme-bootstrap-status-valid $bad_bootstrap)) $"bootstrap scalar/list rejected: ($bad_bootstrap | to nuon)"
-  }
-
-  let vesktop = (fixture-vesktop-css)
-  let zed = (fixture-zed-json)
-  let projection_receipt = (
-    $valid_receipt
-    | upsert palette.primary "#334455"
-    | upsert palette.background "#112233"
-  )
-  assert-true (live-theme-projections-match-receipt $projection_receipt $vesktop $zed) "live projections match receipt"
-  assert-true (not (live-theme-projections-match-receipt ($projection_receipt | upsert palette.background "#ffffff") $vesktop $zed)) "live projections reject mismatched background"
-  assert-true (not (live-theme-projections-match-receipt $projection_receipt ($vesktop | str replace "--accent-1: #334455;" "--accent-1: #000000;") $zed)) "live projections reject vesktop --accent-1 mismatch"
-  assert-true (not (live-theme-projections-match-receipt $projection_receipt ($vesktop | str replace "--bg-4: #556677;" "--bg-4: #000000;") $zed)) "live projections reject vesktop --bg-4 mismatch"
-  assert-true (not (live-theme-projections-match-receipt $projection_receipt ($vesktop | str replace "--text-1: #445566;" "--text-1: #000000;") $zed)) "live projections reject vesktop --text-1 mismatch"
-  assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#445566\""))) "live projections reject zed mismatch"
-  assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "\"#112233B6\""))) "live projections reject opaque transparency mismatch"
-  assert-true (not (live-theme-projections-match-receipt $projection_receipt $vesktop ($zed | str replace "\"#112233\"" "[\"#112233\"]"))) "live projections reject list style.background without crashing"
-  assert-true (not (theme-frontier-valid [1 "bat:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])) "theme-frontier-valid rejects mixed non-string list without crashing"
-  let ok_vesktop_leaf = { state: "ok", text: $vesktop }
-  let ok_zed_leaf = { state: "ok", text: $zed }
-  assert-eq (receipt-projection-observation true $projection_receipt { state: "absent", text: "" } { state: "unsafe", text: "" }).status "FAIL" "unsafe leaf overrides absent leaf"
-  assert-eq (receipt-projection-observation true $projection_receipt { state: "invalid", text: $vesktop } { state: "absent", text: "" }).status "FAIL" "invalid leaf overrides absent leaf"
-  assert-eq (receipt-projection-observation true $projection_receipt { state: "invalid", text: $vesktop } $ok_zed_leaf).status "FAIL" "invalid leaf never passes palette match"
-  assert-eq (receipt-projection-observation true $projection_receipt { state: "absent", text: "" } $ok_zed_leaf).status "UNPROVEN" "absent leaf without unsafe/invalid stays unproven"
-  assert-eq (receipt-projection-observation true $projection_receipt $ok_vesktop_leaf $ok_zed_leaf).status "PASS" "valid matching leaves pass"
-
-  # Failed cache inspection (cache_ok=false, empty frontier) must not falsely PASS a receipt with frontier:[].
-  let state_home = ($tmp | path join "failed-cache-state")
-  mkdir ($state_home | path join "noctalia")
-  let empty_frontier_receipt = ($valid_receipt | upsert frontier [])
-  let receipt_raw = ($empty_frontier_receipt | to json)
-  $receipt_raw | save --force ($state_home | path join "noctalia" "theme-apply-receipt.json")
-  let empty_bootstrap = ($valid_bootstrap_status | upsert frontier [] | upsert receipt_sha256 ($receipt_raw | hash sha256))
-  ($empty_bootstrap | to json) | save --force ($state_home | path join "noctalia" "theme-bootstrap-status.json")
-  let failed_cache_obs = (workstation-receipt-and-bootstrap-observations
-    $state_home
-    $valid_receipt.inspector_sha256
-    false
-    [])
-  assert-eq $failed_cache_obs.receipt_check.status "UNPROVEN" "failed cache inspection cannot pass empty-frontier receipt"
-  assert-eq $failed_cache_obs.bootstrap_status_check.status "UNPROVEN" "failed cache inspection cannot pass empty-frontier bootstrap"
-  assert-true (not $failed_cache_obs.receipt_matches_cache) "failed cache inspection keeps receipt_matches_cache false"
-
-  # Unresolved placeholder in non-checked Starship key must fail Starship projection structure.
-  let starship_cfg = ($tmp | path join "starship-unresolved-cfg")
-  let starship_state = ($tmp | path join "starship-unresolved-state")
-  mkdir ($starship_state | path join "noctalia")
-  "palette = \"noctalia\"\n[palettes.noctalia]\nblue = \"#112233\"\nred = \"#112233\"\ngreen = \"#112233\"\nyellow = \"#112233\"\ncyan = \"#112233\"\nmagenta = \"#112233\"\nwhite = \"#112233\"\nblack = \"#112233\"\ntext = \"#112233\"\nbase = \"#112233\"\nsurface0 = \"{{colors.surface.default.hex}}\"\n" | save --force ($starship_state | path join "noctalia" "starship.toml")
-  let pinned_obs = (workstation-pinned-theme-observations {
-    config_home: $starship_cfg
-    state_home: $starship_state
-    starship_config: ""
-  })
-  assert-eq (named-observation $pinned_obs.tail_checks "Starship projection structure").status "FAIL" "unresolved placeholder in extra starship key fails"
+  assert-eq (named-observation $sym_obs "GTK Noctalia palettes").status "FAIL" "symlinked gtk noctalia palette fails"
 }
 
 def test-t3-providers-and-workstation-desktop [tmp: string] {
   let settings_path = ($tmp | path join "doctor-t3-settings.json")
   let exec_bin = $env.NIXCONF_JQ_EXE
-  let non_exec_store = $env.NIXCONF_GTK_SETTINGS_FIXTURE
+  let non_exec_store = $env.NIXCONF_NON_EXEC_STORE_FILE
   let valid_providers = {
     providerInstances: {
       codex: { driver: "codex", enabled: true, config: { binaryPath: $exec_bin } }
@@ -862,11 +406,7 @@ def main [] {
     test-service-and-tailscale-contracts
     test-command-observations $tmp
     test-t3-connect-status $tmp
-    test-community-theme-formats $tmp
-    test-community-cache-contract $tmp
-    test-pinned-theme-and-toolkit-formats
-    test-gtk-appearance-observation
-    test-receipt-bootstrap-and-live-projections $tmp
+    test-theme-health-observations $tmp
     test-t3-providers-and-workstation-desktop $tmp
     rm -rf $tmp
   } catch { |err|

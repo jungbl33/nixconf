@@ -7,48 +7,15 @@
 let
   communityThemeIds = import ./community-inventory.nix;
   communityThemeIdsCsv = lib.concatStringsSep "," communityThemeIds;
-  noctaliaPackage = config.programs.noctalia.package;
-  noctaliaTemplateDirectory = "${noctaliaPackage}/share/noctalia/assets/templates";
-  noctalia = lib.getExe noctaliaPackage;
-  stateDirectory = "${config.xdg.stateHome}/noctalia";
-  stagedReceiptPath = "${stateDirectory}/theme-apply-receipt.json.next";
-
-  communityCacheInspectorSource = ./community-cache-ready.py;
-  communityCacheInspector = pkgs.writeText "community-cache-ready.py" (
-    builtins.readFile communityCacheInspectorSource
-  );
+  noctalia = lib.getExe config.programs.noctalia.package;
   themeRuntimeScript = pkgs.writeText "theme-runtime.py" (builtins.readFile ./theme-runtime.py);
 
-  publishThemeApplyReceipt = pkgs.writeShellApplication {
-    name = "publish-noctalia-theme-apply-receipt";
-    runtimeInputs = [
-      pkgs.bash
-      pkgs.coreutils
-      pkgs.glib
-      pkgs.python3
-    ];
-    text = ''
-      default_state_home=${lib.escapeShellArg config.xdg.stateHome}
-      state_home="''${XDG_STATE_HOME:-$default_state_home}"
-
-      exec python3 ${lib.escapeShellArg themeRuntimeScript} publish-receipt \
-        --state-dir "$state_home/noctalia" \
-        --noctalia-bin ${lib.escapeShellArg noctalia} \
-        --gtk-apply-script ${lib.escapeShellArg "${noctaliaTemplateDirectory}/gtk/apply.sh"} \
-        --inspector-path ${lib.escapeShellArg communityCacheInspector} \
-        --community-ids ${lib.escapeShellArg communityThemeIdsCsv} \
-        "$@"
-    '';
-  };
-
-  # Community downloads are asynchronous in Noctalia v5. Its ready callback
-  # can be deduplicated against the pre-download render, so wait until every
-  # catalog file has matching cache metadata and bytes. Request an idempotent
-  # apply whenever another selected ID or catalog content generation becomes
-  # ready, so one bad download does not prevent already-ready templates from
-  # being projected and a same-ID catalog update is not mistaken for old work.
-  # This worker is independent from shell startup: its failure cannot prevent
-  # Noctalia from running.
+  # Community downloads are asynchronous in Noctalia v5.7.0, and its ready
+  # callback triggers a non-forced reload that sameInputs deduplicates away
+  # after the initial pre-download render. Prepare mutable Bat/Fastfetch roots
+  # and request `noctalia msg templates-apply` when missing template.toml files
+  # appear on a cold cache. Independent from shell startup: failure never blocks
+  # Noctalia liveness.
   applyCommunityThemes = pkgs.writeShellApplication {
     name = "apply-noctalia-community-themes";
     runtimeInputs = [
@@ -60,12 +27,11 @@ let
       config_home="''${XDG_CONFIG_HOME:-$default_config_home}"
       state_home="''${XDG_STATE_HOME:-$default_state_home}"
 
-      exec python3 ${lib.escapeShellArg themeRuntimeScript} apply-community \
+      exec python3 ${lib.escapeShellArg themeRuntimeScript} \
         --timeout-seconds 90 \
         --config-home "$config_home" \
         --state-dir "$state_home/noctalia" \
         --noctalia-bin ${lib.escapeShellArg noctalia} \
-        --inspector-path ${lib.escapeShellArg communityCacheInspector} \
         --community-ids ${lib.escapeShellArg communityThemeIdsCsv} \
         "$@"
     '';
@@ -115,22 +81,11 @@ in
       # whose mutable roots or prerequisites are not yet under contract.
       enable_community_templates = true;
       community_ids = communityThemeIds;
-      user = {
-        nix_apply_receipt = {
-          enabled = true;
-          input_path = ./apply-receipt.json;
-          output_path = stagedReceiptPath;
-          post_hook = lib.getExe publishThemeApplyReceipt;
-          # Community templates run before the user-template batch. Within that
-          # batch this receipt publishes last, after every projection and hook.
-          index = 1100;
-        };
-      };
     };
   };
 
-  # Keep mutable-hook prerequisites and the GTK3 theme selected by the final
-  # GTK appearance hook in the graphical user profile.
+  # Keep mutable-hook prerequisites and the GTK3 theme selected by the GTK
+  # appearance hook in the graphical user profile.
   home.packages = [
     pkgs.adw-gtk3
     pkgs.glib
@@ -142,10 +97,6 @@ in
   wayland.windowManager.niri.settings.spawn-at-startup = lib.mkAfter [
     [ (lib.getExe applyCommunityThemes) ]
   ];
-
-  # Runtime evidence must use the same immutable inspector that the activated
-  # session bootstrap embeds, never the mutable repository checkout.
-  xdg.configFile."nixconf/community-cache-ready.py".source = communityCacheInspector;
 
   assertions = [
     {

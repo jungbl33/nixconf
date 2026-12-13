@@ -27,18 +27,12 @@ let
       system = turing;
     }
   ];
-
-  communityCacheInspector =
-    (torvaldsHome.xdg.configFile."nixconf/community-cache-ready.py" or { }).source;
 in
 {
   desktop-theme-contract =
     let
       hasExactPackage =
         expected: packages: lib.any (candidate: (candidate.outPath or null) == expected.outPath) packages;
-      # Canonical GTK root CSS and Qt5/Qt6 font/appearance format validation runs
-      # against Torvalds in checks/doctor.nix (via scripts/doctor/theme-formats.nu);
-      # assert exact workstation parity here so one parser owns those rules.
       torvaldsGtk3RootText = (torvaldsHome.xdg.configFile."gtk-3.0/gtk.css" or { }).text or "";
       torvaldsQt5Settings = torvaldsHome.qt.qt5ctSettings or { };
       torvaldsQt6Settings = torvaldsHome.qt.qt6ctSettings or { };
@@ -85,7 +79,9 @@ in
             ++ lib.optional (!hasExactPackage pkgs.glib home.home.packages) "gsettings-package"
             ++ lib.optional (
               !(
-                torvaldsGtk3RootText != "" && gtk3RootText == torvaldsGtk3RootText && gtk4RootText == gtk3RootText
+                lib.hasInfix ''@import url("noctalia.css");'' torvaldsGtk3RootText
+                && gtk3RootText == torvaldsGtk3RootText
+                && gtk4RootText == gtk3RootText
               )
             ) "gtk-root-css"
             ++ lib.optional (home.qt.style.package != null) "qt-style-package"
@@ -118,7 +114,6 @@ in
 
   theme-projection-contract =
     let
-      themeTemplates = torvaldsHome.programs.noctalia.settings.theme.templates;
       noctaliaTemplateInputs = lib.unique (
         lib.concatMap (
           target:
@@ -127,8 +122,8 @@ in
           )
         ) workstationThemeTargets
       );
-      applyReceiptTemplate = themeTemplates.user.nix_apply_receipt;
       torvaldsGtkApplyScript = "${torvaldsHome.programs.noctalia.package}/share/noctalia/assets/templates/gtk/apply.sh";
+      validatedNoctaliaConfig = torvaldsHome.xdg.configFile."noctalia/config.toml".source;
       niriStartupEntriesFor = home: home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
       communityThemeHelpers = builtins.filter (
         entry:
@@ -136,10 +131,7 @@ in
       ) (niriStartupEntriesFor torvaldsHome);
       communityThemeHelper = builtins.head (builtins.head communityThemeHelpers);
       noctaliaRuntimeHelperClosure = pkgs.closureInfo {
-        rootPaths = [
-          communityThemeHelper
-          applyReceiptTemplate.post_hook
-        ];
+        rootPaths = [ communityThemeHelper ];
       };
       themeContractResultsFor =
         { name, home, ... }:
@@ -150,9 +142,9 @@ in
           directForegroundEntries = builtins.filter (entry: entry == [ noctalia ]) entries;
           noctaliaUserServices = home.systemd.user.services or { };
           templates = home.programs.noctalia.settings.theme.templates;
-          receiptTemplate = templates.user.nix_apply_receipt;
-          receiptStagedPath = "${home.xdg.stateHome}/noctalia/theme-apply-receipt.json.next";
-          templateIndexes = map (template: template.index) (builtins.attrValues templates.user);
+          gtkApplyTemplate = templates.user.nix_gtk_apply or { };
+          gtk3Index = templates.user.nix_gtk3.index or 0;
+          gtk4Index = templates.user.nix_gtk4.index or 0;
           packageNames = map (package: package.pname or package.name or "") home.home.packages;
           consumers = {
             bat = home.programs.bat.enable;
@@ -169,7 +161,6 @@ in
             entry:
             entry != [ ] && builtins.match ".*apply-noctalia-community-themes.*" (builtins.head entry) != null
           ) entries;
-          cacheInspectorProjection = home.xdg.configFile."nixconf/community-cache-ready.py" or { };
         in
         [
           {
@@ -200,21 +191,14 @@ in
             assertion = helpers == [ [ communityThemeHelper ] ];
           }
           {
-            label = "${name}: active Noctalia cache inspector";
+            label = "${name}: GTK synchronous apply hook";
             assertion =
-              (cacheInspectorProjection.enable or false)
-              && (cacheInspectorProjection.source or null) == communityCacheInspector;
-          }
-          {
-            label = "${name}: Noctalia apply completion receipt";
-            assertion =
-              receiptTemplate.enabled
-              && receiptTemplate.index == lib.foldl' lib.max 0 templateIndexes
-              && builtins.length (builtins.filter (index: index == receiptTemplate.index) templateIndexes) == 1
-              && receiptTemplate.output_path == receiptStagedPath
-              && receiptTemplate.input_path == applyReceiptTemplate.input_path
-              && (receiptTemplate.post_hook or "") != ""
-              && receiptTemplate.post_hook == applyReceiptTemplate.post_hook;
+              (gtkApplyTemplate.enabled or false)
+              && (gtkApplyTemplate.hook_async or true) == false
+              && !(builtins.hasAttr "output_path" gtkApplyTemplate)
+              && (gtkApplyTemplate.index or 0) > gtk3Index
+              && (gtkApplyTemplate.index or 0) > gtk4Index
+              && lib.hasInfix "/gtk/apply.sh' {{ mode }}" (gtkApplyTemplate.post_hook or "");
           }
           {
             label = "${name}: Vesktop theme writer and selector";
@@ -232,82 +216,49 @@ in
     else
       pkgs.runCommand "theme-projection-contract"
         {
-          THEME_RECEIPT_HOOK = applyReceiptTemplate.post_hook;
-          THEME_RECEIPT_TEMPLATE = applyReceiptTemplate.input_path;
-          THEME_GSETTINGS = lib.getExe' pkgs.glib "gsettings";
-          GSETTINGS_SCHEMA_DIR = "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}/glib-2.0/schemas";
-          THEME_COMMUNITY_INSPECTOR = communityCacheInspector;
           THEME_RUNTIME_SCRIPT = ../home/desktop/theme/theme-runtime.py;
-          THEME_BAT = lib.getExe pkgs.bat;
-          THEME_ADW_SHARE = "${pkgs.adw-gtk3}/share";
           THEME_RUNTIME_SHELL = pkgs.runtimeShell;
         }
         ''
-            for template in ${lib.escapeShellArgs (noctaliaTemplateInputs ++ [ torvaldsGtkApplyScript ])}; do
+          for template in ${lib.escapeShellArgs (noctaliaTemplateInputs ++ [ torvaldsGtkApplyScript ])}; do
             if ! test -s "$template"; then
               echo "Noctalia template is missing or empty: $template" >&2
               exit 1
             fi
           done
 
+          # Force Noctalia's own build-time config validator to accept nix_gtk_apply.
+          ${pkgs.gnugrep}/bin/grep -Fq 'nix_gtk_apply' ${validatedNoctaliaConfig}
+
           runtime_helper_closure=${lib.escapeShellArg "${noctaliaRuntimeHelperClosure}/store-paths"}
-          verify_runtime_helper() {
-            candidate="$1"
-            label="$2"
-            runtime_paths="$TMPDIR/$label-runtime-paths"
-
-            if ! test -x "$candidate"; then
-              echo "$label is not an executable runtime helper: $candidate" >&2
-              return 1
-            fi
-
-            ${pkgs.gnugrep}/bin/grep -Eo \
-              '/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@=,]+' \
-              "$candidate" \
-              | ${lib.getExe' pkgs.coreutils "sort"} -u > "$runtime_paths"
-
-            while IFS= read -r runtime_path; do
-              runtime_root="$(${lib.getExe' pkgs.coreutils "printf"} '%s\n' "$runtime_path" \
-                | ${lib.getExe' pkgs.coreutils "cut"} -d/ -f1-4)"
-              case "$runtime_root" in
-                /nix/store/*-source)
-                  echo "$label leaks a source-tree runtime path: $runtime_path" >&2
-                  return 1
-                  ;;
-              esac
-              if ! test -e "$runtime_path"; then
-                echo "$label references a missing runtime path: $runtime_path" >&2
-                return 1
-              fi
-              if ! ${pkgs.gnugrep}/bin/grep -Fxq -- "$runtime_root" "$runtime_helper_closure"; then
-                echo "$label references a path outside its runtime closure: $runtime_path" >&2
-                return 1
-              fi
-            done < "$runtime_paths"
-          }
+          candidate=${lib.escapeShellArg communityThemeHelper}
+          if ! test -x "$candidate"; then
+            echo "community-theme-helper is not executable: $candidate" >&2
+            exit 1
+          fi
+          ${pkgs.gnugrep}/bin/grep -Eo \
+            '/nix/store/[0-9a-z]{32}-[-A-Za-z0-9._+/@=,]+' \
+            "$candidate" \
+            | ${lib.getExe' pkgs.coreutils "sort"} -u > "$TMPDIR/runtime-paths"
+          while IFS= read -r runtime_path; do
+            runtime_root="$(${lib.getExe' pkgs.coreutils "printf"} '%s\n' "$runtime_path" \
+              | ${lib.getExe' pkgs.coreutils "cut"} -d/ -f1-4)"
+            case "$runtime_root" in
+              /nix/store/*-source)
+                echo "community-theme-helper leaks a source-tree runtime path: $runtime_path" >&2
+                exit 1
+                ;;
+            esac
+            test -e "$runtime_path"
+            ${pkgs.gnugrep}/bin/grep -Fxq -- "$runtime_root" "$runtime_helper_closure"
+          done < "$TMPDIR/runtime-paths"
 
           for gtk_theme in adw-gtk3 adw-gtk3-dark; do
-            if ! test -d ${lib.escapeShellArg "${pkgs.adw-gtk3}/share/themes"}/"$gtk_theme"; then
-              echo "adw-gtk3 package is missing the contracted theme: $gtk_theme" >&2
-              exit 1
-            fi
+            test -d ${lib.escapeShellArg "${pkgs.adw-gtk3}/share/themes"}/"$gtk_theme"
           done
 
-          verify_runtime_helper ${lib.escapeShellArg communityThemeHelper} "community-theme-helper"
-          verify_runtime_helper ${lib.escapeShellArg applyReceiptTemplate.post_hook} "theme-receipt-hook"
-
-          ${lib.getExe pkgs.python3} ${./theme-test.py} runtime
+          ${lib.getExe pkgs.python3} ${./theme-test.py}
 
           touch "$out"
         '';
-
-  community-cache-contract =
-    pkgs.runCommand "community-cache-contract"
-      {
-        THEME_COMMUNITY_INSPECTOR = communityCacheInspector;
-      }
-      ''
-        ${lib.getExe pkgs.python3} ${./theme-test.py} cache
-        touch "$out"
-      '';
 }

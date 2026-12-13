@@ -386,12 +386,8 @@ in
         run() {
           if [ -n "''${DRY_RUN:-}" ]; then return 0; fi
           "$@"
-          # Let another writer win as soon as its destination directory exists.
-          if [[ -n "''${RITCHIE_TEST_COLLISION:-}" && -d "''${RITCHIE_TEST_COLLISION%/*}" ]]; then
-            ln "$TMPDIR/unmanaged" "$RITCHIE_TEST_COLLISION"
-            unset RITCHIE_TEST_COLLISION
-          fi
         }
+        warnEcho() { printf '%s\n' "$*" >&2; }
         errorEcho() { printf '%s\n' "$*" >&2; }
         verboseEcho() { :; }
         EOF
@@ -455,7 +451,8 @@ in
           ${pkgs.gnugrep}/bin/grep -Fq -- "/sentinel/session/bin" "$RITCHIE_TEST_PATH"
           rm "$RITCHIE_TEST_CONNECTION" "$RITCHIE_TEST_PATH"
 
-          # An unreadable .remmina profile must fail closed in both launcher and activation.
+          # An unreadable .remmina profile must fail closed in the launcher, and warn+skip
+          # without clobbering or seeding a duplicate during Home Manager activation.
           printf '[remmina]\nnixconf_id=ritchie-rdp-v1\n' > "$profile_dir/unreadable.remmina"
           chmod 000 "$profile_dir/unreadable.remmina"
           if "$BASH" "$TMPDIR/ritchie-rdp" >/dev/null 2>&1; then
@@ -464,16 +461,15 @@ in
             exit 1
           fi
           test ! -e "$RITCHIE_TEST_CONNECTION"
-          if "$BASH" -e "$TMPDIR/activate-ritchie" >/dev/null 2>&1; then
-            chmod 600 "$profile_dir/unreadable.remmina"
-            echo "Ritchie activation ignored an unreadable profile" >&2
-            exit 1
-          fi
+          "$BASH" -e "$TMPDIR/activate-ritchie" 2>"$TMPDIR/unreadable.err"
+          ${pkgs.gnugrep}/bin/grep -Fq "Skipping Ritchie Remmina profile seed" "$TMPDIR/unreadable.err"
+          test ! -e "$seed"
           chmod 600 "$profile_dir/unreadable.remmina"
           rm -f "$profile_dir/unreadable.remmina" "$profile_dir/other.remmina"
 
           # Unreadable (search-only 100) and unsearchable (read-only 400) profile directories
-          # must fail closed with launcher exit 2 (not exit 1 missing-profile) and never seed.
+          # must fail closed with launcher exit 2 (not exit 1 missing-profile), and warn+skip
+          # activation without seeding.
           for bad_mode in 100 400; do
             chmod "$bad_mode" "$profile_dir"
             rc=0
@@ -484,11 +480,8 @@ in
               exit 1
             fi
             test ! -e "$RITCHIE_TEST_CONNECTION"
-            if "$BASH" -e "$TMPDIR/activate-ritchie" >/dev/null 2>&1; then
-              chmod 700 "$profile_dir"
-              echo "Ritchie activation ignored a mode-$bad_mode profile directory" >&2
-              exit 1
-            fi
+            "$BASH" -e "$TMPDIR/activate-ritchie" 2>"$TMPDIR/bad-dir.err"
+            ${pkgs.gnugrep}/bin/grep -Fq "Skipping Ritchie Remmina profile seed" "$TMPDIR/bad-dir.err"
             chmod 700 "$profile_dir"
             test ! -e "$seed"
           done
@@ -507,32 +500,17 @@ in
           test ! -e "$RITCHIE_TEST_CONNECTION"
           rm "$edited" "$profile_dir/duplicate.remmina"
 
-          # Check identity as well as content, mode and the full directory inventory.
-          assert_unmanaged_seed() {
-            test "$seed" -ef "$TMPDIR/unmanaged"
-            printf '%s\n' unmanaged | cmp - "$seed"
-            test "$(stat -c %a "$seed")" = 640
-            test -z "$(find "$profile_dir" -mindepth 1 ! -path "$seed" -print -quit)"
-          }
-          printf '%s\n' unmanaged > "$TMPDIR/unmanaged"
-          chmod 0640 "$TMPDIR/unmanaged"
-          rmdir "$profile_dir"
-          if RITCHIE_TEST_COLLISION="$seed" "$BASH" -e "$TMPDIR/activate-ritchie"; then
-            echo "Ritchie activation replaced a concurrently created seed" >&2
-            exit 1
-          fi
-          assert_unmanaged_seed
-          if "$BASH" -e "$TMPDIR/activate-ritchie"; then
-            echo "Ritchie activation accepted an unmarked seed collision" >&2
-            exit 1
-          fi
-          assert_unmanaged_seed
+          # Unmarked regular files or symlinks at the seed path must be left untouched with a warning.
+          printf '%s\n' unmanaged > "$seed"
+          chmod 0640 "$seed"
+          "$BASH" -e "$TMPDIR/activate-ritchie" 2>"$TMPDIR/collision.err"
+          ${pkgs.gnugrep}/bin/grep -Fq "refusing to overwrite unmarked path" "$TMPDIR/collision.err"
+          printf '%s\n' unmanaged | cmp - "$seed"
+          test "$(stat -c %a "$seed")" = 640
           rm "$seed"
           ln -s "$profile_dir/untouched" "$seed"
-          if "$BASH" -e "$TMPDIR/activate-ritchie"; then
-            echo "Ritchie activation accepted a seed symlink" >&2
-            exit 1
-          fi
+          "$BASH" -e "$TMPDIR/activate-ritchie" 2>"$TMPDIR/symlink.err"
+          ${pkgs.gnugrep}/bin/grep -Fq "refusing to overwrite unmarked path" "$TMPDIR/symlink.err"
           test -L "$seed"
           test ! -e "$profile_dir/untouched"
 

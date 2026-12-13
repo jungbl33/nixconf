@@ -1105,14 +1105,13 @@ routing (`luciole;gtk`) on Neumann, Torvalds, and Turing; `luciole-contract`
 checks Luciole's portal registration, `Mod+E` binding, directory MIME default,
 floating chooser rule, validated `config.toml`, and Noctalia palette template;
 `theme-projection-contract` checks
-`/gtk/apply.sh` runtime hook wiring, Noctalia foreground startup, and community
-template projection. Doctor separately compares the active
-generation's GTK 3/4 settings and root imports, both qtct configuration files,
-and the live GSettings GTK theme and color scheme against the current Noctalia
-receipt mode. These checks do not prove every application's visual result or
-hot reload; representative GTK 3, libadwaita, Qt 5, and Qt 6 applications still
-need a light/dark runtime check after activation. The ownership and evidence
-boundary is recorded in
+`nix_gtk_apply` synchronous `/gtk/apply.sh` hook wiring, validated Noctalia
+config, Noctalia foreground startup, and community template projection. Doctor
+checks live Noctalia theme mode and GTK `noctalia.css` palette presence without
+failing on allowed UI overrides. These checks do not prove every application's
+visual result or hot reload; representative GTK 3, libadwaita, Qt 5, and Qt 6
+applications still need a light/dark runtime check after activation. The
+ownership and evidence boundary is recorded in
 [ADR 0016](docs/adr/0016-separate-toolkit-structure-from-noctalia-palette.md).
 
 Nix owns that default selected-ID inventory and the stable consumer selections;
@@ -1134,33 +1133,16 @@ change. Bat, Fastfetch, Lazygit, Obsidian, Yazi, and Zen have next-process or
 next-load semantics; an already-running consumer may still need its own reload
 or restart.
 
-Community metadata and template files arrive asynchronously. A bounded session
-retry observes each selected cache independently for the full 90-second window,
-even when an already-current cache succeeds immediately. Whenever the set of complete
-ID-plus-catalog-content generations grows, it requests another forced template
-application. One failed download therefore does not prevent scheduling an apply
-request for another current ID, and a same-ID upstream update is not confused
-with old work.
-Each request records its starting frontier and the preceding terminal receipt.
-After Noctalia atomically publishes a newer receipt, only generations present
-in both the request-start and receipt-time frontiers are locally retired from
-the retry set. A generation that arrives while the worker runs therefore
-requires another request. Once all eight current generations have this
-scheduling-plus-later-terminal observation, the retry atomically publishes a
-status tied to the active inspector, exact receipt bytes, and cache frontier.
-Noctalia exposes no per-request queue identifier, so a pre-existing concurrent
-worker may have produced that receipt; Doctor reports `PASS` when the published
-bootstrap status matches the active inspector, receipt, and current cache
-frontier (noting that upstream exposes no per-request queue ID), and returns to
-`UNPROVEN` if any of those diverge. The status and Vesktop/Zed color comparison also do not prove the current Noctalia
-palette, every community hook, or running-consumer refresh. Later normal palette
-receipts update the status receipt hash only while that exact cache frontier
-remains unchanged; a content update deliberately returns the evidence to
-`UNPROVEN` until the bounded retry observes it.
-Because Noctalia exposes only a global apply operation, the current frontier is
-scheduling evidence rather than execution scoping: each expansion attempts every
-selected cached manifest, including a stale-but-runnable one. Normal palette changes use
-Noctalia's hot-reload path afterwards. If the catalog
+Community metadata and template files arrive asynchronously in Noctalia v5.7.0,
+whose ready callback can be deduplicated by `sameInputs` against the initial
+pre-download render. On a cold cache (or when Bat/Fastfetch roots are newly
+initialized), the independent `apply-noctalia-community-themes` worker waits up
+to 90 seconds for selected `$XDG_STATE_HOME/noctalia/community-templates/<id>/template.toml`
+manifests to appear and calls `noctalia msg templates-apply` as new IDs become
+ready (exiting immediately on a warm cache). Normal palette changes use
+Noctalia's hot-reload path afterwards, with `nix_gtk_apply` (`hook_async = false`)
+synchronizing `adw-gtk3`/`adw-gtk3-dark` for the exact rendered generation mode
+while Noctalia's built-in `sync_color_scheme` owns `color-scheme`. If the catalog
 or the Discord Midnight stylesheet import is unreachable, the desktop remains
 usable but community coverage is degraded; Vesktop in particular may show only
 partial or default styling because Midnight imports its maintained base over the
@@ -1221,8 +1203,7 @@ the Transparent variants erase several of those surfaces and flatten the UI.
 Zed follows the ordinary Niri window opacity above, including its text.
 A one-pixel active pane border uses the
 theme's selected-border color to mark the editing area. Noctalia owns the
-palette and theme updates; Doctor compares the selected standard variant's
-opaque RGB background with the palette receipt. Configuration checks do not
+palette and theme updates. Configuration checks do not
 prove the final contrast or rendered appearance on a particular wallpaper.
 
 Zen's current community stylesheet explicitly paints opaque browser backgrounds.
@@ -1448,7 +1429,7 @@ access contract, and exercises invalid compositions against their owning
 assertions.
 
 The doctor entrypoint (`scripts/doctor.nu`) delegates to domain modules under
-`scripts/doctor/{common,t3,theme-formats,theme-pipeline,workstation,orion}.nu`. It accepts `auto`,
+`scripts/doctor/{common,t3,workstation,orion}.nu`. It accepts `auto`,
 `neumann`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
 the observed short hostname and fails when it is unknown. An explicit selector
 is allowed in a recovery or container context with an unknown hostname, but a

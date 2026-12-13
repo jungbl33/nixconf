@@ -2,7 +2,8 @@
 
 - 상태: Accepted
 - 날짜: 2026-08-13
-- 수명 주기·실패 격리 보완: [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md) (이후 pinned package user template 목록에는 `home/apps/luciole.nix`의 `nix_luciole`이 추가됨)
+- 수명 주기·실패 격리 보완: [ADR 0017](0017-separate-noctalia-liveness-from-theme-maintenance.md) (이후 pinned package user template 목록에는 `home/apps/luciole.nix`의 `nix_luciole`과 `home/desktop/toolkits.nix`의 동기 `nix_gtk_apply`가 추가됨)
+- **2026-12-13 현행 반영:** 아래 본문의 JSON receipt, bootstrap status, store-backed MD5 cache inspector(`community-cache-ready.py`), Doctor 16개 포맷 파서(`theme-formats.nu`·`theme-pipeline.nu`)는 유지비 대비 효용 검토 결과 퇴역·제거했다. 현재는 `nix_gtk_apply`(`hook_async = false`) + Noctalia 기본 `sync_color_scheme`, 경량 콜드캐시 `apply-noctalia-community-themes` 워커(Bat/Fastfetch 초기 루트 + `template.toml` 관찰 시 `templates-apply`), Doctor의 경량 테마 상태 확인만 유지한다.
 
 ## 맥락
 

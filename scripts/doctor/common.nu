@@ -153,7 +153,7 @@ def user-linger-observation [uid: string] {
   } else {
     { exit_code: 127, stdout: "", stderr: "numeric user ID is unavailable" }
   }
-  let linger_value = ($linger_result.stdout | str trim | str downcase)
+  let linger_value = ($linger_result.stdout | str trim | str lowercase)
   if $linger_result.exit_code != 0 {
     observation "User-manager persistence" "UNPROVEN" "login linger state is unobservable"
   } else if $linger_value == "yes" {
@@ -251,12 +251,12 @@ def tailscale-observations [target_host: string] {
   }
 
   let self_hostname = if $parsed_status.ok {
-    try { $parsed_status.value.Self.HostName | into string | str downcase | str trim } catch { "" }
+    try { $parsed_status.value.Self.HostName | into string | str lowercase | str trim } catch { "" }
   } else {
     ""
   }
   let self_dns_name = if $parsed_status.ok {
-    try { $parsed_status.value.Self.DNSName | into string | str downcase | str trim --char '.' } catch { "" }
+    try { $parsed_status.value.Self.DNSName | into string | str lowercase | str trim --char '.' } catch { "" }
   } else {
     ""
   }
@@ -283,12 +283,12 @@ def is-socket [path: string] {
 }
 
 def short-hostname [] {
-  let hostname = (sys host | get hostname | str downcase | str trim)
+  let hostname = (sys host | get hostname | str lowercase | str trim)
   $hostname | split row "." | first
 }
 
 def helix-health-confirms-tools [health: string] {
-  let normalized = ($health | ansi strip | str downcase)
+  let normalized = ($health | ansi strip | str lowercase)
   [
     ($normalized | str contains "nixd:")
     ($normalized | str contains "nixfmt")
@@ -387,7 +387,7 @@ def result-exit-code [checks: list<record>] {
 def jj-config-get [extra_configs: list<string>, key: string] {
   # Query outside the repository so this observation cannot snapshot it.
   let result = (do { cd /tmp; probe-command "jj" ($extra_configs ++ ["config" "get" $key]) })
-  let missing_key = ($result.stderr | str downcase | str contains "no matching config key")
+  let missing_key = ($result.stderr | str lowercase | str contains "no matching config key")
   {
     ok: ($result.exit_code == 0)
     missing: (($result.exit_code != 0) and $missing_key)

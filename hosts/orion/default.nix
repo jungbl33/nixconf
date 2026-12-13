@@ -31,6 +31,10 @@
     ../../profiles/tailscale-client.nix
     (import ../../profiles/tailscale-https.nix {
       inherit agenixNixosModule;
+      dnsSecretEnrollment = {
+        file = ./tailscale-cloudflare-dns.age;
+        recipients = (import ./tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;
+      };
     })
     (import ../../users/jungblee {
       inherit
