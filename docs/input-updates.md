@@ -1,10 +1,12 @@
 # Input update reviews
 
 At 04:00 every day in Asia/Seoul, the T3 task in the existing Nixconf
-conversation reviews the inputs, adopts verified updates in the local
-repository, reviews their affected docs and checks, and then checks the rest
-of the repository for stale material. The repository review also runs when
-inputs are unchanged or a candidate is held.
+conversation reviews flake inputs, adopts verified updates in the local
+repository, and checks only the docs, configs, and lightweight fixtures
+affected by those updates. When inputs are unchanged or a candidate is held,
+report that status and stop instead of scanning unrelated repository surfaces.
+Global repository audits run separately on the explicit architectural, incident,
+or periodic triggers in [04_evolution_and_evidence.md](04_evolution_and_evidence.md).
 
 ## Make and evaluate a candidate
 
@@ -71,33 +73,24 @@ proportional to the
 [risk budget](development-workflow.md#risk-proportional-tests-reviews-and-extraction)
 instead of expanding defensive harnesses during routine updates.
 
-## Review the rest of the repository
+## Scope boundary for daily vs. global audits
 
-Review the remaining tracked documentation, configurations, scripts, examples,
-and checks against their current owners and callers. Look for broken
-references, superseded procedures or defaults, retired features, temporary
-workarounds whose ADR revisit or removal triggers are met, tests that freeze
-private implementation details without guarding behavior, and tests or stub
-harnesses that have grown disproportionate to the risk they guard.
+Limit daily 04:00 runs to the inputs that changed and their directly affected
+declarations, docs, examples, and lightweight checks (using `--dry-run` first so
+Orion never compiles uncached workstation packages just to run an unrelated check).
+Do not launch an unrelated whole-repository sweep when `flake.lock` did not
+change.
 
-Check the shared tree and selected composition against the
-[adoption and merge policy](development-workflow.md#adopt-remove-and-apply).
-Confirm that new main commits stand on their own and that an adopted default
-includes its declaration, documentation and relevant checks. Flag defaults
-already adopted for shared use that still live only on experimental topics.
-Check that the selected topics start at main and that the merge contains only
-necessary resolutions. Report discrepancies with their commits or files. Keep unrelated
-topic promotion or history repair in its own change.
-
-Read the shared tree separately. Flag trial and rollout narratives, one-time
-status or verification reports, superseded workarounds, and version or cache
-snapshots that can be read from the flake. Retain reasons, constraints, and
-procedures that still matter to someone using, maintaining, or recovering the
-configuration. Apply this pass even when the input lock does not change.
-
-Report verified unrelated findings with file paths and evidence, and limit
-daily review edits to verified drift or regressions rather than speculative
-defensive expansion. Leave unrelated edits for their own changes.
+Reserve broader repository sweeps — checking untouched docs for stale
+narratives, checking ADR revisit/removal triggers across unrelated subsystems,
+and pruning disproportionate tests or stub harnesses — for explicit global
+audits triggered by [04_evolution_and_evidence.md](04_evolution_and_evidence.md)
+(structural/security-boundary changes, major multi-consumer bumps, incidents,
+or scheduled periodic reviews). When adopting updates on `main` or selected
+topics, still verify against the
+[adoption and merge policy](development-workflow.md#adopt-remove-and-apply)
+that touched `main` commits stand on their own and that the megamerge contains
+only necessary resolutions.
 
 In the existing conversation, report the adoption or hold decision, important
 input and runtime changes, cache or manual installer gaps, the revisions kept,
