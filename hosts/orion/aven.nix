@@ -18,17 +18,18 @@ let
   syncDomain = "orion.tailscale.jungbl33.com";
   serverDataPath = "/home/jungblee/.local/state/aven/server/sync-server.sqlite";
   clientDataPath = "/home/jungblee/.local/state/aven/db.sqlite";
+  recoveryKey = import ../../profiles/recovery-key.nix;
   validSecret =
     rule: file:
     let
       keys = agenixRules.${rule}.publicKeys or [ ];
-      isRecoveryKey =
-        key: builtins.isString key && builtins.match "^age1[02-9ac-hj-np-z]{58}$" key != null;
+      recoveryKeys = builtins.tail keys;
     in
     toString file == toString (./. + "/${rule}")
     && builtins.length keys >= 2
-    && builtins.match "ssh-ed25519 [A-Za-z0-9+/]{68}( .*)?" (builtins.head keys) != null
-    && builtins.all isRecoveryKey (builtins.tail keys);
+    && recoveryKey.isSshEd25519Recipient (builtins.head keys)
+    && builtins.elem recoveryKey.recipient recoveryKeys
+    && builtins.all recoveryKey.isClassicAgeRecipient recoveryKeys;
   mcpTokenSecretPath =
     if mcpEnrollment == null then
       "/run/agenix/aven-mcp-token"

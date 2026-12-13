@@ -121,38 +121,15 @@ let
     && (tunnel.unitConfig.RefuseManualStart or null) == (!isEnrolled)
     && (builtins.elem "aven-mcp-tunnel.service" (mcp.wants or [ ])) == isEnrolled;
   acceptsEnrollment = args: builtins.all (entry: entry.assertion) (evalMcpModule args).assertions;
-  durationSeconds =
-    value:
-    if builtins.isInt value then
-      value
-    else if builtins.isString value then
-      let
-        m = builtins.match "^([0-9]+)(s|sec|m|min)?$" value;
-      in
-      if m == null then
-        null
-      else
-        let
-          n = lib.toIntBase10 (builtins.elemAt m 0);
-          u = builtins.elemAt m 1;
-        in
-        if u == "m" || u == "min" then n * 60 else n
-    else
-      null;
+  systemdHelpers = import ./systemd-helpers.nix { inherit lib; };
   hasStartLimit =
     unit:
-    let
-      interval = durationSeconds (unit.unitConfig.StartLimitIntervalSec or null);
+    systemdHelpers.hasReachableStartLimit {
+      restart = unit.serviceConfig.Restart or null;
+      interval = unit.unitConfig.StartLimitIntervalSec or null;
       burst = unit.unitConfig.StartLimitBurst or null;
-      restartSec = durationSeconds (unit.serviceConfig.RestartSec or null);
-    in
-    (unit.serviceConfig.Restart or null) == "on-failure"
-    && interval != null
-    && builtins.isInt burst
-    && restartSec != null
-    && burst > 0
-    && restartSec > 0
-    && interval > burst * restartSec;
+      restartSec = unit.serviceConfig.RestartSec or null;
+    };
   allFirewallScopes = [
     orion.config.networking.firewall
   ]
@@ -646,6 +623,15 @@ in
             json.dumps(local) + "\n" + json.dumps(ready), json.dumps(ready) + json.dumps(local),
         ):
             run(sync_condition, 255, report=report)
+        # Orion --status with absent client DB must never invoke `aven --db ... sync status`
+        # (which would create/migrate an empty SQLite DB and flip ConditionPathExists).
+        (root / "server.sqlite").touch()
+        absent_calls = run("orion --status", report=ready, SYNC="inactive exec-condition")
+        assert not any("sync status" in call for call in absent_calls), absent_calls
+        assert not (root / "client.sqlite").exists()
+
+        # Touch client.sqlite for subsequent Orion --status tests that inspect an existing client DB.
+        (root / "client.sqlite").touch()
         for blocked in ("key-change-pending", "access-refused", "vault-deleted"):
             report = dict(ready, state=blocked)
             run(mcp_condition, 255, report=report, diagnostic=blocked)
@@ -683,18 +669,25 @@ in
         assert run("workstation --status", 1, UID_STUB="0", diagnostic="without sudo") == []
         assert mutations(run("workstation --status", 1, report=local, DAEMON=json.dumps(healthy))) == []
         assert mutations(run("workstation --status", DAEMON=json.dumps(healthy))) == []
-        for bad_daemon in (dict(healthy, running=False), None, [], 42, dict(healthy, paths="bad")):
+        for bad_daemon in (
+            dict(healthy, running=False),
+            dict(healthy, installed=False, executable_matches=None),
+            dict(healthy, state="blocked"),
+            None, [], 42, dict(healthy, paths="bad"),
+        ):
             assert mutations(run("workstation --status", 1, DAEMON=json.dumps(bad_daemon))) == []
         assert mutations(run("workstation --status", 1, DAEMON=json.dumps(healthy), DAEMON_RC="23", diagnostic="cannot observe daemon status")) == []
         for command, report, action in (
             ("workstation", local, "setup"),
             ("workstation", setting_up, "setup"),
-            ("workstation --force", ready, "setup"),
             ("workstation --join", local, "join"),
             ("workstation --join", joining, "join"),
         ):
             calls = run(command, report=report, CONFIG_GET_RC="1")
             assert mutations(calls) == [f"aven sync {action}", enable, install], calls
+        # Upstream `aven sync setup` refuses already-enrolled clients; --force must refuse cleanly without calling setup.
+        force_calls = run("workstation --force", 1, report=ready, diagnostic="already configured")
+        assert mutations(force_calls) == [], force_calls
         calls = run("workstation --daemon-only", report="{bad", CONFIG_GET_RC="1")
         assert mutations(calls) == [enable, install], calls
         for command, report in (("workstation", joining), ("workstation --join", setting_up),
@@ -702,22 +695,31 @@ in
             calls = run(command, 1, report=report)
             assert mutations(calls) == [], calls
 
-        # A failed install leaves sync.enabled=true. Retrying must only repair the daemon,
-        # and unobservable daemon reports must abort without mutating config or daemon state.
+        # A failed install leaves sync.enabled=true. Retrying must repair actual installation faults
+        # (including upstream `executable_matches: null` when the unit is absent), refuse reinstalling
+        # on sync-level `blocked` faults, and abort on unobservable/unknown daemon reports.
         calls = run("workstation --join", 19, report=local, INSTALL_RC="19")
         assert mutations(calls) == ["aven sync join", enable, install], calls
         for command in ("workstation", "workstation --join"):
             calls = run(command, ENABLED="false", DAEMON=json.dumps(healthy))
             assert mutations(calls) == [enable, install], calls
-            for broken in (dict(healthy, installed=False), dict(healthy, loaded=False),
-                           dict(healthy, running=False), dict(healthy, paths=dict(program="/nix/store/old/bin/aven"))):
+            for broken in (
+                dict(healthy, installed=False, loaded=False, running=False, executable_matches=None),
+                dict(healthy, loaded=False),
+                dict(healthy, running=False),
+                dict(healthy, paths=dict(program="/nix/store/old/bin/aven"), executable_matches=False),
+            ):
                 calls = run(command, ENABLED="true", DAEMON=json.dumps(broken))
                 assert mutations(calls) in ([install], [enable, install]), calls
                 assert daemon_status in calls and calls.index(daemon_status) < calls.index(install), calls
+            for sync_fault in ("blocked", "degraded"):
+                calls = run(command, 1, ENABLED="true", DAEMON=json.dumps(dict(healthy, state=sync_fault)), diagnostic="refusing reinstall")
+                assert daemon_status in calls and mutations(calls) == [], calls
             for bad_env in (
                 dict(DAEMON=json.dumps(healthy), DAEMON_RC="23"),
                 dict(DAEMON="{truncated"),
                 dict(DAEMON=json.dumps(dict(healthy, version=2))),
+                dict(DAEMON=json.dumps(dict(healthy, state="some-future-state"))),
                 dict(DAEMON=json.dumps(dict(healthy, paths=dict(program=False)))),
                 dict(DAEMON="null"),
             ):
@@ -729,7 +731,6 @@ in
 
         for command in ("orion --force", "orion --join", "orion --status"):
             assert run(command, 1, OPERATOR="another-user", diagnostic="run as jungblee") == []
-        (root / "server.sqlite").touch()
         setup = f"aven server setup --url {server} --data {root}/server.sqlite"
         calls = run("orion --force", SERVER_RC="3")
         assert (
@@ -776,6 +777,7 @@ in
         assert mutations(run("enrolled --status", 1, MCP="inactive success", TUNNEL="active success")) == []
         assert mutations(run("enrolled --status", 1, SYNC="active success", MCP="active success", TUNNEL="active success")) == []
 
+        (root / "client.sqlite").unlink()
         run("enrolled --join", 1, diagnostic="missing client database")
         (root / "client.sqlite").touch()
         for report in (local, joining):
