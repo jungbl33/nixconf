@@ -1,14 +1,14 @@
-# host-setup: Initialize Orion Aven sync server, join Orion client sync, or check MCP/tunnel status
+# host-setup: Initialize Orion Aven sync server, join Orion client sync, or check status
 usage() {
   cat <<EOF
 Usage: host-setup-aven [--status] [--join] [--force]
 
 Initialize Orion's encrypted Aven sync server (https://$SYNC_DOMAIN) as jungblee,
 start aven-server.service, or join Orion's local Aven client database for
-T3 agents. Orion runs aven-sync until aven-mcp takes over sync.
+T3 agents (synced by aven-sync.service).
 
 Options:
-  --status    Check server DB, client sync, aven-server, caddy, aven-sync, aven-mcp, and aven-mcp-tunnel
+  --status    Check server DB, client sync, aven-server, caddy, and aven-sync
   --join      Join Orion's local Aven client ($CLIENT_DATA_PATH) via an invite from an existing device
   --force     Re-run 'aven server setup' even if the server SQLite DB already exists
   -h, --help  Show this help and post-setup steps
@@ -122,11 +122,6 @@ if [[ "$mode" == "setup" ]]; then
 fi
 
 client=("$AVEN_BIN" --db "$CLIENT_DATA_PATH")
-if [[ "$MCP_ENROLLED" == "true" ]]; then
-  workers=(aven-mcp aven-mcp-tunnel)
-else
-  workers=(aven-sync)
-fi
 
 if [[ "$mode" == "join" ]]; then
   status_json="$("${client[@]}" sync status --json)" || exit 1
@@ -149,26 +144,14 @@ if [[ "$mode" == "join" ]]; then
     exit 1
   fi
   "${client[@]}" config set sync.enabled true
-  # Check the root-only files directly. A cached boot-time ConditionResult
-  # can predate both secret activation and the creation of the client database.
-  if [[ "$MCP_ENROLLED" == "true" ]]; then
-    for secret in "$MCP_TOKEN_SECRET_PATH" "$MCP_TUNNEL_SECRET_PATH"; do
-      if ! sudo test -f "$secret"; then
-        printf 'host-setup-aven: enrolled MCP secret is missing: %s\n' "$secret" >&2
-        exit 1
-      fi
-    done
-  fi
-  sudo systemctl reset-failed "${workers[@]}" 2>/dev/null || true
-  sudo systemctl restart "${workers[@]}"
+  sudo systemctl reset-failed aven-sync 2>/dev/null || true
+  sudo systemctl restart aven-sync
   # A condition skip also returns success from systemctl restart.
-  for unit in "${workers[@]}"; do
-    if ! systemctl is-active --quiet "$unit"; then
-      printf 'host-setup-aven: %s did not start. Check systemctl status %s.\n' "$unit" "$unit" >&2
-      exit 1
-    fi
-  done
-  systemctl status "${workers[@]}" --no-pager || true
+  if ! systemctl is-active --quiet aven-sync; then
+    printf 'host-setup-aven: aven-sync did not start. Check systemctl status aven-sync.\n' >&2
+    exit 1
+  fi
+  systemctl status aven-sync --no-pager || true
   exit 0
 fi
 
@@ -198,12 +181,10 @@ if [[ "$state" != "ready" && "$state" != "not-set-up" ]]; then
   rc=1
 fi
 
-for unit in aven-sync aven-mcp aven-mcp-tunnel; do
-  if ! props="$(systemctl show -p ActiveState -p Result "$unit")"; then
-    printf 'host-setup-aven: failed to inspect %s via systemctl show.\n' "$unit" >&2
-    rc=1
-    continue
-  fi
+if ! props="$(systemctl show -p ActiveState -p Result aven-sync)"; then
+  printf 'host-setup-aven: failed to inspect aven-sync via systemctl show.\n' >&2
+  rc=1
+else
   active=""
   result=""
   while IFS='=' read -r key value; do
@@ -212,12 +193,12 @@ for unit in aven-sync aven-mcp aven-mcp-tunnel; do
       Result) result="$value" ;;
     esac
   done <<<"$props"
-  if [[ "$state" == "ready" && " ${workers[*]} " == *" $unit "* ]]; then
+  if [[ "$state" == "ready" ]]; then
     [[ "$active" == "active" && "$result" == "success" ]] || rc=1
   elif [[ "$active" != "inactive" || ( "$result" != "success" && "$result" != "exec-condition" ) ]]; then
     rc=1
   fi
-done
+fi
 printf '\nOrion client sync:\n'
 if [[ "$client_db_present" == "true" ]]; then
   "${client[@]}" sync status || rc=1
@@ -225,5 +206,5 @@ else
   printf 'Client database: not joined yet (%s)\n' "$CLIENT_DATA_PATH"
 fi
 printf '\nSystemd units:\n'
-systemctl status "acme-$SYNC_DOMAIN" caddy aven-server aven-sync aven-mcp aven-mcp-tunnel --no-pager || true
+systemctl status "acme-$SYNC_DOMAIN" caddy aven-server aven-sync --no-pager || true
 exit "$rc"

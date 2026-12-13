@@ -148,6 +148,7 @@ let
   workstationRejects = hasRecoveryRejection "/etc/age/host.key";
 
   torvaldsSecret = torvalds.config.age.secrets.tailscale-cloudflare-dns or null;
+  orionSecret = orion.config.age.secrets.tailscale-cloudflare-dns or null;
 
   failures =
     lib.concatMap (entry: entry.failures) hostChecks
