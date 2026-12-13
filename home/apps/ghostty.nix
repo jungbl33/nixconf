@@ -23,6 +23,11 @@ in
       command = lib.getExe pkgs.nushell;
       shell-integration-features = "ssh-env,ssh-terminfo";
 
+      # Linux io_uring idle waits in libxev lack IORING_ENTER_NO_IOWAIT, so
+      # idle Ghostty surfaces count as kernel iowait/PSI (~95%+) and trigger
+      # false host IO overload warnings. Revisit once Ghostty adopts NO_IOWAIT.
+      async-backend = "epoll";
+
       theme = "noctalia";
       # Helix and other TUIs paint explicit cell backgrounds too.
       background-opacity-cells = true;
