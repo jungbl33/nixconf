@@ -143,3 +143,33 @@ integration checks. When deployment is separately authorized, use the local
 experiments. A remote flake URL pointing at `main` selects only the base
 configuration. Bookmark changes and pushes alone do not activate NixOS or Home
 Manager configuration.
+
+## Risk-proportional tests, reviews, and extraction
+
+Apply the [risk-based evidence budget](04_evolution_and_evidence.md) instead of
+maximizing test and defense rigor uniformly across the repository.
+
+- **Spend test and defense budget on high-risk boundaries.** Network and
+  firewall exposure, secret encryption and recovery keys, unattended remote boot
+  or keyring unlock, and upstream patch or bundle compatibility warrant negative
+  tests, failure injection, and real protocol or build-time checks.
+- **Keep low-risk areas thin.** Desktop theming, read-only diagnostics,
+  infrequently run manual `host-setup-*` scripts, and straightforward
+  declarative options should rely on Nix evaluation, ShellCheck, and minimal
+  critical-path or live verification. Avoid defensive state machines, large
+  shell-stub simulators, and declarative mirror tests that restate module
+  options and create change friction without preventing serious failures.
+- **Break review-and-test inflation loops.** During `$code-locality` or
+  `$prune-tests` passes, prefer simplifying the design or documenting an
+  accepted degradation over adding rare-edge defenses and matching simulators in
+  low-risk code. When a masked or brittle check is found, first decide whether
+  the behavior warrants automated coverage under the risk budget; delete it
+  rather than rewriting it into a larger parser or harness when it does not.
+  Stop review rounds once real bugs and high-risk structural defects converge.
+- **Extract to an external flake only across a stable, independent boundary.**
+  Move a component out of `nixconf` only when it is a durable, reusable tool
+  with an independent external protocol or API (such as Niri IPC or Fastmail
+  JMAP / Noctalia plugin interfaces) and minimal lockstep coupling to `nixconf`
+  internals such as `doctor.nu` or private schemas. Keep temporary upstream
+  workarounds and host-coupled glue inside `nixconf` with explicit ADR revisit
+  or removal triggers instead of relocating complexity across repositories.

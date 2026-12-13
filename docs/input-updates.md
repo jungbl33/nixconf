@@ -66,15 +66,19 @@ commit. Keep both trees usable at every committed step.
 
 Review the affected docs, examples, tests, and diagnostics against the new
 inputs. Correct verified drift in the owning commit, then rerun affected
-checks against the exact revision to be kept. Keep regression coverage for
-behavior that consumers rely on.
+checks against the exact revision to be kept. Keep regression coverage
+proportional to the
+[risk budget](development-workflow.md#risk-proportional-tests-reviews-and-extraction)
+instead of expanding defensive harnesses during routine updates.
 
 ## Review the rest of the repository
 
 Review the remaining tracked documentation, configurations, scripts, examples,
 and checks against their current owners and callers. Look for broken
-references, superseded procedures or defaults, retired features, and tests
-that freeze private implementation details without guarding behavior.
+references, superseded procedures or defaults, retired features, temporary
+workarounds whose ADR revisit or removal triggers are met, tests that freeze
+private implementation details without guarding behavior, and tests or stub
+harnesses that have grown disproportionate to the risk they guard.
 
 Check the shared tree and selected composition against the
 [adoption and merge policy](development-workflow.md#adopt-remove-and-apply).
@@ -91,8 +95,9 @@ snapshots that can be read from the flake. Retain reasons, constraints, and
 procedures that still matter to someone using, maintaining, or recovering the
 configuration. Apply this pass even when the input lock does not change.
 
-Report verified unrelated findings with file paths and evidence. Leave
-unrelated edits for their own changes.
+Report verified unrelated findings with file paths and evidence, and limit
+daily review edits to verified drift or regressions rather than speculative
+defensive expansion. Leave unrelated edits for their own changes.
 
 In the existing conversation, report the adoption or hold decision, important
 input and runtime changes, cache or manual installer gaps, the revisions kept,
