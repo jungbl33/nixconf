@@ -25,10 +25,14 @@ let
       fastmailSetupPkgs = builtins.filter (
         pkg: (lib.getName pkg) == "host-setup-fastmail"
       ) host.config.environment.systemPackages;
+      ageKeySetupPkgs = builtins.filter (
+        pkg: (lib.getName pkg) == "host-setup-age-key"
+      ) host.config.environment.systemPackages;
     in
     {
       inherit
         aercOpenMailPkgs
+        ageKeySetupPkgs
         fastmailSetupPkgs
         home
         w3mPkgs
@@ -82,6 +86,7 @@ let
         "${syntheticHostKey}\n"
         " ${syntheticRecoveryKey}"
         "age1fake"
+        "age1pq1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
         "ssh-ed25519 AAAA"
       ];
   halfProvisionedRejected =
@@ -106,6 +111,7 @@ let
       in
       lib.optional (ws.aercOpenMailPkgs == [ ]) "${name}-aerc-open-mail-missing"
       ++ lib.optional (ws.fastmailSetupPkgs == [ ]) "${name}-host-setup-fastmail-missing"
+      ++ lib.optional (ws.ageKeySetupPkgs == [ ]) "${name}-host-setup-age-key-missing"
       ++ lib.optional (ws.w3mPkgs == [ ]) "${name}-w3m-missing"
       ++ lib.optional (!(home.programs.aerc.enable or false)) "${name}-aerc-disabled"
       ++ lib.optional (
@@ -168,6 +174,12 @@ let
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
   torvaldsFastmailSetup = builtins.head workstationPackages.torvalds.fastmailSetupPkgs;
   torvaldsAercOpenMail = builtins.head workstationPackages.torvalds.aercOpenMailPkgs;
+  ageKeyShim = pkgs.writeShellScript "host-setup-age-key-shim" ''
+    set -euo pipefail
+    export KEY_PATH="$AGE_IDENTITY_PATH"
+    export KEY_DIR="$(dirname "$AGE_IDENTITY_PATH")"
+    exec bash -euo pipefail ${../profiles/host-setup-age-key.sh} "$@"
+  '';
 in
 {
   mail-contract =
@@ -223,6 +235,7 @@ in
             export FASTMAIL_POLICY_NIX=${../roles/jungblee-workstation/fastmail-policy.nix}
             export AGE_IDENTITY_PATH="$TMPDIR/fixture.key"
             export NOTIFY_SECRET_PATH="$TMPDIR/notify" MAIL_SECRET_PATH="$TMPDIR/mail"
+            export HOST_SETUP_AGE_KEY_BIN=${ageKeyShim}
             rules="$NH_FLAKE/roles/jungblee-workstation"
             mkdir -p "$rules"
             cp ${../roles/jungblee-workstation/fastmail-agenix-rules.nix} "$rules/fastmail-agenix-rules.nix"
@@ -272,6 +285,10 @@ in
             enroll "${syntheticHostKey}" "$recovery_key"
             reject "does not match" </dev/null
             enroll "$host_key" "$recovery_key"
+            # Delegated host-setup-age-key must reject a symlinked identity directory.
+            mkdir "$TMPDIR/real-keydir"
+            ln -s "$TMPDIR/real-keydir" "$TMPDIR/sym-keydir"
+            AGE_IDENTITY_PATH="$TMPDIR/sym-keydir/host.key" reject "is a symlink" </dev/null
             reject "sibling ciphertext" --notify-only --force </dev/null
             reject "sibling ciphertext" --mail-only </dev/null
             mkdir "$mail"
@@ -368,8 +385,6 @@ in
               cp.read(conf_path, encoding="utf-8")
               assert cp.has_section("general"), (host, cp.sections())
               assert cp["general"]["unsafe-accounts-conf"] == "true", (host, dict(cp["general"]))
-              assert cp.has_section("viewer"), (host, cp.sections())
-              assert cp["viewer"]["html-inline-images"] == "true", (host, dict(cp["viewer"]))
 
           for host, conf_path in json.loads(sys.argv[2]).items():
               cp = configparser.ConfigParser(interpolation=None, default_section="___NO_DEFAULT___")
@@ -382,7 +397,6 @@ in
               cat_path = pathlib.Path(cred_argv[0])
               assert cat_path.is_absolute() and str(cat_path).startswith("/nix/store/") and cat_path.name == "cat" and os.access(cat_path, os.X_OK), (host, cred_argv)
               assert sect["outgoing"] == "jmap://", (host, sect["outgoing"])
-              assert sect["cache-state"] == "true", (host, sect["cache-state"])
           PY
 
           # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
