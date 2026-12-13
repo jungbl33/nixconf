@@ -584,7 +584,7 @@ host-setup aven --invite
 
 # Join an additional NixOS workstation (or refresh only the daemon with --daemon-only)
 host-setup aven --join
-# Join Orion's own client DB for T3 agents (aven is on Orion T3 PATH) and aven-mcp
+# Join Orion's own client DB for T3 agents (aven is on Orion T3 PATH; synced by aven-sync)
 host-setup aven --join
 ```
 
@@ -592,32 +592,10 @@ host-setup aven --join
 `ConditionPathExists=/home/jungblee/.local/state/aven/server/sync-server.sqlite`
 and binds loopback `127.0.0.1:3746` only. Orion reuses the shared
 [Tailscale HTTPS](#tailscale-https-tailscalejungbl33com) ACME, Caddy, and
-`tailscale0`-only firewall baseline while overriding the root virtual host with
-`reverse_proxy http://127.0.0.1:3746` and supplying Orion's Cloudflare DNS-01
-credential from `hosts/orion/aven-cloudflare-dns.age` (rekey rules in
-`hosts/orion/aven-agenix-rules.nix`; from `hosts/orion/`, run
-`RULES=./aven-agenix-rules.nix nix run ../..#agenix -- --rekey -i /path/to/recovery.agekey`).
-Ports `3746` and `3747` remain loopback-only and closed in the firewall.
-
-For cloud MCP clients such as **Grok Bot**, `hosts/orion/aven.nix` also declares
-`aven-mcp.service` (`aven mcp --http --bind 127.0.0.1:3747 --sync`, refusing to
-start with exit `78` until `host-setup aven --join` completes) and
-`aven-mcp-tunnel.service` (`cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:0 run`).
-Both remain dormant until two `agenix` secrets are encrypted under
-`hosts/orion/aven-agenix-rules.nix` and wired via `mcpEnrollment` in
-`hosts/orion/default.nix`:
-
-1. `hosts/orion/aven-mcp-token.age`: `AVEN_MCP_TOKEN=<64-hex-token>` (generate with
-   `openssl rand -hex 32`; grants full read/write/delete access across all Aven
-   workspaces — Aven MCP has no read-only mode, and task content read by Grok Bot
-   leaves E2EE sync to xAI's cloud).
-2. `hosts/orion/aven-mcp-tunnel-token.age`: `TUNNEL_TOKEN=<cloudflare-tunnel-token>`
-   for a Cloudflare Zero Trust Tunnel routing e.g. `https://aven-mcp.jungbl33.com`
-   (path `/mcp`) to `http://127.0.0.1:3747`.
-3. In Grok Bot, add a Custom MCP connector for `https://aven-mcp.jungbl33.com/mcp`
-   (Streamable HTTP, `Authorization: Bearer <token>`). For **Grok Bot → T3 Code**,
-   copy Orion's existing T3 Connect MCP URL (**Settings → Sharing & access → MCP URL**)
-   and add it as an OAuth Custom MCP connector without opening any new tunnel.
+`tailscale0`-only firewall baseline (using `hosts/orion/tailscale-cloudflare-dns.age`
+on `main`) while overriding the root virtual host with
+`reverse_proxy http://127.0.0.1:3746`. Port `3746` remains loopback-only and
+closed in the firewall.
 
 The sync server holds only client-encrypted data and is not a backup; keep local
 backups (`aven backup`) separately. Package and configuration checks do not prove
