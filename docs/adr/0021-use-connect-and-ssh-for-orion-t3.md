@@ -9,6 +9,19 @@ T3 Connect는 여러 기기에서 Orion의 기존 환경을 열고 앱에서 인
 Orion desktop이 소유하며 브라우저, DB, 데이터베이스 식별자와 exporter cursor는
 계속 같은 상태 경로에 둔다. Tailscale은 장비 간 연결과 exit node를 담당한다.
 
+### 보완 (2026-12-13): 호스트 간 T3 Link tailnet HTTPS 경로
+
+ADR 0011의 자체 Serve/pairing broker는 여전히 폐기 상태를 유지하되, 4대 호스트 간
+직접 위임(peer Link)을 위해 `profiles/t3-setup.nix`가 Tailscale 인터페이스(`tailscale0`)
+전용 Caddy 가상 호스트 `https://t3.<host>.tailscale.jungbl33.com`에서 각 호스트의
+loopback T3 리스너(`orion:39773`, 워크스테이션 `3773`)로 프록시한다. 따라서 현재
+경로는 다음 세 가지로 역할을 분리한다:
+
+- **T3 Connect(아웃바운드 터널):** 데스크톱/모바일 클라이언트 일반 접속
+- **T3 Link(`tailscale0` TCP 443):** 양쪽 UI의 **Settings → Labs → Linked environments**가
+  활성화된 관리 호스트 간 직접 peer 위임
+- **SSH loopback 포워딩:** 터널·키링 장애 시 독립 복구 경로
+
 T3의 쿠키와 pairing을 자체 코드에서 관리하는 비용이 줄어든다. Connect에 장애가
 나면 SSH forwarding을 지원하는 클라이언트가 필요하다.
 

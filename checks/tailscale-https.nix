@@ -114,10 +114,12 @@ let
     message: lib.hasInfix "Tailscale HTTPS must keep services.caddy.openFirewall disabled" message
   ) failedTorvaldsMessages;
 
+  recoveryKey = import ../profiles/recovery-key.nix;
   torvaldsKeys =
     (import ../hosts/torvalds/tailscale-agenix-rules.nix)."tailscale-cloudflare-dns.age".publicKeys;
   orionKeys = (import ../hosts/orion/t3/agenix-rules.nix)."login-keyring.age".publicKeys;
   hostKey = builtins.head torvaldsKeys;
+  otherClassicAgeKey = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
   hasRecoveryRejection =
     hostIdentityPath: recipients:
     let
@@ -166,6 +168,12 @@ let
         ("age1" + lib.concatStrings (lib.replicate 58 "b"))
       ])
     ) "accepted-invalid-alphabet"
+    ++ lib.optional (
+      !(workstationRejects [
+        hostKey
+        otherClassicAgeKey
+      ])
+    ) "accepted-wrong-recovery-recipient"
     ++ lib.optional (!(workstationRejects orionKeys)) "accepted-ssh-host-for-native-age"
     ++ lib.optional (!(hasRecoveryRejection null torvaldsKeys)) "accepted-recovery-without-ssh-host"
     ++ lib.optional (hasRecoveryRejection null orionKeys) "rejected-ssh-host-with-recovery"
@@ -349,7 +357,8 @@ in
             "$age_work/host-setup-age-key" >/dev/null
             test "$(stat -c '%a' "$age_work/etc-age/host.key")" = "400"
             pub1="$("$age_work/host-setup-age-key" --public-key)"
-            case "$pub1" in age1*) ;; *) echo "invalid generated public key: $pub1" >&2; exit 1 ;; esac
+            printf '%s\n' "$pub1" | ${pkgs.gnugrep}/bin/grep -Eq '^age1[02-9ac-hj-np-z]{58}$'
+            ${lib.getExe pkgs.age} -r "$pub1" -r ${lib.escapeShellArg recoveryKey.recipient} </dev/null >/dev/null
             "$age_work/host-setup-age-key" --status >/dev/null
 
             # 3. Re-running setup preserves the existing key.
@@ -361,7 +370,7 @@ in
             : > "$age_work/etc-age/host.key"
             cat > "$age_work/stubs/age-keygen" <<'SH'
             #!${pkgs.runtimeShell}
-            if [ "$#" -eq 0 ]; then
+            if [ "''${1:-}" != "-y" ]; then
               echo generated >> "$AGE_TEST_GENERATIONS"
               sleep 0.2
             fi
@@ -376,12 +385,27 @@ in
             done
             for pid in "''${pids[@]}"; do wait "$pid"; done
             pub2="$("$age_work/host-setup-age-key" --public-key)"
-            case "$pub2" in age1*) ;; *) echo "failed to recover 0-byte key: $pub2" >&2; exit 1 ;; esac
+            printf '%s\n' "$pub2" | ${pkgs.gnugrep}/bin/grep -Eq '^age1[02-9ac-hj-np-z]{58}$'
+            ${lib.getExe pkgs.age} -r "$pub2" -r ${lib.escapeShellArg recoveryKey.recipient} </dev/null >/dev/null
             test "$pub2" != "$pub1"
             test "$(wc -l < "$AGE_TEST_GENERATIONS")" -eq 1
             for n in 1 2 3 4; do
               grep -Fxq "Public key: $pub2" "$age_work/recovered-$n"
             done
+
+            # 4b. An existing post-quantum hybrid key is reported incompatible without overwriting it.
+            chmod 0600 "$age_work/etc-age/host.key"
+            ${pkgs.age}/bin/age-keygen > "$age_work/etc-age/host.key" 2>/dev/null
+            chmod 0400 "$age_work/etc-age/host.key"
+            cp "$age_work/etc-age/host.key" "$age_work/pq-orig.key"
+            for mode in setup --status --public-key; do
+              if "$age_work/host-setup-age-key" ''${mode#setup} > "$age_work/pq-$mode.log" 2>&1; then
+                echo "host-setup-age-key accepted incompatible PQ key in $mode" >&2
+                exit 1
+              fi
+              ${pkgs.gnugrep}/bin/grep -Fq "incompatible age recipient" "$age_work/pq-$mode.log"
+            done
+            cmp -s "$age_work/pq-orig.key" "$age_work/etc-age/host.key"
 
             # 5. Corrupt non-empty key reports corrupt in --status and --public-key.
             chmod 0600 "$age_work/etc-age/host.key"

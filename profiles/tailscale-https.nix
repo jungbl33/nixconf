@@ -19,8 +19,7 @@ let
     else
       config.age.secrets.tailscale-cloudflare-dns.path;
   certConfig = config.security.acme.certs.${domain};
-  isAgeRecipient =
-    key: builtins.isString key && builtins.match "^age1[02-9ac-hj-np-z]{58}$" key != null;
+  recoveryKey = import ./recovery-key.nix;
   validEnrollment =
     let
       recipients = dnsSecretEnrollment.recipients;
@@ -29,15 +28,13 @@ let
         if hostIdentityPath != null then
           lib.take 1 recipients
         else
-          builtins.filter (
-            key: builtins.isString key && builtins.match "ssh-ed25519 [A-Za-z0-9+/]{68}( .*)?" key != null
-          ) recipients;
+          builtins.filter recoveryKey.isSshEd25519Recipient recipients;
       recoveryKeys = lib.subtractLists hostKeys recipients;
     in
     builtins.length hostKeys == 1
-    && (hostIdentityPath == null || isAgeRecipient (builtins.head hostKeys))
-    && recoveryKeys != [ ]
-    && builtins.all isAgeRecipient recoveryKeys;
+    && (hostIdentityPath == null || recoveryKey.isClassicAgeRecipient (builtins.head hostKeys))
+    && builtins.elem recoveryKey.recipient recoveryKeys
+    && builtins.all recoveryKey.isClassicAgeRecipient recoveryKeys;
   hostSetupAgeKey =
     if hostIdentityPath == null then
       null

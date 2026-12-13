@@ -793,8 +793,8 @@ HTTPS on each NixOS host (`<host>.tailscale.jungbl33.com` and wildcard
   and laptops; `orion` uses its SSH host key.
 - `services.caddy` terminates TLS on TCP `443` with `auto_https disable_redirects`,
   serves a `200` readiness response on `<host>.tailscale.jungbl33.com`, and
-  when `t3ProxyPort` is set, proxies `t3.<host>.tailscale.jungbl33.com` to
-  `http://127.0.0.1:<t3ProxyPort>` (`39773` on `orion`, `3773` on workstations).
+  `profiles/t3-setup.nix` adds `t3.<host>.tailscale.jungbl33.com` reverse-proxying
+  to `http://127.0.0.1:<localPort>` (`39773` on `orion`, `3773` on workstations).
 - The firewall opens TCP `443` only on `tailscale0`, keeping ports `80` and
   `443` closed on public and LAN interfaces.
 
@@ -808,7 +808,7 @@ host-setup age-key
 # Equivalent underlying steps (`age-keygen` is installed on PATH by profiles/tailscale-https.nix):
 # sudo install -d -m 0700 -o root -g root /etc/age
 # if (sudo test -s /etc/age/host.key | complete).exit_code != 0 {
-#   sudo age-keygen -o /etc/age/host.key
+#   sudo age-keygen -pq=false -o /etc/age/host.key
 #   sudo chmod 0400 /etc/age/host.key
 # }
 # sudo age-keygen -y /etc/age/host.key
@@ -824,8 +824,9 @@ To expose another local service behind `<host>.tailscale.jungbl33.com`, override
 host or feature module (for example `reverse_proxy http://127.0.0.1:<port>`). To
 split additional services by subdomain, add virtual hosts for
 `<service>.<host>.tailscale.jungbl33.com` reusing
-`useACMEHost = "<host>.tailscale.jungbl33.com"` (for example, `t3ProxyPort`
-exposes `t3.<host>.tailscale.jungbl33.com` across all four hosts).
+`useACMEHost = "<host>.tailscale.jungbl33.com"` (for example,
+`profiles/t3-setup.nix` exposes `t3.<host>.tailscale.jungbl33.com` across all
+four hosts).
 
 For Windows host `ritchie` (`ritchie.tailscale.jungbl33.com`), build or download
 Caddy with the `caddy-dns/cloudflare` plugin, supply

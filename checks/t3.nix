@@ -601,24 +601,7 @@ in
             host.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
         exe = findHostT3Exe "t3code" host;
       }) workstationHosts;
-      durationSeconds =
-        value:
-        if builtins.isInt value then
-          value
-        else if builtins.isString value then
-          let
-            m = builtins.match "^([0-9]+)(s|sec|m|min)?$" value;
-          in
-          if m == null then
-            null
-          else
-            let
-              n = lib.toIntBase10 (builtins.elemAt m 0);
-              u = builtins.elemAt m 1;
-            in
-            if u == "m" || u == "min" then n * 60 else n
-        else
-          null;
+      systemdHelpers = import ./systemd-helpers.nix { inherit lib; };
       workstationT3Failures = lib.concatLists (
         lib.mapAttrsToList (
           name: host:
@@ -628,19 +611,12 @@ in
             t3Service = hm.systemd.user.services.t3code or null;
             unit = if t3Service == null then { } else t3Service.Unit or { };
             svc = if t3Service == null then { } else t3Service.Service or { };
-            startLimitOk =
-              let
-                interval = durationSeconds (unit.StartLimitIntervalSec or null);
-                burst = unit.StartLimitBurst or null;
-                restartSec = durationSeconds (svc.RestartSec or null);
-              in
-              (svc.Restart or null) == "on-failure"
-              && interval != null
-              && builtins.isInt burst
-              && restartSec != null
-              && burst > 0
-              && restartSec > 0
-              && interval > burst * restartSec;
+            startLimitOk = systemdHelpers.hasReachableStartLimit {
+              restart = svc.Restart or null;
+              interval = unit.StartLimitIntervalSec or null;
+              burst = unit.StartLimitBurst or null;
+              restartSec = svc.RestartSec or null;
+            };
           in
           lib.optional (!(cfg.users.users.jungblee.linger or false)) "${name}-linger-disabled"
           ++ lib.optional (t3Service == null) "${name}-workstation-t3code-unit-missing"

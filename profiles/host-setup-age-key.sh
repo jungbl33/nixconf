@@ -64,6 +64,18 @@ mode="${mode:-setup}"
 
 age_keygen_bin="$(command -v age-keygen)"
 
+is_classic_age_recipient() {
+  [[ "$1" =~ ^age1[02-9ac-hj-np-z]{58}$ ]]
+}
+
+check_compatible_recipient() {
+  local key="$1"
+  if ! is_classic_age_recipient "$key"; then
+    printf 'host-setup-age-key: %s uses an incompatible age recipient (%s); the shared classic recovery policy requires a classic X25519 key (generated with age-keygen -pq=false). Existing key left untouched.\n' "$KEY_PATH" "$key" >&2
+    return 1
+  fi
+}
+
 probe_paths() {
   # Inspect directory, key type, and public key derivation in one root call so
   # sudo failure is never misreported as a missing or corrupt key.
@@ -154,6 +166,7 @@ case "$mode" in
       present)
         printf 'Host identity key: present (%s)\n' "$KEY_PATH"
         printf 'Public key: %s\n' "$pub_key"
+        check_compatible_recipient "$pub_key" || exit 1
         exit 0
         ;;
       corrupt)
@@ -180,6 +193,7 @@ case "$mode" in
     read_probe_paths || exit 1
     case "$key_state" in
       present)
+        check_compatible_recipient "$pub_key" || exit 1
         printf '%s\n' "$pub_key"
         exit 0
         ;;
@@ -240,7 +254,9 @@ case "$mode" in
         trap '\''rm -f -- "$tmp_key" "$tmp_err"'\'' EXIT
         tmp_key="$(mktemp "$key_dir/.host.key.XXXXXX")"
         tmp_err="$(mktemp "$key_dir/.host.key.err.XXXXXX")"
-        if ! "$age_keygen" > "$tmp_key" 2>"$tmp_err"; then
+        # age 1.4+ defaults to hybrid PQ keys, which cannot be mixed with classic
+        # X25519 recovery recipients in one ciphertext.
+        if ! "$age_keygen" -pq=false > "$tmp_key" 2>"$tmp_err"; then
           cat "$tmp_err" >&2
           exit 1
         fi
@@ -285,6 +301,7 @@ case "$mode" in
       printf 'Host age identity already exists at %s (keeping existing key).\n' "$KEY_PATH"
     fi
     printf 'Public key: %s\n' "$pub_key"
+    check_compatible_recipient "$pub_key" || exit 1
     printf 'Next: update hosts/%s/tailscale-agenix-rules.nix (and any other host agenix rules) and rekey secrets before nh os switch.\n' "$HOST_NAME"
     ;;
 esac

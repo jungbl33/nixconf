@@ -8,6 +8,7 @@
 }:
 let
   expectedPolicy = ../home/agent-reply-policy.md;
+  expectedSource = "${expectedPolicy}";
   sharedRulePaths = [
     ".claude/CLAUDE.md"
     ".codex/AGENTS.md"
@@ -40,18 +41,21 @@ let
       entry: entry.file == null || !entry.file.enable || (entry.file.target or null) != entry.path
     ) projections
   );
+  distinctSources = lib.unique (
+    map (entry: "${entry.file.source}") (
+      builtins.filter (entry: "${entry.file.source}" != expectedSource) projections
+    )
+  );
 in
 assert lib.assertMsg (
   missing == [ ]
 ) "Missing agent reply policy projections: ${lib.concatStringsSep ", " missing}";
 pkgs.runCommand "agent-reply-policy" { } ''
-  ${lib.concatMapStringsSep "\n" (entry: ''
-    if ! ${pkgs.diffutils}/bin/cmp -s \
-      ${lib.escapeShellArg "${entry.file.source}"} \
-      ${expectedPolicy}; then
-      echo "${entry.hostName}: ${entry.path} does not match home/agent-reply-policy.md" >&2
+  ${lib.concatMapStringsSep "\n" (src: ''
+    if ! ${pkgs.diffutils}/bin/cmp -s ${lib.escapeShellArg src} ${expectedPolicy}; then
+      echo "Agent reply policy source ${src} differs from home/agent-reply-policy.md" >&2
       exit 1
     fi
-  '') projections}
+  '') distinctSources}
   touch "$out"
 ''

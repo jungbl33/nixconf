@@ -276,13 +276,19 @@ in
 
   # Caddy proxies t3.orion.tailscale.jungbl33.com to 127.0.0.1:39773, Connect
   # uses an outbound tunnel, and SSH forwards loopback; never open the port directly.
-  assertions = [
-    {
-      assertion = builtins.any (lib.hasPrefix "age1") keyringRecipients;
-      message = "Orion's automatic keyring unlock requires an independent administrator age recovery recipient.";
-    }
-    (t3Setup.mkClosedPortAssertion config "Orion's T3 port must remain closed; Connect, Caddy, and SSH use its loopback backend.")
-  ];
+  assertions =
+    let
+      recoveryKey = import ../../../profiles/recovery-key.nix;
+    in
+    [
+      {
+        assertion =
+          builtins.any recoveryKey.isSshEd25519Recipient keyringRecipients
+          && builtins.elem recoveryKey.recipient keyringRecipients;
+        message = "Orion's automatic keyring unlock requires the Orion SSH host key and administrator age recovery recipient.";
+      }
+      (t3Setup.mkClosedPortAssertion config "Orion's T3 port must remain closed; Connect, Caddy, and SSH use its loopback backend.")
+    ];
 
   home-manager.users.${userName} =
     { config, ... }:

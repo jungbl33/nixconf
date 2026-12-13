@@ -91,17 +91,24 @@ let
           mv -fT "$tmp_file" "$state_file"
           "$wpctl_bin" set-mute "$target" 0
         else
+          # Fail closed rather than unmuting an untracked default source that could
+          # remain live if the default switches before release (including while locked).
           if [ -n "$recorded" ]; then
-            "$wpctl_bin" set-mute "$recorded" 1 2>/dev/null || true
+            if "$wpctl_bin" set-mute "$recorded" 1 2>/dev/null; then
+              rm -f "$state_file"
+            fi
           fi
-          rm -f "$state_file"
-          "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 0
+          printf 'niri-push-to-talk: refusing to unmute unresolvable default audio source\n' >&2
+          exit 1
         fi
       else
-        rm -f "$state_file"
         if [ -n "$recorded" ]; then
-          if ! "$wpctl_bin" set-mute "$recorded" 1; then
-            "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 1
+          if "$wpctl_bin" set-mute "$recorded" 1; then
+            rm -f "$state_file"
+          else
+            # Keep the recorded ID for retry while still muting the current default.
+            "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 1 || true
+            exit 1
           fi
         else
           "$wpctl_bin" set-mute @DEFAULT_AUDIO_SOURCE@ 1

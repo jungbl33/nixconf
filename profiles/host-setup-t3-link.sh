@@ -215,36 +215,65 @@ list_links_json() {
   printf '%s\n' "$json"
 }
 
-find_peer_entry_json() {
-  local links_json="$1" peer="$2" target_url=""
-  target_url="$(peer_url "$peer")"
-  jq -c --arg peer "$peer" --arg url "$target_url" '
+canonical_origin() {
+  jq -Rr '
+    ascii_downcase
+    | capture("^(?<origin>https://[^/?#]+)").origin
+    | sub(":443$"; "")
+  ' <<<"$1" 2>/dev/null
+}
+
+peer_for_origin() {
+  local origin="$1" p=""
+  for p in "${fleet_peers[@]}"; do
+    if [[ "$(peer_url "$p")" == "$origin" ]]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_origin_entry_json() {
+  local links_json="$1" target_origin="$2" target_label="$3" reject_label_only="${4:-false}"
+  jq -c \
+    --arg label "$target_label" \
+    --arg url "$target_origin" \
+    --argjson reject_label_only "$reject_label_only" '
     def origin:
       ascii_downcase
       | capture("^(?<origin>https://[^/?#]+)").origin
       | sub(":443$"; "");
     . as $links
     | [.[] | select((.urls // []) | any(origin == $url))]
-    | if length > 1 then error("ambiguous environment links for " + $peer)
+    | if length > 1 then error("ambiguous environment links for " + $label)
       elif length == 0 then
-        if $links | any(.label == $peer) then error("label-only match for " + $peer + " without its fleet URL")
+        if $reject_label_only and ($links | any(.label == $label))
+        then error("label-only match for " + $label + " without its fleet URL")
         else empty end
       else
         .[0] | .environmentId as $id
         | if ($id | type != "string" or length == 0 or test("^-|[\\s\\p{Cc}]"))
-          then error("invalid environmentId for " + $peer)
+          then error("invalid environmentId for " + $label)
           elif ([$links[] | select(.environmentId == $id)] | length) != 1
-          then error("ambiguous environmentId for " + $peer)
+          then error("ambiguous environmentId for " + $label)
           else . end
       end
   ' <<<"$links_json"
+}
+
+find_peer_entry_json() {
+  local links_json="$1" peer="$2"
+  find_origin_entry_json "$links_json" "$(peer_url "$peer")" "$peer" true
 }
 
 listener_active() {
   ss -H -ltn "sport = :$LOCAL_PORT" 2>/dev/null | grep -Fq "127.0.0.1:$LOCAL_PORT"
 }
 
-run_status() {
+run_status_with_json() {
+  local links_json="$1"
+  shift
   local -a check_peers=("$@")
   if [[ ${#check_peers[@]} -eq 0 ]]; then
     check_peers=("${fleet_peers[@]}")
@@ -280,10 +309,11 @@ run_status() {
   printf '  loopback port:     %s\n' "$listen_state"
   printf 'Peer environment links:\n'
 
-  local links_json=""
-  if ! links_json="$(list_links_json)"; then
-    printf '  [UNOBSERVABLE] peer environment link state unavailable\n'
-    return 1
+  if [[ -z "$links_json" ]]; then
+    if ! links_json="$(list_links_json)"; then
+      printf '  [UNOBSERVABLE] peer environment link state unavailable\n'
+      return 1
+    fi
   fi
 
   local peer="" entry="" p_status="" p_access="" p_expires=""
@@ -394,7 +424,7 @@ fi
 
 if [[ "$mode" == "status" ]]; then
   rc=0
-  run_status || rc=$?
+  run_status_with_json "" || rc=$?
   exit "$rc"
 fi
 
@@ -416,14 +446,107 @@ case "$mode" in
     exit 0
     ;;
   from)
+    tmp_from="$(mktemp)"
+    trap 'rm -f -- "$tmp_from"' EXIT
+    if [[ "$from_path" == "-" ]]; then
+      cat >"$tmp_from"
+    elif [[ -r "$from_path" ]]; then
+      cat -- "$from_path" >"$tmp_from"
+    else
+      printf 'host-setup-t3-link: cannot read --from file.\n' >&2
+      exit 1
+    fi
+
+    requested_origins=()
+    while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
+      raw_line="${raw_line%$'\r'}"
+      tok1=""
+      rest=""
+      read -r tok1 rest <<<"$raw_line" || true
+      if [[ -z "$tok1" || "$tok1" == \#* ]]; then
+        continue
+      fi
+      norm_origin=""
+      if ! norm_origin="$(canonical_origin "$tok1")" || [[ -z "$norm_origin" ]]; then
+        printf 'host-setup-t3-link: invalid URL in --from input.\n' >&2
+        exit 1
+      fi
+      seen=false
+      for existing in "${requested_origins[@]}"; do
+        if [[ "$existing" == "$norm_origin" ]]; then
+          seen=true
+          break
+        fi
+      done
+      if [[ "$seen" == "false" ]]; then
+        requested_origins+=("$norm_origin")
+      fi
+    done <"$tmp_from"
+
+    if [[ ${#requested_origins[@]} -eq 0 ]]; then
+      printf 'host-setup-t3-link: no pairing entries found in --from input.\n' >&2
+      exit 1
+    fi
+
     "$T3_BIN" --log-level warn environment link \
       --base-dir "$T3_STATE" \
       --access "$access" \
-      --from "$from_path" >/dev/null 2>&1 || {
+      --from "$tmp_from" >/dev/null 2>&1 || {
       printf 'host-setup-t3-link: batch link failed.\n' >&2
       exit 1
     }
-    run_status || true
+
+    if ! post_links_json="$(list_links_json)"; then
+      exit 1
+    fi
+
+    failed_any=false
+    for req_origin in "${requested_origins[@]}"; do
+      target_peer=""
+      target_name="$req_origin"
+      if target_peer="$(peer_for_origin "$req_origin")"; then
+        target_name="$target_peer"
+      fi
+      post_entry=""
+      if [[ -n "$target_peer" ]]; then
+        if ! post_entry="$(find_peer_entry_json "$post_links_json" "$target_peer")"; then
+          failed_any=true
+          continue
+        fi
+      else
+        if ! post_entry="$(find_origin_entry_json "$post_links_json" "$req_origin" "$target_name")"; then
+          failed_any=true
+          continue
+        fi
+      fi
+      if [[ -z "$post_entry" ]]; then
+        printf 'host-setup-t3-link: peer %s was not linked by batch operation.\n' "$target_name" >&2
+        failed_any=true
+        continue
+      fi
+      p_status="$(jq -r '.status // "unknown"' <<<"$post_entry")"
+      p_access="$(jq -r '.access // "unknown"' <<<"$post_entry")"
+      if [[ "$p_status" != "reachable" && "$p_status" != "unreachable" ]]; then
+        printf 'host-setup-t3-link: peer %s link status is %s after batch link.\n' "$target_name" "$p_status" >&2
+        failed_any=true
+        continue
+      fi
+      if [[ "$access_explicit" == "true" && "$p_access" != "$access" ]]; then
+        if [[ -n "$target_peer" ]]; then
+          printf 'host-setup-t3-link: peer %s retained access=%s instead of requested --access %s (use --force --access %s %s to replace).\n' \
+            "$target_peer" "$p_access" "$access" "$access" "$target_peer" >&2
+        else
+          printf 'host-setup-t3-link: %s retained access=%s instead of requested --access %s.\n' \
+            "$target_name" "$p_access" "$access" >&2
+        fi
+        failed_any=true
+      fi
+    done
+
+    run_status_with_json "$post_links_json" || true
+    if [[ "$failed_any" == "true" ]]; then
+      exit 1
+    fi
     exit 0
     ;;
   unlink)
@@ -454,6 +577,7 @@ case "$mode" in
     fi
     skipped_any=false
     failed_any=false
+    linked_peers=()
 
     for peer in "${target_peers[@]}"; do
       target_url="$(peer_url "$peer")"
@@ -495,12 +619,22 @@ case "$mode" in
         if ! link_peer_with_code "$target_url" "$resolved_code"; then
           printf 'host-setup-t3-link: failed to link peer %s.\n' "$peer" >&2
           failed_any=true
-        elif [[ "$access_explicit" == "true" ]]; then
-          post_links_json=""
+        else
+          linked_peers+=("$peer")
+        fi
+      fi
+    done
+
+    final_links_json="$links_json"
+    if [[ ${#linked_peers[@]} -gt 0 ]]; then
+      if ! final_links_json="$(list_links_json)"; then
+        exit 1
+      fi
+      if [[ "$access_explicit" == "true" ]]; then
+        for peer in "${linked_peers[@]}"; do
           post_entry=""
           post_access=""
-          if ! post_links_json="$(list_links_json)" \
-            || ! post_entry="$(find_peer_entry_json "$post_links_json" "$peer")" \
+          if ! post_entry="$(find_peer_entry_json "$final_links_json" "$peer")" \
             || [[ -z "$post_entry" ]]; then
             printf 'host-setup-t3-link: failed to verify resulting access for peer %s.\n' "$peer" >&2
             failed_any=true
@@ -512,13 +646,13 @@ case "$mode" in
               failed_any=true
             fi
           fi
-        fi
+        done
       fi
-    done
+    fi
 
     printf '\n'
     rc=0
-    run_status "${target_peers[@]}" || rc=$?
+    run_status_with_json "$final_links_json" "${target_peers[@]}" || rc=$?
     if [[ ( "$skipped_any" == "true" || "$failed_any" == "true" ) && "$rc" -eq 0 ]]; then
       exit 1
     fi

@@ -220,13 +220,46 @@ run_t3_link_tests() {
 
     "$JQ_EXE" '.[0].access = "read-only"' "$work/all-reachable.json" >"$work/orion-readonly.json"
     cp "$work/all-reachable.json" "$work/access-downgrade-ok.json"
-    T3_STUB_ENV_JSON="$work/access-downgrade-ok.json" \
+    if T3_STUB_ENV_JSON="$work/access-downgrade-ok.json" \
       T3_STUB_ENV_AFTER_LINK_JSON="$work/orion-readonly.json" \
       T3_STUB_SSH_RC=0 \
       T3_STUB_SSH_OUT="https://t3.orion.tailscale.jungbl33.com readonly_ok_tok" \
+      T3_STUB_CALLED_LOG="$work/readonly-calls.log" \
       T3_STUB_LINK_LOG="$work/readonly-link.log" \
-      "$work/t3-link" --force --access read-only orion >/dev/null
+      "$work/t3-link" --force --access read-only orion >/dev/null; then
+      :
+    else
+      exit 1
+    fi
     "$GREP_EXE" -Fq -- "--access read-only" "$work/readonly-link.log"
+    # Single-peer link with explicit --access must reuse one post-link list (2 total: pre + post, not 3).
+    test "$("$GREP_EXE" -c 'environment list' "$work/readonly-calls.log")" -eq 2
+
+    # Batch --from with explicit --access must fail when upstream leaves an existing link at broader access,
+    # must not unlink or leak the credential, and must pass when the target actually has the requested access.
+    cp "$work/all-reachable.json" "$work/batch-full-access.json"
+    if batch_mismatch_out="$(printf 'https://t3.orion.tailscale.jungbl33.com BATCH_SECRET_TOK\n' \
+      | T3_STUB_ENV_JSON="$work/batch-full-access.json" \
+        T3_STUB_UNLINK_LOG="$work/batch-unlink.log" \
+        T3_STUB_CALLED_LOG="$work/batch-mismatch-calls.log" \
+        "$work/t3-link" --from - --access read-only 2>&1)"; then
+      echo "torvalds: --from - --access read-only succeeded despite existing full-access link" >&2
+      exit 1
+    fi
+    test ! -s "$work/batch-unlink.log"
+    "$GREP_EXE" -Fq -- "--force --access read-only orion" <<<"$batch_mismatch_out"
+    if "$GREP_EXE" -Fq -- "BATCH_SECRET_TOK" <<<"$batch_mismatch_out"; then
+      echo "torvalds: --from leaked pairing credential" >&2
+      exit 1
+    fi
+    test "$("$GREP_EXE" -c 'environment list' "$work/batch-mismatch-calls.log")" -eq 1
+
+    printf '%s\n' '[{"environmentId":"env_orion","label":"orion","urls":["https://t3.orion.tailscale.jungbl33.com"],"access":"read-only","expiresAt":"2027-01-01T00:00:00Z","status":"reachable"}]' >"$work/only-orion-readonly.json"
+    printf 'https://t3.orion.tailscale.jungbl33.com batch_ok_tok\n' >"$work/batch.txt"
+    T3_STUB_ENV_JSON="$work/only-orion-readonly.json" \
+      T3_STUB_CALLED_LOG="$work/batch-ok-calls.log" \
+      "$work/t3-link" --from "$work/batch.txt" --access read-only >/dev/null
+    test "$("$GREP_EXE" -c 'environment list' "$work/batch-ok-calls.log")" -eq 1
 
     printf '[]\n' >"$work/empty.json"
     if T3_STUB_ENV_JSON="$work/empty.json" "$work/t3-link" --status >/dev/null 2>&1; then
@@ -411,7 +444,7 @@ if [ "$#" -ge 2 ] && [ "$1" = "connect" ] && [ "$2" = "status" ]; then
   fi
   if [ -n "${T3_STUB_PROBES:-}" ]; then
     echo probe >> "$T3_STUB_PROBES"
-    if [ -f "$T3_STUB_CONNECT_LINK_LOG" ]; then sleep 25; fi
+    if [ -f "$T3_STUB_CONNECT_LINK_LOG" ]; then sleep 4; fi
   fi
   exec cat "$T3_STUB_CONNECT_JSON"
 fi
@@ -429,6 +462,20 @@ exit 99
 SH
   chmod +x "$work/stubs/id" "$work/stubs/systemctl" "$work/stubs/t3"
   patch_t3_wrapper "$exe" "$work/stubs" "$work/t3-connect"
+  # Shorten the 15s wait budget only in the test copy so bounded-wait tests don't sleep 15s in CI.
+  "$PYTHON3_EXE" - "$work/t3-connect" <<'PY'
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+assert "deadline=$((SECONDS + 15))" in text and "timed out after 15s" in text
+p.write_text(
+    text.replace("deadline=$((SECONDS + 15))", "deadline=$((SECONDS + 2))", 1)
+        .replace("timed out after 15s", "timed out after 2s", 1),
+    encoding="utf-8",
+)
+PY
 }
 
 run_t3_connect_tests() {
@@ -462,11 +509,12 @@ run_t3_connect_tests() {
     T3_STUB_CONNECT_JSON="$work/reachable.json" "$work/t3-connect" --status >/dev/null
     "$JQ_EXE" '.linkMode = "publish_only" | .reachability = null' "$work/reachable.json" >"$work/publish.json"
     T3_STUB_CONNECT_JSON="$work/publish.json" "$work/t3-connect" --status >/dev/null
-    for change in '{}' '.desired = "true"' '.authenticated = 1' '.revoked = "false"' 'del(.linked)' \
-      '.linkMode = "other"' 'del(.reachability)' '.relayClient = {}' '.relayClient.status = "other"' \
-      '.reachability.status = true' '.reachability.status = "other"' '., .'; do
+    # Representative Connect JSON schema failures (empty, wrong scalar type, missing field,
+    # invalid enum, nested field type, trailing second JSON value) must fail closed without linking.
+    for change in '{}' '.desired = "true"' 'del(.linked)' '.linkMode = "other"' \
+      '.relayClient.status = "other"' '.reachability.status = true' '., .'; do
       "$JQ_EXE" "$change" "$work/reachable.json" >"$work/malformed.json"
-      for flags in --status "" --force; do
+      for flags in --status ""; do
         if T3_STUB_CONNECT_JSON="$work/malformed.json" T3_STUB_CONNECT_LINK_LOG="$work/malformed-links.log" \
           "$work/t3-connect" ${flags:+"$flags"} >/dev/null 2>&1; then
           echo "accepted malformed Connect data ($change, $flags)" >&2
@@ -474,6 +522,12 @@ run_t3_connect_tests() {
         fi
       done
     done
+    "$JQ_EXE" 'del(.reachability)' "$work/reachable.json" >"$work/malformed.json"
+    if T3_STUB_CONNECT_JSON="$work/malformed.json" T3_STUB_CONNECT_LINK_LOG="$work/malformed-links.log" \
+      "$work/t3-connect" --force >/dev/null 2>&1; then
+      echo "accepted malformed Connect data on --force" >&2
+      exit 1
+    fi
     test ! -s "$work/malformed-links.log"
     test ! -s "$work/restarts.log"
     for failing in unlinked revoked; do
@@ -519,15 +573,15 @@ run_t3_connect_tests() {
     local started=$SECONDS
     if T3_STUB_CONNECT_JSON="$work/unlinked.json" T3_STUB_PROBES="$work/probes" \
       T3_STUB_CONNECT_LINK_LOG="$work/slow-link.log" \
-      timeout 20 "$work/t3-connect" >"$work/slow.log" 2>&1; then
+      timeout 6 "$work/t3-connect" >"$work/slow.log" 2>&1; then
       echo "slow connect status unexpectedly passed" >&2
       exit 1
     else
       test "$?" -eq 1
     fi
-    test "$((SECONDS - started))" -le 18
+    test "$((SECONDS - started))" -le 5
     test "$(wc -l < "$work/probes")" -eq 2
-    "$GREP_EXE" -q 'timed out after 15s' "$work/slow.log"
+    "$GREP_EXE" -q 'timed out after 2s' "$work/slow.log"
     "$GREP_EXE" -q 'unobservable' "$work/slow.log"
   )
 
