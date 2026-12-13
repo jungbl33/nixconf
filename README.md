@@ -988,9 +988,10 @@ To enroll, inspect, or rotate tokens across workstations:
 3. Run `nh os switch`.
    [roles/jungblee-workstation/fastmail-secrets.nix](roles/jungblee-workstation/fastmail-secrets.nix)
    automatically activates decryption once both `.age` files exist alongside
-   `fastmail-enrollment.nix`. Before a workstation is enrolled (or before both
-   `.age` files exist), switching and booting remain clean and the Noctalia
-   plugin stays in `retrying` mode without failing activation.
+   `fastmail-enrollment.nix`. Before a workstation is enrolled (or when neither
+   `.age` file exists yet), switching and booting remain clean and the Noctalia
+   plugin stays in `retrying` mode without failing activation; committing only
+   one of the two `.age` files fails the NixOS evaluation assertion.
 
 ### Other workstation applications
 

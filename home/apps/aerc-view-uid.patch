@@ -8,9 +8,85 @@
  	"git.sr.ht/~rjarry/aerc/lib/xdg"
  )
  
-@@ -96,8 +97,16 @@
+@@ -58,46 +59,58 @@
+ 			continue
+ 		}
+ 
+-		defer conn.Close()
+-		clientId := atomic.AddInt64(&lastId, 1)
+-		log.Debugf("unix:%d accepted connection", clientId)
+-		scanner := bufio.NewScanner(conn)
+-		err = conn.SetDeadline(time.Now().Add(1 * time.Minute))
+-		if err != nil {
+-			log.Errorf("unix:%d failed to set deadline: %v", clientId, err)
+-		}
+-		for scanner.Scan() {
+-			// allow up to 1 minute between commands
+-			err = conn.SetDeadline(time.Now().Add(1 * time.Minute))
+-			if err != nil {
+-				log.Errorf("unix:%d failed to update deadline: %v", clientId, err)
+-			}
+-			msg, err := DecodeRequest(scanner.Bytes())
+-			log.Tracef("unix:%d got message %s", clientId, scanner.Text())
+-			if err != nil {
+-				log.Errorf("unix:%d failed to parse request: %v", clientId, err)
+-				continue
+-			}
+-
+-			response := as.handleMessage(msg)
+-			result, err := response.Encode()
+-			if err != nil {
+-				log.Errorf("unix:%d failed to encode result: %v", clientId, err)
+-				continue
+-			}
+-			_, err = conn.Write(append(result, '\n'))
+-			if err != nil {
+-				log.Errorf("unix:%d failed to send response: %v", clientId, err)
+-				break
+-			}
+-		}
+-		log.Tracef("unix:%d closed connection", clientId)
++		as.serveConn(conn)
+ 	}
  }
  
++func (as *AercServer) serveConn(conn net.Conn) {
++	defer conn.Close()
++	clientId := atomic.AddInt64(&lastId, 1)
++	log.Debugf("unix:%d accepted connection", clientId)
++	scanner := bufio.NewScanner(conn)
++	err := conn.SetDeadline(time.Now().Add(1 * time.Minute))
++	if err != nil {
++		log.Errorf("unix:%d failed to set deadline: %v", clientId, err)
++	}
++	for scanner.Scan() {
++		// allow up to 1 minute between commands
++		err = conn.SetDeadline(time.Now().Add(1 * time.Minute))
++		if err != nil {
++			log.Errorf("unix:%d failed to update deadline: %v", clientId, err)
++		}
++		msg, err := DecodeRequest(scanner.Bytes())
++		log.Tracef("unix:%d got message %s", clientId, scanner.Text())
++		if err != nil {
++			log.Errorf("unix:%d failed to parse request: %v", clientId, err)
++			continue
++		}
++
++		response := as.handleMessage(msg)
++		result, err := response.Encode()
++		if err != nil {
++			log.Errorf("unix:%d failed to encode result: %v", clientId, err)
++			continue
++		}
++		_, err = conn.Write(append(result, '\n'))
++		if err != nil {
++			log.Errorf("unix:%d failed to send response: %v", clientId, err)
++			break
++		}
++	}
++	log.Tracef("unix:%d closed connection", clientId)
++}
++
  func (as *AercServer) handleMessage(req *Request) *Response {
 -	err := as.handler.Command(req.Arguments)
 -	if err != nil {
@@ -29,11 +105,14 @@
  	return &Response{}
 --- /dev/null
 +++ b/lib/ipc/receive_ui_test.go
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,127 @@
 +package ipc
 +
 +import (
++	"bufio"
++	"context"
 +	"errors"
++	"net"
 +	"sync/atomic"
 +	"testing"
 +	"time"
@@ -49,6 +128,36 @@
 +	s.called.Store(true)
 +	return errors.New("message store not ready")
 +}
++
++type trackedConn struct {
++	net.Conn
++	closed atomic.Bool
++}
++
++func (c *trackedConn) Close() error {
++	c.closed.Store(true)
++	return c.Conn.Close()
++}
++
++type fakeListener struct {
++	conns    []net.Conn
++	accepted chan int
++	idx      int
++}
++
++func (l *fakeListener) Accept() (net.Conn, error) {
++	if l.idx >= len(l.conns) {
++		l.accepted <- l.idx + 1
++		return nil, net.ErrClosed
++	}
++	conn := l.conns[l.idx]
++	l.idx++
++	l.accepted <- l.idx
++	return conn, nil
++}
++
++func (l *fakeListener) Close() error   { return nil }
++func (l *fakeListener) Addr() net.Addr { return &net.UnixAddr{Name: "fake", Net: "unix"} }
 +
 +func TestIPCWaitsForUIResult(t *testing.T) {
 +	store := &unreadyStore{}
@@ -76,6 +185,52 @@
 +		}
 +	case <-time.After(time.Second):
 +		t.Fatal("timed out waiting for IPC response")
++	}
++}
++
++func TestIPCServeClosesConnectionsPerIteration(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	s1, c1 := net.Pipe()
++	s2, c2 := net.Pipe()
++	tc1 := &trackedConn{Conn: s1}
++	tc2 := &trackedConn{Conn: s2}
++	listener := &fakeListener{conns: []net.Conn{tc1, tc2}, accepted: make(chan int, 3)}
++	server := AercServer{listener: listener, handler: &unreadyStore{}, startup: ctx}
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		server.Serve()
++	}()
++	if n := <-listener.accepted; n != 1 {
++		t.Fatalf("expected accept 1, got %d", n)
++	}
++	if _, err := c1.Write([]byte("{}\n")); err != nil {
++		t.Fatalf("write ping: %v", err)
++	}
++	if !bufio.NewScanner(c1).Scan() {
++		t.Fatal("missing ping response")
++	}
++	_ = c1.Close()
++	select {
++	case n := <-listener.accepted:
++		if n != 2 {
++			t.Fatalf("expected accept 2, got %d", n)
++		}
++	case <-time.After(time.Second):
++		t.Fatal("server did not advance to second connection")
++	}
++	if !tc1.closed.Load() {
++		t.Fatal("first IPC connection remained open across Serve() iterations")
++	}
++	_ = c2.Close()
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("Serve() did not exit after listener closed")
++	}
++	if !tc2.closed.Load() {
++		t.Fatal("second IPC connection was not closed")
 +	}
 +}
 --- a/commands/account/view.go
