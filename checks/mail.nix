@@ -14,7 +14,7 @@ let
       ;
   };
   pluginSource =
-    torvalds.config.home-manager.users.jungblee.xdg.dataFile."noctalia/plugins/fastmail-jmap".source;
+    torvalds.config.home-manager.users.jungblee.xdg.dataFile."noctalia/plugins/jmap-mail".source;
 
   workstationPackages = lib.mapAttrs (
     name: host:
@@ -107,7 +107,8 @@ let
         noctaliaExtraPkgNames = map (pkg: pkg.pname or (lib.getName pkg)) (
           home.programs.noctalia.extraPackages or [ ]
         );
-        pluginEntry = home.xdg.dataFile."noctalia/plugins/fastmail-jmap" or null;
+        jmapPluginSettings = noctaliaSettings.plugin_settings."jungbl33/jmap-mail" or { };
+        pluginEntry = home.xdg.dataFile."noctalia/plugins/jmap-mail" or null;
       in
       lib.optional (ws.aercOpenMailPkgs == [ ]) "${name}-aerc-open-mail-missing"
       ++ lib.optional (ws.fastmailSetupPkgs == [ ]) "${name}-host-setup-fastmail-missing"
@@ -122,8 +123,13 @@ let
       ) "${name}-aerc-image-filter-overrides-vaxis"
       ++ lib.optional (lib.hasInfix "fmu1-" accountsConf) "${name}-aerc-plaintext-token-detected"
       ++ lib.optional (
-        !builtins.elem "jungblee/fastmail-jmap" (noctaliaSettings.plugins.enabled or [ ])
+        !builtins.elem "jungbl33/jmap-mail" (noctaliaSettings.plugins.enabled or [ ])
       ) "${name}-noctalia-plugin-not-enabled"
+      ++ lib.optional (
+        (jmapPluginSettings.session_url or null) != "https://api.fastmail.com/jmap/session"
+        || (jmapPluginSettings.token_file or null) != "/run/agenix/fastmail-jmap-notify"
+        || (jmapPluginSettings.open_command or null) != "aerc-open-mail -- {id}"
+      ) "${name}-noctalia-jmap-plugin-settings-drifted"
       ++ lib.optional (builtins.hasAttr "source" (
         noctaliaSettings.plugins or { }
       )) "${name}-noctalia-plugins-source-overridden"
@@ -399,30 +405,37 @@ in
               assert sect["outgoing"] == "jmap://", (host, sect["outgoing"])
           PY
 
-          # Ensure Noctalia's own build-time config validator accepted plugins.enabled.
-          grep -Fq 'jungblee/fastmail-jmap' ${validatedNoctaliaConfig}
-
           # Lint the local Noctalia plugin manifest, translations, and Luau entries.
           ${lib.getExe torvalds.config.home-manager.users.jungblee.programs.noctalia.package} plugins lint ${pluginSource}
 
-          # Validate Nix-coupled manifest keys (not covered by noctalia plugins lint).
-          python3 - ${pluginSource} <<'PY'
+          # Validate Noctalia's build-time config and Nix-coupled manifest keys.
+          python3 - ${validatedNoctaliaConfig} ${pluginSource} <<'PY'
           import pathlib, sys, tomllib
 
-          root = pathlib.Path(sys.argv[1])
-          manifest = tomllib.loads((root / "plugin.toml").read_text(encoding="utf-8"))
-          assert manifest["id"] == "jungblee/fastmail-jmap", manifest["id"]
-          assert manifest.get("dependencies") == ["aerc-open-mail"], manifest.get("dependencies")
+          noctalia_cfg = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          assert "jungbl33/jmap-mail" in noctalia_cfg.get("plugins", {}).get("enabled", []), noctalia_cfg.get("plugins")
 
-          settings = {entry["key"]: entry for entry in manifest.get("setting", [])}
-          token_file = settings.get("token_file", {}).get("default")
-          assert token_file == "/run/agenix/fastmail-jmap-notify", f"Expected token_file default /run/agenix/fastmail-jmap-notify, got {token_file!r}"
-          assert settings["open_command"]["default"] == "aerc-open-mail", settings["open_command"]
+          plugin_cfg = noctalia_cfg.get("plugin_settings", {}).get("jungbl33/jmap-mail", {})
+          assert plugin_cfg.get("session_url") == "https://api.fastmail.com/jmap/session", plugin_cfg
+          assert plugin_cfg.get("token_file") == "/run/agenix/fastmail-jmap-notify", plugin_cfg
+          assert plugin_cfg.get("open_command") == "aerc-open-mail -- {id}", plugin_cfg
+
+          root = pathlib.Path(sys.argv[2])
+          manifest = tomllib.loads((root / "plugin.toml").read_text(encoding="utf-8"))
+          assert manifest["id"] == "jungbl33/jmap-mail", manifest["id"]
+          assert manifest["license"] == "BlueOak-1.0.0", manifest["license"]
+          assert manifest.get("dependencies") == [], manifest.get("dependencies")
+
+          declared_keys = {entry["key"] for entry in manifest.get("setting", [])}
+          unknown_keys = set(plugin_cfg) - declared_keys
+          assert not unknown_keys, f"Unknown plugin_settings keys: {sorted(unknown_keys)}"
           PY
 
-          # Verify aerc-open-mail helper is wired and executable (full behavioral
-          # tests for aerc-open-mail and the Luau plugin live in noctalia-fastmail-jmap).
+          # Verify the local aerc-open-mail helper (CLI args + IPC routing).
           ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} --help >/dev/null
+          python3 ${./test-aerc-open-mail.py} \
+            ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} \
+            ${lib.escapeShellArg pkgs.runtimeShell}
 
           touch "$out"
         '';

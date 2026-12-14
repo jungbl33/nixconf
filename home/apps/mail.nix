@@ -1,12 +1,13 @@
 {
-  aercOpenMailBasePackage,
   config,
-  fastmailJmapPluginPackage,
+  jmapMailPluginPackage,
   lib,
   pkgs,
   ...
 }:
 let
+  fastmailSessionUrl = "https://api.fastmail.com/jmap/session";
+  fastmailNotifyTokenPath = "/run/agenix/fastmail-jmap-notify";
   fastmailMailTokenPath = "/run/agenix/fastmail-jmap-mail";
 
   # Extend aerc's native Vaxis image viewer (full-resolution Kitty Graphics in
@@ -20,9 +21,17 @@ let
     ];
   });
 
-  aercOpenMail = aercOpenMailBasePackage.override {
-    ghosttyExe = lib.getExe config.programs.ghostty.package;
-    aercExe = lib.getExe aercPackage;
+  aercOpenMail = pkgs.writeShellApplication {
+    name = "aerc-open-mail";
+    text = ''
+      if [[ -z "''${AERC_OPEN_MAIL_GHOSTTY:-}" ]]; then
+        export AERC_OPEN_MAIL_GHOSTTY=${lib.escapeShellArg (lib.getExe config.programs.ghostty.package)}
+      fi
+      if [[ -z "''${AERC_OPEN_MAIL_AERC:-}" ]]; then
+        export AERC_OPEN_MAIL_AERC=${lib.escapeShellArg (lib.getExe aercPackage)}
+      fi
+      exec ${lib.escapeShellArg (lib.getExe pkgs.python3)} ${./aerc-open-mail.py} "$@"
+    '';
   };
 in
 {
@@ -84,11 +93,18 @@ in
     ];
     # Omit plugins.source so Noctalia retains its built-in official, community,
     # and local (~/.local/share/noctalia/plugins) sources.
-    settings.plugins.enabled = [ "jungblee/fastmail-jmap" ];
+    settings = {
+      plugins.enabled = [ "jungbl33/jmap-mail" ];
+      plugin_settings."jungbl33/jmap-mail" = {
+        session_url = fastmailSessionUrl;
+        token_file = fastmailNotifyTokenPath;
+        open_command = "aerc-open-mail -- {id}";
+      };
+    };
   };
 
-  xdg.dataFile."noctalia/plugins/fastmail-jmap" = {
-    source = fastmailJmapPluginPackage;
+  xdg.dataFile."noctalia/plugins/jmap-mail" = {
+    source = jmapMailPluginPackage;
     recursive = true;
   };
 }

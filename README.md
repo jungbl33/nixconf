@@ -939,26 +939,28 @@ and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonligh
 `exp/fastmail` adds Fastmail JMAP (`me@jungbl33.com`, `https://api.fastmail.com/jmap/session`)
 across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail.nix):
 
-- **Noctalia JMAP notification & inbox panel plugin (`jungblee/fastmail-jmap`)**:
-  Packaged from the external `github:jungbl33/noctalia-fastmail-jmap` flake and
-  deployed to `~/.local/share/noctalia/plugins/fastmail-jmap/` (keeping Noctalia's
-  built-in `official`, `community`, and `local` plugin sources intact). Its
+- **Noctalia JMAP notification & inbox panel plugin (`jungbl33/jmap-mail`)**:
+  Packaged from the external `github:jungbl33/noctalia-jmap-mail` flake and
+  deployed to `~/.local/share/noctalia/plugins/jmap-mail/` (keeping Noctalia's
+  built-in `official`, `community`, and `local` plugin sources intact), with
+  declarative `[plugin_settings."jungbl33/jmap-mail"]` wiring `session_url`,
+  `token_file`, and `open_command = "aerc-open-mail -- {id}"`. Its
   `[[service]]` uses `noctalia.httpStream()` for real-time JMAP SSE push,
   `Email/changes` with `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()`
   catch-up, and persistent `state.json` under `noctalia.pluginDataDir()`.
   Notifications use native clickable `noctalia.notify()` toasts (`plugin_api = 56`)
   that open the message via `aerc-open-mail` (`:view-uid`). The sync cursor advances
   once Noctalia accepts the notifications for enqueueing. Display and user
-  interaction are unconfirmed. Clicking the `jungblee/fastmail-jmap:inbox`
-  bar widget toggles `jungblee/fastmail-jmap:inbox-panel`, an attached popup
+  interaction are unconfirmed. Clicking the `jungbl33/jmap-mail:inbox`
+  bar widget toggles `jungbl33/jmap-mail:inbox-panel`, an attached popup
   showing unread Inbox mail with inline JMAP text/HTML body previews and direct
-  **Open in aerc** handoff.
+  external-client handoff via `aerc-open-mail`.
 - **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
   leaving `image/*` and `application/octet-stream` unset in `[filters]` with two
   focused patches: [aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch)
   for native Vaxis/Kitty Graphics Protocol image attachments and
   [aerc-view-uid.patch](home/apps/aerc-view-uid.patch) adding a global `:view-uid`
-  command invoked over IPC by `aerc-open-mail` from `noctalia-fastmail-jmap`
+  command invoked over IPC by [aerc-open-mail.py](home/apps/aerc-open-mail.py)
   (paired with `w3m` HTML preview and `xdg-open` `:open`).
 
 API tokens are provisioned via `agenix` onto `/run/agenix/fastmail-jmap-notify`
