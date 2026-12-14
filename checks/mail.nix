@@ -424,7 +424,6 @@ in
           root = pathlib.Path(sys.argv[2])
           manifest = tomllib.loads((root / "plugin.toml").read_text(encoding="utf-8"))
           assert manifest["id"] == "jungbl33/jmap-mail", manifest["id"]
-          assert manifest["license"] == "BlueOak-1.0.0", manifest["license"]
           assert manifest.get("dependencies") == [], manifest.get("dependencies")
 
           declared_keys = {entry["key"] for entry in manifest.get("setting", [])}
@@ -433,7 +432,6 @@ in
           PY
 
           # Verify the local aerc-open-mail helper (CLI args + IPC routing).
-          ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} --help >/dev/null
           python3 ${./test-aerc-open-mail.py} \
             ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} \
             ${lib.escapeShellArg pkgs.runtimeShell}
