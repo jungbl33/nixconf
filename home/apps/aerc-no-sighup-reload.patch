@@ -1,0 +1,30 @@
+--- a/commands/reload.go
++++ b/commands/reload.go
+@@ -2,8 +2,6 @@
+ 
+ import (
+ 	"os"
+-	"os/signal"
+-	"syscall"
+ 
+ 	"git.sr.ht/~rjarry/aerc/app"
+ 	"git.sr.ht/~rjarry/aerc/config"
+@@ -19,18 +17,6 @@
+ 
+ func init() {
+ 	Register(Reload{})
+-	sig := make(chan os.Signal, 1)
+-	signal.Notify(sig, syscall.SIGHUP)
+-	go func() {
+-		defer log.PanicHandler()
+-		for range sig {
+-			log.Infof("received SIGHUP, reloading configuration")
+-			err := Reload{}.Execute(nil)
+-			if err != nil {
+-				log.Errorf("reload failed: %s", err)
+-			}
+-		}
+-	}()
+ }
+ 
+ func (Reload) Description() string {
