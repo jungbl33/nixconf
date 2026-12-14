@@ -71,8 +71,8 @@
       url = "github:noctalia-dev/noctalia-greeter";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    noctalia-fastmail-jmap = {
-      url = "github:jungbl33/noctalia-fastmail-jmap";
+    noctalia-jmap-mail = {
+      url = "github:jungbl33/noctalia-jmap-mail";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     stylix = {
@@ -99,7 +99,7 @@
       noctalia,
       luciole,
       noctalia-greeter,
-      noctalia-fastmail-jmap,
+      noctalia-jmap-mail,
       stylix,
       zen-browser,
       ...
@@ -149,8 +149,7 @@
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
           noctaliaPackage = noctalia.packages.${system}.default;
-          fastmailJmapPluginPackage = noctalia-fastmail-jmap.packages.${system}.plugin;
-          aercOpenMailBasePackage = noctalia-fastmail-jmap.packages.${system}.aerc-open-mail;
+          jmapMailPluginPackage = noctalia-jmap-mail.packages.${system}.plugin;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;
