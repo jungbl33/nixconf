@@ -956,12 +956,15 @@ across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail
   showing unread Inbox mail with inline JMAP text/HTML body previews and direct
   external-client handoff via `aerc-open-mail`.
 - **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
-  leaving `image/*` and `application/octet-stream` unset in `[filters]` with two
+  leaving `image/*` and `application/octet-stream` unset in `[filters]` with three
   focused patches: [aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch)
-  for native Vaxis/Kitty Graphics Protocol image attachments and
+  for native Vaxis/Kitty Graphics Protocol image attachments,
   [aerc-view-uid.patch](home/apps/aerc-view-uid.patch) adding a global `:view-uid`
-  command invoked over IPC by [aerc-open-mail.py](home/apps/aerc-open-mail.py)
-  (paired with `w3m` HTML preview and `xdg-open` `:open`).
+  command invoked over IPC by [aerc-open-mail.py](home/apps/aerc-open-mail.py), and
+  [aerc-no-sighup-reload.patch](home/apps/aerc-no-sighup-reload.patch) removing
+  `SIGHUP` `:reload` trapping so closing a Ghostty window terminates `aerc`
+  immediately via the OS default `SIGHUP` disposition (paired with `w3m` HTML
+  preview and `xdg-open` `:open`).
 
 API tokens are provisioned via `agenix` onto `/run/agenix/fastmail-jmap-notify`
 (read-only Mail scope for Noctalia) and `/run/agenix/fastmail-jmap-mail` (Mail +

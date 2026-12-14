@@ -180,6 +180,7 @@ let
     torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
   torvaldsFastmailSetup = builtins.head workstationPackages.torvalds.fastmailSetupPkgs;
   torvaldsAercOpenMail = builtins.head workstationPackages.torvalds.aercOpenMailPkgs;
+  torvaldsAerc = workstationPackages.torvalds.home.programs.aerc.package;
   ageKeyShim = pkgs.writeShellScript "host-setup-age-key-shim" ''
     set -euo pipefail
     export KEY_PATH="$AGE_IDENTITY_PATH"
@@ -436,6 +437,96 @@ in
           python3 ${./test-aerc-open-mail.py} \
             ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} \
             ${lib.escapeShellArg pkgs.runtimeShell}
+
+          # Verify the patched aerc binary exits promptly on process-group SIGHUP
+          # over a real PTY (the exact teardown path Ghostty uses on window close).
+          python3 - ${lib.escapeShellArg (lib.getExe torvaldsAerc)} <<'PY'
+          import os, pathlib, pty, select, signal, sys, tempfile, time
+
+          aerc_bin = sys.argv[1]
+          with tempfile.TemporaryDirectory(prefix="aerc-sighup-") as tmp:
+              root = pathlib.Path(tmp)
+              home_dir = root / "home"
+              cfg_dir = root / "config"
+              run_dir = root / "runtime"
+              for d in (home_dir, cfg_dir, run_dir):
+                  d.mkdir(mode=0o700)
+              aerc_conf = cfg_dir / "aerc.conf"
+              accounts_conf = cfg_dir / "accounts.conf"
+              binds_conf = cfg_dir / "binds.conf"
+              aerc_conf.write_text("[general]\nunsafe-accounts-conf = true\n", encoding="utf-8")
+              accounts_conf.write_text("", encoding="utf-8")
+              accounts_conf.chmod(0o600)
+              binds_conf.write_text("", encoding="utf-8")
+              sock_path = run_dir / "aerc.sock"
+
+              pid, master_fd = pty.fork()
+              if pid == 0:
+                  os.environ.update({
+                      "HOME": str(home_dir),
+                      "XDG_CONFIG_HOME": str(cfg_dir),
+                      "XDG_CACHE_HOME": str(root / "cache"),
+                      "XDG_RUNTIME_DIR": str(run_dir),
+                      "TERM": "xterm-256color",
+                  })
+                  os.execv(aerc_bin, [aerc_bin, "-C", str(aerc_conf), "-A", str(accounts_conf), "-B", str(binds_conf)])
+
+              try:
+                  os.set_blocking(master_fd, False)
+                  seen_output = bytearray()
+                  responded_da1 = False
+                  ready_deadline = time.monotonic() + 5.0
+                  while time.monotonic() < ready_deadline:
+                      r, _, _ = select.select([master_fd], [], [], 0.05)
+                      if r:
+                          try:
+                              chunk = os.read(master_fd, 4096)
+                          except OSError:
+                              chunk = b""
+                          if chunk:
+                              seen_output.extend(chunk)
+                              if not responded_da1 and b"\x1b[c" in seen_output:
+                                  os.write(master_fd, b"\x1b[?62;c")
+                                  responded_da1 = True
+                      if sock_path.exists() and seen_output:
+                          break
+                      waited, status = os.waitpid(pid, os.WNOHANG)
+                      if waited != 0:
+                          raise AssertionError(f"aerc exited before ready: status={status} out={bytes(seen_output)!r}")
+                  else:
+                      raise AssertionError(f"aerc did not bind {sock_path} within 5s (out_len={len(seen_output)})")
+
+                  os.killpg(pid, signal.SIGHUP)
+                  exit_deadline = time.monotonic() + 3.0
+                  status = None
+                  while time.monotonic() < exit_deadline:
+                      r, _, _ = select.select([master_fd], [], [], 0.05)
+                      if r:
+                          try:
+                              os.read(master_fd, 4096)
+                          except OSError:
+                              pass
+                      waited, st = os.waitpid(pid, os.WNOHANG)
+                      if waited != 0:
+                          status = st
+                          break
+                  assert status is not None, "aerc failed to exit after SIGHUP"
+                  ok_hup = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP
+                  ok_zero = os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+                  assert ok_hup or ok_zero, f"expected SIGHUP termination or exit 0, got wait status {status}"
+              finally:
+                  try:
+                      os.close(master_fd)
+                  except OSError:
+                      pass
+                  try:
+                      waited, _ = os.waitpid(pid, os.WNOHANG)
+                      if waited == 0:
+                          os.killpg(pid, signal.SIGKILL)
+                          os.waitpid(pid, 0)
+                  except ChildProcessError:
+                      pass
+          PY
 
           touch "$out"
         '';

@@ -12,12 +12,16 @@ let
 
   # Extend aerc's native Vaxis image viewer (full-resolution Kitty Graphics in
   # Ghostty) to decode image/gif and mislabeled application/octet-stream images,
-  # falling back cleanly to aerc's standard no-filter screen for non-images, and
-  # expose a global `:view-uid` command for external IPC jumps.
+  # falling back cleanly to aerc's standard no-filter screen for non-images;
+  # expose a global `:view-uid` command for external IPC jumps; and leave
+  # SIGHUP at the OS default termination disposition instead of trapping it for
+  # `:reload` so Ghostty window-close teardown kills aerc immediately without
+  # looping reloads or deadlocking vaxis.Close() on DA1.
   aercPackage = pkgs.aerc.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
       ./aerc-inline-octet-stream-images.patch
       ./aerc-view-uid.patch
+      ./aerc-no-sighup-reload.patch
     ];
   });
 
