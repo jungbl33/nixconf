@@ -99,8 +99,6 @@ let
     model = codexModel;
     model_reasoning_effort = codexReasoningEffort;
     sandbox_mode = "workspace-write";
-
-    features.tool_call_mcp_elicitation = false;
   };
 
   # Reconcile Orion's mutable T3 settings only after preflight verifies the

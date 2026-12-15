@@ -362,7 +362,7 @@ in
       assert isinstance(config.get("model"), str) and config["model"]
       assert isinstance(config.get("model_reasoning_effort"), str) and config["model_reasoning_effort"]
       assert config["sandbox_mode"] == "workspace-write"
-      assert config["features"]["tool_call_mcp_elicitation"] is False
+      assert "tool_call_mcp_elicitation" not in config.get("features", {})
       PY
 
       auth_projection=${lib.escapeShellArg (toString t3CodexAuthProjection)}

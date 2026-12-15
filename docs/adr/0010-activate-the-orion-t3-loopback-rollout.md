@@ -3,10 +3,13 @@
 - 상태: Accepted
 - 날짜: 2026-08-24
 - 선행 결정: [ADR 0009](0009-separate-t3-conversation-runtime-from-repository-work.md)
-- 현행 정합성 (2026-12-13): 본문의 초기 v0.0.33/CLI 기록 중 원격 접속과 desktop
+- 현행 정합성 (2026-12-16): 본문의 초기 v0.0.33/CLI 기록 중 원격 접속과 desktop
   소유권은 [ADR 0021](0021-use-connect-and-ssh-for-orion-t3.md)이 대체했고, SecondBrain
   MCP 연동과 일간 maintenance 타이머는 [ADR 0009](0009-separate-t3-conversation-runtime-from-repository-work.md)의
-  2026-12-13 기록대로 은퇴했다. 현재 `t3code.service`는 LightDM/Xfce의
+  2026-12-13 기록대로 은퇴했다. T3 v0.1.14는 Codex의 `mcpServer/elicitation/request`와
+  `item/permissions/requestApproval`을 모두 지원하므로, 2026-12-16에
+  `hosts/orion/t3/t3-runtime.nix`의 임시 `features.tool_call_mcp_elicitation = false`
+  호환 스위치를 제거했다. 현재 `t3code.service`는 LightDM/Xfce의
   `graphical-session.target`에서 `t3code-desktop`을 `KillMode=mixed`로 실행하고,
   Orion과 워크스테이션 모두 `codex`·`antigravity`·`claudeAgent`를 활성화한다.
   Loopback-only listener(`127.0.0.1:39773`), mode `0700` 상태 경로 분리, 영속
