@@ -70,8 +70,8 @@
       url = "github:noctalia-dev/noctalia-greeter";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    noctalia-jmap-mail = {
-      url = "github:jungbl33/noctalia-jmap-mail";
+    noctalia-jmap-mail-notifier = {
+      url = "github:jungbl33/noctalia-jmap-mail-notifier";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     stylix = {
@@ -98,7 +98,7 @@
       noctalia,
       luciole,
       noctalia-greeter,
-      noctalia-jmap-mail,
+      noctalia-jmap-mail-notifier,
       stylix,
       zen-browser,
       ...
@@ -147,7 +147,7 @@
           niriFloatCtlPackage = niri-float-ctl.packages.${system}.default;
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
-          jmapMailPluginPackage = noctalia-jmap-mail.packages.${system}.plugin;
+          jmapMailPluginPackage = noctalia-jmap-mail-notifier.packages.${system}.plugin;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;
