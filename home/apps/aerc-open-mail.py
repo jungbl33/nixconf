@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
 """Open aerc (optionally focusing a specific JMAP email UID) inside Niri."""
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import math
 import os
@@ -24,16 +24,10 @@ def default_sock_path() -> str:
     return os.path.join(runtime_dir, "aerc.sock")
 
 
-def resolve_executable(candidate: str | None, fallback_name: str) -> str | None:
-    return shutil.which(candidate or fallback_name)
-
-
-def validate_email_id(email_id: str | None) -> str | None:
-    if email_id is None:
-        return None
+def validate_email_id(email_id: str) -> str:
     # aerc expands templates before parsing the quoted IPC arguments.
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", email_id):
-        raise ValueError(f"invalid email ID: {email_id!r}")
+        raise argparse.ArgumentTypeError(f"invalid email ID: {email_id!r}")
     return email_id
 
 
@@ -84,13 +78,13 @@ def find_aerc_window_id(windows: object) -> int | None:
         if not isinstance(win, dict):
             continue
         win_id = win.get("id")
-        if not isinstance(win_id, int):
+        if not isinstance(win_id, int) or isinstance(win_id, bool):
             continue
         app_id = win.get("app_id")
         if app_id == APP_CLASS:
             return win_id
-        title = str(win.get("title") or "").lower()
-        if fallback_id is None and app_id == "com.mitchellh.ghostty" and "aerc" in title:
+        title = win.get("title")
+        if fallback_id is None and app_id == "com.mitchellh.ghostty" and title == "aerc":
             fallback_id = win_id
     return fallback_id
 
@@ -126,7 +120,9 @@ def focus_aerc_window(niri_bin: str | None) -> bool:
         return False
 
 
-def launch_aerc(ghostty_bin: str | None, aerc_bin: str | None) -> None:
+def launch_aerc() -> None:
+    ghostty_bin = shutil.which(os.environ.get("AERC_OPEN_MAIL_GHOSTTY") or "ghostty")
+    aerc_bin = shutil.which(os.environ.get("AERC_OPEN_MAIL_AERC") or "aerc")
     if not ghostty_bin:
         raise RuntimeError("ghostty executable not found")
     if not aerc_bin:
@@ -148,95 +144,82 @@ def launch_aerc(ghostty_bin: str | None, aerc_bin: str | None) -> None:
     )
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+def open_mail(arguments: list[str], wait_seconds: float) -> None:
+    sock_path = default_sock_path()
+    niri = shutil.which("niri")
+    status, detail = send_ipc(sock_path, arguments)
+    deadline = time.monotonic() + wait_seconds
+    cold_start = status == "unreachable"
+
+    def retry(reason: str | None) -> tuple[IpcStatus, str | None]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"timed out waiting for aerc IPC ({reason})")
+        time.sleep(min(0.15, remaining))
+        return send_ipc(sock_path, arguments)
+
+    if cold_start:
+        if not arguments and focus_aerc_window(niri):
+            return
+        # Noctalia dispatches each click independently. Only one opener starts
+        # Ghostty. The others wait for the same socket and send their own UID.
+        with open(sock_path + ".launch", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                # The previous launcher may have finished before we took the lock.
+                status, detail = send_ipc(sock_path, arguments)
+                if status == "unreachable":
+                    launch_aerc()
+            while status == "unreachable":
+                status, detail = retry(detail)
+
+    # A bound socket can precede the initial mailbox listing. Never retry a
+    # failed read or an ambiguous reply: the command may already have run.
+    while status == "not_ready":
+        status, detail = retry(detail)
+    if status != "ok":
+        raise RuntimeError(detail)
+    if not focus_aerc_window(niri) and not arguments and not cold_start:
+        raise RuntimeError("could not focus the running aerc window")
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="aerc-open-mail",
         description="Focus or launch aerc and optionally open a specific JMAP email UID.",
     )
     parser.add_argument("--account", default="Fastmail", help="aerc account name (default: Fastmail)")
-    parser.add_argument("--folder", default="Inbox", help="Mailbox name containing the email (default: Inbox)")
-    parser.add_argument("email_id", nargs="?", help="Optional JMAP email ID to open via :view-uid")
-    return parser.parse_args(argv)
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    try:
-        email_id = validate_email_id(args.email_id)
-    except ValueError as exc:
-        print(f"aerc-open-mail: {exc}", file=sys.stderr)
-        return 2
-
-    sock_path = default_sock_path()
-    ghostty_bin = resolve_executable(os.environ.get("AERC_OPEN_MAIL_GHOSTTY"), "ghostty")
-    aerc_bin = resolve_executable(os.environ.get("AERC_OPEN_MAIL_AERC"), "aerc")
-    niri_bin = shutil.which("niri")
+    parser.add_argument(
+        "--folder", default="Inbox", help="Mailbox name containing the email (default: Inbox)"
+    )
+    parser.add_argument(
+        "email_id", nargs="?", type=validate_email_id, help="Optional JMAP email ID to open via :view-uid"
+    )
+    args = parser.parse_args(argv)
 
     raw_wait = os.environ.get("AERC_OPEN_MAIL_WAIT_SECONDS", "12.0")
     try:
         wait_seconds = float(raw_wait)
     except ValueError:
-        print(f"aerc-open-mail: invalid AERC_OPEN_MAIL_WAIT_SECONDS: {raw_wait!r}", file=sys.stderr)
-        return 2
+        parser.error(f"invalid AERC_OPEN_MAIL_WAIT_SECONDS: {raw_wait!r}")
     if not math.isfinite(wait_seconds) or wait_seconds < 0:
-        print(f"aerc-open-mail: AERC_OPEN_MAIL_WAIT_SECONDS must be a non-negative finite number: {raw_wait!r}", file=sys.stderr)
-        return 2
+        parser.error(f"AERC_OPEN_MAIL_WAIT_SECONDS must be a non-negative finite number: {raw_wait!r}")
 
-    if email_id is None:
-        status, detail = send_ipc(sock_path, [])
-        if status == "error":
-            print(f"aerc-open-mail: {detail}", file=sys.stderr)
-            return 1
-        if focus_aerc_window(niri_bin):
-            return 0
-        if status != "unreachable":
-            print("aerc-open-mail: could not focus the running aerc window", file=sys.stderr)
-            return 1
-        try:
-            launch_aerc(ghostty_bin, aerc_bin)
-        except (OSError, RuntimeError) as exc:
-            print(f"aerc-open-mail: {exc}", file=sys.stderr)
-            return 1
-        return 0
+    arguments = []
+    if args.email_id is not None:
+        if any("{{" in arg or arg.startswith("-") for arg in (args.account, args.folder)):
+            parser.error("invalid account or folder")
+        arguments = [":view-uid", "-a", args.account, "-f", args.folder, "--", args.email_id]
 
-    if any("{{" in arg or arg.startswith("-") for arg in (args.account, args.folder)):
-        print("aerc-open-mail: invalid account or folder", file=sys.stderr)
-        return 2
-    ipc_cmd = [":view-uid", "-a", args.account, "-f", args.folder, "--", email_id]
-    launched = False
-    deadline: float | None = None
-    last_reason = "socket unavailable"
-
-    while True:
-        status, detail = send_ipc(sock_path, ipc_cmd)
-        match status:
-            case "ok":
-                focus_aerc_window(niri_bin)
-                return 0
-            case "error":
-                print(f"aerc-open-mail: {detail}", file=sys.stderr)
-                return 1
-            case "unreachable":
-                if not launched:
-                    try:
-                        launch_aerc(ghostty_bin, aerc_bin)
-                    except (OSError, RuntimeError) as exc:
-                        print(f"aerc-open-mail: {exc}", file=sys.stderr)
-                        return 1
-                    launched = True
-            case "not_ready":
-                pass
-
-        last_reason = detail or "socket unavailable"
-        if deadline is None:
-            deadline = time.monotonic() + max(0.0, wait_seconds)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        time.sleep(min(0.15, remaining))
-
-    print(f"aerc-open-mail: timed out waiting for aerc IPC ({last_reason})", file=sys.stderr)
-    return 1
+    try:
+        open_mail(arguments, wait_seconds)
+    except (OSError, RuntimeError) as exc:
+        print(f"aerc-open-mail: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
