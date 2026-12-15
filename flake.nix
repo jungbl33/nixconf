@@ -149,7 +149,7 @@
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
           noctaliaPackage = noctalia.packages.${system}.default;
-          jmapMailPluginPackage = noctalia-jmap-mail-notifier.packages.${system}.plugin;
+          jmapMailPluginSource = noctalia-jmap-mail-notifier.outPath;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;

@@ -957,10 +957,12 @@ and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonligh
 ### Fastmail JMAP on workstations (experiment)
 
 [The mail module](home/apps/mail.nix) configures Neumann, Torvalds, and Turing
-for `me@jungbl33.com` at `https://api.fastmail.com/jmap/session`. Home Manager
-links the pinned [JMAP Mail Notifier](https://github.com/jungbl33/noctalia-jmap-mail-notifier)
-package at `~/.local/share/noctalia/plugins/jungbl33-jmap-mail-notifier` and
-enables `jungbl33/jmap-mail-notifier`. Add its **inbox** widget in Noctalia
+for `me@jungbl33.com` at `https://api.fastmail.com/jmap/session`. It registers
+the pinned [JMAP Mail Notifier](https://github.com/jungbl33/noctalia-jmap-mail-notifier)
+flake source as a read-only Noctalia `path` plugin source (`jmap-mail`, after the
+built-in `official` and `community` git sources in
+[home/desktop/noctalia.nix](home/desktop/noctalia.nix)) and enables
+`jungbl33/jmap-mail-notifier`. Add its **inbox** widget in Noctalia
 under **Settings → Bar** on each workstation. Keep credentials out of Noctalia's
 settings, which override the managed configuration.
 
