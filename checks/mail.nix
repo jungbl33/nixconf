@@ -6,17 +6,19 @@
   turing,
 }:
 let
-  pluginPath = "noctalia/plugins/jungbl33-jmap-mail-notifier";
+  pluginId = "jungbl33/jmap-mail-notifier";
+  pluginSubdir = "jmap-mail-notifier";
   package = name: lib.findFirst (pkg: lib.getName pkg == name) null;
   workstations = lib.mapAttrs (
     _: host:
     let
       home = host.config.home-manager.users.jungblee;
       systemPackages = host.config.environment.systemPackages;
+      sources = home.programs.noctalia.settings.plugins.source or [ ];
+      jmapSource = lib.findFirst (src: (src.name or null) == "jmap-mail") null sources;
     in
     {
-      inherit home;
-      plugin = home.xdg.dataFile.${pluginPath};
+      inherit home sources jmapSource;
       opener = package "aerc-open-mail" home.home.packages;
       setup = package "host-setup-fastmail" systemPackages;
       ageKey = package "host-setup-age-key" systemPackages;
@@ -83,9 +85,33 @@ let
     lib.mapAttrsToList (
       name: ws:
       let
-        inherit (ws) home plugin;
+        inherit (ws) home sources jmapSource;
         accounts = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".text;
-        settings = home.programs.noctalia.settings.plugin_settings."jungbl33/jmap-mail-notifier";
+        settings = home.programs.noctalia.settings.plugin_settings.${pluginId};
+        expectedSources = [
+          {
+            name = "official";
+            kind = "git";
+            location = "https://github.com/noctalia-dev/official-plugins";
+            enabled = true;
+          }
+          {
+            name = "community";
+            kind = "git";
+            location = "https://github.com/noctalia-dev/community-plugins";
+            enabled = true;
+          }
+          {
+            name = "jmap-mail";
+            kind = "path";
+            location = workstation.jmapSource.location or "";
+            enabled = true;
+          }
+        ];
+        legacyDataFiles = builtins.any (rel: builtins.hasAttr rel home.xdg.dataFile) [
+          "noctalia/plugins/jmap-mail-notifier"
+          "noctalia/plugins/jungbl33-jmap-mail-notifier"
+        ];
         enrolled =
           builtins.hasAttr name enrollment.hosts
           && builtins.pathExists ../roles/jungblee-workstation/fastmail-jmap-notify.age
@@ -117,14 +143,13 @@ let
       ++ lib.optional (
         !(secretMatches "fastmail-jmap-notify" && secretMatches "fastmail-jmap-mail")
       ) "${name}-fastmail-secret-enrollment-or-permissions"
-      # Per-file links put the canonical Luau entry points outside the plugin root.
+      # Keep Noctalia's built-in git sources first and append the pinned path source.
       ++ lib.optional (
-        !plugin.enable
-        || plugin.recursive
-        || plugin.source != workstation.plugin.source
-        ||
-          plugin.target != "${lib.removePrefix "${home.home.homeDirectory}/" home.xdg.dataHome}/${pluginPath}"
-      ) "${name}-noctalia-plugin-directory"
+        jmapSource == null
+        || (jmapSource.location or "") == ""
+        || sources != expectedSources
+        || legacyDataFiles
+      ) "${name}-noctalia-plugin-source"
     ) workstations
   );
 
@@ -394,12 +419,11 @@ in
             fi
           )
 
-          # Home Manager validates TOML before the local plugin is installed.
-          # Load its manifest here so Noctalia also checks the plugin field types.
-          export XDG_DATA_HOME="$TMPDIR/data"
-          mkdir -p "$XDG_DATA_HOME/noctalia/plugins"
-          ln -s ${workstation.plugin.source} "$XDG_DATA_HOME/${pluginPath}"
-          ${noctalia} plugins lint "$XDG_DATA_HOME/${pluginPath}"
+          # Lint the pinned path source's plugin subdir and validate the rendered
+          # configs without any XDG_DATA_HOME local plugin links.
+          export XDG_DATA_HOME="$TMPDIR/empty-data"
+          mkdir -p "$XDG_DATA_HOME"
+          ${noctalia} plugins lint ${lib.escapeShellArg "${workstation.jmapSource.location}/${pluginSubdir}"}
 
           python3 - ${noctalia} ${lib.escapeShellArg (builtins.toJSON clientConfigs)} <<'PY'
           import configparser, fnmatch, json, os, pathlib, shlex, subprocess, sys, tomllib
@@ -409,7 +433,8 @@ in
               cp.read(path, encoding="utf-8")
               return cp
 
-          plugin = "jungbl33/jmap-mail-notifier"
+          plugin = "${pluginId}"
+          plugin_subdir = "${pluginSubdir}"
           for host, files in json.loads(sys.argv[2]).items():
               config = read_ini(files["aerc"])
               assert config["general"].getboolean("unsafe-accounts-conf"), host
@@ -433,6 +458,13 @@ in
               assert result.returncode == 0 and f"plugin_settings.{plugin}" not in output, (host, output)
               cfg = tomllib.loads(pathlib.Path(path).read_text())
               assert plugin in cfg["plugins"]["enabled"], host
+              sources = cfg["plugins"]["source"]
+              assert [s["name"] for s in sources] == ["official", "community", "jmap-mail"], (host, sources)
+              jmap_root = pathlib.Path(sources[2]["location"])
+              assert sources[2]["kind"] == "path" and sources[2]["enabled"] is True, (host, sources[2])
+              assert (jmap_root / "catalog.toml").is_file(), (host, jmap_root)
+              manifest = tomllib.loads((jmap_root / plugin_subdir / "plugin.toml").read_text())
+              assert manifest["id"] == plugin, (host, manifest)
               settings = cfg["plugin_settings"][plugin]
               assert settings["session_url"] == "https://api.fastmail.com/jmap/session", host
               assert settings["token_file"] == "/run/agenix/fastmail-jmap-notify", host
