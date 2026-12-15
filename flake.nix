@@ -58,7 +58,8 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     noctalia = {
-      # Keep the upstream configuration module; select runtime packages below.
+      # Keep Noctalia's pinned nixpkgs graph so its build stays aligned with
+      # noctalia.cachix.org instead of compiling locally.
       url = "github:noctalia-dev/noctalia/cachix";
     };
     luciole = {
@@ -142,6 +143,7 @@
           niriFloatCtlPackage = niri-float-ctl.packages.${system}.default;
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
+          noctaliaPackage = noctalia.packages.${system}.default;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;

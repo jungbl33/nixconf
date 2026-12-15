@@ -12,6 +12,7 @@
   niriWindowRules,
   noctaliaGreeterModule,
   noctaliaHomeModule,
+  noctaliaPackage,
   stylixHomeModule,
   t3CodePackage,
   zenPackage,
@@ -104,6 +105,7 @@ in
         niriFloatCtlPackage
         niriPackage
         niriWindowRules
+        noctaliaPackage
         ;
       t3CodeDesktopPackage = t3CodePackage.desktop;
     };

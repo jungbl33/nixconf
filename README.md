@@ -455,11 +455,14 @@ SCP and other programs that invoke SSH directly do not use this shell wrapper.
 Place workstation Nushell environment customizations in
 `programs.nushell.extraEnv` because Home Manager manages `env.nu`.
 
-Noctalia and its greeter use the workstation Nixpkgs release packages, keeping
-their libc compatible with the system Mesa drivers and using the official NixOS
-binary cache. The upstream flake inputs still supply the configuration modules;
-they do not supply the runtime binaries. Initrd `*-modules-shrunk` derivations
-select and copy the required kernel modules rather than recompiling the kernel.
+Noctalia uses its pinned `noctalia/cachix` flake package (like Luciole), keeping
+its Home Manager module and runtime binary aligned and fetching prebuilt
+binaries from `noctalia.cachix.org`; update `noctalia` alongside `nixpkgs` when
+glibc advances. Noctalia Greeter stays on the workstation Nixpkgs release
+package so login remains aligned with the system Mesa/NVIDIA graphics ABI and
+the official NixOS binary cache, while its upstream flake input supplies only
+the NixOS module. Initrd `*-modules-shrunk` derivations select and copy the
+required kernel modules rather than recompiling the kernel.
 
 ### Grok Bot on workstations and Orion
 

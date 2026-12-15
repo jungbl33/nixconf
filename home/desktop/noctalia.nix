@@ -1,7 +1,7 @@
 {
   config,
   lib,
-  pkgs,
+  noctaliaPackage,
   ...
 }:
 let
@@ -14,7 +14,7 @@ in
 
   programs.noctalia = {
     enable = true;
-    package = pkgs.noctalia;
+    package = noctaliaPackage;
     systemd.enable = false;
     settings = {
       # Noctalia follows wallpaper and theme changes, tinting with the
