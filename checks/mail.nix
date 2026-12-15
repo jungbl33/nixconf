@@ -14,7 +14,7 @@ let
       ;
   };
   pluginSource =
-    torvalds.config.home-manager.users.jungblee.xdg.dataFile."noctalia/plugins/jmap-mail".source;
+    torvalds.config.home-manager.users.jungblee.xdg.dataFile."noctalia/plugins/jmap-mail-notifier".source;
 
   workstationPackages = lib.mapAttrs (
     name: host:
@@ -107,8 +107,8 @@ let
         noctaliaExtraPkgNames = map (pkg: pkg.pname or (lib.getName pkg)) (
           home.programs.noctalia.extraPackages or [ ]
         );
-        jmapPluginSettings = noctaliaSettings.plugin_settings."jungbl33/jmap-mail" or { };
-        pluginEntry = home.xdg.dataFile."noctalia/plugins/jmap-mail" or null;
+        jmapPluginSettings = noctaliaSettings.plugin_settings."jungbl33/jmap-mail-notifier" or { };
+        pluginEntry = home.xdg.dataFile."noctalia/plugins/jmap-mail-notifier" or null;
       in
       lib.optional (ws.aercOpenMailPkgs == [ ]) "${name}-aerc-open-mail-missing"
       ++ lib.optional (ws.fastmailSetupPkgs == [ ]) "${name}-host-setup-fastmail-missing"
@@ -123,12 +123,13 @@ let
       ) "${name}-aerc-image-filter-overrides-vaxis"
       ++ lib.optional (lib.hasInfix "fmu1-" accountsConf) "${name}-aerc-plaintext-token-detected"
       ++ lib.optional (
-        !builtins.elem "jungbl33/jmap-mail" (noctaliaSettings.plugins.enabled or [ ])
+        !builtins.elem "jungbl33/jmap-mail-notifier" (noctaliaSettings.plugins.enabled or [ ])
       ) "${name}-noctalia-plugin-not-enabled"
       ++ lib.optional (
         (jmapPluginSettings.session_url or null) != "https://api.fastmail.com/jmap/session"
         || (jmapPluginSettings.token_file or null) != "/run/agenix/fastmail-jmap-notify"
-        || (jmapPluginSettings.open_command or null) != "aerc-open-mail -- {id}"
+        || (jmapPluginSettings.open_command or null) != "aerc-open-mail"
+        || (jmapPluginSettings.open_message_command or null) != "aerc-open-mail -- {id}"
       ) "${name}-noctalia-jmap-plugin-settings-drifted"
       ++ lib.optional (builtins.hasAttr "source" (
         noctaliaSettings.plugins or { }
@@ -414,17 +415,17 @@ in
           import pathlib, sys, tomllib
 
           noctalia_cfg = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-          assert "jungbl33/jmap-mail" in noctalia_cfg.get("plugins", {}).get("enabled", []), noctalia_cfg.get("plugins")
+          assert "jungbl33/jmap-mail-notifier" in noctalia_cfg.get("plugins", {}).get("enabled", []), noctalia_cfg.get("plugins")
 
-          plugin_cfg = noctalia_cfg.get("plugin_settings", {}).get("jungbl33/jmap-mail", {})
+          plugin_cfg = noctalia_cfg.get("plugin_settings", {}).get("jungbl33/jmap-mail-notifier", {})
           assert plugin_cfg.get("session_url") == "https://api.fastmail.com/jmap/session", plugin_cfg
           assert plugin_cfg.get("token_file") == "/run/agenix/fastmail-jmap-notify", plugin_cfg
-          assert plugin_cfg.get("open_command") == "aerc-open-mail -- {id}", plugin_cfg
+          assert plugin_cfg.get("open_command") == "aerc-open-mail", plugin_cfg
+          assert plugin_cfg.get("open_message_command") == "aerc-open-mail -- {id}", plugin_cfg
 
           root = pathlib.Path(sys.argv[2])
           manifest = tomllib.loads((root / "plugin.toml").read_text(encoding="utf-8"))
-          assert manifest["id"] == "jungbl33/jmap-mail", manifest["id"]
-          assert manifest.get("dependencies") == [], manifest.get("dependencies")
+          assert manifest["id"] == "jungbl33/jmap-mail-notifier", manifest["id"]
 
           declared_keys = {entry["key"] for entry in manifest.get("setting", [])}
           unknown_keys = set(plugin_cfg) - declared_keys

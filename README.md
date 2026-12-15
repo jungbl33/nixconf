@@ -959,22 +959,24 @@ and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonligh
 `exp/fastmail` adds Fastmail JMAP (`me@jungbl33.com`, `https://api.fastmail.com/jmap/session`)
 across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail.nix):
 
-- **Noctalia JMAP notification & inbox panel plugin (`jungbl33/jmap-mail`)**:
-  Packaged from the external `github:jungbl33/noctalia-jmap-mail` flake and
-  deployed to `~/.local/share/noctalia/plugins/jmap-mail/` (keeping Noctalia's
-  built-in `official`, `community`, and `local` plugin sources intact), with
-  declarative `[plugin_settings."jungbl33/jmap-mail"]` wiring `session_url`,
-  `token_file`, and `open_command = "aerc-open-mail -- {id}"`. Its
-  `[[service]]` uses `noctalia.httpStream()` for real-time JMAP SSE push,
-  `Email/changes` with `cannotCalculateChanges` fallback, `onSuspend()`/`onResume()`
-  catch-up, and persistent `state.json` under `noctalia.pluginDataDir()`.
-  Notifications use native clickable `noctalia.notify()` toasts (`plugin_api = 56`)
-  that open the message via `aerc-open-mail` (`:view-uid`). The sync cursor advances
-  once Noctalia accepts the notifications for enqueueing. Display and user
-  interaction are unconfirmed. Clicking the `jungbl33/jmap-mail:inbox`
-  bar widget toggles `jungbl33/jmap-mail:inbox-panel`, an attached popup
-  showing unread Inbox mail with inline JMAP text/HTML body previews and direct
-  external-client handoff via `aerc-open-mail`.
+- **Noctalia JMAP notification & inbox panel plugin (`jungbl33/jmap-mail-notifier`)**:
+  Packaged from the external `github:jungbl33/noctalia-jmap-mail-notifier` flake
+  and deployed to `~/.local/share/noctalia/plugins/jmap-mail-notifier/` (keeping
+  Noctalia's built-in `official`, `community`, and `local` plugin sources
+  intact), with declarative `[plugin_settings."jungbl33/jmap-mail-notifier"]`
+  wiring `session_url`, `token_file`, `open_command = "aerc-open-mail"`, and
+  `open_message_command = "aerc-open-mail -- {id}"`. Its `[[service]]` uses
+  `noctalia.httpStream()` for real-time JMAP SSE push, `Email/changes` with
+  silent `cannotCalculateChanges` recovery, `shell.offline_mode` and
+  `onSuspend()`/`onResume()` catch-up, and persistent `state.json` under
+  `noctalia.pluginDataDir()`. Notifications use native clickable
+  `noctalia.notify()` toasts (`plugin_api = 56`) that open the message via
+  `aerc-open-mail` (`:view-uid`). The sync cursor advances once Noctalia accepts
+  the notifications for enqueueing; with the read-only notify token, per-message
+  **Mark as read** actions hide automatically. Clicking the
+  `jungbl33/jmap-mail-notifier:inbox` bar widget toggles
+  `jungbl33/jmap-mail-notifier:inbox-panel`, an attached popup showing unread
+  Inbox summaries with direct inbox and per-message `aerc-open-mail` handoff.
 - **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
   leaving `image/*` and `application/octet-stream` unset in `[filters]` with three
   focused patches: [aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch)

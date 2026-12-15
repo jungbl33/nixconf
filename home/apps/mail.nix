@@ -98,16 +98,17 @@ in
     # Omit plugins.source so Noctalia retains its built-in official, community,
     # and local (~/.local/share/noctalia/plugins) sources.
     settings = {
-      plugins.enabled = [ "jungbl33/jmap-mail" ];
-      plugin_settings."jungbl33/jmap-mail" = {
+      plugins.enabled = [ "jungbl33/jmap-mail-notifier" ];
+      plugin_settings."jungbl33/jmap-mail-notifier" = {
         session_url = fastmailSessionUrl;
         token_file = fastmailNotifyTokenPath;
-        open_command = "aerc-open-mail -- {id}";
+        open_command = "aerc-open-mail";
+        open_message_command = "aerc-open-mail -- {id}";
       };
     };
   };
 
-  xdg.dataFile."noctalia/plugins/jmap-mail" = {
+  xdg.dataFile."noctalia/plugins/jmap-mail-notifier" = {
     source = jmapMailPluginPackage;
     recursive = true;
   };
