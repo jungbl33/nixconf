@@ -458,11 +458,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797306083,
-        "narHash": "sha256-9AVADQmyQ4yUve8FyvLxsuzatPDEeoJJ9IYdBazRQKc=",
+        "lastModified": 1797331916,
+        "narHash": "sha256-zAmzsxLeP0EPudzvJcUv3LYrdO386FDZcp2RsxlJxu0=",
         "owner": "jungbl33",
         "repo": "noctalia-jmap-mail-notifier",
-        "rev": "e1d59b762f5de24a73b8342efaa3280514f2d909",
+        "rev": "ecec285bd379c28c6673d65f1b6fd9b2f3abda06",
         "type": "github"
       },
       "original": {
