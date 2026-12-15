@@ -2,7 +2,7 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
-  jmapMailPluginPackage,
+  jmapMailPluginSource,
   grokBotPackage,
   lucioleHomeModule,
   luciolePackage,
@@ -104,7 +104,7 @@ in
     _module.args = {
       inherit
         appearance
-        jmapMailPluginPackage
+        jmapMailPluginSource
         grokBotPackage
         luciolePackage
         niriFloatCtlPackage

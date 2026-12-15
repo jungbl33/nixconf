@@ -147,7 +147,7 @@
           niriFloatCtlPackage = niri-float-ctl.packages.${system}.default;
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
           noctaliaHomeModule = noctalia.homeModules.default;
-          jmapMailPluginPackage = noctalia-jmap-mail-notifier.packages.${system}.plugin;
+          jmapMailPluginSource = noctalia-jmap-mail-notifier.outPath;
           luciolePackage = luciole.packages.${system}.default;
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;

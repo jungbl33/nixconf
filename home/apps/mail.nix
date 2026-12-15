@@ -1,6 +1,6 @@
 {
   config,
-  jmapMailPluginPackage,
+  jmapMailPluginSource,
   lib,
   pkgs,
   ...
@@ -84,7 +84,17 @@ in
   };
 
   programs.noctalia.settings = {
-    plugins.enabled = [ "jungbl33/jmap-mail-notifier" ];
+    plugins = {
+      enabled = [ "jungbl33/jmap-mail-notifier" ];
+      source = [
+        {
+          name = "jmap-mail";
+          kind = "path";
+          location = "${jmapMailPluginSource}";
+          enabled = true;
+        }
+      ];
+    };
     plugin_settings."jungbl33/jmap-mail-notifier" = {
       session_url = fastmailSessionUrl;
       token_file = fastmailNotifyTokenPath;
@@ -92,8 +102,4 @@ in
       open_message_command = "${aercOpenMailPath} -- {id}";
     };
   };
-
-  # Noctalia resolves entry points relative to the canonical plugin directory.
-  # Use a fresh name so Home Manager can retire the old per-file links safely.
-  xdg.dataFile."noctalia/plugins/jungbl33-jmap-mail-notifier".source = jmapMailPluginPackage;
 }
