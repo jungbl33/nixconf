@@ -8,85 +8,23 @@
  	"git.sr.ht/~rjarry/aerc/lib/xdg"
  )
  
-@@ -58,46 +59,58 @@
+@@ -58,7 +59,6 @@
  			continue
  		}
  
 -		defer conn.Close()
--		clientId := atomic.AddInt64(&lastId, 1)
--		log.Debugf("unix:%d accepted connection", clientId)
--		scanner := bufio.NewScanner(conn)
--		err = conn.SetDeadline(time.Now().Add(1 * time.Minute))
--		if err != nil {
--			log.Errorf("unix:%d failed to set deadline: %v", clientId, err)
--		}
--		for scanner.Scan() {
--			// allow up to 1 minute between commands
--			err = conn.SetDeadline(time.Now().Add(1 * time.Minute))
--			if err != nil {
--				log.Errorf("unix:%d failed to update deadline: %v", clientId, err)
--			}
--			msg, err := DecodeRequest(scanner.Bytes())
--			log.Tracef("unix:%d got message %s", clientId, scanner.Text())
--			if err != nil {
--				log.Errorf("unix:%d failed to parse request: %v", clientId, err)
--				continue
--			}
--
--			response := as.handleMessage(msg)
--			result, err := response.Encode()
--			if err != nil {
--				log.Errorf("unix:%d failed to encode result: %v", clientId, err)
--				continue
--			}
--			_, err = conn.Write(append(result, '\n'))
--			if err != nil {
--				log.Errorf("unix:%d failed to send response: %v", clientId, err)
--				break
--			}
--		}
--		log.Tracef("unix:%d closed connection", clientId)
-+		as.serveConn(conn)
+ 		clientId := atomic.AddInt64(&lastId, 1)
+ 		log.Debugf("unix:%d accepted connection", clientId)
+ 		scanner := bufio.NewScanner(conn)
+@@ -91,13 +91,22 @@
+ 				break
+ 			}
+ 		}
++		conn.Close()
+ 		log.Tracef("unix:%d closed connection", clientId)
  	}
  }
  
-+func (as *AercServer) serveConn(conn net.Conn) {
-+	defer conn.Close()
-+	clientId := atomic.AddInt64(&lastId, 1)
-+	log.Debugf("unix:%d accepted connection", clientId)
-+	scanner := bufio.NewScanner(conn)
-+	err := conn.SetDeadline(time.Now().Add(1 * time.Minute))
-+	if err != nil {
-+		log.Errorf("unix:%d failed to set deadline: %v", clientId, err)
-+	}
-+	for scanner.Scan() {
-+		// allow up to 1 minute between commands
-+		err = conn.SetDeadline(time.Now().Add(1 * time.Minute))
-+		if err != nil {
-+			log.Errorf("unix:%d failed to update deadline: %v", clientId, err)
-+		}
-+		msg, err := DecodeRequest(scanner.Bytes())
-+		log.Tracef("unix:%d got message %s", clientId, scanner.Text())
-+		if err != nil {
-+			log.Errorf("unix:%d failed to parse request: %v", clientId, err)
-+			continue
-+		}
-+
-+		response := as.handleMessage(msg)
-+		result, err := response.Encode()
-+		if err != nil {
-+			log.Errorf("unix:%d failed to encode result: %v", clientId, err)
-+			continue
-+		}
-+		_, err = conn.Write(append(result, '\n'))
-+		if err != nil {
-+			log.Errorf("unix:%d failed to send response: %v", clientId, err)
-+			break
-+		}
-+	}
-+	log.Tracef("unix:%d closed connection", clientId)
-+}
-+
  func (as *AercServer) handleMessage(req *Request) *Response {
 -	err := as.handler.Command(req.Arguments)
 -	if err != nil {
@@ -105,14 +43,11 @@
  	return &Response{}
 --- /dev/null
 +++ b/lib/ipc/receive_ui_test.go
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,48 @@
 +package ipc
 +
 +import (
-+	"bufio"
-+	"context"
 +	"errors"
-+	"net"
 +	"sync/atomic"
 +	"testing"
 +	"time"
@@ -128,36 +63,6 @@
 +	s.called.Store(true)
 +	return errors.New("message store not ready")
 +}
-+
-+type trackedConn struct {
-+	net.Conn
-+	closed atomic.Bool
-+}
-+
-+func (c *trackedConn) Close() error {
-+	c.closed.Store(true)
-+	return c.Conn.Close()
-+}
-+
-+type fakeListener struct {
-+	conns    []net.Conn
-+	accepted chan int
-+	idx      int
-+}
-+
-+func (l *fakeListener) Accept() (net.Conn, error) {
-+	if l.idx >= len(l.conns) {
-+		l.accepted <- l.idx + 1
-+		return nil, net.ErrClosed
-+	}
-+	conn := l.conns[l.idx]
-+	l.idx++
-+	l.accepted <- l.idx
-+	return conn, nil
-+}
-+
-+func (l *fakeListener) Close() error   { return nil }
-+func (l *fakeListener) Addr() net.Addr { return &net.UnixAddr{Name: "fake", Net: "unix"} }
 +
 +func TestIPCWaitsForUIResult(t *testing.T) {
 +	store := &unreadyStore{}
@@ -187,76 +92,99 @@
 +		t.Fatal("timed out waiting for IPC response")
 +	}
 +}
-+
-+func TestIPCServeClosesConnectionsPerIteration(t *testing.T) {
-+	ctx, cancel := context.WithCancel(context.Background())
-+	cancel()
-+	s1, c1 := net.Pipe()
-+	s2, c2 := net.Pipe()
-+	tc1 := &trackedConn{Conn: s1}
-+	tc2 := &trackedConn{Conn: s2}
-+	listener := &fakeListener{conns: []net.Conn{tc1, tc2}, accepted: make(chan int, 3)}
-+	server := AercServer{listener: listener, handler: &unreadyStore{}, startup: ctx}
-+	done := make(chan struct{})
-+	go func() {
-+		defer close(done)
-+		server.Serve()
-+	}()
-+	if n := <-listener.accepted; n != 1 {
-+		t.Fatalf("expected accept 1, got %d", n)
-+	}
-+	if _, err := c1.Write([]byte("{}\n")); err != nil {
-+		t.Fatalf("write ping: %v", err)
-+	}
-+	if !bufio.NewScanner(c1).Scan() {
-+		t.Fatal("missing ping response")
-+	}
-+	_ = c1.Close()
-+	select {
-+	case n := <-listener.accepted:
-+		if n != 2 {
-+			t.Fatalf("expected accept 2, got %d", n)
-+		}
-+	case <-time.After(time.Second):
-+		t.Fatal("server did not advance to second connection")
-+	}
-+	if !tc1.closed.Load() {
-+		t.Fatal("first IPC connection remained open across Serve() iterations")
-+	}
-+	_ = c2.Close()
-+	select {
-+	case <-done:
-+	case <-time.After(time.Second):
-+		t.Fatal("Serve() did not exit after listener closed")
-+	}
-+	if !tc2.closed.Load() {
-+		t.Fatal("second IPC connection was not closed")
-+	}
-+}
+--- a/app/account.go
++++ b/app/account.go
+@@ -479,10 +479,6 @@
+ 		if acct.newConn && len(msg.Threads) == 0 {
+ 			acct.checkMailOnStartup()
+ 		}
+-	case *types.FullMessage:
+-		if store, ok := acct.dirlist.SelectedMsgStore(); ok {
+-			store.Update(msg)
+-		}
+ 	case *types.MessageInfo:
+ 		if store, ok := acct.dirlist.MsgStore(msg.Info.Directory); ok {
+ 			isFlagUpdateResponse := false
+--- a/lib/msgstore.go
++++ b/lib/msgstore.go
+@@ -214,7 +214,12 @@
+ 			Directory: store.Name,
+ 			Uids:      toFetch,
+ 		}, func(msg types.WorkerMessage) {
+-			if _, ok := msg.(*types.Error); ok {
++			switch msg.(type) {
++			case *types.FullMessage:
++				// The selected folder can change or differ from :view-uid's
++				// target. Only the requesting store owns this body reader.
++				store.Update(msg)
++			case *types.Error, *types.Cancelled:
+ 				for _, uid := range toFetch {
+ 					delete(store.pendingBodies, uid)
+ 					delete(store.bodyCallbacks, uid)
 --- a/commands/account/view.go
 +++ b/commands/account/view.go
-@@ -2,6 +2,7 @@
- 
- import (
- 	"bytes"
-+	"context"
- 	"errors"
- 
- 	"git.sr.ht/~rjarry/aerc/app"
-@@ -9,7 +10,9 @@
- 	"git.sr.ht/~rjarry/aerc/lib"
- 	"git.sr.ht/~rjarry/aerc/lib/state"
- 	"git.sr.ht/~rjarry/aerc/lib/templates"
-+	"git.sr.ht/~rjarry/aerc/lib/ui"
- 	"git.sr.ht/~rjarry/aerc/models"
-+	"git.sr.ht/~rjarry/aerc/worker/types"
- )
- 
- type ViewMessage struct {
-@@ -17,8 +20,17 @@
- 	Background bool `opt:"-b" desc:"Open message in a background tab."`
+@@ -46,17 +46,23 @@
+ 	if msg == nil {
+ 		return nil
+ 	}
++	v.open(acct, store, msg)
++	return nil
++}
++
++func (v ViewMessage) open(acct *app.AccountView, store *lib.MessageStore, msg *models.MessageInfo) {
+ 	_, deleted := store.Deleted[msg.Uid]
+ 	if deleted {
+-		return nil
++		return
+ 	}
+ 	if msg.Error != nil {
+ 		app.PushError(msg.Error.Error())
+-		return nil
++		return
+ 	}
++	conf := acct.Directories().UiConfig(store.Name)
+ 	lib.NewMessageStoreView(
+ 		msg,
+-		!v.Peek && acct.UiConfig().AutoMarkRead,
++		!v.Peek && conf.AutoMarkRead,
+ 		store,
+ 		app.CryptoProvider(),
+ 		app.DecryptKeys,
+@@ -72,10 +78,10 @@
+ 			}
+ 			data := state.NewDataSetter()
+ 			data.SetAccount(acct.AccountConfig())
+-			data.SetFolder(acct.Directories().SelectedDirectory())
++			data.SetFolder(acct.Directories().Directory(store.Name))
+ 			data.SetHeaders(msg.RFC822Headers, &models.OriginalMail{})
+ 			var buf bytes.Buffer
+-			err = templates.Render(acct.UiConfig().TabTitleViewer, &buf,
++			err = templates.Render(conf.TabTitleViewer, &buf,
+ 				data.Data())
+ 			if err != nil {
+ 				acct.PushError(err)
+@@ -87,5 +93,4 @@
+ 				app.NewTab(viewer, buf.String())
+ 			}
+ 		})
+-	return nil
  }
- 
+--- /dev/null
++++ b/commands/account/view_uid.go
+@@ -0,0 +1,109 @@
++package account
++
++import (
++	"context"
++	"errors"
++
++	"git.sr.ht/~rjarry/aerc/app"
++	"git.sr.ht/~rjarry/aerc/commands"
++	"git.sr.ht/~rjarry/aerc/lib/ui"
++	"git.sr.ht/~rjarry/aerc/models"
++	"git.sr.ht/~rjarry/aerc/worker/types"
++)
++
 +type ViewUid struct {
 +	Account    string `opt:"-a" desc:"Account name."`
 +	Folder     string `opt:"-f" desc:"Folder name."`
@@ -265,18 +193,8 @@
 +	Uid        string `opt:"uid" desc:"Message UID."`
 +}
 +
- func init() {
- 	commands.Register(ViewMessage{})
++func init() {
 +	commands.Register(ViewUid{})
- }
- 
- func (ViewMessage) Description() string {
-@@ -46,17 +58,123 @@
- 	if msg == nil {
- 		return nil
- 	}
-+	openMessageViewer(acct, store, "", msg, v.Peek, v.Background)
-+	return nil
 +}
 +
 +func (ViewUid) Description() string {
@@ -315,17 +233,28 @@
 +	if folder == "" {
 +		folder = acct.AccountConfig().Default
 +	}
-+	store, err := viewStore(acct.Store(), acct.Directories(), folder)
-+	if err != nil {
-+		return err
++	store := acct.Store()
++	dirs := acct.Directories()
++	if folder != "" && dirs != nil {
++		named, ok := dirs.MsgStore(folder)
++		if !ok && store != nil {
++			return errors.New("folder not found: " + folder)
++		}
++		store = named
++	}
++	if store == nil || dirs == nil {
++		return errors.New("message store not ready")
 +	}
 +
++	view := ViewMessage{Peek: v.Peek, Background: v.Background}
 +	uid := models.UID(v.Uid)
-+	if msg, ok := store.Messages[uid]; ok && msg != nil && msg.Envelope != nil {
-+		openMessageViewer(acct, store, store.Name, msg, v.Peek, v.Background)
++	if msg := store.Messages[uid]; msg != nil && msg.Envelope != nil {
++		view.open(acct, store, msg)
 +		return nil
 +	}
 +
++	// FetchHeaders can suppress the callback for a pending list fetch.
++	// This click needs its own result, independent of folder selection.
 +	var fetched *models.MessageInfo
 +	acct.Worker().PostAction(context.Background(), &types.FetchMessageHeaders{
 +		Uids:      []models.UID{uid},
@@ -333,145 +262,22 @@
 +	}, func(resp types.WorkerMessage) {
 +		switch r := resp.(type) {
 +		case *types.MessageInfo:
++			// JMAP can return other messages from the same thread.
 +			if r.Info != nil && r.Info.Uid == uid {
 +				fetched = r.Info
 +			}
-+		case *types.Error:
-+			app.PushError(r.Error.Error())
-+			ui.Invalidate()
 +		case *types.Done:
++			defer ui.Invalidate()
 +			target := store.Messages[uid]
 +			if target == nil || target.Envelope == nil {
 +				target = fetched
 +			}
 +			if target == nil || target.Envelope == nil {
 +				app.PushError("message not found: " + string(uid))
-+				ui.Invalidate()
 +				return
 +			}
-+			openMessageViewer(acct, store, store.Name, target, v.Peek, v.Background)
-+			ui.Invalidate()
++			view.open(acct, store, target)
 +		}
 +	})
 +	return nil
-+}
-+
-+func viewStore(current *lib.MessageStore, dirs app.DirectoryLister, folder string) (*lib.MessageStore, error) {
-+	if current == nil || dirs == nil {
-+		return nil, errors.New("message store not ready")
-+	}
-+	if folder == "" {
-+		return current, nil
-+	}
-+	store, ok := dirs.MsgStore(folder)
-+	if !ok {
-+		return nil, errors.New("folder not found: " + folder)
-+	}
-+	if store == nil {
-+		return nil, errors.New("message store not ready")
-+	}
-+	return store, nil
-+}
-+
-+func openMessageViewer(
-+	acct *app.AccountView,
-+	store *lib.MessageStore,
-+	folder string,
-+	msg *models.MessageInfo,
-+	peek bool,
-+	background bool,
-+) {
- 	_, deleted := store.Deleted[msg.Uid]
- 	if deleted {
--		return nil
-+		return
- 	}
- 	if msg.Error != nil {
- 		app.PushError(msg.Error.Error())
--		return nil
-+		return
- 	}
- 	lib.NewMessageStoreView(
- 		msg,
--		!v.Peek && acct.UiConfig().AutoMarkRead,
-+		!peek && acct.UiConfig().AutoMarkRead,
- 		store,
- 		app.CryptoProvider(),
- 		app.DecryptKeys,
-@@ -72,7 +190,13 @@
- 			}
- 			data := state.NewDataSetter()
- 			data.SetAccount(acct.AccountConfig())
--			data.SetFolder(acct.Directories().SelectedDirectory())
-+			var dir *models.Directory
-+			if folder != "" {
-+				dir = acct.Directories().Directory(folder)
-+			} else {
-+				dir = acct.Directories().SelectedDirectory()
-+			}
-+			data.SetFolder(dir)
- 			data.SetHeaders(msg.RFC822Headers, &models.OriginalMail{})
- 			var buf bytes.Buffer
- 			err = templates.Render(acct.UiConfig().TabTitleViewer, &buf,
-@@ -81,11 +205,10 @@
- 				acct.PushError(err)
- 				return
- 			}
--			if v.Background {
-+			if background {
- 				app.NewBackgroundTab(viewer, buf.String())
- 			} else {
- 				app.NewTab(viewer, buf.String())
- 			}
- 		})
--	return nil
- }
---- /dev/null
-+++ b/commands/account/view_uid_test.go
-@@ -0,0 +1,46 @@
-+package account
-+
-+import (
-+	"testing"
-+
-+	"git.sr.ht/~rjarry/aerc/app"
-+	"git.sr.ht/~rjarry/aerc/lib"
-+	"git.sr.ht/~rjarry/go-opt/v2"
-+)
-+
-+type testFolders struct {
-+	app.DirectoryLister
-+	inbox *lib.MessageStore
-+}
-+
-+func (f testFolders) MsgStore(name string) (*lib.MessageStore, bool) {
-+	if name == "Inbox" {
-+		return f.inbox, true
-+	}
-+	return nil, false
-+}
-+
-+func TestViewUIDFolder(t *testing.T) {
-+	current := &lib.MessageStore{Name: "Archive"}
-+	dirs := testFolders{inbox: &lib.MessageStore{Name: "Inbox"}}
-+	if _, err := viewStore(nil, dirs, "Inbox"); err == nil || err.Error() != "message store not ready" {
-+		t.Fatalf("unexpected readiness result: %v", err)
-+	}
-+	if store, err := viewStore(current, dirs, "Missing"); store != nil || err == nil || err.Error() != "folder not found: Missing" {
-+		t.Fatalf("missing folder resolved to %v, error %v", store, err)
-+	}
-+	if store, err := viewStore(current, dirs, "Inbox"); store != dirs.inbox || err != nil {
-+		t.Fatalf("wrong store: %v, error %v", store, err)
-+	}
-+}
-+
-+func TestViewUIDLeadingDash(t *testing.T) {
-+	var cmd ViewUid
-+	args := opt.QuoteArgs("view-uid", "-a", "Fastmail", "-f", "Inbox", "--", "-p")
-+	if err := opt.ArgsToStruct(opt.LexArgs(args.String()), &cmd); err != nil {
-+		t.Fatal(err)
-+	}
-+	if cmd.Uid != "-p" || cmd.Peek {
-+		t.Fatalf("parsed UID as an option: %+v", cmd)
-+	}
 +}

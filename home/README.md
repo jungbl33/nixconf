@@ -12,7 +12,9 @@
 | 공통 T3 Desktop·Grok Bot·Moonlight 선택과 Grok 콜백 | `workstation.nix` |
 | Ghostty의 패키지·설정·세션·테마 연결 | `apps/ghostty.nix` |
 | Luciole 파일 매니저·Noctalia 테마·MIME·피커 창 규칙 | `apps/luciole.nix` |
-| aerc 메일 클라이언트·`aerc-open-mail` 설정과 JMAP 메일 플러그인 연결 | `apps/mail.nix` · `apps/aerc-open-mail.py` |
+| Fastmail 계정·Noctalia JMAP 알림 플러그인 설정 | `apps/mail.nix` |
+| 알림 클릭 시 aerc에서 해당 메일 열기 | `apps/aerc-open-mail.py` · `apps/aerc-view-uid.patch` |
+| aerc 이미지 미리보기·Ghostty 종료 처리 | `apps/aerc-inline-octet-stream-images.patch` · `apps/aerc-no-sighup-reload.patch` |
 | Zed 공통 언어 설정 / 로컬 GUI | `apps/zed/base.nix` / `desktop.nix` |
 | Helix 공통 편집 설정 / 그래픽 연결 | `apps/helix/base.nix` / `desktop.nix` |
 | Niri의 창 규칙·단축키·키보드 배치 | `desktop/niri.nix` |

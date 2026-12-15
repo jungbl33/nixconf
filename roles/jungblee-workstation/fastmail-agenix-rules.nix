@@ -1,6 +1,6 @@
 let
   enrollment = import ./fastmail-enrollment.nix;
-  publicKeys = builtins.attrValues enrollment.hosts ++ enrollment.recovery;
+  publicKeys = (import ./fastmail-policy.nix).recipients enrollment;
 in
 {
   "fastmail-jmap-notify.age".publicKeys = publicKeys;

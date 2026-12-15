@@ -10,17 +10,12 @@ let
   fastmailNotifyTokenPath = "/run/agenix/fastmail-jmap-notify";
   fastmailMailTokenPath = "/run/agenix/fastmail-jmap-mail";
 
-  # Extend aerc's native Vaxis image viewer (full-resolution Kitty Graphics in
-  # Ghostty) to decode image/gif and mislabeled application/octet-stream images,
-  # falling back cleanly to aerc's standard no-filter screen for non-images;
-  # expose a global `:view-uid` command for external IPC jumps; and leave
-  # SIGHUP at the OS default termination disposition instead of trapping it for
-  # `:reload` so Ghostty window-close teardown kills aerc immediately without
-  # looping reloads or deadlocking vaxis.Close() on DA1.
   aercPackage = pkgs.aerc.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
       ./aerc-inline-octet-stream-images.patch
       ./aerc-view-uid.patch
+      # Ghostty sends SIGHUP until its child exits. Reloading here leaks pagers,
+      # and a graceful Vaxis close can wait on a terminal that's already gone.
       ./aerc-no-sighup-reload.patch
     ];
   });
@@ -28,15 +23,14 @@ let
   aercOpenMail = pkgs.writeShellApplication {
     name = "aerc-open-mail";
     text = ''
-      if [[ -z "''${AERC_OPEN_MAIL_GHOSTTY:-}" ]]; then
-        export AERC_OPEN_MAIL_GHOSTTY=${lib.escapeShellArg (lib.getExe config.programs.ghostty.package)}
-      fi
-      if [[ -z "''${AERC_OPEN_MAIL_AERC:-}" ]]; then
-        export AERC_OPEN_MAIL_AERC=${lib.escapeShellArg (lib.getExe aercPackage)}
-      fi
+      export AERC_OPEN_MAIL_GHOSTTY="''${AERC_OPEN_MAIL_GHOSTTY:-${lib.getExe config.programs.ghostty.package}}"
+      export AERC_OPEN_MAIL_AERC="''${AERC_OPEN_MAIL_AERC:-${lib.getExe aercPackage}}"
       exec ${lib.escapeShellArg (lib.getExe pkgs.python3)} ${./aerc-open-mail.py} "$@"
     '';
   };
+  # Stable profile path avoids depending on PATH (Niri starts Noctalia directly)
+  # without coupling noctalia/config.toml to patched aerc derivation rebuilds.
+  aercOpenMailPath = "${config.home.profileDirectory}/bin/aerc-open-mail";
 in
 {
   home.packages = [
@@ -68,9 +62,7 @@ in
         "text/calendar" = "calendar";
         "message/delivery-status" = "colorize";
         "message/rfc822" = "colorize";
-        # Leave image/* and application/octet-stream unset so patched aerc
-        # renders standard and mislabeled image attachments natively via Vaxis
-        # (Ghostty Kitty Graphics Protocol) at full resolution.
+        # Leave image/* and application/octet-stream to aerc's Vaxis viewer.
         "text/html" = "${pkgs.w3m}/bin/w3m -I UTF-8 -T text/html -dump -o display_link_number=1";
       };
       openers = {
@@ -91,25 +83,17 @@ in
     };
   };
 
-  programs.noctalia = {
-    extraPackages = [
-      aercOpenMail
-    ];
-    # Omit plugins.source so Noctalia retains its built-in official, community,
-    # and local (~/.local/share/noctalia/plugins) sources.
-    settings = {
-      plugins.enabled = [ "jungbl33/jmap-mail-notifier" ];
-      plugin_settings."jungbl33/jmap-mail-notifier" = {
-        session_url = fastmailSessionUrl;
-        token_file = fastmailNotifyTokenPath;
-        open_command = "aerc-open-mail";
-        open_message_command = "aerc-open-mail -- {id}";
-      };
+  programs.noctalia.settings = {
+    plugins.enabled = [ "jungbl33/jmap-mail-notifier" ];
+    plugin_settings."jungbl33/jmap-mail-notifier" = {
+      session_url = fastmailSessionUrl;
+      token_file = fastmailNotifyTokenPath;
+      open_command = aercOpenMailPath;
+      open_message_command = "${aercOpenMailPath} -- {id}";
     };
   };
 
-  xdg.dataFile."noctalia/plugins/jmap-mail-notifier" = {
-    source = jmapMailPluginPackage;
-    recursive = true;
-  };
+  # Noctalia resolves entry points relative to the canonical plugin directory.
+  # Use a fresh name so Home Manager can retire the old per-file links safely.
+  xdg.dataFile."noctalia/plugins/jungbl33-jmap-mail-notifier".source = jmapMailPluginPackage;
 }

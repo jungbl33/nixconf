@@ -956,69 +956,58 @@ and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonligh
 
 ### Fastmail JMAP on workstations (experiment)
 
-`exp/fastmail` adds Fastmail JMAP (`me@jungbl33.com`, `https://api.fastmail.com/jmap/session`)
-across Neumann, Torvalds, and Turing through [home/apps/mail.nix](home/apps/mail.nix):
+[The mail module](home/apps/mail.nix) configures Neumann, Torvalds, and Turing
+for `me@jungbl33.com` at `https://api.fastmail.com/jmap/session`. Home Manager
+links the pinned [JMAP Mail Notifier](https://github.com/jungbl33/noctalia-jmap-mail-notifier)
+package at `~/.local/share/noctalia/plugins/jungbl33-jmap-mail-notifier` and
+enables `jungbl33/jmap-mail-notifier`. Add its **inbox** widget in Noctalia
+under **Settings → Bar** on each workstation. Keep credentials out of Noctalia's
+settings, which override the managed configuration.
 
-- **Noctalia JMAP notification & inbox panel plugin (`jungbl33/jmap-mail-notifier`)**:
-  Packaged from the external `github:jungbl33/noctalia-jmap-mail-notifier` flake
-  and deployed to `~/.local/share/noctalia/plugins/jmap-mail-notifier/` (keeping
-  Noctalia's built-in `official`, `community`, and `local` plugin sources
-  intact), with declarative `[plugin_settings."jungbl33/jmap-mail-notifier"]`
-  wiring `session_url`, `token_file`, `open_command = "aerc-open-mail"`, and
-  `open_message_command = "aerc-open-mail -- {id}"`. Its `[[service]]` uses
-  `noctalia.httpStream()` for real-time JMAP SSE push, `Email/changes` with
-  silent `cannotCalculateChanges` recovery, `shell.offline_mode` and
-  `onSuspend()`/`onResume()` catch-up, and persistent `state.json` under
-  `noctalia.pluginDataDir()`. Notifications use native clickable
-  `noctalia.notify()` toasts (`plugin_api = 56`) that open the message via
-  `aerc-open-mail` (`:view-uid`). The sync cursor advances once Noctalia accepts
-  the notifications for enqueueing; with the read-only notify token, per-message
-  **Mark as read** actions hide automatically. Clicking the
-  `jungbl33/jmap-mail-notifier:inbox` bar widget toggles
-  `jungbl33/jmap-mail-notifier:inbox-panel`, an attached popup showing unread
-  Inbox summaries with direct inbox and per-message `aerc-open-mail` handoff.
-- **aerc (`pkgs.aerc`)**: Native JMAP TUI (`jmap+oauthbearer://`, `cache-state = true`),
-  leaving `image/*` and `application/octet-stream` unset in `[filters]` with three
-  focused patches: [aerc-inline-octet-stream-images.patch](home/apps/aerc-inline-octet-stream-images.patch)
-  for native Vaxis/Kitty Graphics Protocol image attachments,
-  [aerc-view-uid.patch](home/apps/aerc-view-uid.patch) adding a global `:view-uid`
-  command invoked over IPC by [aerc-open-mail.py](home/apps/aerc-open-mail.py), and
-  [aerc-no-sighup-reload.patch](home/apps/aerc-no-sighup-reload.patch) removing
-  `SIGHUP` `:reload` trapping so closing a Ghostty window terminates `aerc`
-  immediately via the OS default `SIGHUP` disposition (paired with `w3m` HTML
-  preview and `xdg-open` `:open`).
+- Click the widget or a summary notification to toggle the unread Inbox panel.
+  **Open mail** focuses or launches aerc. Clicking a message row or an individual
+  notification passes its JMAP ID to the packaged
+  [aerc-open-mail](home/apps/aerc-open-mail.py) as `-- {id}`. The plugin hides
+  **Mark as read** when the server reports read-only access or rejects the write.
+- The opener uses aerc's Unix socket and the global
+  [`:view-uid` command](home/apps/aerc-view-uid.patch) to open the Inbox message
+  even when a different folder is selected. Concurrent clicks share one Ghostty
+  launch. Closing its window [terminates aerc on SIGHUP](home/apps/aerc-no-sighup-reload.patch).
+  Use `:reload` inside aerc to reload configuration.
+- aerc previews HTML with `w3m` and [renders supported images](home/apps/aerc-inline-octet-stream-images.patch)
+  through Vaxis, including GIF and image attachments mislabeled as
+  `application/octet-stream`. Use `:open` for an external viewer.
 
-API tokens are provisioned via `agenix` onto `/run/agenix/fastmail-jmap-notify`
-(read-only Mail scope for Noctalia) and `/run/agenix/fastmail-jmap-mail` (Mail +
-Submission scope for `aerc`), owned by `jungblee` (`0400`) and decrypted on boot
-using each workstation's `/etc/age/host.key` identity. Plaintext tokens never
-enter Nix or Git.
+#### Provisioning and rotation
 
-To enroll, inspect, or rotate tokens across workstations:
+[agenix](roles/jungblee-workstation/fastmail-secrets.nix) uses the enrolled
+workstation's `/etc/age/host.key` to install two files owned by `jungblee` with
+mode `0400`. Noctalia reads `/run/agenix/fastmail-jmap-notify` (read-only Mail).
+aerc reads `/run/agenix/fastmail-jmap-mail` (Mail and Submission) through
+`source-cred-cmd`.
 
-1. Bootstrap each workstation's identity key (`host-setup age-key`) and add
-   its `age1...` public key to
-   [roles/jungblee-workstation/fastmail-enrollment.nix](roles/jungblee-workstation/fastmail-enrollment.nix)
-   (imported by
-   [roles/jungblee-workstation/fastmail-agenix-rules.nix](roles/jungblee-workstation/fastmail-agenix-rules.nix)).
-2. Create, rekey, or verify the encrypted `.age` files with
-   `host-setup fastmail` (`host-setup-fastmail`, supporting `--status`, `--force`,
-   `--notify-only`, `--mail-only`, and `--rekey [-i <recovery.agekey>]`):
-
-   ```nu
-   host-setup fastmail --status
-   host-setup fastmail
-   # Later when adding hosts or rotating tokens:
-   host-setup fastmail --rekey -i /path/to/recovery.agekey
-   ```
-
-3. Run `nh os switch`.
-   [roles/jungblee-workstation/fastmail-secrets.nix](roles/jungblee-workstation/fastmail-secrets.nix)
-   automatically activates decryption once both `.age` files exist alongside
-   `fastmail-enrollment.nix`. Before a workstation is enrolled (or when neither
-   `.age` file exists yet), switching and booting remain clean and the Noctalia
-   plugin stays in `retrying` mode without failing activation; committing only
-   one of the two `.age` files fails the NixOS evaluation assertion.
+1. Run `host-setup age-key` on each new workstation. Add its public key to
+   [fastmail-enrollment.nix](roles/jungblee-workstation/fastmail-enrollment.nix).
+   Keep an independent recovery recipient. [Both agenix rules](roles/jungblee-workstation/fastmail-agenix-rules.nix)
+   use all enrolled host and recovery keys.
+2. Point `NH_FLAKE` at the checkout. Run the appropriate
+   [setup command](roles/jungblee-workstation/host-setup-fastmail.sh) as your
+   regular user. Enter tokens only at the prompts.
+   - For initial setup, run `host-setup fastmail`. It prompts for the
+     notification token first, then the mail token.
+   - After changing recipients, run `host-setup fastmail --rekey` on an enrolled
+     host that can decrypt the existing pair, or use
+     `host-setup fastmail --rekey -i /path/to/recovery.agekey`. Rekeying preserves
+     the token values.
+   - To replace tokens, run `host-setup fastmail --force`. Add `--notify-only`
+     or `--mail-only` to replace just one when the other ciphertext exists.
+3. Include both encrypted `.age` files in the checkout used by each workstation,
+   then run `nh os switch` there. Neither file is needed for bootstrap. A lone
+   ciphertext, directory, or symlink fails the NixOS assertion. Hosts outside
+   the enrollment list receive neither secret.
+4. Run `host-setup fastmail --status` to check enrollment, the two ciphertext
+   paths, and the presence of readable, nonempty runtime files. This check
+   does not authenticate to Fastmail or compare the decrypted tokens.
 
 ### Other workstation applications
 

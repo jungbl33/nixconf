@@ -15,12 +15,12 @@
 let
   policy = import ./fastmail-policy.nix;
   hostName = config.networking.hostName;
-  hasNotifyFile = builtins.pathExists notifyFile;
-  hasMailFile = builtins.pathExists mailFile;
-  hostNames = builtins.attrNames enrollmentData.hosts;
-  notifyRecipients = rules."fastmail-jmap-notify.age".publicKeys or [ ];
-  mailRecipients = rules."fastmail-jmap-mail.age".publicKeys or [ ];
-  hostEnrolled = hasNotifyFile && hasMailFile && builtins.elem hostName hostNames;
+  ciphertextType = path: if builtins.pathExists path then builtins.readFileType path else null;
+  notifyType = ciphertextType notifyFile;
+  mailType = ciphertextType mailFile;
+  hasPair = notifyType == "regular" && mailType == "regular";
+  validRules = policy.validRules enrollmentData rules;
+  hostEnrolled = hasPair && validRules && builtins.hasAttr hostName enrollmentData.hosts;
   mkSecret = file: {
     inherit file;
     owner = userName;
@@ -33,6 +33,7 @@ let
       pkgs.age
       pkgs.coreutils
       pkgs.jq
+      pkgs.util-linux
     ];
     runtimeEnv = {
       HOST_NAME = hostName;
@@ -69,13 +70,11 @@ in
       message = "Fastmail JMAP agenix secrets require a host age identity path (profiles/tailscale-https.nix).";
     }
     {
-      assertion = hasNotifyFile == hasMailFile;
-      message = "Fastmail JMAP agenix enrollment requires both fastmail-jmap-notify.age and fastmail-jmap-mail.age (found only one).";
+      assertion = hasPair || (notifyType == null && mailType == null);
+      message = "Provide fastmail-jmap-notify.age and fastmail-jmap-mail.age together as regular files, or omit both.";
     }
     {
-      assertion =
-        policy.validRecipients enrollmentData notifyRecipients
-        && policy.validRecipients enrollmentData mailRecipients;
+      assertion = validRules;
       message = "Fastmail JMAP agenix enrollment requires every enrolled host key plus an independent administrator age recovery recipient (all recipients must be age1 public keys).";
     }
   ];
