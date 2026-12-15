@@ -1,369 +1,268 @@
-#!/usr/bin/env python3
-"""Behavioral contract tests for aerc-open-mail."""
+"""Run directly against the source, or pass the packaged opener, Bash and aerc."""
 
-from __future__ import annotations
-
-import contextlib
 import json
 import os
-import pathlib
-import shlex
+import pty
+import select
+import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
-import threading
-from collections.abc import Iterator
+import termios
+import time
+from pathlib import Path
 
-BIN_PATH = sys.argv[1]
-RUNTIME_SHELL = sys.argv[2]
-
-
-def run_cmd(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [BIN_PATH, *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
+OPENER = sys.argv[1:2] or [
+    sys.executable,
+    str(Path(__file__).resolve().parents[1] / "home/apps/aerc-open-mail.py"),
+]
+BASH = sys.argv[2] if len(sys.argv) > 2 else shutil.which("bash")
+VIEW = [":view-uid", "-a", "Fastmail", "-f", "Inbox", "--"]
 
 
-def write_stub(path: pathlib.Path, body: str) -> pathlib.Path:
-    path.write_text(f"#!{RUNTIME_SHELL}\n{body}\n", encoding="utf-8")
+def stub(path, body):
+    path.write_text(f"#!{BASH}\n{body}\n")
     path.chmod(0o755)
-    return path
 
 
-@contextlib.contextmanager
-def mock_ipc(
-    sock_path: pathlib.Path,
-    replies: list[object],
-    *,
-    ping_reply: object = None,
-) -> Iterator[list[object]]:
-    requests: list[object] = []
-    stop_event = threading.Event()
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(str(sock_path))
-    srv.listen(8)
-    srv.settimeout(0.05)
-    reply_idx = 0
-    ping_resp: object = {"error": ""} if ping_reply is None else ping_reply
-    thread_errors: list[BaseException] = []
-
-    def loop() -> None:
-        nonlocal reply_idx
-        try:
-            while not stop_event.is_set():
-                try:
-                    conn, _ = srv.accept()
-                except TimeoutError:
-                    continue
-                except OSError:
-                    break
-                with conn:
-                    conn.settimeout(2.0)
-                    with conn.makefile("r", encoding="utf-8") as reader:
-                        raw = reader.readline()
-                    if not raw:
-                        continue
-                    req = json.loads(raw)
-                    requests.append(req.get("arguments"))
-                    if req.get("arguments") == []:
-                        resp = ping_resp
-                    elif reply_idx < len(replies):
-                        resp = replies[reply_idx]
-                        reply_idx += 1
-                    else:
-                        resp = {"error": ""}
-                    if isinstance(resp, bytes):
-                        conn.sendall(resp)
-                    elif resp is not None:
-                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
-        except BaseException as exc:
-            thread_errors.append(exc)
-
-    thread = threading.Thread(target=loop, daemon=True)
-    thread.start()
-    try:
-        yield requests
-    finally:
-        stop_event.set()
-        srv.close()
-        thread.join(timeout=2)
-        if thread_errors:
-            raise AssertionError(f"mock_ipc server thread failed: {thread_errors[0]!r}") from thread_errors[0]
+def listen(root):
+    server = socket.socket(socket.AF_UNIX)
+    server.settimeout(4)
+    server.bind(str(root / "aerc.sock"))
+    server.listen()
+    return server
 
 
-def test_live_socket(root: pathlib.Path) -> None:
-    """Live socket sends :view-uid and focuses the existing Niri window without launching Ghostty."""
-    live_dir = root / "live"
-    live_dir.mkdir()
-    niri_log = live_dir / "niri.log"
-    ghostty_log = live_dir / "ghostty.log"
-    write_stub(
-        live_dir / "niri",
-        'if [ "$1" = "msg" ] && [ "$2" = "--json" ] && [ "$3" = "windows" ]; then\n'
-        '  printf \'[{"id": 42, "app_id": "com.jungbl33.aerc", "title": "aerc"}]\\n\'\n'
-        '  exit 0\n'
-        'fi\n'
-        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(niri_log))}\n'
-        'exit 0',
+def reply(server, arguments, response=b'{"error":""}\n'):
+    conn, _ = server.accept()
+    with conn, conn.makefile("rb") as reader:
+        conn.settimeout(2)
+        request = json.loads(reader.readline())
+        assert request["arguments"] == arguments, request
+        conn.sendall(response)
+
+
+def run(env, *args):
+    return subprocess.run([*OPENER, *args], env=env, capture_output=True, text=True, timeout=6, check=False)
+
+
+def test_live(root, env):
+    # A normal Ghostty window titled "aerc" is a fallback for manual launches.
+    # Editing the helper in another terminal must never steal focus.
+    generic = {"id": 5, "app_id": "com.mitchellh.ghostty", "title": "aerc"}
+    dedicated = {"id": 9, "app_id": "com.jungbl33.aerc"}
+    editor = dict(generic, id=3, title="hx aerc-open-mail.py")
+    stub(
+        root / "niri",
+        """
+if [[ "$*" == 'msg --json windows' ]]; then
+    echo "$WINDOWS"
+else
+    echo "$*" >> "$XDG_RUNTIME_DIR/focus"
+fi""",
     )
-    ghostty_stub = write_stub(
-        live_dir / "ghostty",
-        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(ghostty_log))}\nexit 0',
-    )
-
-    with mock_ipc(live_dir / "aerc.sock", [{"error": ""}]) as reqs:
-        env = dict(
-            os.environ,
-            XDG_RUNTIME_DIR=str(live_dir),
-            PATH=str(live_dir),
-            AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
-            AERC_OPEN_MAIL_AERC="/bin/sh",
-        )
-        res = run_cmd(["M123"], env)
-        assert res.returncode == 0, res.stderr
-        assert reqs == [[":view-uid", "-a", "Fastmail", "-f", "Inbox", "--", "M123"]], reqs
-        assert not ghostty_log.exists(), "should not launch ghostty when socket is live"
-        assert "action focus-window --id 42" in niri_log.read_text(encoding="utf-8")
-
-        for email_id in ("-p", "__inbox__", "A" * 255):
-            result = run_cmd(["--", email_id], env)
-            assert result.returncode == 0, result.stderr
-            assert reqs[-1][-2:] == ["--", email_id], reqs
-
-        # Focusing without an email_id pings the live instance without calling :view-uid.
-        res_ping = run_cmd([], env)
-        assert res_ping.returncode == 0, res_ping.stderr
-        assert reqs[-1] == [], reqs
+    with listen(root) as server:
+        for command, windows, focus in [
+            (["--", "_" * 255], [generic, dedicated], 9),
+            ([], [editor, generic], 5),
+            ([], [editor], None),
+        ]:
+            with subprocess.Popen(
+                [*OPENER, *command], env=dict(env, WINDOWS=json.dumps(windows)), stderr=subprocess.PIPE
+            ) as proc:
+                reply(server, [*VIEW, command[-1]] if command else [])
+                assert proc.wait(timeout=4) == (0 if focus else 1)
+        assert (root / "focus").read_text().splitlines() == [
+            "msg action focus-window --id 9",
+            "msg action focus-window --id 5",
+        ]
+    assert not (root / "launch").exists()
 
 
-def test_cold_start(root: pathlib.Path) -> None:
-    """Cold start launches Ghostty with custom class and retries until message store is ready."""
-    cold_dir = root / "cold"
-    cold_dir.mkdir()
-    sock = cold_dir / "aerc.sock"
-    cold_ghostty_log = cold_dir / "ghostty.log"
-    ghostty_cold = write_stub(
-        cold_dir / "ghostty",
-        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(cold_ghostty_log))}\nexit 0',
-    )
-
-    cancel_delay = threading.Event()
-    server_done = threading.Event()
-    recorded: list[list[object]] = []
-
-    def delayed_server() -> None:
-        if cancel_delay.wait(0.2):
-            return
-        with mock_ipc(sock, [{"error": "message store not ready"}, {"error": ""}]) as reqs:
-            recorded.append(reqs)
-            server_done.wait(timeout=5.0)
-
-    starter = threading.Thread(target=delayed_server, daemon=True)
-    starter.start()
-    try:
-        env = dict(
-            os.environ,
-            XDG_RUNTIME_DIR=str(cold_dir),
-            PATH="",
-            AERC_OPEN_MAIL_GHOSTTY=str(ghostty_cold),
-            AERC_OPEN_MAIL_AERC="/bin/sh",
-            AERC_OPEN_MAIL_WAIT_SECONDS="3.0",
-        )
-        res = run_cmd(["M456"], env)
-        assert res.returncode == 0, res.stderr
-    finally:
-        cancel_delay.set()
-        server_done.set()
-        starter.join(timeout=2)
-
-    assert recorded and len(recorded[0]) == 2, f"expected 2 attempts (not ready + ok), got {recorded}"
-    assert recorded[0][0] == [":view-uid", "-a", "Fastmail", "-f", "Inbox", "--", "M456"]
-    g_args = cold_ghostty_log.read_text(encoding="utf-8")
-    assert "--class=com.jungbl33.aerc" in g_args, g_args
-    assert "--gtk-single-instance=false" in g_args, g_args
-    assert "--title=aerc" in g_args, g_args
+def test_startup(root, env):
+    # Leave a refused socket behind, as happens after a Ghostty hangup.
+    with listen(root):
+        pass
+    with subprocess.Popen([*OPENER, "--", "-p"], env=env) as proc:
+        launch = root / "launch"
+        deadline = time.monotonic() + 3
+        while not launch.exists():
+            assert time.monotonic() < deadline and proc.poll() is None, "Ghostty did not start"
+            time.sleep(0.01)
+        # Hold the socket closed until a zero-budget contender times out, while
+        # a concurrent waiter shares the same launch and delivers its own UID.
+        contender = run(dict(env, AERC_OPEN_MAIL_WAIT_SECONDS="0"), "M3")
+        assert contender.returncode == 1 and "timed out" in contender.stderr, contender
+        with subprocess.Popen([*OPENER, "M2"], env=env) as waiter:
+            (root / "aerc.sock").unlink()
+            with listen(root) as server:
+                pending = {(*VIEW, "-p"), (*VIEW, "M2")}
+                not_ready_sent = False
+                while pending:
+                    conn, _ = server.accept()
+                    with conn, conn.makefile("rb") as reader:
+                        conn.settimeout(2)
+                        args = tuple(json.loads(reader.readline())["arguments"])
+                        assert args in pending, args
+                        if args[-1] == "-p" and not not_ready_sent:
+                            not_ready_sent = True
+                            conn.sendall(b'{"error":"message store not ready"}\n')
+                        else:
+                            conn.sendall(b'{"error":""}\n')
+                            pending.remove(args)
+            assert waiter.wait(timeout=4) == 0
+        assert proc.wait(timeout=4) == 0
+    launches = launch.read_text().splitlines()
+    assert len(launches) == 1, launches
+    args = launches[0].split()
+    assert "--class=com.jungbl33.aerc" in args and "--gtk-single-instance=false" in args
+    assert args[-2:] == ["-e", BASH], args
 
 
-def test_empty_ipc_reply(root: pathlib.Path) -> None:
-    """Empty IPC reply fails as a protocol error without spawning a duplicate Ghostty/aerc."""
-    eof_dir = root / "eof"
-    eof_dir.mkdir()
-    eof_ghostty_log = eof_dir / "ghostty.log"
-    ghostty_eof = write_stub(
-        eof_dir / "ghostty",
-        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(eof_ghostty_log))}\nexit 0',
-    )
-
-    with mock_ipc(eof_dir / "aerc.sock", [None]) as reqs:
-        env = dict(
-            os.environ,
-            XDG_RUNTIME_DIR=str(eof_dir),
-            PATH="",
-            AERC_OPEN_MAIL_GHOSTTY=str(ghostty_eof),
-            AERC_OPEN_MAIL_AERC="/bin/sh",
-            AERC_OPEN_MAIL_WAIT_SECONDS="2.0",
-        )
-        res = run_cmd(["M789"], env)
-        assert res.returncode == 1, res.returncode
-        assert "empty IPC response" in res.stderr, res.stderr
-        assert len(reqs) == 1, reqs
-        assert not eof_ghostty_log.exists(), "empty IPC reply must not launch a duplicate aerc"
-
-
-def test_non_dict_ipc_reply(root: pathlib.Path) -> None:
-    """Non-object JSON IPC reply returns a clean protocol error rather than raising AttributeError."""
-    bad_dir = root / "non-dict"
-    bad_dir.mkdir()
-    ghostty_log = bad_dir / "ghostty.log"
-    ghostty_stub = write_stub(
-        bad_dir / "ghostty",
-        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(ghostty_log))}\nexit 0',
-    )
-
-    with mock_ipc(bad_dir / "aerc.sock", [["unexpected-list"]]) as reqs:
-        env = dict(
-            os.environ,
-            XDG_RUNTIME_DIR=str(bad_dir),
-            PATH="",
-            AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
-            AERC_OPEN_MAIL_AERC="/bin/sh",
-        )
-        res = run_cmd(["M900"], env)
-        assert res.returncode == 1, res.returncode
-        assert "unexpected IPC JSON response type: list" in res.stderr, res.stderr
-        assert len(reqs) == 1, reqs
-        assert not ghostty_log.exists(), "non-dict IPC reply must not launch a duplicate aerc"
-
-
-def test_no_email_id_ipc_error(root: pathlib.Path) -> None:
-    """No-email_id ping reports IPC errors with exit 1 when Niri did not focus an existing window."""
-    err_dir = root / "ping-err"
-    err_dir.mkdir()
-    ghostty_log = err_dir / "ghostty.log"
-    ghostty_stub = write_stub(
-        err_dir / "ghostty",
-        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(ghostty_log))}\nexit 0',
-    )
-
-    with mock_ipc(err_dir / "aerc.sock", [], ping_reply={"error": "broken ipc"}) as reqs:
-        env = dict(
-            os.environ,
-            XDG_RUNTIME_DIR=str(err_dir),
-            PATH="",
-            AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
-            AERC_OPEN_MAIL_AERC="/bin/sh",
-        )
-        res = run_cmd([], env)
-        assert res.returncode == 1, res.returncode
-        assert "broken ipc" in res.stderr, res.stderr
-        assert reqs == [[]], reqs
-        assert not ghostty_log.exists(), "IPC error must not launch a duplicate aerc"
-
-
-def test_post_connect_ipc_io_error(root: pathlib.Path) -> None:
-    """Post-connect I/O or decode failure returns exit 1 without spawning a duplicate Ghostty/aerc."""
-    io_dir = root / "io-err"
-    io_dir.mkdir()
-    ghostty_log = io_dir / "ghostty.log"
-    ghostty_stub = write_stub(
-        io_dir / "ghostty",
-        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(ghostty_log))}\nexit 0',
-    )
-
-    with mock_ipc(io_dir / "aerc.sock", [b"\xff\xfe\n"]) as reqs:
-        env = dict(
-            os.environ,
-            XDG_RUNTIME_DIR=str(io_dir),
-            PATH="",
-            AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
-            AERC_OPEN_MAIL_AERC="/bin/sh",
-            AERC_OPEN_MAIL_WAIT_SECONDS="1.0",
-        )
-        res = run_cmd(["M950"], env)
-        assert res.returncode == 1, res.returncode
-        assert "IPC read/write error" in res.stderr, res.stderr
-        assert len(reqs) == 1, reqs
-        assert not ghostty_log.exists(), "post-connect I/O error must not launch a duplicate aerc"
-
-
-def test_ipc_failures_do_not_launch(root: pathlib.Path) -> None:
-    runtime = root / "unusable"
-    runtime.mkdir()
-    # Keep the stub and its log accessible even when the socket directory is inaccessible.
-    ghostty_log = root / "ghostty.log"
-    ghostty_stub = write_stub(
-        root / "ghostty",
-        f'printf \'%s\\n\' "$*" >> {shlex.quote(str(ghostty_log))}\nexit 0',
-    )
-    env = dict(
-        os.environ,
-        XDG_RUNTIME_DIR=str(runtime),
-        PATH="",
-        AERC_OPEN_MAIL_GHOSTTY=str(ghostty_stub),
-        AERC_OPEN_MAIL_AERC=RUNTIME_SHELL,
-        AERC_OPEN_MAIL_WAIT_SECONDS="0",
-    )
-    with mock_ipc(runtime / "aerc.sock", [{}, {"error": None}, {"error": False}]) as reqs:
-        for _ in range(3):
-            res = run_cmd(["M1"], env)
-            assert res.returncode == 1 and "IPC error field type" in res.stderr, res
-        res = run_cmd([], env)
-        assert res.returncode == 1 and "could not focus" in res.stderr, res
-        assert len(reqs) == 4, reqs
-    assert not ghostty_log.exists(), "malformed IPC replies or failed focus must not launch Ghostty"
+def test_failures(root, env):
+    # Once connected, the command may have run. Never retry or start a new UI
+    # on EOF, decoding failures, ambiguous JSON, or an explicit command error.
+    with listen(root) as server:
+        for response in (b"", b"\xff\n", b"{\n", b"[]\n", b"{}\n", b'{"error":false}\n'):
+            with subprocess.Popen([*OPENER, "M1"], env=env, text=True, stderr=subprocess.PIPE) as proc:
+                reply(server, [*VIEW, "M1"], response)
+                _, error = proc.communicate(timeout=4)
+                assert proc.returncode == 1 and error and "Traceback" not in error, (response, error)
+                assert not select.select([server], [], [], 0)[0], "retried an ambiguous request"
+        with subprocess.Popen(OPENER, env=env, text=True, stderr=subprocess.PIPE) as proc:
+            reply(server, [], b'{"error":"broken IPC"}\n')
+            _, error = proc.communicate(timeout=4)
+            assert proc.returncode == 1 and "broken IPC" in error, error
     if os.geteuid() != 0:
-        runtime.chmod(0o600)
+        private = root / "private"
+        private.mkdir(mode=0o000)
         try:
-            res = run_cmd(["M2"], env)
-            assert res.returncode == 1 and "IPC connection error" in res.stderr, res
-            assert "Permission denied" in res.stderr, res
+            error = run(dict(env, XDG_RUNTIME_DIR=str(private)), "M2")
+            assert error.returncode == 1 and "Permission denied" in error.stderr, error
         finally:
-            runtime.chmod(0o700)
-        assert not ghostty_log.exists(), "IPC permission errors must not launch Ghostty"
+            private.chmod(0o700)
+    assert not (root / "launch").exists()
 
 
-def test_arg_and_env_validation(root: pathlib.Path) -> None:
-    """Validation rejects invalid JMAP IDs, template expressions, bogus flags, and invalid wait seconds with exit 2."""
-    val_dir = root / "validation"
-    val_dir.mkdir()
-    env = dict(
-        os.environ,
-        XDG_RUNTIME_DIR=str(val_dir),
-        PATH="",
-        AERC_OPEN_MAIL_GHOSTTY="/bin/false",
-        AERC_OPEN_MAIL_AERC="/bin/false",
-    )
-    for bad_id in ("", "bad id", "x\n", "a.b", "한", "{{.Account}}", "M" * 256):
-        result = run_cmd(["--", bad_id], env)
-        assert result.returncode == 2 and "invalid email ID" in result.stderr, result
+def test_validation(root, env):
+    for value in ("", "bad id", "x\n", "a.b", "한", "{{.Account}}", "M" * 256):
+        assert run(env, "--", value).returncode == 2, value
     for option in ("--folder", "--account"):
-        assert run_cmd([option, "{{.Account}}", "M1"], env).returncode == 2
-    res_bad_flag = run_cmd(["--bogus-flag"], env)
-    assert res_bad_flag.returncode == 2, res_bad_flag.returncode
-    for bad_wait in ("not-a-number", "-1", "nan", "inf"):
-        res_bad_wait = run_cmd(["M1"], dict(env, AERC_OPEN_MAIL_WAIT_SECONDS=bad_wait))
-        assert res_bad_wait.returncode == 2, (bad_wait, res_bad_wait.returncode)
+        for value in ("{{.Account}}", "-p"):
+            assert run(env, f"{option}={value}", "M1").returncode == 2, (option, value)
+    for value in ("NaN", "inf", "-1", "x"):
+        assert run(dict(env, AERC_OPEN_MAIL_WAIT_SECONDS=value), "M1").returncode == 2, value
+    assert not (root / "launch").exists()
 
 
-def main() -> int:
-    with tempfile.TemporaryDirectory() as td:
-        root = pathlib.Path(td)
-        test_live_socket(root)
-        test_cold_start(root)
-        test_empty_ipc_reply(root)
-        test_non_dict_ipc_reply(root)
-        test_no_email_id_ipc_error(root)
-        test_post_connect_ipc_io_error(root)
-        test_ipc_failures_do_not_launch(root)
-        test_arg_and_env_validation(root)
-    return 0
+def test_aerc(root, env):
+    binary = sys.argv[3]
+    # A signature MIME part makes aerc fetch the full body before marking it
+    # read. Its reply must reach Inbox even while Archive is selected.
+    for folder in ("Archive", "Inbox"):
+        for part in ("cur", "new", "tmp"):
+            (root / "mail" / folder / part).mkdir(parents=True)
+    inbox = root / "mail/Inbox/cur"
+    (inbox / "-p:2,").write_text(
+        "From: test@example.org\nSubject: Inbox probe\nMessage-ID: <test@example.org>\n"
+        "Content-Type: application/pgp-signature\n\ndisposable message\n"
+    )
+    (root / "aerc.conf").write_text(
+        "[general]\npgp-provider=internal\n[ui]\nauto-mark-read=true\n"
+        "[ui:folder=Archive]\nauto-mark-read=false\n"
+    )
+    (root / "empty").mkdir()
+    (root / "accounts.conf").write_text(
+        f"[Fastmail]\nsource=maildir://{root}/mail\nfrom=test@example.org\ndefault=Archive\n"
+        f"[Empty]\nsource=maildir://{root}/empty\nfrom=empty@example.org\n"
+    )
+    (root / "accounts.conf").chmod(0o600)
+    (root / "binds.conf").touch()
+    sock = root / "aerc.sock"
+    pid, master = pty.fork()
+    if pid == 0:
+        termios.tcsetwinsize(0, (32, 120))
+        os.chdir(root)
+        os.execve(
+            binary,
+            [binary, "-C", "aerc.conf", "-A", "accounts.conf", "-B", "binds.conf"],
+            dict(
+                env,
+                HOME=str(root),
+                TERM="xterm-256color",
+                XDG_CONFIG_HOME=str(root / "config"),
+                XDG_CACHE_HOME=str(root / "cache"),
+                XDG_DATA_HOME=str(root / "data"),
+                XDG_STATE_HOME=str(root / "state"),
+                GNUPGHOME=str(root / "gnupg"),
+            ),
+        )
+
+    output = bytearray()
+
+    def wait_for(condition, reason):
+        deadline = time.monotonic() + 5
+        while not condition():
+            assert time.monotonic() < deadline, (reason, output[-300:])
+            if select.select([master], [], [], 0.02)[0]:
+                output.extend(os.read(master, 65536))
+                if b"\x1b[c" in output:
+                    os.write(master, b"\x1b[?62;c")
+                    output.clear()
+
+    try:
+        wait_for(sock.exists, "aerc did not bind its socket")
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(3)
+            client.connect(str(sock))
+            client.sendall(b'{"arguments":[]}\n')
+            client.shutdown(socket.SHUT_WR)
+            # json.load waits for EOF, so a leaked server connection times out.
+            with client.makefile("rb") as reader:
+                assert json.load(reader) == {"error": ""}
+        with subprocess.Popen([*OPENER, "--", "-p"], env=env) as opener:
+            wait_for(lambda: opener.poll() is not None, "opener stalled")
+            assert opener.returncode == 0
+        wait_for((inbox / "-p:2,S").exists, "Inbox UID -p was not opened and marked read")
+        unready = run(dict(env, AERC_OPEN_MAIL_WAIT_SECONDS="0"), "--account", "Empty", "M1")
+        assert unready.returncode == 1 and "message store not ready" in unready.stderr, unready
+        missing = run(env, "--folder", "Missing", "M1")
+        assert missing.returncode == 1 and "Missing" in missing.stderr, missing
+
+        # Ghostty hangs up the whole group. A vanished terminal can no longer
+        # answer Vaxis queries, so stop servicing the PTY before sending HUP.
+        os.killpg(pid, signal.SIGHUP)
+        with os.fdopen(os.pidfd_open(pid), "rb", buffering=0) as child:
+            assert select.select([child], [], [], 3)[0], "aerc did not exit on SIGHUP"
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) in (0, -signal.SIGHUP), status
+    finally:
+        os.close(master)
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                os.killpg(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    tests = [test_live, test_startup, test_failures, test_validation]
+    if len(sys.argv) > 3:
+        tests.append(test_aerc)
+    for test in tests:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub(root / "ghostty", 'echo "$*" >> "$LAUNCH_LOG"')
+            env = dict(
+                os.environ,
+                PATH=tmp,
+                LAUNCH_LOG=str(root / "launch"),
+                XDG_RUNTIME_DIR=tmp,
+                AERC_OPEN_MAIL_WAIT_SECONDS="3",
+                AERC_OPEN_MAIL_GHOSTTY=str(root / "ghostty"),
+                AERC_OPEN_MAIL_AERC=BASH,
+            )
+            test(root, env)

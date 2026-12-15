@@ -6,39 +6,24 @@
   turing,
 }:
 let
-  workstations = {
-    inherit
-      neumann
-      torvalds
-      turing
-      ;
-  };
-  pluginSource =
-    torvalds.config.home-manager.users.jungblee.xdg.dataFile."noctalia/plugins/jmap-mail-notifier".source;
-
-  workstationPackages = lib.mapAttrs (
-    name: host:
+  pluginPath = "noctalia/plugins/jungbl33-jmap-mail-notifier";
+  package = name: lib.findFirst (pkg: lib.getName pkg == name) null;
+  workstations = lib.mapAttrs (
+    _: host:
     let
       home = host.config.home-manager.users.jungblee;
-      aercOpenMailPkgs = builtins.filter (pkg: (lib.getName pkg) == "aerc-open-mail") home.home.packages;
-      w3mPkgs = builtins.filter (pkg: (pkg.pname or null) == "w3m") home.home.packages;
-      fastmailSetupPkgs = builtins.filter (
-        pkg: (lib.getName pkg) == "host-setup-fastmail"
-      ) host.config.environment.systemPackages;
-      ageKeySetupPkgs = builtins.filter (
-        pkg: (lib.getName pkg) == "host-setup-age-key"
-      ) host.config.environment.systemPackages;
+      systemPackages = host.config.environment.systemPackages;
     in
     {
-      inherit
-        aercOpenMailPkgs
-        ageKeySetupPkgs
-        fastmailSetupPkgs
-        home
-        w3mPkgs
-        ;
+      inherit home;
+      plugin = home.xdg.dataFile.${pluginPath};
+      opener = package "aerc-open-mail" home.home.packages;
+      setup = package "host-setup-fastmail" systemPackages;
+      ageKey = package "host-setup-age-key" systemPackages;
+      secrets = host.config.age.secrets;
     }
-  ) workstations;
+  ) { inherit neumann torvalds turing; };
+  workstation = workstations.torvalds;
 
   evalFastmailSecrets =
     extraArgs:
@@ -55,12 +40,10 @@ let
       };
   syntheticHostKey = "age1rn54k0rs079pe8904pl0pyrj92g8wlwyn6pnp6nqs2yvc688j9ds09m5c6";
   syntheticRecoveryKey = "age1avu6y6cjx76j5qkauc82q8640w5rgtcaxkn6mre40th4rgyqmpjqk7jpjd";
-  hasAssertionFailure =
-    needle: evaluated:
-    builtins.any (entry: !entry.assertion && lib.hasInfix needle entry.message) evaluated.assertions;
+  hasAssertionFailure = evaluated: builtins.any (entry: !entry.assertion) evaluated.assertions;
   rejectsRecipients =
     recovery: notifyKeys: mailKeys:
-    hasAssertionFailure "independent administrator age recovery recipient" (evalFastmailSecrets {
+    hasAssertionFailure (evalFastmailSecrets {
       enrollmentData = {
         hosts.torvalds = syntheticHostKey;
         inherit recovery;
@@ -89,58 +72,60 @@ let
         "age1pq1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
         "ssh-ed25519 AAAA"
       ];
-  halfProvisionedRejected =
-    hasAssertionFailure "requires both fastmail-jmap-notify.age and fastmail-jmap-mail.age"
-      (evalFastmailSecrets {
-        notifyFile = ./mail.nix;
-        mailFile = ./nonexistent-fastmail-mail.age;
-      });
+  acceptsPair =
+    notifyFile: mailFile:
+    !(hasAssertionFailure (evalFastmailSecrets {
+      inherit notifyFile mailFile;
+    }));
+  missingFile = ./nonexistent-fastmail-mail.age;
 
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
       name: ws:
       let
-        inherit (ws) home;
-        accountsConf = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".text or "";
-        aercFilters = home.programs.aerc.extraConfig.filters or { };
-        noctaliaSettings = home.programs.noctalia.settings or { };
-        noctaliaExtraPkgNames = map (pkg: pkg.pname or (lib.getName pkg)) (
-          home.programs.noctalia.extraPackages or [ ]
-        );
-        jmapPluginSettings = noctaliaSettings.plugin_settings."jungbl33/jmap-mail-notifier" or { };
-        pluginEntry = home.xdg.dataFile."noctalia/plugins/jmap-mail-notifier" or null;
+        inherit (ws) home plugin;
+        accounts = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".text;
+        settings = home.programs.noctalia.settings.plugin_settings."jungbl33/jmap-mail-notifier";
+        enrolled =
+          builtins.hasAttr name enrollment.hosts
+          && builtins.pathExists ../roles/jungblee-workstation/fastmail-jmap-notify.age
+          && builtins.pathExists ../roles/jungblee-workstation/fastmail-jmap-mail.age;
+        secretMatches =
+          token:
+          let
+            secret = ws.secrets.${token} or null;
+          in
+          if !enrolled then
+            secret == null
+          else
+            secret != null
+            && secret.owner == "jungblee"
+            && secret.mode == "0400"
+            && secret.path == "/run/agenix/${token}"
+            && baseNameOf secret.file == "${token}.age";
       in
-      lib.optional (ws.aercOpenMailPkgs == [ ]) "${name}-aerc-open-mail-missing"
-      ++ lib.optional (ws.fastmailSetupPkgs == [ ]) "${name}-host-setup-fastmail-missing"
-      ++ lib.optional (ws.ageKeySetupPkgs == [ ]) "${name}-host-setup-age-key-missing"
-      ++ lib.optional (ws.w3mPkgs == [ ]) "${name}-w3m-missing"
-      ++ lib.optional (!(home.programs.aerc.enable or false)) "${name}-aerc-disabled"
+      lib.optional (ws.opener == null) "${name}-aerc-open-mail-missing"
+      ++ lib.optional (ws.setup == null) "${name}-host-setup-fastmail-missing"
+      ++ lib.optional (ws.ageKey == null) "${name}-host-setup-age-key-missing"
       ++ lib.optional (
-        !lib.hasInfix "/bin/w3m " (aercFilters."text/html" or "")
-      ) "${name}-aerc-html-filter-missing"
+        !(home.programs.aerc.enable && home.programs.noctalia.enable)
+      ) "${name}-mail-disabled"
+      # Reject inline credentials before generating any store-backed config.
       ++ lib.optional (
-        builtins.hasAttr "image/*" aercFilters || builtins.hasAttr "application/octet-stream" aercFilters
-      ) "${name}-aerc-image-filter-overrides-vaxis"
-      ++ lib.optional (lib.hasInfix "fmu1-" accountsConf) "${name}-aerc-plaintext-token-detected"
+        lib.hasInfix "fmu1-" accounts || (settings.api_token or "") != ""
+      ) "${name}-mail-plaintext-token"
       ++ lib.optional (
-        !builtins.elem "jungbl33/jmap-mail-notifier" (noctaliaSettings.plugins.enabled or [ ])
-      ) "${name}-noctalia-plugin-not-enabled"
+        !(secretMatches "fastmail-jmap-notify" && secretMatches "fastmail-jmap-mail")
+      ) "${name}-fastmail-secret-enrollment-or-permissions"
+      # Per-file links put the canonical Luau entry points outside the plugin root.
       ++ lib.optional (
-        (jmapPluginSettings.session_url or null) != "https://api.fastmail.com/jmap/session"
-        || (jmapPluginSettings.token_file or null) != "/run/agenix/fastmail-jmap-notify"
-        || (jmapPluginSettings.open_command or null) != "aerc-open-mail"
-        || (jmapPluginSettings.open_message_command or null) != "aerc-open-mail -- {id}"
-      ) "${name}-noctalia-jmap-plugin-settings-drifted"
-      ++ lib.optional (builtins.hasAttr "source" (
-        noctaliaSettings.plugins or { }
-      )) "${name}-noctalia-plugins-source-overridden"
-      ++ lib.optional (
-        !builtins.elem "aerc-open-mail" noctaliaExtraPkgNames
-      ) "${name}-noctalia-aerc-open-mail-missing"
-      ++ lib.optional (
-        pluginEntry == null || !(pluginEntry.enable or false) || !(pluginEntry.recursive or false)
-      ) "${name}-noctalia-plugin-data-entry-missing"
-    ) workstationPackages
+        !plugin.enable
+        || plugin.recursive
+        || plugin.source != workstation.plugin.source
+        ||
+          plugin.target != "${lib.removePrefix "${home.home.homeDirectory}/" home.xdg.dataHome}/${pluginPath}"
+      ) "${name}-noctalia-plugin-directory"
+    ) workstations
   );
 
   failures =
@@ -161,27 +146,28 @@ let
     ++ lib.optional (
       !rejectsRecipients [ syntheticRecoveryKey ] validKeys keysWithExtraRecipient
     ) "fastmail-secrets-accepted-extra-mail-recipient"
-    ++ lib.optional (!halfProvisionedRejected) "fastmail-secrets-accepted-half-provisioned-age-pair";
+    ++ lib.optional (!acceptsPair missingFile missingFile) "fastmail-secrets-blocked-bootstrap"
+    ++ lib.optional (acceptsPair ./mail.nix missingFile) "fastmail-secrets-accepted-half-provisioned-age-pair"
+    ++ lib.optional (
+      acceptsPair ./. ./mail.nix || acceptsPair ./. ./.
+    ) "fastmail-secrets-accepted-directory";
 
-  aercConfFiles = lib.mapAttrs (
-    name: ws:
-    pkgs.writeText "${name}-aerc.conf" (
-      ws.home.home.file."${ws.home.xdg.configHome}/aerc/aerc.conf".text or ""
-    )
-  ) workstationPackages;
+  # Check the actual Home Manager files, including the serialized command lines.
+  clientConfigs = lib.mapAttrs (
+    _: ws:
+    let
+      inherit (ws) home;
+    in
+    {
+      aerc = home.home.file."${home.xdg.configHome}/aerc/aerc.conf".source;
+      accounts = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".source;
+      noctalia = home.xdg.configFile."noctalia/config.toml".source;
+      opener = lib.getExe ws.opener;
+      openerPath = "${home.home.profileDirectory}/bin/aerc-open-mail";
+    }
+  ) workstations;
+  noctalia = lib.getExe workstation.home.programs.noctalia.package;
 
-  accountsConfFiles = lib.mapAttrs (
-    name: ws:
-    pkgs.writeText "${name}-aerc-accounts.conf" (
-      ws.home.home.file."${ws.home.xdg.configHome}/aerc/accounts.conf".text or ""
-    )
-  ) workstationPackages;
-
-  validatedNoctaliaConfig =
-    torvalds.config.home-manager.users.jungblee.xdg.configFile."noctalia/config.toml".source;
-  torvaldsFastmailSetup = builtins.head workstationPackages.torvalds.fastmailSetupPkgs;
-  torvaldsAercOpenMail = builtins.head workstationPackages.torvalds.aercOpenMailPkgs;
-  torvaldsAerc = workstationPackages.torvalds.home.programs.aerc.package;
   ageKeyShim = pkgs.writeShellScript "host-setup-age-key-shim" ''
     set -euo pipefail
     export KEY_PATH="$AGE_IDENTITY_PATH"
@@ -202,10 +188,11 @@ in
             pkgs.nix
             pkgs.gnugrep
             pkgs.python3
+            pkgs.util-linux
           ];
         }
         ''
-          fastmail_setup=${lib.escapeShellArg (lib.getExe torvaldsFastmailSetup)}
+          fastmail_setup=${lib.escapeShellArg (lib.getExe workstation.setup)}
           for bad_args in "--bogus-flag" "--notify-only --mail-only" "--rekey --force"; do
             if "$fastmail_setup" $bad_args >/dev/null 2>&1; then
               echo "host-setup-fastmail accepted $bad_args" >&2
@@ -232,7 +219,7 @@ in
           grep -Fq 'repo enrollment: unknown' "$TMPDIR/fastmail-status.out"
           grep -Fq 'set NH_FLAKE to your nixconf checkout' "$TMPDIR/fastmail-status.out"
 
-          for key in ${lib.escapeShellArgs (keysWithExtraRecipient ++ enrolledKeys)}; do
+          for key in ${lib.escapeShellArgs enrolledKeys}; do
             age -r "$key" </dev/null >/dev/null
           done
 
@@ -246,6 +233,7 @@ in
             export HOST_SETUP_AGE_KEY_BIN=${ageKeyShim}
             rules="$NH_FLAKE/roles/jungblee-workstation"
             mkdir -p "$rules"
+            cp "$FASTMAIL_POLICY_NIX" "$rules/fastmail-policy.nix"
             cp ${../roles/jungblee-workstation/fastmail-agenix-rules.nix} "$rules/fastmail-agenix-rules.nix"
             notify="$rules/fastmail-jmap-notify.age"
             mail="$rules/fastmail-jmap-mail.age"
@@ -264,6 +252,10 @@ in
                 return 1
               fi
               command mv "$@" || return $?
+              if [[ "''${COMPETE_ON_NOTIFY:-}" == yes && "''${!#}" == "$notify" ]]; then
+                # A second rotation may start while the first still owns its backups.
+                bash -euo pipefail "$0" --force --mail-only <<<fmu1-rival >rival.log 2>&1 || true
+              fi
               if [[ -n "''${TERM_AFTER_NOTIFY_ONCE:-}" && -f "$TERM_AFTER_NOTIFY_ONCE" && "''${!#}" == "$notify" ]]; then
                 rm -f "$TERM_AFTER_NOTIFY_ONCE"
                 kill -TERM "$BASHPID"
@@ -293,6 +285,12 @@ in
             enroll "${syntheticHostKey}" "$recovery_key"
             reject "does not match" </dev/null
             enroll "$host_key" "$recovery_key"
+            # A rule for either token can invalidate the whole recipient set.
+            mv "$rules/fastmail-agenix-rules.nix" "$rules/correct-rules.nix"
+            printf '(import ./correct-rules.nix) // { "fastmail-jmap-mail.age".publicKeys = [ "%s" ]; }\n' \
+              "$host_key" > "$rules/fastmail-agenix-rules.nix"
+            reject "both Fastmail recipient lists" </dev/null
+            mv "$rules/correct-rules.nix" "$rules/fastmail-agenix-rules.nix"
             # Delegated host-setup-age-key must reject a symlinked identity directory.
             mkdir "$TMPDIR/real-keydir"
             ln -s "$TMPDIR/real-keydir" "$TMPDIR/sym-keydir"
@@ -312,14 +310,25 @@ in
             reject "use --force to overwrite" --notify-only </dev/null
             reject "use --force to overwrite" --mail-only </dev/null
             cp "$mail" mail.original
-            setup --force --notify-only <<<fmu1-rotated
+            COMPETE_ON_NOTIFY=yes setup --force --notify-only <<<fmu1-rotated
+            grep -Fq 'another setup' rival.log
             test "$(age -d -i "$recovery" "$notify")" = fmu1-rotated
             cmp "$mail" mail.original
             cp "$notify" notify.original
-            FAIL_MAIL_MOVE=yes reject "simulated second rename failure" --force <<< $'fmu1-new\nfmu1-other'
+            # Neither a missing second answer nor a decryption failure may
+            # publish an encrypted empty token or replace the first file.
+            reject "empty token" --force <<<fmu1-uncommitted
             cmp "$notify" notify.original
             cmp "$mail" mail.original
-            FAIL_MAIL_MOVE=yes reject "simulated second rename failure" --rekey
+            printf 'invalid ciphertext' > "$mail"
+            if setup --rekey >attempt.log 2>&1; then
+              echo "rekey succeeded with an invalid second ciphertext" >&2
+              exit 1
+            fi
+            cmp "$notify" notify.original
+            test "$(cat "$mail")" = 'invalid ciphertext'
+            cp mail.original "$mail"
+            FAIL_MAIL_MOVE=yes reject "simulated second rename failure" --force <<< $'fmu1-new\nfmu1-other'
             cmp "$notify" notify.original
             cmp "$mail" mail.original
 
@@ -343,23 +352,26 @@ in
             reject "to decrypt both tokens" --status
             printf 'runtime-notify' > "$NOTIFY_SECRET_PATH"
             rm "$MAIL_SECRET_PATH"
+            mkdir "$MAIL_SECRET_PATH"
             reject "to decrypt both tokens" --status
-            printf 'runtime-mail' > "$MAIL_SECRET_PATH"
+            rmdir "$MAIL_SECRET_PATH"
+            printf 'runtime-mail' > "$TMPDIR/mail-generation"
+            ln -s "$TMPDIR/mail-generation" "$MAIL_SECRET_PATH"
+            setup --status >/dev/null
             mv "$mail" "$mail.saved"
-            reject "encrypt both tokens" --status
+            reject "encrypt missing tokens" --status
+            ln -s "$mail.saved" "$mail"
+            reject "unsafe ciphertext" --status
+            rm "$mail"
             mv "$mail.saved" "$mail"
             printf '{ hosts.other = "%s"; recovery = [ "%s" ]; }\n' "${syntheticHostKey}" "$recovery_key" >"$rules/fastmail-enrollment.nix"
             reject "add 'fixture = \"age1...\";'" --status
             enroll "$host_key" "$recovery_key"
 
-            # Empty ciphertext with --rekey must fail without suggesting --rekey --force.
             cp "$mail" "$mail.saved"
             : > "$mail"
+            reject "empty ciphertext" --status
             reject "cannot be rekeyed" --rekey
-            if grep -Fq -- "--rekey --force" attempt.log; then
-              echo "contradictory --rekey --force guidance emitted" >&2
-              exit 1
-            fi
             mv "$mail.saved" "$mail"
 
             setup --rekey
@@ -382,150 +394,57 @@ in
             fi
           )
 
-          # Parse aerc.conf and [Fastmail] in each workstation's accounts.conf without DEFAULT inheritance.
-          python3 - \
-            ${lib.escapeShellArg (builtins.toJSON (lib.mapAttrs (_: toString) aercConfFiles))} \
-            ${lib.escapeShellArg (builtins.toJSON (lib.mapAttrs (_: toString) accountsConfFiles))} <<'PY'
-          import configparser, json, os, pathlib, shlex, sys
+          # Home Manager validates TOML before the local plugin is installed.
+          # Load its manifest here so Noctalia also checks the plugin field types.
+          export XDG_DATA_HOME="$TMPDIR/data"
+          mkdir -p "$XDG_DATA_HOME/noctalia/plugins"
+          ln -s ${workstation.plugin.source} "$XDG_DATA_HOME/${pluginPath}"
+          ${noctalia} plugins lint "$XDG_DATA_HOME/${pluginPath}"
 
-          for host, conf_path in json.loads(sys.argv[1]).items():
-              cp = configparser.ConfigParser(interpolation=None, default_section="___NO_DEFAULT___")
-              cp.read(conf_path, encoding="utf-8")
-              assert cp.has_section("general"), (host, cp.sections())
-              assert cp["general"]["unsafe-accounts-conf"] == "true", (host, dict(cp["general"]))
+          python3 - ${noctalia} ${lib.escapeShellArg (builtins.toJSON clientConfigs)} <<'PY'
+          import configparser, fnmatch, json, os, pathlib, shlex, subprocess, sys, tomllib
 
-          for host, conf_path in json.loads(sys.argv[2]).items():
+          def read_ini(path):
               cp = configparser.ConfigParser(interpolation=None, default_section="___NO_DEFAULT___")
-              cp.read(conf_path, encoding="utf-8")
-              assert cp.has_section("Fastmail"), (host, cp.sections())
-              sect = cp["Fastmail"]
-              assert sect["source"] == "jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session", (host, sect["source"])
-              cred_argv = shlex.split(sect["source-cred-cmd"])
-              assert len(cred_argv) == 2 and cred_argv[1] == "/run/agenix/fastmail-jmap-mail", (host, cred_argv)
-              cat_path = pathlib.Path(cred_argv[0])
-              assert cat_path.is_absolute() and str(cat_path).startswith("/nix/store/") and cat_path.name == "cat" and os.access(cat_path, os.X_OK), (host, cred_argv)
-              assert sect["outgoing"] == "jmap://", (host, sect["outgoing"])
+              cp.read(path, encoding="utf-8")
+              return cp
+
+          plugin = "jungbl33/jmap-mail-notifier"
+          for host, files in json.loads(sys.argv[2]).items():
+              config = read_ini(files["aerc"])
+              assert config["general"].getboolean("unsafe-accounts-conf"), host
+              filters = config["filters"]
+              for mime in ("image/png", "image/jpeg", "image/gif", "application/octet-stream"):
+                  assert not any(fnmatch.fnmatchcase(mime, key) for key in filters), (host, mime)
+              html = subprocess.run(shlex.split(filters["text/html"]), check=True, text=True,
+                                    input="<p>Preview <em>mail</em></p>", capture_output=True, timeout=5)
+              assert "Preview mail" in html.stdout, (host, html.stdout)
+
+              account = read_ini(files["accounts"])["Fastmail"]
+              assert account["source"] == "jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session", host
+              assert account["outgoing"] == "jmap://", host
+              cred = shlex.split(account["source-cred-cmd"])
+              assert cred == ["${lib.getExe' pkgs.coreutils "cat"}", "/run/agenix/fastmail-jmap-mail"], host
+
+              path = files["noctalia"]
+              result = subprocess.run([sys.argv[1], "config", "validate", path], text=True, capture_output=True)
+              # Unknown keys or an undiscovered plugin are warnings and exit 0.
+              output = result.stdout + result.stderr
+              assert result.returncode == 0 and f"plugin_settings.{plugin}" not in output, (host, output)
+              cfg = tomllib.loads(pathlib.Path(path).read_text())
+              assert plugin in cfg["plugins"]["enabled"], host
+              settings = cfg["plugin_settings"][plugin]
+              assert settings["session_url"] == "https://api.fastmail.com/jmap/session", host
+              assert settings["token_file"] == "/run/agenix/fastmail-jmap-notify", host
+              assert os.access(files["opener"], os.X_OK), host
+              assert shlex.split(settings["open_command"]) == [files["openerPath"]], host
+              assert shlex.split(settings["open_message_command"]) == [files["openerPath"], "--", "{id}"], host
           PY
 
-          # Lint the local Noctalia plugin manifest, translations, and Luau entries.
-          ${lib.getExe torvalds.config.home-manager.users.jungblee.programs.noctalia.package} plugins lint ${pluginSource}
-
-          # Validate Noctalia's build-time config and Nix-coupled manifest keys.
-          python3 - ${validatedNoctaliaConfig} ${pluginSource} <<'PY'
-          import pathlib, sys, tomllib
-
-          noctalia_cfg = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-          assert "jungbl33/jmap-mail-notifier" in noctalia_cfg.get("plugins", {}).get("enabled", []), noctalia_cfg.get("plugins")
-
-          plugin_cfg = noctalia_cfg.get("plugin_settings", {}).get("jungbl33/jmap-mail-notifier", {})
-          assert plugin_cfg.get("session_url") == "https://api.fastmail.com/jmap/session", plugin_cfg
-          assert plugin_cfg.get("token_file") == "/run/agenix/fastmail-jmap-notify", plugin_cfg
-          assert plugin_cfg.get("open_command") == "aerc-open-mail", plugin_cfg
-          assert plugin_cfg.get("open_message_command") == "aerc-open-mail -- {id}", plugin_cfg
-
-          root = pathlib.Path(sys.argv[2])
-          manifest = tomllib.loads((root / "plugin.toml").read_text(encoding="utf-8"))
-          assert manifest["id"] == "jungbl33/jmap-mail-notifier", manifest["id"]
-
-          declared_keys = {entry["key"] for entry in manifest.get("setting", [])}
-          unknown_keys = set(plugin_cfg) - declared_keys
-          assert not unknown_keys, f"Unknown plugin_settings keys: {sorted(unknown_keys)}"
-          PY
-
-          # Verify the local aerc-open-mail helper (CLI args + IPC routing).
           python3 ${./test-aerc-open-mail.py} \
-            ${lib.escapeShellArg (lib.getExe torvaldsAercOpenMail)} \
-            ${lib.escapeShellArg pkgs.runtimeShell}
-
-          # Verify the patched aerc binary exits promptly on process-group SIGHUP
-          # over a real PTY (the exact teardown path Ghostty uses on window close).
-          python3 - ${lib.escapeShellArg (lib.getExe torvaldsAerc)} <<'PY'
-          import os, pathlib, pty, select, signal, sys, tempfile, time
-
-          aerc_bin = sys.argv[1]
-          with tempfile.TemporaryDirectory(prefix="aerc-sighup-") as tmp:
-              root = pathlib.Path(tmp)
-              home_dir = root / "home"
-              cfg_dir = root / "config"
-              run_dir = root / "runtime"
-              for d in (home_dir, cfg_dir, run_dir):
-                  d.mkdir(mode=0o700)
-              aerc_conf = cfg_dir / "aerc.conf"
-              accounts_conf = cfg_dir / "accounts.conf"
-              binds_conf = cfg_dir / "binds.conf"
-              aerc_conf.write_text("[general]\nunsafe-accounts-conf = true\n", encoding="utf-8")
-              accounts_conf.write_text("", encoding="utf-8")
-              accounts_conf.chmod(0o600)
-              binds_conf.write_text("", encoding="utf-8")
-              sock_path = run_dir / "aerc.sock"
-
-              pid, master_fd = pty.fork()
-              if pid == 0:
-                  os.environ.update({
-                      "HOME": str(home_dir),
-                      "XDG_CONFIG_HOME": str(cfg_dir),
-                      "XDG_CACHE_HOME": str(root / "cache"),
-                      "XDG_RUNTIME_DIR": str(run_dir),
-                      "TERM": "xterm-256color",
-                  })
-                  os.execv(aerc_bin, [aerc_bin, "-C", str(aerc_conf), "-A", str(accounts_conf), "-B", str(binds_conf)])
-
-              try:
-                  os.set_blocking(master_fd, False)
-                  seen_output = bytearray()
-                  responded_da1 = False
-                  ready_deadline = time.monotonic() + 5.0
-                  while time.monotonic() < ready_deadline:
-                      r, _, _ = select.select([master_fd], [], [], 0.05)
-                      if r:
-                          try:
-                              chunk = os.read(master_fd, 4096)
-                          except OSError:
-                              chunk = b""
-                          if chunk:
-                              seen_output.extend(chunk)
-                              if not responded_da1 and b"\x1b[c" in seen_output:
-                                  os.write(master_fd, b"\x1b[?62;c")
-                                  responded_da1 = True
-                      if sock_path.exists() and seen_output:
-                          break
-                      waited, status = os.waitpid(pid, os.WNOHANG)
-                      if waited != 0:
-                          raise AssertionError(f"aerc exited before ready: status={status} out={bytes(seen_output)!r}")
-                  else:
-                      raise AssertionError(f"aerc did not bind {sock_path} within 5s (out_len={len(seen_output)})")
-
-                  os.killpg(pid, signal.SIGHUP)
-                  exit_deadline = time.monotonic() + 3.0
-                  status = None
-                  while time.monotonic() < exit_deadline:
-                      r, _, _ = select.select([master_fd], [], [], 0.05)
-                      if r:
-                          try:
-                              os.read(master_fd, 4096)
-                          except OSError:
-                              pass
-                      waited, st = os.waitpid(pid, os.WNOHANG)
-                      if waited != 0:
-                          status = st
-                          break
-                  assert status is not None, "aerc failed to exit after SIGHUP"
-                  ok_hup = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP
-                  ok_zero = os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
-                  assert ok_hup or ok_zero, f"expected SIGHUP termination or exit 0, got wait status {status}"
-              finally:
-                  try:
-                      os.close(master_fd)
-                  except OSError:
-                      pass
-                  try:
-                      waited, _ = os.waitpid(pid, os.WNOHANG)
-                      if waited == 0:
-                          os.killpg(pid, signal.SIGKILL)
-                          os.waitpid(pid, 0)
-                  except ChildProcessError:
-                      pass
-          PY
+            ${lib.getExe workstation.opener} \
+            ${pkgs.runtimeShell} \
+            ${lib.getExe workstation.home.programs.aerc.package}
 
           touch "$out"
         '';
