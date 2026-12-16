@@ -21,14 +21,26 @@ let
   ];
   # Set both baseline (Standard ETP) and strict (Strict ETP / Private Browsing)
   # granular override prefs so neither protection level drops the mitigation.
+  # On Linux, Firefox/Zen ships `browser.tabs.unloadOnLowMemory = false` and a
+  # 200 MiB `MemAvailable` threshold, which never reclaims idle tabs before low-RAM
+  # hosts (e.g. 6.5 GiB usable on Torvalds) stall on reclaim. Raising the MB
+  # threshold to 1280 MiB while keeping the 5% default protects Torvalds without
+  # triggering prematurely on higher-RAM workstations, and capping
+  # `dom.ipc.processCount.webIsolated` to 1 keeps Fission cross-site isolation
+  # intact while preventing duplicate same-origin content processes.
   # `defaultPref` keeps user `prefs.js` clean (no sticky entries if removed
   # later, and explicit `about:config` overrides still take precedence).
   # Feed via `extraPrefsFiles` rather than `extraPrefs`, because nixpkgs'
   # `wrapFirefox` writes `extraPrefs` through an unquoted bash heredoc that
   # would corrupt the escaped JSON string literals.
-  zenExtraPrefsFile = pkgs.writeText "zen-discord-prefs.cfg" ''
+  zenExtraPrefsFile = pkgs.writeText "zen-autoconfig-prefs.cfg" ''
     defaultPref("privacy.baselineFingerprintingProtection.granularOverrides", ${builtins.toJSON discordOuterSizeOverride});
     defaultPref("privacy.fingerprintingProtection.granularOverrides", ${builtins.toJSON discordOuterSizeOverride});
+    defaultPref("browser.tabs.unloadOnLowMemory", true);
+    defaultPref("browser.low_commit_space_threshold_mb", 1280);
+    defaultPref("browser.tabs.min_inactive_duration_before_unload", 300000);
+    defaultPref("dom.ipc.processCount.webIsolated", 1);
+    defaultPref("dom.ipc.processCount", 4);
   '';
   # `zen-browser-flake`'s package expression does not forward `wrapFirefox`
   # arguments, so AutoConfig prefs require re-wrapping `zenPackage.unwrapped`.

@@ -959,9 +959,12 @@ and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonligh
 Neumann, Torvalds, and Turing install Zen Browser through
 `roles/jungblee-workstation/browser-vault.nix`, which re-wraps
 `zenPackage.unwrapped` with its `firefoxVersion` (for nixpkgs' FFmpeg ABI
-check), injects `defaultPref` AutoConfig `+WindowOuterSize` overrides for
-`discord.com` so Zen's persistent vertical sidebar does not trigger Discord's
-DevTools logout heuristic, keeps `policies.json` empty (avoiding Firefox's
+check), injects `defaultPref` AutoConfig prefs for `discord.com`
+`+WindowOuterSize` (preventing Discord's DevTools logout heuristic with Zen's
+vertical sidebar) plus Linux low-memory tab unloading (`unloadOnLowMemory`,
+1280 MiB `MemAvailable` threshold, 5-minute idle minimum) and bounded content
+process counts (`dom.ipc.processCount.webIsolated = 1`,
+`dom.ipc.processCount = 4`), keeps `policies.json` empty (avoiding Firefox's
 "managed by your organization" banner), and pairs the same `mainProgram` across
 `1password/custom_allowed_browsers`, `xdg.mimeApps`, and Niri's `Mod+B` /
 `Mod+Shift+B` binds. `Mod+Shift+B` invokes Zen with an external URL so Niri can
