@@ -10,10 +10,10 @@ let
   noctalia = lib.getExe config.programs.noctalia.package;
   themeRuntimeScript = pkgs.writeText "theme-runtime.py" (builtins.readFile ./theme-runtime.py);
 
-  # Community downloads are asynchronous in Noctalia v5.7.0, and its ready
-  # callback triggers a non-forced reload that sameInputs deduplicates away
-  # after the initial pre-download render. Prepare mutable Bat/Fastfetch roots
-  # and request `noctalia msg templates-apply` when missing template.toml files
+  # Community downloads are asynchronous in Noctalia, and its ready callback
+  # triggers a non-forced reload that sameInputs deduplicates away after the
+  # initial pre-download render. Prepare mutable Bat/Fastfetch roots and
+  # request `noctalia msg templates-apply` when missing template.toml files
   # appear on a cold cache. Independent from shell startup: failure never blocks
   # Noctalia liveness.
   applyCommunityThemes = pkgs.writeShellApplication {

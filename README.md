@@ -1133,7 +1133,7 @@ change. Bat, Fastfetch, Lazygit, Obsidian, Yazi, and Zen have next-process or
 next-load semantics; an already-running consumer may still need its own reload
 or restart.
 
-Community metadata and template files arrive asynchronously in Noctalia v5.7.0,
+Community metadata and template files arrive asynchronously in Noctalia,
 whose ready callback can be deduplicated by `sameInputs` against the initial
 pre-download render. On a cold cache (or when Bat/Fastfetch roots are newly
 initialized), the independent `apply-noctalia-community-themes` worker waits up

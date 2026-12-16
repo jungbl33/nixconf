@@ -31,6 +31,11 @@ for (const name of candidates) {
   const mod = await import(pathToFileURL(path.join(directory, name)).href);
   for (const [exportName, value] of Object.entries(mod)) {
     if (typeof value !== "function" || value.length !== 0) continue;
+    // Only invoke exports whose body references the Connect config keys; Vite
+    // can bundle unrelated exports (such as async client-settings hydration)
+    // into the same chunk, and calling them can trigger unhandled rejections.
+    const fnSrc = Function.prototype.toString.call(value);
+    if (!REQUIRED_KEYS.every((key) => fnSrc.includes(key))) continue;
     let result;
     try {
       result = value();

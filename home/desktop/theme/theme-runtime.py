@@ -2,7 +2,7 @@
 """Best-effort Noctalia community-theme bootstrap worker.
 
 Prepares mutable Bat/Fastfetch roots expected by community hooks and works
-around Noctalia v5.7.0's cold-cache deduplication (where asynchronous community
+around Noctalia's cold-cache deduplication (where asynchronous community
 template downloads trigger a non-forced reload skipped by sameInputs) by
 invoking `noctalia msg templates-apply` when missing template.toml files appear.
 """
