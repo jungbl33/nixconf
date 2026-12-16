@@ -157,13 +157,20 @@ copy를 production T3 Project로 등록하지 않는다.
 
 2026-10-22의 명시적 Nixconf/T3 보완 요청은 이미 등록된 `nixconf` Project의
 저장소 조사·수정·가벼운 검증을 허용한다. 위 조건을 일반적으로 통과했다고
-해석하지 않고, 승인된 repository 작업의 제한 운영으로 취급한다. T3 0.1.1의
-app-owned 위임과 명시적 worktree 연결을 사용하되, canonical colocated jj
-working copy에서 T3 checkpoint/revert를 복구 수단으로 사용하지 않는다.
-별도 worktree는 선택된 commit에서 시작하는 Git checkout이며 jj workspace를
-자동으로 생성하지 않는다. 각 repository의 지침·서명 정책과 배포 승인 경계를
-유지한다. 실제 프로젝트 연결·setup·독립 검토·PR 감시 절차는 루트 README가
-소유하며, canonical SecondBrain raw Project의 gate는 그대로 남는다.
+해석하지 않고, 승인된 repository 작업의 제한 운영으로 취급한다. 각
+repository의 지침·서명 정책과 배포 승인 경계를 유지하며, 실제 프로젝트
+연결·setup·독립 검토·PR 감시 절차는 루트 README가 소유하고 canonical
+SecondBrain raw Project의 gate는 그대로 남는다.
+
+2026-12-16부터 별도 checkout이 필요한 작업은 T3가 생성하는 plain Git worktree
+(`delegate_task`의 `isolation: "worktree"` 등) 대신 `jj workspace add`로 만든
+colocated jj workspace를 `t3_thread_launch`의 `existing_worktree`로 연결한다.
+`jj 0.48+`의 colocated 저장소에서는 `jj workspace add`가 대응하는 Git
+worktree도 함께 등록하므로, 모든 스레드가 하나의 jj topic·이력 모델 위에서
+동작할 수 있다. 작업이 끝나면 `jj workspace remove`로 정리하며, 여러 workspace가
+하나의 operation log를 공유하므로 다른 스레드의 작업을 건드리지 않도록 개별
+변경의 되돌리기는 `jj abandon`·`jj rebase`로 처리한다(T3 checkpoint/revert와
+전역 `jj undo`·`jj op restore`는 공유 상태를 함께 되감으므로 쓰지 않는다).
 
 #### Canonical SecondBrain Project
 

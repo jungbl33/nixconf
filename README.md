@@ -655,21 +655,32 @@ must render, then check the preview before publishing it.
    roles. Discover models/options with `orchestrator_capabilities`; additional
    provider installations are not needed. Preserve selected model options in
    `delegate_task.target.options`, including inherited options when applicable.
-3. When requesting child work in a separate checkout, use `delegate_task` with
-   `isolation: "worktree"` and retain its `taskId`. Each independent review
-   round is a new delegation with prior findings and responses included. Use
-   `t3_thread_launch` with an explicit `workspaceStrategy` only for a requested
-   separate top-level conversation. `create_threads` shares the caller's
-   checkout. A shell `cd` or `git worktree add` does not bind a T3 thread to a
-   workspace. Reuse an existing checkout through `existing_worktree` when that
-   is the intended workspace.
-4. A new worktree starts from a commit, not uncommitted parent edits. In this
-   colocated repository, inspect `jj status` and select the intended committed
-   base first. T3's worktrees are Git checkouts, not automatically jj workspaces.
-   Keep the existing jj bookmark, sign-on-push and forwarded-agent policy;
-   do not use T3 checkpoint/revert as jj recovery or disable signing when a
-   push fails. Inspect the agent with `SSH_AUTH_SOCK=~/.ssh/auth_sock ssh-add -l`
-   from Bash and restore the workstation's forwarded agent if needed.
+3. Keep repository work on `jj` across every checkout so threads share one
+   topic and history model. Read-only review and non-conflicting checks can run
+   in the caller's checkout (`delegate_task` with `isolation: "shared"`,
+   retaining its `taskId`, or `create_threads`), with each independent review
+   round as a new delegation carrying prior findings and responses. When
+   concurrent writers need a separate checkout, create a `jj` workspace
+   (`jj workspace add <path> -r <base>`) — in colocated repositories this also
+   creates the corresponding Git worktree (`jj 0.48+` default) — and attach a
+   thread via `t3_thread_launch` with
+   `workspaceStrategy: { type: "existing_worktree", worktreePath: "<path>" }`,
+   removing it with `jj workspace remove <name>` when done. T3's own
+   new-worktree options (`delegate_task` `isolation: "worktree"` or
+   `workspaceStrategy.type: "worktree"`) create plain Git worktrees where `jj`
+   does not run, and a shell `cd` or `git worktree add` does not bind a T3
+   thread to a workspace, so those paths are not used here.
+4. `jj workspace add` starts from the `-r <base>` revision you choose (or the
+   closest immutable ancestor of `@` if `-r` is omitted) rather than carrying
+   the parent workspace's working copy, so inspect `jj status` and pick the
+   intended base first. Because all `jj` workspaces share one operation log,
+   take back a single change with `jj abandon` or `jj rebase` so other threads'
+   work stays intact; T3 checkpoint/revert and global `jj undo` or
+   `jj op restore` can overwrite changes across sibling workspaces. Keep the
+   repository's `jj` bookmark, sign-on-push, and forwarded-agent workflow
+   intact: when push signing cannot reach the key, inspect
+   `SSH_AUTH_SOCK=~/.ssh/auth_sock ssh-add -l` from Bash and restore the
+   workstation's forwarded agent instead of bypassing signing.
 5. Bind project setup to the project, using **Settings → Project → Actions**
    and the worktree-creation trigger (`runOnWorktreeCreate`). Nix supplies the
    service's Git, jj, gh, Nix, Bash, Python, direnv and mise; language versions,
