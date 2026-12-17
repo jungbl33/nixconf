@@ -75,6 +75,19 @@ in
             "roots(trunk()..) & mutable()"
             "--simplify-parents"
           ];
+          # Sign unsigned local main commits before pushing main. When a local
+          # main commit was already uploaded unsigned under an integration
+          # bookmark on the same remote, bare `jj git push -b main` skips
+          # sign-on-push because the object already exists on origin.
+          push-main = [
+            "util"
+            "exec"
+            "--"
+            "sh"
+            "-c"
+            ''jj sign -r 'main@origin..main & ~signed() & mine()' && jj git push --bookmark main "$@"''
+            "jj-push-main"
+          ];
         };
 
         # Sign every unsigned outgoing commit on main/master/trunk plus any

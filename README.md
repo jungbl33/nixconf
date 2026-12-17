@@ -361,7 +361,9 @@ to sign unsigned outgoing mutable commits on primary branches (`main`, `master`,
 `signing.behavior = "drop"` for local edits and avoiding re-signing deep
 unmerged topic stacks on push. The
 [upstream migration](https://github.com/jj-vcs/jj/blob/v0.47.1/CHANGELOG.md)
-defines the revset form introduced in jj 0.47.1.
+defines the revset form introduced in jj 0.47.1. When publishing `main` after
+an unsigned integration bookmark already uploaded those ancestors to `origin`,
+run `jj push-main` so `main@origin..main` is signed before `main` moves.
 
 Every graphical workstation declares `ssh orion` as `jungblee@91.200.242.43`
 with agent forwarding.
@@ -677,10 +679,14 @@ must render, then check the preview before publishing it.
    take back a single change with `jj abandon` or `jj rebase` so other threads'
    work stays intact; T3 checkpoint/revert and global `jj undo` or
    `jj op restore` can overwrite changes across sibling workspaces. Keep the
-   repository's `jj` bookmark, sign-on-push, and forwarded-agent workflow
-   intact: when push signing cannot reach the key, inspect
-   `SSH_AUTH_SOCK=~/.ssh/auth_sock ssh-add -l` from Bash and restore the
-   workstation's forwarded agent instead of bypassing signing.
+   repository's `jj` bookmark, sign-on-push, and forwarded-agent workflow intact
+   for `main`: when publishing `main`, inspect
+   `SSH_AUTH_SOCK=~/.ssh/auth_sock ssh-add -l` from Bash, restore the
+   workstation's forwarded agent, and run `jj push-main` rather than weakening
+   configured signing policy. An Orion agent pushing only a non-`main`
+   integration bookmark over HTTPS without the forwarded agent passes a
+   one-command `--config 'revsets.git-sign-on-push=none()'` override for that
+   bookmark alone.
 5. Bind project setup to the project, using **Settings → Project → Actions**
    and the worktree-creation trigger (`runOnWorktreeCreate`). Nix supplies the
    service's Git, jj, gh, Nix, Bash, Python, direnv and mise; language versions,
