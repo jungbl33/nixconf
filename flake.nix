@@ -1,5 +1,5 @@
 {
-  description = "Explicit NixOS configurations for Orion, Torvalds, Turing, and Neumann";
+  description = "Explicit NixOS configurations for Orion, Vega, Torvalds, Turing, and Neumann";
 
   # Client cache hints for this checkout. Jungblee's user capsule grants Nix
   # administrator authority, so nh can use newly declared URLs/keys before
@@ -167,6 +167,11 @@
         ];
       };
 
+      vega = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [ ./hosts/vega ];
+      };
+
       torvalds = nixpkgs.lib.nixosSystem {
         inherit system;
         modules = [
@@ -232,12 +237,14 @@
           orion
           torvalds
           turing
+          vega
           ;
       };
 
       packages.${system} = {
         agenix = agenix.packages.${system}.default;
         bootvine = pkgs.bootvine;
+        vega-bootstrap-disk = import ./hosts/vega/bootstrap-disk.nix { inherit pkgs; };
       };
 
       checks.${system} =
@@ -248,6 +255,7 @@
             neumann
             torvalds
             turing
+            vega
             ;
         })
         // {
