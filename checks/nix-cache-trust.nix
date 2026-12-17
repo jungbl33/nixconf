@@ -4,6 +4,7 @@
   neumann,
   torvalds,
   turing,
+  vega,
 }:
 let
   inherit (pkgs) lib;
@@ -12,6 +13,7 @@ let
     neumann
     torvalds
     turing
+    vega
   ];
   flakeNixConfig = (import ../flake.nix).nixConfig;
   sortedUnique = xs: lib.sort builtins.lessThan (lib.unique xs);

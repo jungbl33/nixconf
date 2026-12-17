@@ -4,6 +4,7 @@
   neumann,
   torvalds,
   turing,
+  vega,
 }:
 let
   lib = pkgs.lib;
@@ -53,7 +54,8 @@ in
 // (import ./tailscale-https.nix fleetArgs)
 // {
   t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
-  nix-cache-trust = import ./nix-cache-trust.nix fleetHosts;
+  nix-cache-trust = import ./nix-cache-trust.nix (fleetHosts // { inherit vega; });
+  vega-contract = import ./vega.nix { inherit lib pkgs vega; };
   inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };
   package-search = import ./package-search.nix fleetArgs;
   project-shell = import ./project-shell.nix fleetArgs;
@@ -70,4 +72,5 @@ in
   neumann = neumann.config.system.build.toplevel;
   torvalds = torvalds.config.system.build.toplevel;
   turing = turing.config.system.build.toplevel;
+  vega = vega.config.system.build.toplevel;
 }
