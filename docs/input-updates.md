@@ -97,6 +97,10 @@ input and runtime changes, cache or manual installer gaps, the revisions kept,
 checks run, and any material areas still unverified. Distinguish static and
 fixture evidence from results that require a GUI, account, VM, or restart.
 
-The scheduled task can update local commits and bookmarks. Publishing and
-system activation require separate authorization. Keep `stateVersion`,
-credentials, and provider enrollment under their existing ownership.
+The scheduled task can update local commits and bookmarks and, once verified
+checks pass, publish the personal integration bookmark `push-mlnyurqqulwu`
+unsigned over HTTPS (`jj git push --bookmark push-mlnyurqqulwu --config
+'revsets.git-sign-on-push=none()'`). Publishing `main` (signed via
+`jj push-main`) and all system activation (`nh os switch` / Home Manager) remain
+human-owned. Keep `stateVersion`, credentials, and provider enrollment under
+their existing ownership.

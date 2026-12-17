@@ -68,16 +68,31 @@ needed by the current selection.
 
 ## Publish the personal composition
 
-Publish the existing merge itself, subject to the configured signing policy:
+Publish the existing merge bookmark `push-mlnyurqqulwu` as the shared reference
+for all personal environments. Reuse the same change ID (`mlnyurqqulwu`) each
+time to update that bookmark. On another machine, fetch it and start from an
+empty child of `push-mlnyurqqulwu@origin`.
 
-```sh
-jj git push -c ml
-```
+- **From Orion without the user's forwarded 1Password SSH agent:** Orion's
+  `origin` remote uses HTTPS (`https://github.com/jungbl33/nixconf.git`) via
+  `gh auth git-credential`. Agents may push **only** the temporary integration
+  bookmark `push-mlnyurqqulwu` unsigned with a one-command override:
 
-The generated bookmark `push-mlnyurqqulwu` is the shared reference for all
-personal environments. Reuse the same change ID each time to update that
-bookmark. On another machine, fetch it and start from an empty child of
-`push-mlnyurqqulwu@origin`.
+  ```sh
+  jj git push --bookmark push-mlnyurqqulwu --config 'revsets.git-sign-on-push=none()'
+  ```
+
+- **Publishing `main` (human-only, always signed):** Keep `revsets.git-sign-on-push`
+  strict and never push `main` from an unattended agent. Because `jj git push`
+  only evaluates `git-sign-on-push` against commits not yet reachable from any
+  remote bookmark on `origin`, a local `main` commit that already rode along on
+  an unsigned `push-mlnyurqqulwu` push is skipped by bare
+  `jj git push --bookmark main`. Publish `main` with `jj push-main` (from a
+  session with the 1Password SSH agent) so `main@origin..main` is signed before
+  `main` advances.
+- **System activation (`nh os switch`):** Remains human-owned on every host;
+  pushing `push-mlnyurqqulwu` only delivers the verified composition so
+  workstations can fetch and switch without an extra Orion SSH push step.
 
 ## Adopt, remove, and apply
 
