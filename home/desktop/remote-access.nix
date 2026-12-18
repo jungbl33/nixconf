@@ -123,6 +123,11 @@ in
       User = "jungblee";
       ForwardAgent = true;
     };
+
+    settings.vega = {
+      HostName = "vega";
+      User = "jungblee";
+    };
   };
 
   home.packages = [
