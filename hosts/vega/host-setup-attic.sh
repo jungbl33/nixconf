@@ -136,7 +136,7 @@ systemctl start atticd.service
 
 ready=0
 for _ in $(seq 1 30); do
-  if curl -sS --max-time 2 -o /dev/null "$local_endpoint/"; then
+  if curl -s --max-time 2 -o /dev/null "$local_endpoint/"; then
     ready=1
     break
   fi
@@ -151,13 +151,15 @@ fi
 tmp_xdg="$(mktemp -d /tmp/host-setup-attic.XXXXXX)"
 
 bootstrap_token="$(
-  atticd-atticadm make-token \
+  cd / && atticd-atticadm make-token \
     --sub "host-setup-attic" \
     --validity "15m" \
     --create-cache "$cache_name" \
     --configure-cache "$cache_name" \
+    --configure-cache-retention "$cache_name" \
     --pull "$cache_name" \
-    --push "$cache_name"
+    --push "$cache_name" \
+    | tr -d '\r\n'
 )"
 
 XDG_CONFIG_HOME="$tmp_xdg" attic login vega "$local_endpoint" "$bootstrap_token" >/dev/null
@@ -176,8 +178,13 @@ else
     --upstream-cache-key-name "noctalia.cachix.org-1"
 fi
 
-cache_info="$(XDG_CONFIG_HOME="$tmp_xdg" attic cache info "vega:$cache_name")"
-pubkey="$(printf '%s\n' "$cache_info" | sed -n 's/^[[:space:]]*Public Key:[[:space:]]*//p' | head -n 1)"
+cache_info="$(XDG_CONFIG_HOME="$tmp_xdg" attic cache info "vega:$cache_name" 2>&1)"
+pubkey="$(
+  printf '%s\n' "$cache_info" \
+    | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' \
+    | sed -n 's/^[[:space:]]*Public Key:[[:space:]]*//p' \
+    | head -n 1
+)"
 if [[ -z "$pubkey" ]]; then
   printf 'host-setup-attic: failed to extract Public Key from attic cache info\n' >&2
   printf '%s\n' "$cache_info" >&2
@@ -189,11 +196,12 @@ chmod 0644 "$pubkey_file"
 
 if [[ ! -s "$builder_cfg" || "$rotate_token" == "true" ]]; then
   builder_token="$(
-    atticd-atticadm make-token \
+    cd / && atticd-atticadm make-token \
       --sub "vega-morning-build" \
       --validity "5y" \
       --pull "$cache_name" \
-      --push "$cache_name"
+      --push "$cache_name" \
+      | tr -d '\r\n'
   )"
   XDG_CONFIG_HOME="$builder_xdg" attic login vega "$local_endpoint" "$builder_token" >/dev/null
   chmod 0600 "$builder_cfg"

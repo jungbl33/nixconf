@@ -32,15 +32,23 @@ in
       "nix-command"
       "flakes"
     ];
-    # Default agent cache for all clients. The named operator's additional
-    # daemon rights belong to the user capsule; other users need this allowlist.
-    extra-substituters = [ "https://cache.numtide.com" ];
+    # Default fleet caches (Numtide + Vega's Tailscale-only Attic cache).
+    # The named operator's additional daemon rights belong to the user capsule;
+    # other users need this allowlist.
+    extra-substituters = [
+      "https://cache.numtide.com"
+      "http://vega:8080/nixconf"
+    ];
     extra-trusted-public-keys = [
       "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
+      "nixconf:QZRVz1HIm8dzeD/vKaA60Y6aQJDy+M+8Md+yeY8f0kI="
     ];
     require-sigs = true;
     show-trace = true;
-    trusted-substituters = [ "https://cache.numtide.com" ];
+    trusted-substituters = [
+      "https://cache.numtide.com"
+      "http://vega:8080/nixconf"
+    ];
     # A colocated Jujutsu repository routinely makes Git report a dirty tree.
     warn-dirty = false;
   };
