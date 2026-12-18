@@ -10,6 +10,28 @@ let
   routeGateways = map (r: {
     inherit (r) Gateway GatewayOnLink;
   }) wan.routes;
+  tailscaleIf = cfg.services.tailscale.interfaceName;
+  atticSvc = cfg.systemd.services.atticd;
+  morningSvc = cfg.systemd.services.vega-morning-build;
+  morningTimer = cfg.systemd.timers.vega-morning-build;
+  findSysPkg =
+    name:
+    lib.findFirst (
+      pkg: (pkg ? pname || pkg ? name) && lib.getName pkg == name
+    ) null cfg.environment.systemPackages;
+  hostSetupPkg = findSysPkg "host-setup";
+  hostSetupTailscale = findSysPkg "host-setup-tailscale";
+  hostSetupAttic = findSysPkg "host-setup-attic";
+  hostSetupMorning = findSysPkg "host-setup-morning-builder";
+  vegaHostSetupBin = pkgs.symlinkJoin {
+    name = "vega-host-setup-bin";
+    paths = [
+      hostSetupPkg
+      hostSetupTailscale
+      hostSetupAttic
+      hostSetupMorning
+    ];
+  };
 in
 assert lib.assertMsg (lib.all (
   entry: entry.assertion
@@ -59,14 +81,245 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   cfg.services.tailscale.enable
   && cfg.networking.firewall.enable
-  && !(builtins.elem cfg.services.tailscale.interfaceName cfg.networking.firewall.trustedInterfaces)
+  && !(builtins.elem tailscaleIf cfg.networking.firewall.trustedInterfaces)
 ) "Vega must run Tailscale with firewall enabled and tailscale0 untrusted.";
 assert lib.assertMsg (
+  cfg.services.atticd.enable
+  && cfg.services.atticd.settings.storage.type == "local"
+  && cfg.services.atticd.settings.storage.path == "/srv/attic/storage"
+  && atticSvc.serviceConfig.DynamicUser == false
+  && atticSvc.unitConfig.ConditionPathExists == "/var/lib/atticd-secrets/atticd.env"
+  && builtins.elem "/srv" atticSvc.unitConfig.RequiresMountsFor
+  && !(builtins.elem 8080 cfg.networking.firewall.allowedTCPPorts)
+  && builtins.elem 8080 (cfg.networking.firewall.interfaces.${tailscaleIf}.allowedTCPPorts or [ ])
+) "Vega Attic must store chunks on /srv/attic/storage and open port 8080 strictly on tailscale0.";
+assert lib.assertMsg (
+  morningTimer.timerConfig.OnCalendar == "*-*-* 04:30:00"
+  && morningTimer.timerConfig.Persistent == false
+  && morningSvc.unitConfig.ConditionPathExists == "/var/lib/vega-morning-build/xdg/attic/config.toml"
+  && builtins.elem "https://noctalia.cachix.org" cfg.nix.settings.extra-substituters
+  && hostSetupAttic != null
+  && hostSetupMorning != null
+) "Vega morning builder timer, guards, cache trust, and host-setup helpers must be wired.";
+assert lib.assertMsg (
   !(vega.options ? home-manager)
-) "Vega Phase 1 must stay decoupled from Home Manager and workstation AI CLIs.";
+) "Vega Phase 1/2 must stay decoupled from Home Manager and workstation AI CLIs.";
 pkgs.runCommand "vega-contract" { } ''
   test -f ${bootstrapDisk}
   test -x ${bootstrapDisk}
   ${pkgs.bash}/bin/bash -n ${bootstrapDisk}
+
+  # Verify host-setup discovery and flag guardrails for Vega's setup commands.
+  export HOME="$TMPDIR/vega-home"
+  mkdir -p "$HOME"
+  list_out="$(PATH="${vegaHostSetupBin}/bin" host-setup)"
+  for cmd in host-setup-tailscale host-setup-attic host-setup-morning-builder; do
+    row="$(${pkgs.gnugrep}/bin/grep -E "^[[:space:]]*$cmd[[:space:]]+[^[:space:]].*$" <<<"$list_out")"
+    if ${pkgs.gnugrep}/bin/grep -qF "(no description)" <<<"$row"; then
+      echo "vega: missing # host-setup description for $cmd" >&2
+      exit 1
+    fi
+    PATH="${vegaHostSetupBin}/bin" "$cmd" --help >/dev/null
+    rc=0
+    PATH="${vegaHostSetupBin}/bin" "$cmd" --bogus-flag >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -ne 2 ]; then
+      echo "vega: $cmd --bogus-flag exited $rc (expected 2)" >&2
+      exit 1
+    fi
+  done
+  rc=0
+  PATH="${vegaHostSetupBin}/bin" host-setup-attic --status --rotate-builder-token >/dev/null 2>&1 || rc=$?
+  test "$rc" -eq 2
+
+  # Exercise vega-morning-build orchestration, cache-split grimoire offload, and fallbacks.
+  ${lib.getExe pkgs.python3} - \
+    ${../hosts/vega/morning-build.py} \
+    ${lib.escapeShellArg pkgs.runtimeShell} <<'PY'
+  import json
+  import os
+  from pathlib import Path
+  import shlex
+  import subprocess
+  import sys
+  import tempfile
+
+  script = sys.argv[1]
+  runtime_shell = sys.argv[2]
+
+  with tempfile.TemporaryDirectory() as tmp:
+      work = Path(tmp)
+      stubs = work / "stubs"
+      stubs.mkdir()
+      log_file = work / "events.jsonl"
+
+      git_stub = stubs / "git"
+      git_stub.write_text(
+          f"#!{runtime_shell}\n"
+          f'{sys.executable} - "$0" "$@" <<\'EOF\'\n'
+          'import json, os, pathlib, sys\n'
+          'argv = sys.argv[2:]\n'
+          'with open(os.environ["VMB_LOG"], "a") as fh:\n'
+          '    fh.write(json.dumps({"cmd": "git", "argv": argv}) + "\\n")\n'
+          'if argv[0] == "clone":\n'
+          '    repo = pathlib.Path(argv[-1])\n'
+          '    (repo / ".git").mkdir(parents=True, exist_ok=True)\n'
+          'elif len(argv) >= 4 and argv[2] == "rev-parse":\n'
+          '    print(os.environ.get("VMB_COMMIT", "deadbeef1234567890"))\n'
+          'EOF\n'
+      )
+      git_stub.chmod(0o700)
+
+      ssh_stub = stubs / "ssh"
+      ssh_stub.write_text(
+          f"#!{runtime_shell}\n"
+          f'{sys.executable} - "$0" "$@" <<\'EOF\'\n'
+          'import json, os, sys\n'
+          'argv = sys.argv[2:]\n'
+          'with open(os.environ["VMB_LOG"], "a") as fh:\n'
+          '    fh.write(json.dumps({"cmd": "ssh", "argv": argv}) + "\\n")\n'
+          'if "-M" in argv:\n'
+          '    sys.exit(int(os.environ.get("VMB_SSH_OPEN_RC", "0")))\n'
+          'if "-O" in argv:\n'
+          '    sys.exit(0)\n'
+          'if int(os.environ.get("VMB_REMOTE_RC", "0")) != 0:\n'
+          '    sys.exit(int(os.environ["VMB_REMOTE_RC"]))\n'
+          'print("/nix/store/out-niri")\n'
+          'print("/nix/store/out-aerc")\n'
+          'EOF\n'
+      )
+      ssh_stub.chmod(0o700)
+
+      nix_stub = stubs / "nix"
+      nix_stub.write_text(
+          f"#!{runtime_shell}\n"
+          f'{sys.executable} - "$0" "$@" <<\'EOF\'\n'
+          'import json, os, pathlib, sys\n'
+          'argv = sys.argv[2:]\n'
+          'with open(os.environ["VMB_LOG"], "a") as fh:\n'
+          '    fh.write(json.dumps({"cmd": "nix", "argv": argv, "sshopts": os.environ.get("NIX_SSHOPTS", "")}) + "\\n")\n'
+          'if argv[:2] == ["eval", "--json"]:\n'
+          '    print(json.dumps(["orion", "torvalds"]))\n'
+          'elif argv[0] == "build" and "--dry-run" in argv and "--json" in argv:\n'
+          '    target = argv[-1]\n'
+          '    if "torvalds" in target:\n'
+          '        sys.stderr.write(\n'
+          '            "these 5 derivations will be built:\\n"\n'
+          '            "  /nix/store/111-niri.drv\\n"\n'
+          '            "  /nix/store/222-aerc.drv\\n"\n'
+          '            "  /nix/store/333-needs-noctalia.drv\\n"\n'
+          '            "  /nix/store/444-etc.drv\\n"\n'
+          '            "  /nix/store/555-src.drv\\n"\n'
+          '            "these 1 paths will be fetched:\\n"\n'
+          '            "  /nix/store/zzz-noctalia\\n"\n'
+          '        )\n'
+          '        print(json.dumps([{"drvPath": "/nix/store/444-etc.drv", "outputs": {"out": "/nix/store/out-torvalds"}}]))\n'
+          '    else:\n'
+          '        print(json.dumps([{"drvPath": "/nix/store/000-orion.drv", "outputs": {"out": "/nix/store/out-orion"}}]))\n'
+          'elif argv[0] == "derivation" and argv[1] == "show":\n'
+          '    print(json.dumps({\n'
+          '        "version": 4,\n'
+          '        "derivations": {\n'
+          '            "111-niri.drv": {"outputs": {"out": {}}, "env": {"stdenv": "/nix/store/stdenv", "name": "niri"}},\n'
+          '            "222-aerc.drv": {"outputs": {"out": {}}, "env": {"out": "/nix/store/out-aerc"}, "structuredAttrs": {"stdenv": "/nix/store/stdenv", "name": "aerc"}},\n'
+          '            "333-needs-noctalia.drv": {"outputs": {"out": {}}, "env": {"stdenv": "/nix/store/stdenv", "name": "needs-noctalia"}},\n'
+          '            "444-etc.drv": {"outputs": {"out": {}}, "env": {"stdenv": "/nix/store/stdenv", "preferLocalBuild": "1", "buildCommand": "true"}},\n'
+          '            "555-src.drv": {"outputs": {"out": {"hash": "abc"}}, "env": {"stdenv": "/nix/store/stdenv"}},\n'
+          '        },\n'
+          '    }))\n'
+          'elif argv[0] == "build" and "--dry-run" in argv and "https://cache.nixos.org" in argv:\n'
+          '    target = argv[-1]\n'
+          '    if "333-needs-noctalia.drv" in target:\n'
+          '        sys.stderr.write(\n'
+          '            "these 2 derivations will be built:\\n"\n'
+          '            "  /nix/store/333-needs-noctalia.drv\\n"\n'
+          '            "  /nix/store/999-quickshell-from-noctalia.drv\\n"\n'
+          '        )\n'
+          '    else:\n'
+          '        sys.stderr.write(f"these 1 derivations will be built:\\n  {target.split(\x27^\x27)[0]}\\n")\n'
+          'elif argv[0] == "build" and "--out-link" in argv:\n'
+          '    out_link = pathlib.Path(argv[argv.index("--out-link") + 1])\n'
+          '    out_link.symlink_to("/nix/store/out-built")\n'
+          'EOF\n'
+      )
+      nix_stub.chmod(0o700)
+
+      attic_stub = stubs / "attic"
+      attic_stub.write_text(
+          f"#!{runtime_shell}\n"
+          f'{sys.executable} - "$0" "$@" <<\'EOF\'\n'
+          'import json, os, sys\n'
+          'with open(os.environ["VMB_LOG"], "a") as fh:\n'
+          '    fh.write(json.dumps({"cmd": "attic", "argv": sys.argv[2:]}) + "\\n")\n'
+          'EOF\n'
+      )
+      attic_stub.chmod(0o700)
+
+      def run_case(name, extra_args=None, extra_env=None, state=None):
+          log_file.unlink(missing_ok=True)
+          st = state or (work / f"state-{name}")
+          st.mkdir(parents=True, exist_ok=True)
+          key = st / "grimoire_ed25519"
+          if not key.exists():
+              key.write_text("dummy-key\n")
+          (st / "cache-pubkey").write_text("nixconf:TESTKEY==\n")
+          env = {
+              **os.environ,
+              "HOME": str(st / "home"),
+              "PATH": f"{stubs}:{os.environ['PATH']}",
+              "VMB_LOG": str(log_file),
+              **(extra_env or {}),
+          }
+          cmd = [
+              sys.executable, script,
+              "--state-dir", str(st),
+              "--grimoire-key", str(key),
+              *(extra_args or []),
+          ]
+          res = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=15)
+          events = [json.loads(line) for line in log_file.read_text().splitlines()] if log_file.exists() else []
+          return res, events, st
+
+      # 1. Cache-split offload: ONLY niri & aerc go to grimoire (not preferLocalBuild, FOD,
+      #    or needs-noctalia which would pull uncached quickshell); UDSRemoteStore enforces cores/jobs;
+      #    Attic push + GC + commit marker succeed.
+      res, events, st = run_case("split")
+      assert res.returncode == 0, (res.stderr, events)
+      uploads = [e for e in events if e["cmd"] == "nix" and e["argv"][:2] == ["copy", "--derivation"]]
+      assert len(uploads) == 1, uploads
+      assert uploads[0]["argv"][4:] == ["/nix/store/111-niri.drv", "/nix/store/222-aerc.drv"], uploads
+      assert "ForwardAgent=no" in uploads[0]["sshopts"], uploads[0]
+      remote_builds = [e for e in events if e["cmd"] == "ssh" and "-M" not in e["argv"] and "-O" not in e["argv"]]
+      assert len(remote_builds) == 1, remote_builds
+      remote_cmd = shlex.split(remote_builds[0]["argv"][-1])
+      assert remote_cmd == [
+          "nix", "--extra-experimental-features", "nix-command", "build",
+          "--no-link", "--print-out-paths", "--cores", "12", "--max-jobs", "4", "--keep-going",
+          "/nix/store/111-niri.drv^*", "/nix/store/222-aerc.drv^*",
+      ], remote_cmd
+      copies_back = [e for e in events if e["cmd"] == "nix" and e["argv"][:3] == ["copy", "--no-check-sigs", "--substitute-on-destination"]]
+      assert len(copies_back) == 1, copies_back
+      pushes = [e for e in events if e["cmd"] == "attic" and e["argv"][:2] == ["push", "vega:nixconf"]]
+      assert len(pushes) == 2, pushes
+      gcs = [e for e in events if e["cmd"] == "nix" and e["argv"] == ["store", "gc"]]
+      assert len(gcs) == 1, gcs
+      assert (st / "last-built-commit").read_text().strip() == "deadbeef1234567890"
+
+      # 2. Re-running on same commit skips builds cleanly.
+      res, events, _ = run_case("skip", state=st)
+      assert res.returncode == 0, res.stderr
+      assert not any(e["cmd"] in ("nix", "attic", "ssh") for e in events), events
+
+      # 3. Offline grimoire falls back cleanly to local Vega build + Attic push.
+      res, events, _ = run_case("offline", extra_env={"VMB_SSH_OPEN_RC": "255"})
+      assert res.returncode == 0, res.stderr
+      assert not any(e["cmd"] == "nix" and e["argv"][:2] == ["copy", "--derivation"] for e in events), events
+      assert len([e for e in events if e["cmd"] == "attic" and e["argv"][0] == "push"]) == 2, events
+
+      # 4. Mid-build grimoire failure falls back cleanly to local Vega build + Attic push.
+      res, events, _ = run_case("midfail", extra_env={"VMB_REMOTE_RC": "1"})
+      assert res.returncode == 0, res.stderr
+      assert len([e for e in events if e["cmd"] == "attic" and e["argv"][0] == "push"]) == 2, events
+      assert any(e["cmd"] == "ssh" and "-O" in e["argv"] for e in events), events
+  PY
   touch "$out"
 ''

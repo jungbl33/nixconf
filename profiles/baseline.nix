@@ -17,6 +17,7 @@ in
   # one of those decisions or gives it a different lifecycle owner.
   environment.systemPackages = [
     hostSetup
+    pkgs.attic-client
     pkgs.git
     pkgs.vim
     pkgs.nix-inspect

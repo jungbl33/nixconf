@@ -10,6 +10,8 @@ in
   imports = [
     ./hardware.nix
     ./memory.nix
+    ./attic.nix
+    ./morning-build.nix
     ../../profiles/baseline.nix
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
@@ -82,6 +84,12 @@ in
   nix.settings = {
     trusted-users = [ "jungblee" ];
     auto-optimise-store = true;
+    # Morning all-host builds assemble workstation closures on Vega, so Vega
+    # must trust noctalia.cachix.org alongside cache.numtide.com from baseline.
+    extra-substituters = [ "https://noctalia.cachix.org" ];
+    extra-trusted-public-keys = [
+      "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
+    ];
   };
 
   # Vega's OS disk (/dev/vda) is 60 GB; keep GC bounded like Orion while /srv
