@@ -53,6 +53,7 @@ in
 // (import ./tailscale-https.nix fleetArgs)
 // {
   t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
+  grimoire-contract = import ./grimoire.nix fleetArgs;
   nix-cache-trust = import ./nix-cache-trust.nix fleetHosts;
   inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };
   package-search = import ./package-search.nix fleetArgs;
