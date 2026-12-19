@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Best-effort Noctalia community-theme bootstrap worker.
 
-Prepares mutable Bat/Fastfetch roots expected by community hooks and works
-around Noctalia's cold-cache deduplication (where asynchronous community
-template downloads trigger a non-forced reload skipped by sameInputs) by
-invoking `noctalia msg templates-apply` when missing template.toml files appear.
+Prepares mutable Bat/Fastfetch roots expected by community hooks and requests
+`noctalia msg templates-apply` when newly initialized roots or cold-cache
+template.toml manifests appear (kept as a fallback alongside upstream
+communityCacheStates tracking until clean-profile workstation verification).
 """
 
 from __future__ import annotations

@@ -1156,13 +1156,14 @@ change. Bat, Fastfetch, Lazygit, Obsidian, Yazi, and Zen have next-process or
 next-load semantics; an already-running consumer may still need its own reload
 or restart.
 
-Community metadata and template files arrive asynchronously in Noctalia,
-whose ready callback can be deduplicated by `sameInputs` against the initial
-pre-download render. On a cold cache (or when Bat/Fastfetch roots are newly
-initialized), the independent `apply-noctalia-community-themes` worker waits up
-to 90 seconds for selected `$XDG_STATE_HOME/noctalia/community-templates/<id>/template.toml`
-manifests to appear and calls `noctalia msg templates-apply` as new IDs become
-ready (exiting immediately on a warm cache). Normal palette changes use
+Community metadata and template files arrive asynchronously in Noctalia.
+Noctalia now tracks `communityCacheStates` in its template deduplication check,
+while the independent `apply-noctalia-community-themes` worker still initializes
+missing Bat/Fastfetch roots and waits up to 90 seconds on a cold cache for
+selected `$XDG_STATE_HOME/noctalia/community-templates/<id>/template.toml`
+manifests to appear, calling `noctalia msg templates-apply` as new IDs become
+ready (exiting immediately on a warm cache) until clean-profile workstation
+verification confirms the cold-cache watcher can be retired. Normal palette changes use
 Noctalia's hot-reload path afterwards, with `nix_gtk_apply` (`hook_async = false`)
 synchronizing `adw-gtk3`/`adw-gtk3-dark` for the exact rendered generation mode
 while Noctalia's built-in `sync_color_scheme` owns `color-scheme`. If the catalog
