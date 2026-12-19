@@ -55,9 +55,18 @@ in
         type = "local";
         path = "/srv/attic/storage";
       };
+      # /srv sits on a 2 TB rotational storage disk (high capacity, low random
+      # IOPS). Disabling 64 KiB micro-chunking avoids tens of thousands of tiny
+      # chunk files per closure (~5% dedup) while keeping whole-NAR zstd fast.
+      chunking = {
+        nar-size-threshold = 0;
+        min-size = 16384;
+        avg-size = 65536;
+        max-size = 262144;
+      };
       compression = {
         type = "zstd";
-        level = 6;
+        level = 3;
       };
       garbage-collection = {
         interval = "12 hours";
