@@ -182,6 +182,9 @@ pkgs.runCommand "vega-contract" { } ''
           '    sys.exit(int(os.environ.get("VMB_SSH_OPEN_RC", "0")))\n'
           'if "-O" in argv:\n'
           '    sys.exit(0)\n'
+          'if argv and "nix-store --delete" in argv[-1]:\n'
+          '    print("4 store paths deleted, 100.00 MiB freed")\n'
+          '    sys.exit(0)\n'
           'if int(os.environ.get("VMB_REMOTE_RC", "0")) != 0:\n'
           '    sys.exit(int(os.environ["VMB_REMOTE_RC"]))\n'
           'print("/nix/store/out-niri")\n'
@@ -289,7 +292,7 @@ pkgs.runCommand "vega-contract" { } ''
       assert len(uploads) == 1, uploads
       assert uploads[0]["argv"][4:] == ["/nix/store/111-niri.drv", "/nix/store/222-aerc.drv"], uploads
       assert "ForwardAgent=no" in uploads[0]["sshopts"], uploads[0]
-      remote_builds = [e for e in events if e["cmd"] == "ssh" and "-M" not in e["argv"] and "-O" not in e["argv"]]
+      remote_builds = [e for e in events if e["cmd"] == "ssh" and "-M" not in e["argv"] and "-O" not in e["argv"] and "nix-store --delete" not in e["argv"][-1]]
       assert len(remote_builds) == 1, remote_builds
       remote_cmd = shlex.split(remote_builds[0]["argv"][-1])
       assert remote_cmd == [
@@ -297,6 +300,11 @@ pkgs.runCommand "vega-contract" { } ''
           "--no-link", "--print-out-paths", "--cores", "12", "--max-jobs", "4", "--keep-going",
           "/nix/store/111-niri.drv^*", "/nix/store/222-aerc.drv^*",
       ], remote_cmd
+      remote_deletes = [e for e in events if e["cmd"] == "ssh" and "nix-store --delete" in e["argv"][-1]]
+      assert len(remote_deletes) == 1, remote_deletes
+      delete_cmd = remote_deletes[0]["argv"][-1]
+      for expected_path in ("/nix/store/111-niri.drv", "/nix/store/222-aerc.drv", "/nix/store/out-niri", "/nix/store/out-aerc"):
+          assert expected_path in delete_cmd, delete_cmd
       copies_back = [e for e in events if e["cmd"] == "nix" and e["argv"][:3] == ["copy", "--no-check-sigs", "--substitute-on-destination"]]
       assert len(copies_back) == 1, copies_back
       pushes = [e for e in events if e["cmd"] == "attic" and e["argv"][:2] == ["push", "vega:nixconf"]]
