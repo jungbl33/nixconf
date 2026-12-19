@@ -169,11 +169,12 @@ pkgs.runCommand "grimoire-contract" { } ''
       assert res.returncode == 0 and "grimoire-build" in res.stdout and events == [], (res, events)
 
       # 2. Default flow: single ControlMaster, local eval, drv upload, remote UDS build
-      #    (enforcing --cores 12 --max-jobs 4), copy-back with -s, local link, teardown.
+      #    (enforcing --cores 12 --max-jobs 4), copy-back with -s, remote delete of own
+      #    outputs/drvs, local link, teardown.
       res, events = run([".#pkg"], {"NIX_SSHOPTS": "-o ForwardAgent=yes"})
       assert res.returncode == 0 and res.stdout == "", (res, events)
-      assert [e["cmd"] for e in events] == ["ssh", "nix", "nix", "ssh", "nix", "nix", "ssh"], events
-      master_ev, eval_ev, upload_ev, remote_ev, copy_ev, link_ev, exit_ev = events
+      assert [e["cmd"] for e in events] == ["ssh", "nix", "nix", "ssh", "nix", "ssh", "nix", "ssh"], events
+      master_ev, eval_ev, upload_ev, remote_ev, copy_ev, delete_ev, link_ev, exit_ev = events
       assert "-fN" in master_ev["argv"] and "-M" in master_ev["argv"] and "ForwardAgent=no" in master_ev["argv"], master_ev
       ctl = master_ev["argv"][master_ev["argv"].index("-S") + 1]
       assert master_ev["argv"][-2:] == ["--", "grimoire"], master_ev
@@ -190,6 +191,10 @@ pkgs.runCommand "grimoire-contract" { } ''
           "copy", "--no-check-sigs", "--substitute-on-destination",
           "--from", "ssh-ng://grimoire", "/nix/store/aaa-test", "/nix/store/bbb-test",
       ], copy_ev
+      assert delete_ev["argv"][:-1] == ["-S", ctl, "-o", "ForwardAgent=no", "--", "grimoire"], delete_ev
+      assert "nix-store --delete" in delete_ev["argv"][-1], delete_ev
+      for expected_path in ("/nix/store/aaa-test", "/nix/store/bbb-test", "/nix/store/111-pkg.drv"):
+          assert expected_path in delete_ev["argv"][-1], delete_ev
       assert link_ev["argv"] == [
           "build", "--offline", "--out-link", "result", "/nix/store/aaa-test", "/nix/store/bbb-test",
       ], link_ev
@@ -199,7 +204,7 @@ pkgs.runCommand "grimoire-contract" { } ''
       res, events = run(["--no-link", "--print-out-paths", ".#pkg"])
       assert res.returncode == 0, res
       assert res.stdout.splitlines() == ["/nix/store/aaa-test", "/nix/store/bbb-test"], res.stdout
-      assert [e["cmd"] for e in events] == ["ssh", "nix", "nix", "ssh", "nix", "ssh"], events
+      assert [e["cmd"] for e in events] == ["ssh", "nix", "nix", "ssh", "nix", "ssh", "ssh"], events
 
       # 4. Custom limits, host, out-link, remote -L/-k, and passthrough after --.
       res, events = run(["--host", "jungblee@100.88.118.2", "--cores", "8", "-j2", "-ocustom-out", "-L", "-k", "--", ".#a"])
@@ -209,7 +214,7 @@ pkgs.runCommand "grimoire-contract" { } ''
           "--no-link", "--cores", "8", "--max-jobs", "2", "--print-out-paths",
           "--print-build-logs", "--keep-going", "/nix/store/111-pkg.drv^dev,out",
       ], events[3]
-      assert events[5]["argv"][:4] == ["build", "--offline", "--out-link", "custom-out"], events[5]
+      assert events[6]["argv"][:4] == ["build", "--offline", "--out-link", "custom-out"], events[6]
 
       # 5. --dry-run uploads .drv and runs remote --dry-run without copy-back or local link.
       res, events = run(["--dry-run", ".#pkg"], {"GRIMOIRE_REMOTE_DRY": "1"})
