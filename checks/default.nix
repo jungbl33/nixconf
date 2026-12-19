@@ -4,6 +4,7 @@
   neumann,
   torvalds,
   turing,
+  grimoireHome,
 }:
 let
   lib = pkgs.lib;
@@ -53,7 +54,8 @@ in
 // (import ./tailscale-https.nix fleetArgs)
 // {
   t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
-  grimoire-contract = import ./grimoire.nix fleetArgs;
+  grimoire-contract = import ./grimoire.nix (fleetArgs // { inherit grimoireHome; });
+  grimoire-home = grimoireHome.activationPackage;
   nix-cache-trust = import ./nix-cache-trust.nix fleetHosts;
   inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };
   package-search = import ./package-search.nix fleetArgs;

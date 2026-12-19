@@ -1,4 +1,5 @@
 {
+  grimoireHome,
   lib,
   neumann,
   orion,
@@ -46,9 +47,97 @@ let
   grimoireBuildBins = map findGrimoireBuild fleetHomes;
   grimoireBuildExe = builtins.head grimoireBuildBins;
   allHostsShareWrapper = lib.all (bin: bin == grimoireBuildExe) grimoireBuildBins;
+
+  grimoireCfg = grimoireHome.config;
+  grimoirePkgNames = map lib.getName grimoireCfg.home.packages;
+  forbiddenGrimoirePackages = [
+    "1password-cli"
+    "antigravity-cli"
+    "aven"
+    "claude-code"
+    "codex"
+    "gh"
+    "grimoire-build"
+    "host-setup-ai"
+    "host-setup-gh"
+    "host-setup-onepassword"
+    "t3code"
+    "watchman"
+  ];
+  leakedGrimoirePackages = builtins.filter (
+    name: builtins.elem name grimoirePkgNames
+  ) forbiddenGrimoirePackages;
+  requiredGrimoirePackages = [
+    pkgs.ghostty.terminfo
+    pkgs.git
+    pkgs.jjui
+    pkgs.jujutsu
+    pkgs.lazygit
+    pkgs.nixd
+    pkgs.nixfmt
+    pkgs.osc
+    pkgs.ruff
+    pkgs.ty
+  ];
+  missingGrimoirePackages = builtins.filter (
+    pkg: !(builtins.elem pkg grimoireCfg.home.packages)
+  ) requiredGrimoirePackages;
+  forbiddenGrimoireFiles = [
+    ".claude/CLAUDE.md"
+    ".codex/AGENTS.md"
+    ".gemini/AGENTS.md"
+    ".ssh/config"
+  ];
+  leakedGrimoireFiles = builtins.filter (
+    path: grimoireCfg.home.file ? ${path}
+  ) forbiddenGrimoireFiles;
+  grimoireBashrc = grimoireCfg.home.file.".bashrc".source;
+  grimoireJjConfig = grimoireCfg.xdg.configFile."jj/config.toml".source;
+  grimoireHelixConfig = grimoireCfg.xdg.configFile."helix/config.toml".source;
+  grimoireStarshipConfig = grimoireCfg.home.file."${grimoireCfg.xdg.configHome}/starship.toml".source;
+  grimoireNuConfig = grimoireCfg.home.file."${grimoireCfg.xdg.configHome}/nushell/config.nu".source;
+  grimoireZedSettings = pkgs.writeText "grimoire-zed-settings.json" (
+    builtins.toJSON grimoireCfg.programs.zed-editor.userSettings
+  );
 in
 assert allHostsShareWrapper;
+assert grimoireCfg.home.username == "jungblee";
+assert grimoireCfg.home.homeDirectory == "/home/jungblee";
+assert grimoireCfg.programs.home-manager.enable;
+assert !grimoireCfg.programs.ssh.enable;
+assert !grimoireCfg.programs.gh.enable;
+assert grimoireCfg.programs.zed-editor.enable;
+assert grimoireCfg.programs.zed-editor.package == null;
+assert leakedGrimoirePackages == [ ];
+assert missingGrimoirePackages == [ ];
+assert leakedGrimoireFiles == [ ];
 pkgs.runCommand "grimoire-contract" { } ''
+  # Standalone Home Manager boundary on shared club host `grimoire`.
+  ${pkgs.gnugrep}/bin/grep -Fq '[[ -t 0 && -t 1 && -z "''${BASH_EXECUTION_STRING-}" && "''${TERM-}" != dumb ]]' ${grimoireBashrc}
+  if ${pkgs.gnugrep}/bin/grep -Eq 'SSH_AUTH_SOCK|auth_sock' ${grimoireBashrc}; then
+    echo "grimoire standalone bashrc must not configure SSH agent forwarding" >&2
+    exit 1
+  fi
+  for expected in 'editor = "hx"' 'stack = [' 'stage = [' 'restack = ['; do
+    ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" ${grimoireJjConfig}
+  done
+  if ${pkgs.gnugrep}/bin/grep -Eq 'signing|git-sign-on-push|push-main|fsmonitor|watchman' ${grimoireJjConfig}; then
+    echo "grimoire standalone jj config must omit SSH signing and watchman" >&2
+    exit 1
+  fi
+  ${pkgs.gnugrep}/bin/grep -Fq '/bin/osc' ${grimoireHelixConfig}
+  ${pkgs.gnugrep}/bin/grep -Fq '"paste"' ${grimoireHelixConfig}
+  ${pkgs.gnugrep}/bin/grep -Fq '"copy"' ${grimoireHelixConfig}
+  ${pkgs.gnugrep}/bin/grep -Fq 'jj-starship' ${grimoireStarshipConfig}
+  ${pkgs.gnugrep}/bin/grep -Fq 'jjbla' ${grimoireNuConfig}
+  if ${pkgs.gnugrep}/bin/grep -Eq 'op-login|OP_SESSION_my' ${grimoireNuConfig}; then
+    echo "grimoire standalone nushell config must omit 1Password helpers" >&2
+    exit 1
+  fi
+  for expected in '"nixd"' '"nixfmt"' '"ty"' '"ruff"'; do
+    ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" ${grimoireZedSettings}
+  done
+
   ${lib.concatMapStringsSep "\n" (entry: ''
     resolved="$(${pkgs.openssh}/bin/ssh -G -F ${entry.file} grimoire)"
     for expected in \
