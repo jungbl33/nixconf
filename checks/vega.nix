@@ -305,6 +305,7 @@ pkgs.runCommand "vega-contract" { } ''
       delete_cmd = remote_deletes[0]["argv"][-1]
       for expected_path in ("/nix/store/111-niri.drv", "/nix/store/222-aerc.drv", "/nix/store/out-niri", "/nix/store/out-aerc"):
           assert expected_path in delete_cmd, delete_cmd
+      assert delete_cmd.index("/nix/store/out-niri") < delete_cmd.index("/nix/store/111-niri.drv"), delete_cmd
       copies_back = [e for e in events if e["cmd"] == "nix" and e["argv"][:3] == ["copy", "--no-check-sigs", "--substitute-on-destination"]]
       assert len(copies_back) == 1, copies_back
       pushes = [e for e in events if e["cmd"] == "attic" and e["argv"][:2] == ["push", "vega:nixconf"]]
