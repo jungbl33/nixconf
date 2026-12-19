@@ -224,6 +224,11 @@
           ))
         ];
       };
+
+      grimoireHome = home-manager.lib.homeManagerConfiguration {
+        inherit pkgs;
+        modules = [ ./home/grimoire-standalone.nix ];
+      };
     in
     {
       nixosConfigurations = {
@@ -233,6 +238,10 @@
           torvalds
           turing
           ;
+      };
+
+      homeConfigurations = {
+        "jungblee@grimoire" = grimoireHome;
       };
 
       packages.${system} = {
@@ -248,6 +257,7 @@
             neumann
             torvalds
             turing
+            grimoireHome
             ;
         })
         // {

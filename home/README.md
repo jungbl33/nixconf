@@ -22,6 +22,7 @@
 | 프롬프트 문법 | `prompt-policy.nix` |
 | 에이전트 응답·산출물 정책(Grice 격률) | `common.nix` · `agent-reply-policy.md` |
 | 공용 원격 빌더 `grimoire` SSH 별칭·온디맨드 래퍼 | `grimoire.nix` · `grimoire-build.sh` |
+| 공용 호스트 `grimoire`용 standalone Home Manager 구성 | `grimoire-standalone.nix` |
 
 Helix·Zed의 `desktop.nix`는 `imports = [ ./base.nix ];`로 기본 구성을 함께 선택한다.
 `common.nix`도 같은 파일 경로를 import하므로 Nix 모듈의 경로 기준 중복 제거를 사용한다.
