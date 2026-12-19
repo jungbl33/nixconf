@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def log(msg: str) -> None:
@@ -50,12 +51,25 @@ def parse_dry_run_drvs(stderr_text: str) -> list[str]:
     return drvs
 
 
+def _run_with_retry(argv: list[str], *, attempts: int = 3) -> None:
+    for attempt in range(1, attempts + 1):
+        try:
+            run_cmd(argv)
+            return
+        except subprocess.CalledProcessError:
+            if attempt >= attempts:
+                raise
+            delay = attempt * 2
+            log(f"command failed (attempt {attempt}/{attempts}), retrying in {delay}s: {argv[0]}")
+            time.sleep(delay)
+
+
 def sync_repo(repo_dir: Path, repo_url: str, branch: str) -> str:
     if not (repo_dir / ".git").is_dir():
         repo_dir.parent.mkdir(parents=True, exist_ok=True)
-        run_cmd(["git", "clone", "--depth", "1", "--branch", branch, repo_url, str(repo_dir)])
+        _run_with_retry(["git", "clone", "--depth", "1", "--branch", branch, repo_url, str(repo_dir)])
     else:
-        run_cmd(["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin", branch])
+        _run_with_retry(["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin", branch])
         run_cmd(["git", "-C", str(repo_dir), "checkout", "--force", "FETCH_HEAD"])
     res = run_cmd(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], capture=True)
     return res.stdout.strip()
@@ -318,14 +332,36 @@ class GrimoireSession:
         Never run global `nix store gc` on the shared club host (which could
         evict other users' temporary nix develop caches); `nix-store --delete`
         preserves liveness checks and leaves shared build toolchains intact.
+        Built outputs are deleted before `.drv` files (with a fixed-point loop
+        on partial failure) so an alive `.drv` or cross-output reference never
+        blocks deleting multi-GiB outputs.
         """
         if not self.active or self.ctl is None or not self.created_paths:
             return
-        quoted = " ".join(shlex.quote(path) for path in self.created_paths)
-        remote_cmd = (
-            f"nix-store --delete {quoted} || "
-            f"for p in {quoted}; do nix-store --delete \"$p\" || true; done"
-        )
+        outputs = [path for path in self.created_paths if not path.endswith(".drv")]
+        drvs = [path for path in self.created_paths if path.endswith(".drv")]
+        out_quoted = " ".join(shlex.quote(path) for path in outputs)
+        drv_quoted = " ".join(shlex.quote(path) for path in drvs)
+        parts = [
+            "del_group() {",
+            '  [ "$#" -eq 0 ] && return 0',
+            '  nix-store --delete "$@" && return 0',
+            "  changed=1",
+            '  while [ "$changed" -eq 1 ]; do',
+            "    changed=0",
+            '    for p in "$@"; do',
+            '      if [ -e "$p" ] && nix-store --delete "$p"; then',
+            "        changed=1",
+            "      fi",
+            "    done",
+            "  done",
+            "}",
+        ]
+        if out_quoted:
+            parts.append(f"del_group {out_quoted}")
+        if drv_quoted:
+            parts.append(f"del_group {drv_quoted}")
+        remote_cmd = "\n".join(parts)
         res = run_cmd(
             [
                 "ssh",
@@ -340,7 +376,7 @@ class GrimoireSession:
             capture=True,
             check=False,
         )
-        summary = " ".join(
+        summary = "; ".join(
             line.strip()
             for line in (res.stdout + "\n" + res.stderr).splitlines()
             if "store paths deleted" in line or "freed" in line
