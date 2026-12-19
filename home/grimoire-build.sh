@@ -286,12 +286,35 @@ nix copy \
 
 # Remove only the outputs and .drv files we created on grimoire (preserving
 # liveness checks and shared build toolchains for the rest of the club).
-delete_quoted=""
-for path in "${out_paths[@]}" "${drv_paths[@]}"; do
-  delete_quoted+="${delete_quoted:+ }$(sq "$path")"
+# Delete built outputs before .drv files with a fixed-point fallback so an
+# alive .drv or cross-output reference never blocks freeing multi-GiB outputs.
+out_quoted=""
+for path in "${out_paths[@]}"; do
+  out_quoted+="${out_quoted:+ }$(sq "$path")"
 done
-ssh -S "$ctl" -o ForwardAgent=no -- "$ssh_host" \
-  "nix-store --delete $delete_quoted >/dev/null 2>&1 || for p in $delete_quoted; do nix-store --delete \"\$p\" >/dev/null 2>&1 || true; done" \
+drv_quoted=""
+for path in "${drv_paths[@]}"; do
+  drv_quoted+="${drv_quoted:+ }$(sq "$path")"
+done
+read -r -d '' delete_fn <<'EOF' || true
+del_group() {
+  [ "$#" -eq 0 ] && return 0
+  nix-store --delete "$@" >/dev/null 2>&1 && return 0
+  changed=1
+  while [ "$changed" -eq 1 ]; do
+    changed=0
+    for p in "$@"; do
+      if [ -e "$p" ] && nix-store --delete "$p" >/dev/null 2>&1; then
+        changed=1
+      fi
+    done
+  done
+}
+EOF
+delete_cmd="${delete_fn}
+del_group ${out_quoted}
+del_group ${drv_quoted}"
+ssh -S "$ctl" -o ForwardAgent=no -- "$ssh_host" "$delete_cmd" \
   </dev/null >/dev/null 2>&1 || true
 
 if [ "$no_link" -eq 0 ]; then

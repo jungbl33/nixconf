@@ -195,6 +195,7 @@ pkgs.runCommand "grimoire-contract" { } ''
       assert "nix-store --delete" in delete_ev["argv"][-1], delete_ev
       for expected_path in ("/nix/store/aaa-test", "/nix/store/bbb-test", "/nix/store/111-pkg.drv"):
           assert expected_path in delete_ev["argv"][-1], delete_ev
+      assert delete_ev["argv"][-1].index("/nix/store/aaa-test") < delete_ev["argv"][-1].index("/nix/store/111-pkg.drv"), delete_ev
       assert link_ev["argv"] == [
           "build", "--offline", "--out-link", "result", "/nix/store/aaa-test", "/nix/store/bbb-test",
       ], link_ev
