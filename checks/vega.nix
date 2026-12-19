@@ -87,6 +87,7 @@ assert lib.assertMsg (
   cfg.services.atticd.enable
   && cfg.services.atticd.settings.storage.type == "local"
   && cfg.services.atticd.settings.storage.path == "/srv/attic/storage"
+  && cfg.services.atticd.settings.chunking.nar-size-threshold == 0
   && atticSvc.serviceConfig.DynamicUser == false
   && atticSvc.unitConfig.ConditionPathExists == "/var/lib/atticd-secrets/atticd.env"
   && builtins.elem "/srv" atticSvc.unitConfig.RequiresMountsFor
