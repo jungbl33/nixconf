@@ -12,6 +12,7 @@
 {
   imports = [
     ./hardware.nix
+    ./backup.nix
     ./memory.nix
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix

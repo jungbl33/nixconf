@@ -54,6 +54,14 @@ in
 // (import ./tailscale-https.nix fleetArgs)
 // {
   t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
+  backup-contract = import ./backup.nix {
+    inherit
+      lib
+      orion
+      pkgs
+      vega
+      ;
+  };
   nix-cache-trust = import ./nix-cache-trust.nix (fleetHosts // { inherit vega; });
   vega-contract = import ./vega.nix { inherit lib pkgs vega; };
   inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };
