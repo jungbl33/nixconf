@@ -284,6 +284,16 @@ nix copy \
   --from "$store_uri" \
   "${out_paths[@]}"
 
+# Remove only the outputs and .drv files we created on grimoire (preserving
+# liveness checks and shared build toolchains for the rest of the club).
+delete_quoted=""
+for path in "${out_paths[@]}" "${drv_paths[@]}"; do
+  delete_quoted+="${delete_quoted:+ }$(sq "$path")"
+done
+ssh -S "$ctl" -o ForwardAgent=no -- "$ssh_host" \
+  "nix-store --delete $delete_quoted >/dev/null 2>&1 || for p in $delete_quoted; do nix-store --delete \"\$p\" >/dev/null 2>&1 || true; done" \
+  </dev/null >/dev/null 2>&1 || true
+
 if [ "$no_link" -eq 0 ]; then
   nix build --offline --out-link "$out_link" "${out_paths[@]}"
 fi
