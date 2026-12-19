@@ -23,6 +23,7 @@ let
   ) torvaldsHome.home.packages;
   torvaldsNiriFloatCtl = builtins.head torvaldsNiriFloatCtlPkgs;
   torvaldsNirius = builtins.head torvaldsNiriusPkgs;
+  torvaldsWlrWhichKey = lib.getExe torvaldsHome.programs.wlr-which-key.package;
   torvaldsWpctl = lib.getExe' torvalds.config.services.pipewire.wireplumber.package "wpctl";
   torvaldsPushToTalkSpawn =
     (torvaldsHome.wayland.windowManager.niri.settings.binds."Mod+V".press or { }).spawn or [ ];
@@ -65,6 +66,7 @@ let
         && (builtins.head niriusPkgs).outPath != torvaldsNirius.outPath
       ) "${name}-nirius-package-mismatch"
       ++ lib.optional (niriusdStartupEntries != [ [ niriusdExe ] ]) "${name}-niriusd-startup-invalid"
+      ++ lib.optional (!(home.programs.wlr-which-key.enable or false)) "${name}-wlr-which-key-disabled"
       ++ lib.optional (
         torvaldsPushToTalk == ""
         ||
@@ -78,7 +80,9 @@ let
 
   validatedNiriConfigs = lib.mapAttrsToList (
     name: host:
-    "${name}=${host.config.home-manager.users.jungblee.xdg.configFile."niri/config.kdl".source}"
+    "${name}=${host.config.home-manager.users.jungblee.xdg.configFile."niri/config.kdl".source}=${
+      host.config.home-manager.users.jungblee.xdg.configFile."wlr-which-key/config.yaml".source
+    }"
   ) workstations;
 in
 {
@@ -90,7 +94,12 @@ in
         {
           nativeBuildInputs = [
             pkgs.gnugrep
-            (pkgs.python3.withPackages (ps: [ ps.kdl-py ]))
+            (pkgs.python3.withPackages (
+              ps: with ps; [
+                kdl-py
+                pyyaml
+              ]
+            ))
             torvaldsNirius
           ];
         }
@@ -98,13 +107,15 @@ in
           python3 - \
             ${lib.escapeShellArg (lib.getExe torvaldsNiriFloatCtl)} \
             ${lib.escapeShellArg torvaldsPushToTalk} \
+            ${lib.escapeShellArg torvaldsWlrWhichKey} \
             ${lib.escapeShellArgs validatedNiriConfigs} <<'PY'
           import sys
           from pathlib import Path
 
           import kdl
+          import yaml
 
-          expected_float_ctl, expected_ptt = sys.argv[1:3]
+          expected_float_ctl, expected_ptt, expected_which_key = sys.argv[1:4]
 
           def child(parent, name):
               nodes = [node for node in parent.nodes if node.name == name]
@@ -117,9 +128,10 @@ in
                   host, binding.name, argv, expected_executable, arguments
               )
 
-          for arg in sys.argv[3:]:
-              host, path = arg.split("=", 1)
+          for arg in sys.argv[4:]:
+              host, path, wk_path = arg.split("=", 2)
               binds = child(kdl.parse(Path(path).read_text(encoding="utf-8")), "binds")
+              bind_names = {node.name for node in binds.nodes}
               mod = child(binds, "Mod")
               assert [node.name for node in mod.nodes] == ["release"], (host, mod)
               child(child(mod, "release"), "toggle-overview")
@@ -129,13 +141,23 @@ in
               for phase in ("press", "release"):
                   check_spawn(child(mic, phase), expected_ptt, phase)
 
+              check_spawn(child(binds, "Mod+Ctrl+I"), expected_float_ctl, "float")
+              check_spawn(child(binds, "Mod+W"), expected_which_key)
+              for retired in ("Mod+Shift+I", "Mod+Alt+I", "Mod+Alt+Shift+I"):
+                  assert retired not in bind_names, (host, retired, "should live under Mod+W leader menu")
+
+              wk_cfg = yaml.safe_load(Path(wk_path).read_text(encoding="utf-8"))
+              assert wk_cfg.get("inhibit_compositor_keyboard_shortcuts") is True, (host, wk_cfg)
+              menu = {entry["key"]: entry for entry in wk_cfg["menu"]}
               for key, action in (
-                  ("Mod+Ctrl+I", "float"),
-                  ("Mod+Shift+I", "float-hide"),
-                  ("Mod+Alt+I", "scratchpad-toggle"),
-                  ("Mod+Alt+Shift+I", "scratchpad-hide"),
+                  ("f", "float"),
+                  ("h", "float-hide"),
+                  ("s", "scratchpad-toggle"),
+                  ("a", "scratchpad-hide"),
+                  ("p", "pip-hide"),
               ):
-                  check_spawn(child(binds, key), expected_float_ctl, action)
+                  assert menu[key]["cmd"] == f"{expected_float_ctl} {action}", (host, key, menu.get(key))
+              assert "submenu" in menu["w"] and "submenu" in menu["x"], (host, menu)
           PY
 
           # Exercise push-to-talk across >128 KiB inspect output (exceeding Linux's 64 KiB pipe buffer),
@@ -215,9 +237,11 @@ in
           nirius float-park --help | grep -Fq -- '--home-ws-id'
           nirius float-restore --help | grep -Fq -- '--ws-id'
           nirius list-parked-floats --help >/dev/null
+          nirius follow-mode-set --help | grep -Fq -- '--id'
+          nirius follow-mode-set --help | grep -Fq -- '--policy'
 
           help_out="$(${lib.escapeShellArg (lib.getExe torvaldsNiriFloatCtl)} --help)"
-          for cmd in float float-hide scratchpad-toggle scratchpad-hide; do
+          for cmd in float float-hide pip-hide scratchpad-toggle scratchpad-hide; do
             printf '%s\n' "$help_out" | grep -Eq "(^|[^A-Za-z0-9_-])$cmd([^A-Za-z0-9_-]|$)"
           done
 
