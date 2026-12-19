@@ -182,6 +182,12 @@ class GrimoireSession:
         self.tmpdir: Path | None = None
         self.ctl: Path | None = None
         self.active = False
+        self.created_paths: list[str] = []
+
+    def _remember_paths(self, paths: list[str]) -> None:
+        for path in paths:
+            if path not in self.created_paths:
+                self.created_paths.append(path)
 
     def open(self) -> bool:
         if not self.key_path.is_file():
@@ -252,6 +258,7 @@ class GrimoireSession:
         env = self.nix_env()
         try:
             log(f"offloading {len(drvs)} heavy derivation(s) to grimoire")
+            self._remember_paths(drvs)
             run_cmd(["nix", "copy", "--derivation", "--to", store_uri, *drvs], env=env)
             remote_argv = [
                 "nix",
@@ -285,6 +292,7 @@ class GrimoireSession:
             if not out_paths:
                 log("grimoire returned no output paths; continuing with local vega build")
                 return False
+            self._remember_paths(out_paths)
             run_cmd(
                 [
                     "nix",
@@ -303,6 +311,45 @@ class GrimoireSession:
             log(f"grimoire offload failed (exit {exc.returncode}); falling back to local vega build")
             self.close()
             return False
+
+    def cleanup_remote_paths(self) -> None:
+        """Delete only our own built outputs and uploaded .drv files on grimoire.
+
+        Never run global `nix store gc` on the shared club host (which could
+        evict other users' temporary nix develop caches); `nix-store --delete`
+        preserves liveness checks and leaves shared build toolchains intact.
+        """
+        if not self.active or self.ctl is None or not self.created_paths:
+            return
+        quoted = " ".join(shlex.quote(path) for path in self.created_paths)
+        remote_cmd = (
+            f"nix-store --delete {quoted} || "
+            f"for p in {quoted}; do nix-store --delete \"$p\" || true; done"
+        )
+        res = run_cmd(
+            [
+                "ssh",
+                "-S",
+                str(self.ctl),
+                "-o",
+                "ForwardAgent=no",
+                "--",
+                self.host,
+                remote_cmd,
+            ],
+            capture=True,
+            check=False,
+        )
+        summary = " ".join(
+            line.strip()
+            for line in (res.stdout + "\n" + res.stderr).splitlines()
+            if "store paths deleted" in line or "freed" in line
+        )
+        log(
+            f"cleaned {len(self.created_paths)} grimoire path(s)"
+            + (f" ({summary})" if summary else "")
+        )
+        self.created_paths.clear()
 
     def close(self) -> None:
         if self.active and self.ctl is not None:
@@ -395,6 +442,7 @@ def main(argv: list[str]) -> int:
             run_cmd(["attic", "push", args.attic_cache, str(out_link)])
             out_link.unlink(missing_ok=True)
     finally:
+        grimoire.cleanup_remote_paths()
         grimoire.close()
         shutil.rmtree(link_dir, ignore_errors=True)
 
