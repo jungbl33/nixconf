@@ -12,6 +12,7 @@ in
     ./memory.nix
     ./attic.nix
     ./morning-build.nix
+    ./restic-server.nix
     ../../profiles/baseline.nix
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
