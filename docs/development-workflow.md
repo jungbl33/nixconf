@@ -90,9 +90,18 @@ empty child of `push-mlnyurqqulwu@origin`.
   `jj git push --bookmark main`. Publish `main` with `jj push-main` (from a
   session with the 1Password SSH agent) so `main@origin..main` is signed before
   `main` advances.
-- **System activation (`nh os switch`):** Remains human-owned on every host;
-  pushing `push-mlnyurqqulwu` only delivers the verified composition so
-  workstations can fetch and switch without an extra Orion SSH push step.
+- **System activation (`nh os switch`):** Remains human-owned on every NixOS
+  host (for `vega`, an agent may invoke `ssh root@vega nh os switch` only on
+  demand while a human-approved forwarded 1Password SSH agent is active; never
+  grant unattended Orion-to-`vega` root keys). User-level Home Manager
+  standalone switches on `grimoire` may be executed by an agent on request.
+  With `exp/nh-os-flake` selected in `megamerge`, `profiles/baseline.nix` sets
+  `NH_OS_FLAKE=github:jungbl33/nixconf/push-mlnyurqqulwu` across all NixOS
+  hosts (leaving `NH_FLAKE=/home/jungblee/nixconf` intact for local tooling
+  such as `doctor.nu` and `host-setup fastmail`), so plain `nh os switch`
+  activates the published composition directly. Pass `nh os switch .` (or
+  `~/nixconf`) to test a local checkout, or `nh os switch --refresh` to bypass
+  Nix's 1-hour `tarball-ttl` cache immediately after a push.
 
 ## Adopt, remove, and apply
 
