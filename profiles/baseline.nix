@@ -55,6 +55,15 @@ in
     }
   ];
 
+  # Default `nh os` operations across all hosts (including hosts without a
+  # local checkout) to the published personal integration bookmark rather than
+  # changing `NH_FLAKE`: `doctor.nu` and `host-setup fastmail` expect
+  # `NH_FLAKE` to point at a local filesystem checkout. Using
+  # `sessionVariables` exports it through PAM (including non-interactive SSH
+  # sessions) and `/etc/set-environment`, while explicit installables such as
+  # `nh os switch .` still override it for local testing.
+  environment.sessionVariables.NH_OS_FLAKE = "github:jungbl33/nixconf/push-mlnyurqqulwu";
+
   programs.nh = {
     enable = true;
     clean = {
