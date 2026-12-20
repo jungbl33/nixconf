@@ -42,6 +42,7 @@
           grokBotPackage
           # Ritchie game-streaming client, alongside the shared Remmina client.
           moonlight-qt
+          beeper
           telegram-desktop
           mission-center
           protonplus
