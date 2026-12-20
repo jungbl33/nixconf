@@ -1,6 +1,7 @@
 // Execute the compiled Connect config getter directly from the shipped ES module
 // without depending on hashed filenames or minified export names. A minimal
-// modulepreload stub satisfies Vite's preload helper in Node without DOM boot.
+// document stub satisfies Vite's preload helper and module-init listeners in
+// Node without full DOM boot.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +15,8 @@ const REQUIRED_KEYS = ["clerkPublishableKey", "clerkJwtTemplate", "relayUrl"];
 
 globalThis.document = {
   createElement: () => ({ relList: { supports: () => true } }),
+  addEventListener: () => {},
+  removeEventListener: () => {},
 };
 
 const candidates = fs
