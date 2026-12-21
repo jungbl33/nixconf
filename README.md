@@ -560,7 +560,7 @@ CLI/TUI/MCP and launches the GUI when opened from the desktop launcher without
 a terminal) on Torvalds, Turing, and Neumann, and declares Orion's private
 end-to-end encrypted sync server (`hosts/orion/aven.nix`).
 
-To try Aven locally without configuring sync, press **Super+A** or open
+To try Aven locally without configuring sync, press **Super+A**, then **A** or open
 **Aven** from the Noctalia launcher on a workstation, or run `aven demo` /
 `aven` in a terminal on any host. To enable private Tailscale-only HTTPS sync
 through Orion (`https://orion.tailscale.jungbl33.com`, resolving to Orion's

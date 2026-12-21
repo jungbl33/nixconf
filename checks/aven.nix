@@ -60,9 +60,7 @@ let
       name: pkgsFound:
       let
         host = workstations.${name};
-        avenBind =
-          host.config.home-manager.users.jungblee.wayland.windowManager.niri.settings.binds."Mod+A" or null;
-        expectedSpawn = if pkgsFound == [ ] then null else [ (lib.getExe (builtins.head pkgsFound)) ];
+        home = host.config.home-manager.users.jungblee;
       in
       lib.optional (pkgsFound == [ ]) "${name}-aven-desktop-package-missing"
       ++ lib.optional (
@@ -72,8 +70,11 @@ let
         && (builtins.head pkgsFound).outPath != torvaldsAvenOutPath
       ) "${name}-aven-desktop-package-mismatch"
       ++ lib.optional (
-        (avenBind._props.repeat or true) != false || (avenBind.spawn or null) != expectedSpawn
-      ) "${name}-aven-niri-bind-drifted"
+        pkgsFound != [ ]
+        &&
+          ((home.wayland.windowManager.niri.settings.binds."Mod+A" or { }).spawn or [ ])
+          == [ (lib.getExe (builtins.head pkgsFound)) ]
+      ) "${name}-aven-mod-a-bind-still-present"
     ) workstationAvenPackages
   );
   failures =
