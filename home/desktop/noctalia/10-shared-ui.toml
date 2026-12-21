@@ -74,10 +74,7 @@ magnification_scale = 1.25
 position = "left"
 
 [hot_corners]
-enabled = true
-
-[hot_corners.bottom_right]
-action = "launcher"
+enabled = false
 
 [keybinds]
 cancel = ["Escape"]

@@ -153,24 +153,27 @@ window after activation.
 Niri imports the released [COSMIC floating exceptions](https://github.com/pop-os/cosmic-comp/blob/master/data/tiling-exceptions.ron)
 from the pinned Nixpkgs source. These rules affect placement only. Includes are
 applied in order, so a later local rule can set `open-floating false` to tile
-a matching app. Firefox and Zen picture-in-picture use the rules above. Manually
-floating a window (`Super+Ctrl+I`) runs `niri-float-ctl float` for ordinary
-floating only: first-time floating windows receive a default `60% × 70%` size
-and non-overlapping placement on the current workspace without entering the
-scratchpad (skipping PiP windows). `Super+Shift+I` (`niri-float-ctl float-hide`)
-temporarily hides or restores only ordinary floating windows belonging to the
-current workspace via `niriusd` (preserving focus on tiling, keeping browser
-PiP and global scratchpad windows untouched, never leaking across workspaces,
-and recovering orphaned floats onto the current workspace if their home
-workspace closed). For global cross-workspace windows, `Super+Alt+I` (use left Alt
-on `kr104`) runs `niri-float-ctl scratchpad-toggle` to add the focused window
-to the global `niriusd` scratchpad (floating it with default sizing if tiled,
-stashing it away, and returning focus to tiling) or release an existing
-scratchpad window back to ordinary floating on the current workspace (excluding
-PiP windows). `Super+Alt+Shift+I` (`niri-float-ctl scratchpad-hide`, left Alt
-on `kr104`) shows or hides global scratchpad windows on any workspace and
-staggers summoned windows away from existing ordinary floating windows and each
-other.
+a matching app. Firefox and Zen picture-in-picture use the rules above.
+
+`niri-float-ctl` and `niriusd` handle what Niri's own floating layer does not.
+The Float (`Super+F`) and PiP (`Super+P`) menus run it on the active window:
+
+| Menu keys | Action |
+| --- | --- |
+| `F F` | Float the window, or return it to tiling. A window floated for the first time gets `60% × 70%` of the screen and a place that does not cover other floats |
+| `F Tab` | Switch focus between floating and tiled windows |
+| `F H` | Hide or show the ordinary floats of the current workspace. PiP and drawer windows stay as they are. Floats whose workspace has closed return to the current one |
+| `F R` | Reset the size of a float, the height of a tiled window, or the size and corner of a PiP |
+| `F C`, then `Q W / A S` | Move the float to a corner; the four keys are laid out like the screen |
+| `F D` | Open or close the drawer, the `niriusd` scratchpad shared by all workspaces |
+| `F S` | Put the window into the drawer, or take it out to the current workspace. PiP windows cannot be stashed |
+| `P R` | Reset PiP to its default size in the bottom-right corner |
+| `P Q W / A S` | Move PiP to a corner and keep its size |
+| `P H` | Hide or show PiP |
+| `P Tab` | Switch focus between PiP and the other windows |
+
+PiP windows follow the active workspace. Tiling a PiP window ends that; a
+follow policy set by hand on any other window is kept.
 
 An input update can change the imported matches. Inspect the generated KDL with
 `nix build --no-link --print-out-paths .#checks.x86_64-linux.niri-window-rules`.
@@ -180,78 +183,74 @@ Niri and COSMIC can match missing window attributes differently.
 
 ### Shared Niri keyboard workflow
 
-Neumann, Torvalds, and Turing share this keymap. With `H/J/K/L`, `Super`
-changes focus, `Super+Ctrl` moves the selected window, `Super+Alt+J/K`
-transfers directly to adjacent workspaces, and `Super+Shift` resizes it.
-Use left Ctrl (or Caps Lock, remapped to Left Ctrl via `keyd`) or left Alt on
-the `kr104` layout, which reserves the right keys for Hanja and Hangul.
+Neumann, Torvalds, and Turing share this keymap. A few reflexes are direct keys;
+everything else is in single-page menus, so nothing has to be memorized. **Super+/**
+opens all of them, and `?` there lists the direct keys.
 
-All keys in this table include **Super**. `1..9,0` means workspace indices
-1 through 10 on the current monitor, not permanent workspace identities.
+All keys in this table include **Super**. Workspace numbers are positions on the
+current monitor, not permanent workspace identities.
 
 | Keys | Action |
 | --- | --- |
-| `H/L` | Focus the left/right column, or floating window in that direction |
-| `J/K` | Focus the window below/above (next/previous tab in a tabbed column), then the next workspace in that direction at the edge |
-| `U/I` | Focus the tiling/floating layer |
-| Arrow keys | Focus the monitor in that physical direction |
-| `1..9,0` | Focus the indexed workspace |
-| `Ctrl+H/L` | Move the column left/right, or move the floating window left/right |
-| `Ctrl+J/K` | Move the window down/up within its column, then to the adjacent workspace at the edge. Floating windows move down/up on screen |
-| `Ctrl+U/I` | Send the selected window to tiling, or float it on the current workspace (`60% × 70%` first-float default size + non-overlapping cascade) |
-| `Shift+I` | Temporarily hide or restore ordinary floating windows belonging to the current workspace via `niriusd` (excluding browser PiP and global scratchpads) |
-| `Alt+I` | Add the selected window to the global scratchpad and stash it, or release a scratchpad window back to ordinary floating (excluding browser PiP) |
-| `Alt+Shift+I` | Show or hide explicit global scratchpad windows across any workspace via `niriusd` (leaving ordinary floating windows and browser PiP untouched) |
-| `Alt+J/K` | Transfer the whole column, or floating window, to the adjacent workspace and follow |
-| `Alt+Shift+J/K` | Transfer only the selected window (tiled or floating) to the adjacent workspace and follow |
-| `Ctrl+1..9,0` | Transfer the whole column, or floating window, to that workspace and follow |
-| `Ctrl+Arrow` | Transfer the whole column, or floating window, to that monitor |
-| `Shift+1..9,0` | Transfer only the selected window to that workspace and follow |
-| `Shift+Arrow` | Transfer only the selected window to that monitor |
-| `Shift+H/L` | Decrease/increase width in 10% steps |
-| `Shift+J/K` | Increase/decrease window height in 10% steps |
-| `Ctrl+Shift+J/K`, `Ctrl+Shift+1..9,0` | Reorder the workspace itself |
-| `Ctrl+Shift+Arrow` | Transfer the workspace to that monitor |
-| `R`, `Shift+R` | Cycle width presets forward/backward (75%, 50%) |
-| `Ctrl+R` | Restore automatic height allocation; tiled/tabbed only |
-| `[` / `]` | Join the adjacent column if alone, or detach the selected window toward that side |
-| `Ctrl+[` / `Ctrl+]` | Swap the selected window with the active window in the adjacent column |
-| `T` | Toggle the column's vertical split/tab display without changing membership |
-| `F`, `Shift+F`, `M` | Toggle full column width, fullscreen, or ordinary window maximization |
-| `C` | Center the view on the tiled column, or center the floating window's position |
-| `Super` (release alone), `Tab`, `Space` | Toggle overview (tapping Super alone or Super+Tab) or launcher |
-| `Enter`, `E`, `B`, `Q` | Open a terminal, file manager, browser, or close the selected window |
-| `Shift+B` | Open Little Zen quick lookup (floats centered) |
-| `V` (hold) | Push-to-talk: unmute the default audio source while held and mute on release (`allow-when-locked`) |
-| `S`, `,` | Toggle control center or shell settings |
-| `Escape`, `Shift+Escape` | Lock, or lock and suspend |
-| `Shift+/` (`?`) | Show native shortcut help |
-| `Ctrl+Escape` | Toggle application shortcut inhibition; this key cannot itself be inhibited |
+| `Super` (release alone) | Toggle the overview; type there to launch an application |
+| `Space` | Application launcher |
+| `/` | All commands |
+| Left/Right or `H/L` | Focus the column in that direction, then the next monitor at the edge |
+| Up/Down or `K/J` | Focus the window above/below, then the next workspace at the edge |
+| `Shift` + the same keys | Take the column (left/right) or the window (up/down) along |
+| `1..9`, `Shift+1..9` | Focus that workspace, or send the window there |
+| `Page Up`, `Page Down` | Focus the workspace above/below |
+| `Tab` | Return to the previous workspace |
+| Wheel, `Shift`+wheel | Focus the next workspace, or the next column |
+| `` ` ``, `` Shift+` `` | Recent windows of the current application |
+| `Return`, `B`, `Shift+B` | Terminal, Zen Browser, Little Zen quick lookup |
+| `Q`, `Z` | Close the window, maximize the column |
+| `V` (hold) | Push-to-talk: unmute the microphone while held, also on the lock screen |
+| `Escape` | Lock |
+| `Ctrl+Escape` | Toggle application shortcut inhibition; an application cannot inhibit this key itself |
 
-Recent-use navigation stays on **Alt+Tab / Alt+Shift+Tab**. **Alt+grave /
-Alt+Shift+grave** limits it to the current application's windows. These four
-explicit native MRU bindings replace the defaults, so Super+Shift+Tab no longer
-opens an unrelated recent-window switcher. Print / Ctrl+Print / Alt+Print retain
-region / screen / window capture. Device keys retain volume, brightness, and
-playback control. Launches, closes, toggles, layer switches, column membership
-edits, preset cycles, and captures do not repeat while held; directional
-navigation, rearrangement, and size increments do. Workstations track
-`niri-unstable` from `niri-nix` for animated cross-workspace window movement,
-bare-`Super` release overview, guaranteed press/release binds (`Super+V`
-push-to-talk), and the `GlobalShortcuts` portal via `xdg-desktop-portal-gnome`.
+**Alt+Tab / Alt+Shift+Tab** switch between all recent windows. **Print** takes a
+screenshot without closing open menus and tooltips. Volume, brightness, and
+playback keys work on the lock screen and while an application inhibits
+shortcuts. Turing, whose volume keys are disabled in `hosts/turing/input.nix`,
+uses `Super+=`, `Super+-`, and `Super+Backspace` (mute) instead.
 
-A group is a Niri column; browser tabs are a different object. Membership edits
-and tab display do nothing to floating windows. Width is shared by a tiled
-column, while height follows its split/tab allocation and application size
-constraints. Maximizing/fullscreening a member of a split column can separate
-it into another column; leaving that state is not a general layout undo.
-Floating windows temporarily enter tiling for these states and can return on
-exit. Transfers preserve floating membership. Native tools such as the MRU
-switcher, screenshot UI, and launcher retain their own selection/cancel keys.
+| Menu | Contents |
+| --- | --- |
+| `Super+M` Move | Columns, windows, joining and swapping, tabs, new workspace, monitors, workspace order |
+| `Super+R` Resize | Width and height steps, ⅓ · ½ · ⅔ · full, fill free space, center, reset, maximize, fullscreen |
+| `Super+F` Float, `Super+P` PiP | See [Niri floating windows](#niri-floating-windows) |
+| `Super+C` Capture & Cast | Screenshots, annotation, live drawing, color picker, screen-share target |
+| `Super+S` System | Clipboard, notifications, control center, Do Not Disturb, keep awake, sleep, power, settings |
+| `Super+/`, then `A` Apps | Files (Luciole), and Aven where it is installed |
 
-After activation, exercise both split and tabbed columns, floating windows,
-workspace transfers, and a second monitor. Check Alt-based MRU, Super overview,
-the inhibition escape key in a remote application, and maximization/restoration.
+A menu closes after its action. Rows marked `↻` keep it open because pressing the
+key again does something more; `Esc` or `Enter` ends those pages. `Backspace`
+goes up one page. In Move and Resize, `H/J/K/L` work like the arrows. Super may
+still be held for the first keys of a menu.
+
+`home/desktop/niri.nix` defines each menu once and derives both the page in
+`Super+/` and its direct key from it. Two wrappers support them:
+`niri-which-key` replaces a menu that is still open, and
+`niri-which-key-capture` waits until the menu has disappeared before a capture
+starts. `home/desktop/wlr-which-key-v3.patch` closes a menu that loses keyboard
+focus, tolerates the Super key that opened it, and adds the `label` and `hidden`
+entry fields.
+
+Workstations track `niri-unstable` from `niri-nix` for animated cross-workspace
+window movement, the bare-`Super` release overview, press/release binds (used
+by push-to-talk), and the `GlobalShortcuts` portal via
+`xdg-desktop-portal-gnome`.
+
+A Niri column can hold several windows, stacked or as tabs; browser tabs are a
+different object. Joining, swapping, and tab display do nothing to floating
+windows. Width is shared by a tiled column, while height follows its split/tab
+allocation and application size constraints. Maximizing or fullscreening a
+member of a split column can separate it into another column; leaving that state
+is not a general layout undo.
+
+After activation, exercise split and tabbed columns, floating windows, the
+menus, and a second monitor. Check `Super+Ctrl+Escape` in a remote application.
 Generated configuration checks cannot prove keyboard ergonomics or compositor
 behavior in the running session.
 

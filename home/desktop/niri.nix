@@ -5,6 +5,7 @@
   niriWindowRules,
   config,
   lib,
+  osConfig,
   pkgs,
   ...
 }:
@@ -18,7 +19,7 @@ let
   });
   niriusd = lib.getExe' niriusPackage "niriusd";
   niriBin = lib.getExe niriPackage;
-  # Carry pip-hide locally while testing the Mod+W keymap in megamerge before
+  # Carry pip-hide locally while testing the keymap in megamerge before
   # pushing exp/pip-hide to the public niri-float-ctl repository.
   niriFloatCtlPatched = niriFloatCtlPackage.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./niri-float-ctl-pip-hide.patch ];
@@ -26,7 +27,6 @@ let
   niriFloatCtlBin = lib.getExe niriFloatCtlPatched;
   noctalia = lib.getExe config.programs.noctalia.package;
   playerctl = lib.getExe pkgs.playerctl;
-  wlrWhichKey = lib.getExe pkgs.wlr-which-key;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
   pushToTalk = pkgs.writeShellApplication {
     name = "niri-push-to-talk";
@@ -123,11 +123,361 @@ let
       fi
     '';
   };
+  # Drop these once upstream handles keyboard focus loss, forgives the Super
+  # key that opened the menu, and can group several keys into one row.
+  wlrWhichKeyPackage = pkgs.wlr-which-key.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./wlr-which-key-v3.patch ];
+  });
+  whichKey = pkgs.writeShellApplication {
+    name = "niri-which-key";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
+    text = ''
+      runtime_root="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      display="''${WAYLAND_DISPLAY:-wayland-0}"
+      pid_file="$runtime_root/niri-which-key.''${display##*/}.pid"
+
+      # A newer menu replaces the older one, so menus never stack and a stuck
+      # one never blocks the next. The lock covers only this handover: a menu
+      # that kept it would pass it on to every application it launches.
+      exec 9>"$pid_file.lock"
+      flock 9
+
+      previous=""
+      if [ -f "$pid_file" ]; then
+        IFS= read -r previous < "$pid_file" || true
+      fi
+
+      # The PID may belong to an unrelated process by now. It is still this
+      # wrapper if the previous launch has not reached its final exec yet.
+      is_previous_menu() {
+        local comm=""
+        [[ "$previous" =~ ^[0-9]+$ ]] && [ -O "/proc/$previous" ] || return 1
+        IFS= read -r comm 2>/dev/null < "/proc/$previous/comm" || return 1
+        [ "$comm" = "wlr-which-key" ] || [ "$comm" = "niri-which-key" ]
+      }
+
+      if is_previous_menu; then
+        kill -TERM "$previous" 2>/dev/null || true
+        for _ in {1..50}; do
+          is_previous_menu || break
+          sleep 0.01
+        done
+        if is_previous_menu; then
+          kill -KILL "$previous" 2>/dev/null || true
+        fi
+      fi
+
+      printf '%s\n' "$$" > "$pid_file"
+      exec 9>&-
+      exec ${lib.getExe wlrWhichKeyPackage} "$@"
+    '';
+  };
+  whichKeyCapture = pkgs.writeShellApplication {
+    name = "niri-which-key-capture";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = ''
+      if [ "$#" -eq 0 ]; then
+        printf 'Usage: niri-which-key-capture <command> [argument...]\n' >&2
+        exit 2
+      fi
+
+      now_us() { printf '%s\n' "''${EPOCHREALTIME//[!0-9]/}"; }
+      deadline=$(($(now_us) + 500000))
+
+      # The menu starts its command before it closes. Wait until the compositor
+      # has dropped the menu so that it cannot end up in the capture.
+      while true; do
+        if ! menu_open="$(
+          timeout 0.5 ${niriBin} msg -j layers \
+            | jq 'any(.[]; .namespace == "wlr_which_key")'
+        )"; then
+          printf 'niri-which-key-capture: could not list layer surfaces\n' >&2
+          exit 1
+        fi
+        case "$menu_open" in
+          false) exec "$@" ;;
+          true) ;;
+          *)
+            printf 'niri-which-key-capture: unexpected layer surface list\n' >&2
+            exit 1
+            ;;
+        esac
+        if [ "$(now_us)" -ge "$deadline" ]; then
+          printf 'niri-which-key-capture: the menu is still open\n' >&2
+          exit 1
+        fi
+        sleep 0.01
+      done
+    '';
+  };
+
+  # Module arguments ignore function defaults, so read this one directly: the
+  # Aven module supplies it only where Aven is part of the workstation.
+  avenDesktopPackage = config._module.args.avenDesktopPackage or null;
+  # Noctalia switches profiles through UPower's D-Bus name, which only TuneD's
+  # PPD shim serves on these hosts.
+  hasPowerProfiles =
+    (osConfig.services.tuned.enable or false) && (osConfig.services.tuned.ppdSupport or false);
+
+  # wlr-which-key and Niri's hotkey overlay parse labels as Pango markup and show
+  # nothing at all for a string which is not valid markup.
+  escapePango = lib.replaceStrings [ "&" "<" ">" ] [ "&amp;" "&lt;" "&gt;" ];
+
+  niriAction = action: "${niriBin} msg action ${action}";
+  noctaliaMsg = message: "${noctalia} msg ${message}";
+  floatCtl = command: "${niriFloatCtlBin} --active-window ${command}";
+  capture = command: "${lib.getExe whichKeyCapture} ${command}";
+
+  run = key: desc: cmd: { inherit key desc cmd; };
+  submenu = key: desc: entries: {
+    inherit key desc;
+    submenu = entries;
+  };
+  # Stays open. Only for keys that do something more when pressed again.
+  sticky = entry: entry // { keep_open = true; };
+  # One visible row for several keys: the first entry carries the row.
+  group =
+    label: entries:
+    [ (lib.head entries // { inherit label; }) ]
+    ++ map (entry: entry // { hidden = true; }) (lib.tail entries);
+  # Closing is built in for Escape; the row makes it visible on sticky pages.
+  done = group "Esc / Enter" [
+    (run "Escape" "Done" "true")
+    (run "Return" "Done" "true")
+  ];
+  corners =
+    desc: target:
+    group "q w / a s" [
+      (run "q" desc (floatCtl "corner ${target}tl"))
+      (run "w" desc (floatCtl "corner ${target}tr"))
+      (run "a" desc (floatCtl "corner ${target}bl"))
+      (run "s" desc (floatCtl "corner ${target}br"))
+    ];
+  monitorArrows =
+    desc: action:
+    group "← ↓ ↑ →" (
+      map (direction: run direction desc (niriAction "${action}-${lib.toLower direction}")) [
+        "Left"
+        "Down"
+        "Up"
+        "Right"
+      ]
+    );
+  # Two opposite directions in one sticky row, with silent H/J/K/L aliases.
+  arrowPair =
+    label: desc: first: second:
+    group label (
+      map sticky (
+        lib.concatMap
+          (
+            direction:
+            map (key: run key desc (niriAction direction.action)) [
+              direction.key
+              direction.alias
+            ]
+          )
+          [
+            first
+            second
+          ]
+      )
+    );
+  horizontal =
+    desc: left: right:
+    arrowPair "← →" desc
+      {
+        key = "Left";
+        alias = "h";
+        action = left;
+      }
+      {
+        key = "Right";
+        alias = "l";
+        action = right;
+      };
+  vertical =
+    desc: up: down:
+    arrowPair "↑ ↓" desc
+      {
+        key = "Up";
+        alias = "k";
+        action = up;
+      }
+      {
+        key = "Down";
+        alias = "j";
+        action = down;
+      };
+
+  # Each branch is a page of the hub (Mod+Slash) and has its own direct
+  # Mod+<key> binding.
+  branches = [
+    (submenu "m" "Move" (
+      horizontal "Move column left / right" "move-column-left" "move-column-right"
+      ++
+        vertical "Move window up / down" "move-window-up-or-to-workspace-up"
+          "move-window-down-or-to-workspace-down"
+      ++ group "[ ]" [
+        (sticky (run "[" "Join / detach column" (niriAction "consume-or-expel-window-left")))
+        (sticky (run "]" "Join / detach column" (niriAction "consume-or-expel-window-right")))
+      ]
+      ++ group ", ." [
+        (sticky (run "," "Swap left / right (< >)" (niriAction "swap-window-left")))
+        (sticky (run "." "Swap left / right (< >)" (niriAction "swap-window-right")))
+      ]
+      ++ [
+        (run "t" "Tabs / split toggle" (niriAction "toggle-column-tabbed-display"))
+        (run "n" "New workspace below" (niriAction "move-window-to-new-workspace-below"))
+        (submenu "c" "Column" (
+          monitorArrows "To monitor" "move-column-to-monitor"
+          ++ group "Home / End" [
+            (run "Home" "To first / last position" (niriAction "move-column-to-first"))
+            (run "End" "To first / last position" (niriAction "move-column-to-last"))
+          ]
+          ++ group "PgUp / PgDn" [
+            (sticky (run "Page_Up" "To workspace above / below" (niriAction "move-column-to-workspace-up")))
+            (sticky (run "Page_Down" "To workspace above / below" (niriAction "move-column-to-workspace-down")))
+          ]
+          ++ group "1–9" (
+            map (
+              index: run (toString index) "To workspace" (niriAction "move-column-to-workspace ${toString index}")
+            ) (lib.range 1 9)
+          )
+          ++ [ (run "n" "To new workspace below" (niriAction "move-column-to-new-workspace-below")) ]
+          ++ done
+        ))
+        (submenu "w" "Workspace" (
+          vertical "Reorder workspace" "move-workspace-up" "move-workspace-down"
+          ++ [
+            (submenu "m" "Monitor" (monitorArrows "Move workspace to monitor" "move-workspace-to-monitor"))
+          ]
+          ++ done
+        ))
+      ]
+      ++ done
+    ))
+    (submenu "r" "Resize" (
+      horizontal "Width ∓5%" "set-window-width -5%" "set-window-width +5%"
+      ++ vertical "Height ∓5%" "set-window-height -5%" "set-window-height +5%"
+      ++ group "1–4" [
+        (run "1" "Width ⅓ · ½ · ⅔ · full" (niriAction "set-window-width 33.333%"))
+        (run "2" "Width ½" (niriAction "set-window-width 50%"))
+        (run "3" "Width ⅔" (niriAction "set-window-width 66.667%"))
+        (run "4" "Width full" (niriAction "set-window-width 100%"))
+      ]
+      ++ [
+        (run "e" "Expand to fill space" (niriAction "expand-column-to-available-width"))
+        (run "c" "Center window" (niriAction "center-window"))
+        (run "r" "Reset size" (floatCtl "reset"))
+        (run "m" "Maximize to edges" (niriAction "maximize-window-to-edges"))
+        (submenu "f" "Fullscreen" [
+          (run "f" "Fullscreen" (niriAction "fullscreen-window"))
+          (run "w" "Windowed fullscreen" (niriAction "toggle-windowed-fullscreen"))
+        ])
+      ]
+      ++ done
+    ))
+    (submenu "f" "Float" [
+      (run "f" "Float / tile" (floatCtl "toggle"))
+      (run "Tab" "Switch focus floating ↔ tiled" (niriAction "switch-focus-between-floating-and-tiling"))
+      (run "h" "Hide / show workspace floats" (floatCtl "float-hide"))
+      (run "r" "Reset size" (floatCtl "reset"))
+      (submenu "c" "Corner" (corners "↖ ↗ / ↙ ↘ Move to corner" ""))
+      (run "d" "Drawer open / close" (floatCtl "scratchpad-hide"))
+      (run "s" "Stash window in / out of drawer" (floatCtl "scratchpad-toggle"))
+    ])
+    (submenu "p" "PiP" (
+      [ (run "r" "Reset size & bottom-right" (floatCtl "reset pip")) ]
+      ++ corners "↖ ↗ / ↙ ↘ Move corner, keep size" "pip "
+      ++ [
+        (run "h" "Hide / show PiP" (floatCtl "pip-hide"))
+        (run "Tab" "Switch focus PiP ↔ work" (floatCtl "pip-focus"))
+      ]
+    ))
+    (submenu "c" "Capture & Cast" [
+      (run "a" "Area & annotate" (capture (noctaliaMsg "screenshot-region --annotate")))
+      (run "w" "Window" (niriAction "screenshot-window"))
+      (run "s" "Screen" (capture (niriAction "screenshot-screen")))
+      (run "m" "Monitors (all)" (capture (noctaliaMsg "screenshot-fullscreen all")))
+      (run "f" "Freeze & draw" (capture (noctaliaMsg "screenshot-annotate")))
+      (run "d" "Draw live" (capture (noctaliaMsg "annotate")))
+      (run "p" "Pick color" (capture (noctaliaMsg "color-pick")))
+      (submenu "c" "Cast / screen share" [
+        (run "w" "Cast window" (niriAction "set-dynamic-cast-window"))
+        (run "m" "Cast monitor" (niriAction "set-dynamic-cast-monitor"))
+        (run "x" "Clear target" (niriAction "clear-dynamic-cast-target"))
+      ])
+    ])
+    (submenu "s" "System" [
+      (run "v" "Clipboard history (Ctrl+V paste)" (noctaliaMsg "panel-toggle clipboard"))
+      (run "n" "Notifications" (noctaliaMsg "panel-toggle control-center notifications"))
+      (run "c" "Control center" (noctaliaMsg "panel-toggle control-center"))
+      (run "d" "Do Not Disturb" (noctaliaMsg "notification-dnd-toggle"))
+      (run "k" "Keep awake" (noctaliaMsg "caffeine-toggle"))
+      # Not "s": a double-tapped Mod+S must not suspend the machine.
+      (run "z" "Sleep (lock & suspend)" (noctaliaMsg "session lock-and-suspend"))
+      (run "p" "Power & session" (noctaliaMsg "panel-toggle session"))
+      (submenu "m" "More" (
+        [
+          (run "w" "Wallpaper" (noctaliaMsg "panel-toggle wallpaper"))
+          (run "d" "Dark / light theme" (noctaliaMsg "theme-mode-toggle"))
+          (run "n" "Night light" (noctaliaMsg "nightlight-toggle"))
+          (run "o" "Opacity solid / translucent" (niriAction "toggle-window-rule-opacity"))
+          (run "t" "Touchpad" (niriAction "toggle-touchpad"))
+        ]
+        ++ lib.optional hasPowerProfiles (run "e" "Energy profile" (noctaliaMsg "power-cycle"))
+        ++ [ (run "s" "Settings" (noctaliaMsg "settings-toggle")) ]
+      ))
+    ])
+  ];
+  hub = branches ++ [
+    (submenu "a" "Apps" (
+      [ (run "f" "Files (Luciole)" luciole) ]
+      ++ lib.optional (avenDesktopPackage != null) (run "v" "Aven" (lib.getExe avenDesktopPackage))
+    ))
+    (run "?" "Direct shortcuts" (niriAction "show-hotkey-overlay"))
+  ];
+  renderEntry =
+    entry:
+    entry
+    // {
+      desc = escapePango (entry.desc + lib.optionalString (entry.keep_open or false) " ↻");
+    }
+    // lib.optionalAttrs (entry ? label) { label = escapePango entry.label; }
+    // lib.optionalAttrs (entry ? submenu) { submenu = map renderEntry entry.submenu; };
+
+  # Media keys stay usable on the lock screen, in a menu, and while a remote
+  # desktop client inhibits shortcuts.
+  mediaKey = repeat: command: {
+    _props = {
+      inherit repeat;
+      allow-when-locked = true;
+      allow-inhibiting = false;
+    };
+    spawn = command;
+  };
+  once =
+    title: action:
+    {
+      _props = {
+        repeat = false;
+        hotkey-overlay-title = escapePango title;
+      };
+    }
+    // action;
 in
 {
   home.packages = [
     niriFloatCtlPatched
     niriusPackage
+    whichKey
+    whichKeyCapture
   ];
 
   wayland.windowManager.niri = {
@@ -182,8 +532,16 @@ in
         gaps = 20;
 
         preset-column-widths._children = [
-          { proportion = 0.75; }
+          { proportion = 0.33333; }
           { proportion = 0.5; }
+          { proportion = 0.66667; }
+          { proportion = 0.75; }
+        ];
+        preset-window-heights._children = [
+          { proportion = 0.33333; }
+          { proportion = 0.5; }
+          { proportion = 0.66667; }
+          { proportion = 1.0; }
         ];
 
         focus-ring = {
@@ -195,7 +553,8 @@ in
         shadow.on = [ ];
         always-center-single-column = true;
         center-focused-column = "on-overflow";
-        empty-workspace-above-first = true;
+        # Keep Mod+1 on the first real workspace.
+        empty-workspace-above-first = false;
         background-color = "transparent";
 
         tab-indicator = {
@@ -206,6 +565,13 @@ in
           position = "left";
           width = 8.0;
         };
+      };
+
+      # Critically damped and quick, so repeated moves settle without wobbling.
+      animations.window-movement.spring._props = {
+        damping-ratio = 1.0;
+        stiffness = 1000;
+        epsilon = 0.0001;
       };
 
       window-rule = [
@@ -278,97 +644,46 @@ in
         }
       ];
 
-      # An explicit list replaces the native MRU defaults, including Super+Tab.
-      # Keep recency on Alt; Super+Tab is exclusively the overview.
+      # An explicit list replaces the native MRU defaults, which would also
+      # claim Super+Tab.
       recent-windows.binds = {
         "Alt+Tab".next-window = [ ];
         "Alt+Shift+Tab".previous-window = [ ];
-        "Alt+grave".next-window._props.filter = "app-id";
-        "Alt+Shift+grave".previous-window._props.filter = "app-id";
+        "Mod+grave".next-window._props.filter = "app-id";
+        "Mod+Shift+grave".previous-window._props.filter = "app-id";
       };
 
+      # Direct keys are for reflexes; everything else lives in the menus.
+      # Shift always takes the window along.
       binds = {
-        "Mod+Return"._props = {
-          repeat = false;
-          hotkey-overlay-title = "Open a new terminal";
+        Mod.release.toggle-overview = [ ];
+        "Mod+Space" = once "Application launcher" {
+          spawn = [
+            noctalia
+            "msg"
+            "panel-toggle"
+            "launcher"
+          ];
         };
-        "Mod+Return".spawn = [
-          ghostty
-          "+new-window"
-        ];
-        "Mod+E"._props = {
-          repeat = false;
-          hotkey-overlay-title = "Open the file manager";
-        };
-        "Mod+E".spawn = [ luciole ];
+        "Mod+Slash" = once "All commands" { spawn = [ (lib.getExe whichKey) ]; };
 
-        "Mod+Space"._props = {
-          repeat = false;
-          hotkey-overlay-title = "Toggle the application launcher";
+        "Mod+Return" = once "Terminal" {
+          spawn = [
+            ghostty
+            "+new-window"
+          ];
         };
-        "Mod+Space".spawn = [
-          noctalia
-          "msg"
-          "panel-toggle"
-          "launcher"
-        ];
-        "Mod+S"._props = {
-          repeat = false;
-          hotkey-overlay-title = "Toggle the control center";
+        "Mod+Q" = once "Close window" { close-window = [ ]; };
+        "Mod+Z" = once "Maximize column" { maximize-column = [ ]; };
+        "Mod+Escape" = once "Lock the session" {
+          spawn = [
+            noctalia
+            "msg"
+            "session"
+            "lock"
+          ];
         };
-        "Mod+S".spawn = [
-          noctalia
-          "msg"
-          "panel-toggle"
-          "control-center"
-        ];
-        "Mod+Comma"._props = {
-          repeat = false;
-          hotkey-overlay-title = "Toggle shell settings";
-        };
-        "Mod+Comma".spawn = [
-          noctalia
-          "msg"
-          "settings-toggle"
-        ];
-        "Mod+Escape"._props = {
-          repeat = false;
-          hotkey-overlay-title = "Lock the session";
-        };
-        "Mod+Escape".spawn = [
-          noctalia
-          "msg"
-          "session"
-          "lock"
-        ];
-        "Mod+Shift+Escape"._props = {
-          repeat = false;
-          hotkey-overlay-title = "Lock and suspend";
-        };
-        "Mod+Shift+Escape".spawn = [
-          noctalia
-          "msg"
-          "session"
-          "lock-and-suspend"
-        ];
-        Mod = {
-          release.toggle-overview = [ ];
-        };
-        "Mod+Tab" = {
-          _props.repeat = false;
-          toggle-overview = [ ];
-        };
-        "Mod+W" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Open window / float / PiP / system leader menu";
-          };
-          spawn = [ wlrWhichKey ];
-        };
-        "Mod+Shift+Slash" = {
-          _props.repeat = false;
-          show-hotkey-overlay = [ ];
-        };
+        Print = once "Screenshot" { screenshot = [ ]; };
         "Mod+Ctrl+Escape" = {
           _props = {
             repeat = false;
@@ -376,60 +691,6 @@ in
             hotkey-overlay-title = "Toggle application shortcut inhibition";
           };
           toggle-keyboard-shortcuts-inhibit = [ ];
-        };
-
-        Print = {
-          _props.repeat = false;
-          screenshot = [ ];
-        };
-        "Ctrl+Print" = {
-          _props.repeat = false;
-          screenshot-screen = [ ];
-        };
-        "Alt+Print" = {
-          _props.repeat = false;
-          screenshot-window = [ ];
-        };
-
-        XF86AudioRaiseVolume = {
-          _props."allow-when-locked" = true;
-          spawn = [
-            wpctl
-            "set-volume"
-            "@DEFAULT_AUDIO_SINK@"
-            "5%+"
-            "--limit"
-            "1.0"
-          ];
-        };
-        XF86AudioLowerVolume = {
-          _props."allow-when-locked" = true;
-          spawn = [
-            wpctl
-            "set-volume"
-            "@DEFAULT_AUDIO_SINK@"
-            "5%-"
-          ];
-        };
-        XF86AudioMute = {
-          _props.repeat = false;
-          _props."allow-when-locked" = true;
-          spawn = [
-            wpctl
-            "set-mute"
-            "@DEFAULT_AUDIO_SINK@"
-            "toggle"
-          ];
-        };
-        XF86AudioMicMute = {
-          _props.repeat = false;
-          _props."allow-when-locked" = true;
-          spawn = [
-            wpctl
-            "set-mute"
-            "@DEFAULT_AUDIO_SOURCE@"
-            "toggle"
-          ];
         };
         "Mod+V" = {
           _props = {
@@ -446,236 +707,140 @@ in
             "release"
           ];
         };
-        XF86MonBrightnessUp = {
-          _props."allow-when-locked" = true;
-          spawn = [
-            brightnessctl
-            "set"
-            "5%+"
-          ];
+
+        "Mod+Page_Up".focus-workspace-up = [ ];
+        "Mod+Page_Down".focus-workspace-down = [ ];
+        "Mod+Tab" = once "Previous workspace" { focus-workspace-previous = [ ]; };
+
+        # Without a cooldown one flick of the wheel crosses several workspaces.
+        "Mod+WheelScrollDown" = {
+          _props.cooldown-ms = 150;
+          focus-workspace-down = [ ];
         };
-        XF86MonBrightnessDown = {
-          _props."allow-when-locked" = true;
-          spawn = [
-            brightnessctl
-            "set"
-            "5%-"
-          ];
+        "Mod+WheelScrollUp" = {
+          _props.cooldown-ms = 150;
+          focus-workspace-up = [ ];
         };
-        XF86AudioPlay = {
-          _props.repeat = false;
-          _props."allow-when-locked" = true;
-          spawn = [
-            playerctl
-            "play-pause"
-          ];
+        "Mod+Shift+WheelScrollDown" = {
+          _props.cooldown-ms = 100;
+          focus-column-right = [ ];
         };
-        XF86AudioNext = {
-          _props.repeat = false;
-          _props."allow-when-locked" = true;
-          spawn = [
-            playerctl
-            "next"
-          ];
-        };
-        XF86AudioPrev = {
-          _props.repeat = false;
-          _props."allow-when-locked" = true;
-          spawn = [
-            playerctl
-            "previous"
-          ];
+        "Mod+Shift+WheelScrollUp" = {
+          _props.cooldown-ms = 100;
+          focus-column-left = [ ];
         };
 
-        "Mod+Q" = {
-          _props.repeat = false;
-          close-window = [ ];
-        };
-        "Mod+F" = {
-          _props.repeat = false;
-          maximize-column = [ ];
-        };
-        "Mod+Shift+F" = {
-          _props.repeat = false;
-          fullscreen-window = [ ];
-        };
-        "Mod+M" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Toggle window maximization";
-          };
-          maximize-window-to-edges = [ ];
-        };
-        "Mod+T" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Toggle column split / tab display";
-          };
-          toggle-column-tabbed-display = [ ];
-        };
-        "Mod+C".center-window = [ ];
-        "Mod+R" = {
-          _props.repeat = false;
-          switch-preset-window-width = [ ];
-        };
-        "Mod+Shift+R" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Cycle width presets backward";
-          };
-          switch-preset-window-width-back = [ ];
-        };
-        "Mod+Ctrl+R" = {
-          _props.hotkey-overlay-title = "Restore automatic height allocation";
-          reset-window-height = [ ];
-        };
-
-        # H/L: horizontal neighbours; J/K: window/workspace down/up; U/I: tiling/floating layer.
-        # Arrows always name the physical monitor direction.
-        "Mod+H".focus-column-left = [ ];
-        "Mod+L".focus-column-right = [ ];
-        "Mod+J".focus-window-or-workspace-down = [ ];
-        "Mod+K".focus-window-or-workspace-up = [ ];
-        "Mod+U" = {
-          _props.repeat = false;
-          focus-tiling = [ ];
-        };
-        "Mod+I" = {
-          _props.repeat = false;
-          focus-floating = [ ];
-        };
-        "Mod+Left".focus-monitor-left = [ ];
-        "Mod+Right".focus-monitor-right = [ ];
-        "Mod+Up".focus-monitor-up = [ ];
-        "Mod+Down".focus-monitor-down = [ ];
-
-        # Group membership is separate from position and tab presentation.
-        # These actions have no effect in the floating layout.
-        "Mod+BracketLeft" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Join / detach window toward the left column";
-          };
-          consume-or-expel-window-left = [ ];
-        };
-        "Mod+BracketRight" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Join / detach window toward the right column";
-          };
-          consume-or-expel-window-right = [ ];
-        };
-        "Mod+Ctrl+BracketLeft" = {
-          _props.repeat = false;
-          swap-window-left = [ ];
-        };
-        "Mod+Ctrl+BracketRight" = {
-          _props.repeat = false;
-          swap-window-right = [ ];
-        };
-
-        # Ctrl rearranges the native unit: columns/windows in tiling, window
-        # coordinates in floating, and U/I layer moves.
-        "Mod+Ctrl+H".move-column-left = [ ];
-        "Mod+Ctrl+L".move-column-right = [ ];
-        "Mod+Ctrl+J".move-window-down-or-to-workspace-down = [ ];
-        "Mod+Ctrl+K".move-window-up-or-to-workspace-up = [ ];
-        "Mod+Ctrl+U" = {
-          _props.repeat = false;
-          move-window-to-tiling = [ ];
-        };
-        "Mod+Ctrl+I" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Float window with default size and cascade";
-          };
-          spawn = [
-            niriFloatCtlBin
-            "float"
-          ];
-        };
-        "Mod+Ctrl+Left".move-column-to-monitor-left = [ ];
-        "Mod+Ctrl+Right".move-column-to-monitor-right = [ ];
-        "Mod+Ctrl+Up".move-column-to-monitor-up = [ ];
-        "Mod+Ctrl+Down".move-column-to-monitor-down = [ ];
-
-        # Shift resizes the selected window natively (H/J/K/L) or transfers
-        # only that window across monitors and workspaces.
-        "Mod+Shift+H".set-window-width = "-10%";
-        "Mod+Shift+L".set-window-width = "+10%";
-        "Mod+Shift+J".set-window-height = "+10%";
-        "Mod+Shift+K".set-window-height = "-10%";
-        "Mod+Shift+Left".move-window-to-monitor-left = [ ];
-        "Mod+Shift+Right".move-window-to-monitor-right = [ ];
-        "Mod+Shift+Up".move-window-to-monitor-up = [ ];
-        "Mod+Shift+Down".move-window-to-monitor-down = [ ];
-
-        # Alt+J/K transfer directly to adjacent workspaces, bypassing intra-column
-        # moves and floating Y-coordinate shifts. Use left Alt with kr104.
-        "Mod+Alt+J".move-column-to-workspace-down = [ ];
-        "Mod+Alt+K".move-column-to-workspace-up = [ ];
-        "Mod+Alt+Shift+J".move-window-to-workspace-down = [ ];
-        "Mod+Alt+Shift+K".move-window-to-workspace-up = [ ];
-
-        # Ctrl+Shift moves the workspace itself.
-        "Mod+Ctrl+Shift+K".move-workspace-up = [ ];
-        "Mod+Ctrl+Shift+J".move-workspace-down = [ ];
-        "Mod+Ctrl+Shift+Left".move-workspace-to-monitor-left = [ ];
-        "Mod+Ctrl+Shift+Right".move-workspace-to-monitor-right = [ ];
-        "Mod+Ctrl+Shift+Up".move-workspace-to-monitor-up = [ ];
-        "Mod+Ctrl+Shift+Down".move-workspace-to-monitor-down = [ ];
-
-        "Mod+1".focus-workspace = 1;
-        "Mod+2".focus-workspace = 2;
-        "Mod+3".focus-workspace = 3;
-        "Mod+4".focus-workspace = 4;
-        "Mod+5".focus-workspace = 5;
-        "Mod+6".focus-workspace = 6;
-        "Mod+7".focus-workspace = 7;
-        "Mod+8".focus-workspace = 8;
-        "Mod+9".focus-workspace = 9;
-        "Mod+0".focus-workspace = 10;
-
-        "Mod+Ctrl+1".move-column-to-workspace = 1;
-        "Mod+Ctrl+2".move-column-to-workspace = 2;
-        "Mod+Ctrl+3".move-column-to-workspace = 3;
-        "Mod+Ctrl+4".move-column-to-workspace = 4;
-        "Mod+Ctrl+5".move-column-to-workspace = 5;
-        "Mod+Ctrl+6".move-column-to-workspace = 6;
-        "Mod+Ctrl+7".move-column-to-workspace = 7;
-        "Mod+Ctrl+8".move-column-to-workspace = 8;
-        "Mod+Ctrl+9".move-column-to-workspace = 9;
-        "Mod+Ctrl+0".move-column-to-workspace = 10;
-
-        "Mod+Shift+1".move-window-to-workspace = 1;
-        "Mod+Shift+2".move-window-to-workspace = 2;
-        "Mod+Shift+3".move-window-to-workspace = 3;
-        "Mod+Shift+4".move-window-to-workspace = 4;
-        "Mod+Shift+5".move-window-to-workspace = 5;
-        "Mod+Shift+6".move-window-to-workspace = 6;
-        "Mod+Shift+7".move-window-to-workspace = 7;
-        "Mod+Shift+8".move-window-to-workspace = 8;
-        "Mod+Shift+9".move-window-to-workspace = 9;
-        "Mod+Shift+0".move-window-to-workspace = 10;
-
-        "Mod+Ctrl+Shift+1".move-workspace-to-index = 1;
-        "Mod+Ctrl+Shift+2".move-workspace-to-index = 2;
-        "Mod+Ctrl+Shift+3".move-workspace-to-index = 3;
-        "Mod+Ctrl+Shift+4".move-workspace-to-index = 4;
-        "Mod+Ctrl+Shift+5".move-workspace-to-index = 5;
-        "Mod+Ctrl+Shift+6".move-workspace-to-index = 6;
-        "Mod+Ctrl+Shift+7".move-workspace-to-index = 7;
-        "Mod+Ctrl+Shift+8".move-workspace-to-index = 8;
-        "Mod+Ctrl+Shift+9".move-workspace-to-index = 9;
-        "Mod+Ctrl+Shift+0".move-workspace-to-index = 10;
-      };
+        XF86AudioRaiseVolume = mediaKey true [
+          wpctl
+          "set-volume"
+          "@DEFAULT_AUDIO_SINK@"
+          "5%+"
+          "--limit"
+          "1.0"
+        ];
+        XF86AudioLowerVolume = mediaKey true [
+          wpctl
+          "set-volume"
+          "@DEFAULT_AUDIO_SINK@"
+          "5%-"
+        ];
+        XF86AudioMute = mediaKey false [
+          wpctl
+          "set-mute"
+          "@DEFAULT_AUDIO_SINK@"
+          "toggle"
+        ];
+        XF86AudioMicMute = mediaKey false [
+          wpctl
+          "set-mute"
+          "@DEFAULT_AUDIO_SOURCE@"
+          "toggle"
+        ];
+        XF86MonBrightnessUp = mediaKey true [
+          brightnessctl
+          "set"
+          "5%+"
+        ];
+        XF86MonBrightnessDown = mediaKey true [
+          brightnessctl
+          "set"
+          "5%-"
+        ];
+        XF86AudioPlay = mediaKey false [
+          playerctl
+          "play-pause"
+        ];
+        XF86AudioNext = mediaKey false [
+          playerctl
+          "next"
+        ];
+        XF86AudioPrev = mediaKey false [
+          playerctl
+          "previous"
+        ];
+      }
+      //
+        lib.concatMapAttrs
+          (_: direction: {
+            "Mod+${direction.arrow}".${direction.focus} = [ ];
+            "Mod+${direction.letter}".${direction.focus} = [ ];
+            "Mod+Shift+${direction.arrow}".${direction.move} = [ ];
+            "Mod+Shift+${direction.letter}".${direction.move} = [ ];
+          })
+          {
+            left = {
+              arrow = "Left";
+              letter = "H";
+              focus = "focus-column-or-monitor-left";
+              move = "move-column-left-or-to-monitor-left";
+            };
+            right = {
+              arrow = "Right";
+              letter = "L";
+              focus = "focus-column-or-monitor-right";
+              move = "move-column-right-or-to-monitor-right";
+            };
+            up = {
+              arrow = "Up";
+              letter = "K";
+              focus = "focus-window-or-workspace-up";
+              move = "move-window-up-or-to-workspace-up";
+            };
+            down = {
+              arrow = "Down";
+              letter = "J";
+              focus = "focus-window-or-workspace-down";
+              move = "move-window-down-or-to-workspace-down";
+            };
+          }
+      // lib.mergeAttrsList (
+        map (index: {
+          "Mod+${toString index}".focus-workspace = index;
+          "Mod+Shift+${toString index}".move-window-to-workspace = index;
+        }) (lib.range 1 9)
+      )
+      // lib.listToAttrs (
+        map (
+          branch:
+          lib.nameValuePair "Mod+${lib.toUpper branch.key}" (
+            once "${branch.desc} menu" {
+              spawn = [
+                (lib.getExe whichKey)
+                "-k"
+                branch.key
+              ];
+            }
+          )
+        ) branches
+      );
     };
   };
 
   programs.wlr-which-key = {
     enable = true;
+    package = wlrWhichKeyPackage;
     settings = {
-      font = "${appearance.fonts.monospace} 12";
+      font = "${appearance.fonts.monospace} 13";
       background = "#181825e6";
       color = "#cdd6f4";
       border = "#89b4fa";
@@ -683,100 +848,14 @@ in
       border_width = 2;
       corner_r = 10;
       padding = 16;
-      rows_per_column = 8;
+      # Above the longest page, so that every page is a single column.
+      rows_per_column = 10;
       column_padding = 28;
-      anchor = "center";
+      anchor = "bottom";
+      margin_bottom = 24;
       inhibit_compositor_keyboard_shortcuts = true;
       auto_kbd_layout = true;
-      menu = [
-        {
-          key = "f";
-          desc = "Float window (default size + cascade)";
-          cmd = "${niriFloatCtlBin} float";
-        }
-        {
-          key = "t";
-          desc = "Move window to tiling";
-          cmd = "${niriBin} msg action move-window-to-tiling";
-        }
-        {
-          key = "h";
-          desc = "Hide / restore workspace floats";
-          cmd = "${niriFloatCtlBin} float-hide";
-        }
-        {
-          key = "s";
-          desc = "Scratchpad toggle focused window";
-          cmd = "${niriFloatCtlBin} scratchpad-toggle";
-        }
-        {
-          key = "a";
-          desc = "Scratchpad show / hide all";
-          cmd = "${niriFloatCtlBin} scratchpad-hide";
-        }
-        {
-          key = "p";
-          desc = "PiP hide / restore";
-          cmd = "${niriFloatCtlBin} pip-hide";
-        }
-        {
-          key = "w";
-          desc = "Window / column layout";
-          submenu = [
-            {
-              key = "c";
-              desc = "Center window";
-              cmd = "${niriBin} msg action center-window";
-            }
-            {
-              key = "m";
-              desc = "Maximize window to edges";
-              cmd = "${niriBin} msg action maximize-window-to-edges";
-            }
-            {
-              key = "t";
-              desc = "Toggle tabbed column display";
-              cmd = "${niriBin} msg action toggle-column-tabbed-display";
-            }
-            {
-              key = "r";
-              desc = "Reset window height";
-              cmd = "${niriBin} msg action reset-window-height";
-            }
-          ];
-        }
-        {
-          key = "x";
-          desc = "System / session";
-          submenu = [
-            {
-              key = "l";
-              desc = "Lock session";
-              cmd = "${noctalia} msg session lock";
-            }
-            {
-              key = "s";
-              desc = "Lock and suspend";
-              cmd = "${noctalia} msg session lock-and-suspend";
-            }
-            {
-              key = "c";
-              desc = "Toggle control center";
-              cmd = "${noctalia} msg panel-toggle control-center";
-            }
-            {
-              key = "k";
-              desc = "Show Niri hotkey overlay";
-              cmd = "${niriBin} msg action show-hotkey-overlay";
-            }
-            {
-              key = "i";
-              desc = "Toggle shortcut inhibition";
-              cmd = "${niriBin} msg action toggle-keyboard-shortcuts-inhibit";
-            }
-          ];
-        }
-      ];
+      menu = map renderEntry hub;
     };
   };
 
