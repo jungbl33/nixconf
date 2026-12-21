@@ -1124,7 +1124,7 @@ Appearance (`style == "Fusion"`, custom palette, WhiteSur icons,
 `xdgdesktopportal`) and Sarasa font settings, Qt session variables
 (`QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE`), and FileChooser portal
 routing (`luciole;gtk`) on Neumann, Torvalds, and Turing; `luciole-contract`
-checks Luciole's portal registration, `Mod+E` binding, directory MIME default,
+checks Luciole's portal registration, Apps menu launch entry, directory MIME default,
 floating chooser rule, validated `config.toml`, and Noctalia palette template;
 `theme-projection-contract` checks
 `nix_gtk_apply` synchronous `/gtk/apply.sh` hook wiring, validated Noctalia

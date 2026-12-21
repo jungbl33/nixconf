@@ -29,8 +29,13 @@ let
         home = sysCfg.home-manager.users.jungblee;
         luciolePkg = home.programs.luciole.package or null;
         portal = sysCfg.xdg.portal.config.niri or { };
-        niriSettings = home.wayland.windowManager.niri.settings or { };
-        modESpawn = (niriSettings.binds."Mod+E" or { }).spawn or [ ];
+        wkMenu = home.programs.wlr-which-key.settings.menu or [ ];
+        appsMenus = builtins.filter (entry: (entry.key or null) == "a") wkMenu;
+        appsSubmenu =
+          if builtins.length appsMenus == 1 then (builtins.head appsMenus).submenu or [ ] else [ ];
+        lucioleEntries = builtins.filter (entry: (entry.key or null) == "f") appsSubmenu;
+        lucioleMenuCmd =
+          if builtins.length lucioleEntries == 1 then (builtins.head lucioleEntries).cmd or null else null;
         template = home.programs.noctalia.settings.theme.templates.user.nix_luciole or { };
         directoryApps = home.xdg.mimeApps.defaultApplications."inode/directory" or [ ];
       in
@@ -47,8 +52,8 @@ let
         (portal."org.freedesktop.impl.portal.FileChooser" or null) != "luciole;gtk"
       ) "${name}:luciole-filechooser-route-invalid"
       ++ lib.optional (
-        luciolePkg == null || modESpawn != [ (lib.getExe luciolePkg) ]
-      ) "${name}:luciole-mod-e-binding-invalid"
+        luciolePkg == null || lucioleMenuCmd != (lib.getExe luciolePkg)
+      ) "${name}:luciole-menu-entry-invalid"
       ++ lib.optional (
         directoryApps != [ "dev.noctalia.luciole.desktop" ]
       ) "${name}:luciole-mime-directory-invalid"
