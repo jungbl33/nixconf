@@ -1,3 +1,4 @@
+{ config, ... }:
 {
   programs.vesktop = {
     enable = true;
@@ -45,6 +46,11 @@
   };
 
   programs.vesktop.vencord.settings.enabledThemes = [ "noctalia.theme.css" ];
+  # Vesktop's themedSplash writes dynamic theme colors into settings.json via
+  # temp-file rename, replacing Home Manager's symlink on launch. Force this
+  # single entry so switches restore the declarative symlink without enabling
+  # mutable settings or host-wide backups.
+  home.file."${config.xdg.configHome}/vesktop/settings.json".force = true;
   # The community theme owns typography as well as colors.
   stylix.targets.vesktop.enable = false;
 }
