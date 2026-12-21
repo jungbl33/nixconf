@@ -4,7 +4,7 @@ usage() {
   cat <<'EOF'
 Usage: host-setup-morning-builder [--status]
 
-Generate Vega's dedicated passphrase-less SSH key for the 04:30 KST morning
+Generate Vega's dedicated passphrase-less SSH key for the 05:00 KST morning
 build pipeline and print the restricted authorized_keys line to add on grimoire.
 
 Options:
@@ -66,7 +66,7 @@ if [[ "$mode" == "status" ]]; then
   fi
 
   if systemctl is-enabled --quiet vega-morning-build.timer 2>/dev/null; then
-    printf 'Morning timer:    enabled (04:30 Asia/Seoul)\n'
+    printf 'Morning timer:    enabled (05:00 Asia/Seoul)\n'
   else
     printf 'Morning timer:    disabled\n'
     ok=1

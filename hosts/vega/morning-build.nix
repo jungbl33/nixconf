@@ -38,7 +38,7 @@ in
     "d ${stateDir}/xdg 0700 root root -"
   ];
 
-  # Run at 04:30 Asia/Seoul (30 minutes after Orion's 04:00 daily flake update)
+  # Run at 05:00 Asia/Seoul (60 minutes after Orion's 04:00 daily flake update)
   # so every host's prebuilt signed closure is cached on Vega before morning work.
   systemd.services.vega-morning-build = {
     description = "Morning all-host NixOS build with grimoire offload and Vega Attic cache push";
@@ -81,10 +81,10 @@ in
   };
 
   systemd.timers.vega-morning-build = {
-    description = "Daily 04:30 Asia/Seoul NixOS all-host build and Attic cache warm-up";
+    description = "Daily 05:00 Asia/Seoul NixOS all-host build and Attic cache warm-up";
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*-*-* 04:30:00";
+      OnCalendar = "*-*-* 05:00:00";
       Persistent = false;
     };
   };

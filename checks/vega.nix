@@ -95,7 +95,7 @@ assert lib.assertMsg (
   && builtins.elem 8080 (cfg.networking.firewall.interfaces.${tailscaleIf}.allowedTCPPorts or [ ])
 ) "Vega Attic must store chunks on /srv/attic/storage and open port 8080 strictly on tailscale0.";
 assert lib.assertMsg (
-  morningTimer.timerConfig.OnCalendar == "*-*-* 04:30:00"
+  morningTimer.timerConfig.OnCalendar == "*-*-* 05:00:00"
   && morningTimer.timerConfig.Persistent == false
   && morningSvc.unitConfig.ConditionPathExists == "/var/lib/vega-morning-build/xdg/attic/config.toml"
   && builtins.elem "https://noctalia.cachix.org" cfg.nix.settings.extra-substituters
