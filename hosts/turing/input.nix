@@ -1,3 +1,16 @@
+{ lib, pkgs, ... }:
+let
+  wpctl = lib.getExe' pkgs.wireplumber "wpctl";
+  volumeKey = repeat: title: arguments: {
+    _props = {
+      inherit repeat;
+      allow-when-locked = true;
+      allow-inhibiting = false;
+      hotkey-overlay-title = title;
+    };
+    spawn = [ wpctl ] ++ arguments;
+  };
+in
 {
   # The GX701GX keyboard emits spontaneous mute and volume events. Suppress
   # those semantic keys for every keyboard-class input on Turing, before they
@@ -13,5 +26,26 @@
       volumeup = "noop";
       volumedown = "noop";
     };
+  };
+
+  # Replacements for the three keys disabled above.
+  home-manager.users.jungblee.wayland.windowManager.niri.settings.binds = {
+    "Mod+Equal" = volumeKey true "Raise volume" [
+      "set-volume"
+      "@DEFAULT_AUDIO_SINK@"
+      "5%+"
+      "--limit"
+      "1.0"
+    ];
+    "Mod+Minus" = volumeKey true "Lower volume" [
+      "set-volume"
+      "@DEFAULT_AUDIO_SINK@"
+      "5%-"
+    ];
+    "Mod+BackSpace" = volumeKey false "Toggle mute" [
+      "set-mute"
+      "@DEFAULT_AUDIO_SINK@"
+      "toggle"
+    ];
   };
 }
