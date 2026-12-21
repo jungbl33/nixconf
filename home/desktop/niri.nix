@@ -19,10 +19,10 @@ let
   });
   niriusd = lib.getExe' niriusPackage "niriusd";
   niriBin = lib.getExe niriPackage;
-  # Carry pip-hide locally while testing the keymap in megamerge before
-  # pushing exp/pip-hide to the public niri-float-ctl repository.
+  # Carry the v3 PiP/float/active-window work locally while testing in megamerge
+  # before pushing exp/pip-hide to the public niri-float-ctl repository.
   niriFloatCtlPatched = niriFloatCtlPackage.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./niri-float-ctl-pip-hide.patch ];
+    patches = (old.patches or [ ]) ++ [ ./niri-float-ctl-v3.patch ];
   });
   niriFloatCtlBin = lib.getExe niriFloatCtlPatched;
   noctalia = lib.getExe config.programs.noctalia.package;
