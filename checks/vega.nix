@@ -185,6 +185,11 @@ pkgs.runCommand "vega-contract" { } ''
           'if argv and "nix-store --delete" in argv[-1]:\n'
           '    print("4 store paths deleted, 100.00 MiB freed")\n'
           '    sys.exit(0)\n'
+          'if argv and "readlink -f" in argv[-1]:\n'
+          '    print(os.environ.get("VMB_GRIMOIRE_CUR_HOME", "/nix/store/old-grimoire-home"))\n'
+          '    sys.exit(0)\n'
+          'if argv and "expire-generations" in argv[-1]:\n'
+          '    sys.exit(int(os.environ.get("VMB_GRIMOIRE_HM_RC", "0")))\n'
           'if int(os.environ.get("VMB_REMOTE_RC", "0")) != 0:\n'
           '    sys.exit(int(os.environ["VMB_REMOTE_RC"]))\n'
           'print("/nix/store/out-niri")\n'
@@ -203,6 +208,8 @@ pkgs.runCommand "vega-contract" { } ''
           '    fh.write(json.dumps({"cmd": "nix", "argv": argv, "sshopts": os.environ.get("NIX_SSHOPTS", "")}) + "\\n")\n'
           'if argv[:2] == ["eval", "--json"]:\n'
           '    print(json.dumps(["orion", "torvalds"]))\n'
+          'elif argv[:2] == ["eval", "--raw"] and "homeConfigurations" in argv[-1]:\n'
+          '    print(os.environ.get("VMB_GRIMOIRE_NEW_HOME", "/nix/store/new-grimoire-home"))\n'
           'elif argv[0] == "build" and "--dry-run" in argv and "--json" in argv:\n'
           '    target = argv[-1]\n'
           '    if "torvalds" in target:\n'
@@ -292,7 +299,15 @@ pkgs.runCommand "vega-contract" { } ''
       assert len(uploads) == 1, uploads
       assert uploads[0]["argv"][4:] == ["/nix/store/111-niri.drv", "/nix/store/222-aerc.drv"], uploads
       assert "ForwardAgent=no" in uploads[0]["sshopts"], uploads[0]
-      remote_builds = [e for e in events if e["cmd"] == "ssh" and "-M" not in e["argv"] and "-O" not in e["argv"] and "nix-store --delete" not in e["argv"][-1]]
+      remote_builds = [
+          e for e in events
+          if e["cmd"] == "ssh"
+          and "-M" not in e["argv"]
+          and "-O" not in e["argv"]
+          and "nix-store --delete" not in e["argv"][-1]
+          and "readlink -f" not in e["argv"][-1]
+          and "expire-generations" not in e["argv"][-1]
+      ]
       assert len(remote_builds) == 1, remote_builds
       remote_cmd = shlex.split(remote_builds[0]["argv"][-1])
       assert remote_cmd == [
@@ -300,6 +315,12 @@ pkgs.runCommand "vega-contract" { } ''
           "--no-link", "--print-out-paths", "--cores", "12", "--max-jobs", "4", "--keep-going",
           "/nix/store/111-niri.drv^*", "/nix/store/222-aerc.drv^*",
       ], remote_cmd
+      hm_switches = [e for e in events if e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1]]
+      assert len(hm_switches) == 1, hm_switches
+      hm_cmd = hm_switches[0]["argv"][-1]
+      assert "accept-flake-config false" in hm_cmd, hm_cmd
+      assert "git+https://github.com/jungbl33/nixconf.git?ref=push-mlnyurqqulwu&rev=deadbeef1234567890#jungblee@grimoire" in hm_cmd, hm_cmd
+      assert 'expire-generations "-7 days"' in hm_cmd and "nix store gc" not in hm_cmd, hm_cmd
       remote_deletes = [e for e in events if e["cmd"] == "ssh" and "nix-store --delete" in e["argv"][-1]]
       assert len(remote_deletes) == 1, remote_deletes
       delete_cmd = remote_deletes[0]["argv"][-1]
@@ -313,19 +334,43 @@ pkgs.runCommand "vega-contract" { } ''
       gcs = [e for e in events if e["cmd"] == "nix" and e["argv"] == ["store", "gc"]]
       assert len(gcs) == 1, gcs
       assert (st / "last-built-commit").read_text().strip() == "deadbeef1234567890"
+      assert (st / "last-grimoire-home-commit").read_text().strip() == "deadbeef1234567890"
 
-      # 2. Re-running on same commit skips builds cleanly.
+      # 2. Re-running on same commit skips builds and grimoire home sync cleanly.
       res, events, _ = run_case("skip", state=st)
       assert res.returncode == 0, res.stderr
       assert not any(e["cmd"] in ("nix", "attic", "ssh") for e in events), events
 
-      # 3. Offline grimoire falls back cleanly to local Vega build + Attic push.
-      res, events, _ = run_case("offline", extra_env={"VMB_SSH_OPEN_RC": "255"})
+      # 3. Unchanged grimoire Home Manager outPath skips remote switch while recording marker.
+      res, events, st_same = run_case(
+          "same-home",
+          extra_env={"VMB_GRIMOIRE_CUR_HOME": "/nix/store/new-grimoire-home"},
+      )
+      assert res.returncode == 0, res.stderr
+      assert not any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
+      assert (st_same / "last-grimoire-home-commit").read_text().strip() == "deadbeef1234567890"
+
+      # 4. Offline grimoire falls back cleanly to local Vega build + Attic push, leaves
+      #    grimoire home marker unset, and catches up only grimoire home on next run.
+      res, events, st_off = run_case("offline", extra_env={"VMB_SSH_OPEN_RC": "255"})
       assert res.returncode == 0, res.stderr
       assert not any(e["cmd"] == "nix" and e["argv"][:2] == ["copy", "--derivation"] for e in events), events
       assert len([e for e in events if e["cmd"] == "attic" and e["argv"][0] == "push"]) == 2, events
+      assert (st_off / "last-built-commit").read_text().strip() == "deadbeef1234567890"
+      assert not (st_off / "last-grimoire-home-commit").exists()
 
-      # 4. Mid-build grimoire failure falls back cleanly to local Vega build + Attic push.
+      res, events, _ = run_case("offline-catchup", state=st_off)
+      assert res.returncode == 0, res.stderr
+      assert not any(e["cmd"] == "attic" for e in events), events
+      assert any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
+      assert (st_off / "last-grimoire-home-commit").read_text().strip() == "deadbeef1234567890"
+
+      # 5. Mid-build grimoire failure or Home Manager switch failure stays non-fatal to Vega build.
+      res, events, st_hmfail = run_case("hmfail", extra_env={"VMB_GRIMOIRE_HM_RC": "1"})
+      assert res.returncode == 0, res.stderr
+      assert (st_hmfail / "last-built-commit").read_text().strip() == "deadbeef1234567890"
+      assert not (st_hmfail / "last-grimoire-home-commit").exists()
+
       res, events, _ = run_case("midfail", extra_env={"VMB_REMOTE_RC": "1"})
       assert res.returncode == 0, res.stderr
       assert len([e for e in events if e["cmd"] == "attic" and e["argv"][0] == "push"]) == 2, events

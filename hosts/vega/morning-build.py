@@ -387,6 +387,76 @@ class GrimoireSession:
         )
         self.created_paths.clear()
 
+    def sync_home(self, desired_out: str, flake_ref: str) -> bool:
+        """Activate grimoire's standalone Home Manager profile only when its outPath changed.
+
+        Runs synchronously inside the active SSH session so Linger=no on the
+        shared club host can never terminate a switch mid-flight, and uses
+        `home-manager expire-generations` rather than global `nix store gc`.
+        """
+        if not self.active or self.ctl is None:
+            return False
+        probe_cmd = (
+            'if [ -L "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profiles/home-manager" ]; then '
+            'readlink -f "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profiles/home-manager"; '
+            'elif [ -L "$HOME/.local/state/home-manager/gcroots/current-home" ]; then '
+            'readlink -f "$HOME/.local/state/home-manager/gcroots/current-home"; '
+            "fi"
+        )
+        probe = run_cmd(
+            [
+                "ssh",
+                "-S",
+                str(self.ctl),
+                "-o",
+                "ForwardAgent=no",
+                "--",
+                self.host,
+                probe_cmd,
+            ],
+            capture=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            log(f"grimoire Home Manager probe failed (exit {probe.returncode}); deferring sync")
+            return False
+        current = probe.stdout.strip()
+        if current == desired_out:
+            log(f"grimoire Home Manager already at {desired_out}; skipping switch")
+            return True
+
+        switch_cmd = "\n".join(
+            [
+                "set -eu",
+                'hm="$(command -v home-manager 2>/dev/null || echo "$HOME/.nix-profile/bin/home-manager")"',
+                '[ -x "$hm" ] || { echo "home-manager binary not installed" >&2; exit 127; }',
+                f'"$hm" switch --option accept-flake-config false --flake {shlex.quote(flake_ref)}',
+                '"$hm" expire-generations "-7 days" || true',
+            ]
+        )
+        log(f"updating grimoire Home Manager: {current or '<none>'} -> {desired_out}")
+        res = run_cmd(
+            [
+                "ssh",
+                "-S",
+                str(self.ctl),
+                "-o",
+                "ForwardAgent=no",
+                "--",
+                self.host,
+                switch_cmd,
+            ],
+            capture=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            tail = (res.stderr or res.stdout).strip().splitlines()[-3:]
+            detail = " | ".join(tail) if tail else "no output"
+            log(f"grimoire Home Manager switch failed (exit {res.returncode}): {detail}")
+            return False
+        log(f"updated grimoire Home Manager to {desired_out}")
+        return True
+
     def close(self) -> None:
         if self.active and self.ctl is not None:
             run_cmd(
@@ -401,6 +471,22 @@ class GrimoireSession:
             self.ctl = None
 
 
+def read_marker(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    return path.read_text(encoding="utf-8").strip()
+
+
+def eval_grimoire_home_out_path(repo_dir: Path, home_attr: str) -> str | None:
+    target = f'{repo_dir}#homeConfigurations."{home_attr}".activationPackage.outPath'
+    res = run_cmd(["nix", "eval", "--raw", target], capture=True, check=False)
+    out = res.stdout.strip()
+    if res.returncode != 0 or not out.startswith("/nix/store/"):
+        log(f"skipping grimoire Home Manager sync: could not evaluate {home_attr}")
+        return None
+    return out
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build all nixconf hosts and push to Vega Attic.")
     parser.add_argument("--repo-url", default="https://github.com/jungbl33/nixconf.git")
@@ -410,6 +496,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--grimoire-key", default="/var/lib/vega-morning-build/grimoire_ed25519")
     parser.add_argument("--grimoire-cores", type=int, default=12)
     parser.add_argument("--grimoire-max-jobs", type=int, default=4)
+    parser.add_argument("--grimoire-home-attr", default="jungblee@grimoire")
+    parser.add_argument("--skip-grimoire-home", action="store_true", help="Skip grimoire Home Manager sync")
     parser.add_argument("--attic-cache", default="vega:nixconf")
     parser.add_argument("--local-cache-url", default="http://127.0.0.1:8080/nixconf")
     parser.add_argument("--state-dir", default="/var/lib/vega-morning-build")
@@ -430,17 +518,25 @@ def main(argv: list[str]) -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     repo_dir = state_dir / "repo"
     marker_file = state_dir / "last-built-commit"
+    grimoire_home_marker_file = state_dir / "last-grimoire-home-commit"
     pubkey_file = state_dir / "cache-pubkey"
 
     commit = sync_repo(repo_dir, args.repo_url, args.branch)
-    if not args.force and not args.dry_run and marker_file.is_file():
-        if marker_file.read_text(encoding="utf-8").strip() == commit:
-            log(f"commit {commit[:12]} already built and cached; nothing to do")
-            return 0
+    builds_needed = args.force or args.dry_run or (read_marker(marker_file) != commit)
+    grimoire_home_needed = (not args.skip_grimoire_home) and (
+        args.force or args.dry_run or (read_marker(grimoire_home_marker_file) != commit)
+    )
+    if not builds_needed and not grimoire_home_needed:
+        log(f"commit {commit[:12]} already built, cached, and grimoire home synced; nothing to do")
+        return 0
 
-    hosts = discover_hosts(repo_dir, args.hosts)
-    attic_extra_args = read_local_attic_args(pubkey_file, args.local_cache_url)
-    log(f"target commit={commit[:12]} branch={args.branch} hosts={','.join(hosts)}")
+    hosts = discover_hosts(repo_dir, args.hosts) if builds_needed else []
+    attic_extra_args = read_local_attic_args(pubkey_file, args.local_cache_url) if builds_needed else []
+    log(
+        f"target commit={commit[:12]} branch={args.branch} "
+        f"hosts={','.join(hosts) if hosts else '<cached>'} "
+        f"grimoire_home={'sync' if grimoire_home_needed else 'skip'}"
+    )
 
     grimoire = GrimoireSession(
         args.grimoire_host,
@@ -477,6 +573,18 @@ def main(argv: list[str]) -> int:
             log(f"pushing {host} closure to {args.attic_cache}")
             run_cmd(["attic", "push", args.attic_cache, str(out_link)])
             out_link.unlink(missing_ok=True)
+
+        if grimoire_home_needed:
+            desired_home = eval_grimoire_home_out_path(repo_dir, args.grimoire_home_attr)
+            if desired_home is not None:
+                if args.dry_run:
+                    log(f"dry-run: grimoire Home Manager target={desired_home}")
+                elif grimoire.active:
+                    flake_ref = f"git+{args.repo_url}?ref={args.branch}&rev={commit}#{args.grimoire_home_attr}"
+                    if grimoire.sync_home(desired_home, flake_ref):
+                        grimoire_home_marker_file.write_text(f"{commit}\n", encoding="utf-8")
+                else:
+                    log("grimoire unavailable; deferring Home Manager sync to next run")
     finally:
         grimoire.cleanup_remote_paths()
         grimoire.close()
@@ -485,11 +593,12 @@ def main(argv: list[str]) -> int:
     if args.dry_run:
         return 0
 
-    marker_file.write_text(f"{commit}\n", encoding="utf-8")
-    if not args.no_gc:
-        log("running nix store gc to keep vega root disk lean")
-        run_cmd(["nix", "store", "gc"])
-    log(f"completed morning build and Attic push for commit {commit[:12]}")
+    if builds_needed:
+        marker_file.write_text(f"{commit}\n", encoding="utf-8")
+        if not args.no_gc:
+            log("running nix store gc to keep vega root disk lean")
+            run_cmd(["nix", "store", "gc"])
+    log(f"completed morning run for commit {commit[:12]}")
     return 0
 
 
