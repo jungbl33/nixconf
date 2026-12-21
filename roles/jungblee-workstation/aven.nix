@@ -38,12 +38,7 @@ in
       [Service]
       TimeoutStopSec=5s
     '';
-    wayland.windowManager.niri.settings.binds."Mod+A" = {
-      _props = {
-        repeat = false;
-        hotkey-overlay-title = "Open Aven";
-      };
-      spawn = [ (lib.getExe avenDesktopPackage) ];
-    };
+    # home/desktop/niri.nix adds Aven to its Apps menu when this is present.
+    _module.args = { inherit avenDesktopPackage; };
   };
 }
