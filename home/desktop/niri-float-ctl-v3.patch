@@ -1,5 +1,5 @@
 diff --git a/ipc.c b/ipc.c
-index af2da71..71e78f6 100644
+index af2da71102..2ad966a9a2 100644
 --- a/ipc.c
 +++ b/ipc.c
 @@ -11,8 +11,11 @@
@@ -63,24 +63,16 @@ index af2da71..71e78f6 100644
      return out->fd >= 0;
  }
  
-@@ -573,17 +602,28 @@ bool niri_focus_tiling(niri_conn_t *c) {
+@@ -573,15 +602,26 @@ bool niri_focus_tiling(niri_conn_t *c) {
      return niri_action(c, "{\"Action\":{\"FocusTiling\":{}}}") == MOVE_HANDLED;
  }
  
--bool niri_move_window_to_floating(niri_conn_t *c, uint64_t win_id) {
--    char cmd[256];
--    snprintf(
--        cmd,
--        sizeof(cmd),
--        "{\"Action\":{\"MoveWindowToFloating\":{\"id\":%llu}}}",
--        (unsigned long long)win_id
--    );
 +static bool window_action(niri_conn_t *c, const char *name, uint64_t id) {
 +    char cmd[128];
 +    snprintf(cmd, sizeof(cmd), "{\"Action\":{\"%s\":{\"id\":%llu}}}", name, (unsigned long long)id);
-     return niri_action(c, cmd) == MOVE_HANDLED;
- }
- 
++    return niri_action(c, cmd) == MOVE_HANDLED;
++}
++
 +bool niri_focus_window(niri_conn_t *c, uint64_t win_id) {
 +    return window_action(c, "FocusWindow", win_id);
 +}
@@ -93,42 +85,59 @@ index af2da71..71e78f6 100644
 +    return window_action(c, "MoveWindowToTiling", win_id);
 +}
 +
-+bool niri_move_window_to_floating(niri_conn_t *c, uint64_t win_id) {
+ bool niri_move_window_to_floating(niri_conn_t *c, uint64_t win_id) {
+-    char cmd[256];
+-    snprintf(
+-        cmd,
+-        sizeof(cmd),
+-        "{\"Action\":{\"MoveWindowToFloating\":{\"id\":%llu}}}",
+-        (unsigned long long)win_id
+-    );
+-    return niri_action(c, cmd) == MOVE_HANDLED;
 +    return window_action(c, "MoveWindowToFloating", win_id);
-+}
-+
+ }
+ 
  move_result_t niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uint64_t ws_id, bool focus) {
-     char cmd[256];
-     snprintf(
-@@ -597,58 +637,72 @@ move_result_t niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uin
+@@ -597,58 +637,77 @@ move_result_t niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uin
      return niri_action(c, cmd);
  }
  
--bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta) {
 +typedef struct {
 +    const char *kind;
 +    double value;
 +} axis_change_t;
 +
 +static bool move_floating(niri_conn_t *c, uint64_t id, axis_change_t x, axis_change_t y) {
-     char cmd[256];
-     int n = snprintf(
++    char cmd[256];
++    int n = snprintf(
++        cmd, sizeof(cmd),
++        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"%s\":%.17g},\"y\":{\"%s\":%.17g}}}}",
++        (unsigned long long)id, x.kind, x.value, y.kind, y.value
++    );
++    return n > 0 && (size_t)n < sizeof(cmd) && niri_action(c, cmd) == MOVE_HANDLED;
++}
++
+ bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta) {
+-    char cmd[256];
+-    int n = snprintf(
 -        cmd,
 -        sizeof(cmd),
 -        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"AdjustFixed\":%.3f},\"y\":{\"AdjustFixed\":%.3f}}}}",
 -        (unsigned long long)win_id,
 -        delta.x,
 -        delta.y
-+        cmd, sizeof(cmd),
-+        "{\"Action\":{\"MoveFloatingWindow\":{\"id\":%llu,\"x\":{\"%s\":%.17g},\"y\":{\"%s\":%.17g}}}}",
-+        (unsigned long long)id, x.kind, x.value, y.kind, y.value
-     );
+-    );
 -    if (n <= 0 || (size_t)n >= sizeof(cmd)) {
 -        return false;
-+    return n > 0 && (size_t)n < sizeof(cmd) && niri_action(c, cmd) == MOVE_HANDLED;
-+}
-+
-+bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta) {
+-    }
+-    return niri_action(c, cmd) == MOVE_HANDLED;
+-}
+-
+-bool niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct) {
+-    char cmd[256];
+-    int n = snprintf(
+-        cmd,
+-        sizeof(cmd),
 +    return move_floating(c, win_id, (axis_change_t){"AdjustFixed", delta.x},
 +                         (axis_change_t){"AdjustFixed", delta.y});
 +}
@@ -143,8 +152,7 @@ index af2da71..71e78f6 100644
 +static axis_change_t place_axis(bool end, double tile, int step) {
 +    if (!end) {
 +        return (axis_change_t){"SetFixed", 20.0};
-     }
--    return niri_action(c, cmd) == MOVE_HANDLED;
++    }
 +    if (step == 1) {
 +        return (axis_change_t){"AdjustFixed", -(tile + 20.0)};
 +    }
@@ -162,33 +170,36 @@ index af2da71..71e78f6 100644
 +        }
 +    }
 +    return true;
- }
- 
--bool niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct) {
-+bool niri_set_window_size_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct) {
-     char cmd[256];
-     int n = snprintf(
--        cmd,
--        sizeof(cmd),
++}
++
++bool niri_set_window_width_pct(niri_conn_t *c, uint64_t win_id, double width_pct) {
++    char cmd[256];
++    int n = snprintf(
 +        cmd, sizeof(cmd),
          "{\"Action\":{\"SetWindowWidth\":{\"id\":%llu,\"change\":{\"SetProportion\":%.3f}}}}",
 -        (unsigned long long)win_id,
 -        size_pct.w
-+        (unsigned long long)win_id, size_pct.w
++        (unsigned long long)win_id, width_pct
      );
-     if (n <= 0 || (size_t)n >= sizeof(cmd) || niri_action(c, cmd) != MOVE_HANDLED) {
+-    if (n <= 0 || (size_t)n >= sizeof(cmd) || niri_action(c, cmd) != MOVE_HANDLED) {
++    return n > 0 && (size_t)n < sizeof(cmd) && niri_action(c, cmd) == MOVE_HANDLED;
++}
++
++bool niri_set_window_size_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct) {
++    char cmd[256];
++    if (!niri_set_window_width_pct(c, win_id, size_pct.w)) {
          return false;
      }
 -
-     n = snprintf(
+-    n = snprintf(
 -        cmd,
 -        sizeof(cmd),
++    int n = snprintf(
 +        cmd, sizeof(cmd),
          "{\"Action\":{\"SetWindowHeight\":{\"id\":%llu,\"change\":{\"SetProportion\":%.3f}}}}",
 -        (unsigned long long)win_id,
 -        size_pct.h
-+        (unsigned long long)win_id, size_pct.h
-     );
+-    );
 -    if (n <= 0 || (size_t)n >= sizeof(cmd) || niri_action(c, cmd) != MOVE_HANDLED) {
 -        return false;
 -    }
@@ -205,11 +216,13 @@ index af2da71..71e78f6 100644
 -        return false;
 -    }
 -    return niri_action(c, cmd) == MOVE_HANDLED;
++        (unsigned long long)win_id, size_pct.h
++    );
 +    return n > 0 && (size_t)n < sizeof(cmd) && niri_action(c, cmd) == MOVE_HANDLED;
  }
  
  /* --- Nirius IPC --- */
-@@ -719,6 +773,22 @@ static bool nirius_action(const char *sock_path, const char *json_payload) {
+@@ -719,6 +778,22 @@ static bool nirius_action(const char *sock_path, const char *json_payload) {
      return st == NIRIUS_OK;
  }
  
@@ -233,10 +246,10 @@ index af2da71..71e78f6 100644
      char payload[512];
      int n = snprintf(
 diff --git a/ipc.h b/ipc.h
-index dc1c7f0..18b90b7 100644
+index dc1c7f05bb..61d96efd72 100644
 --- a/ipc.h
 +++ b/ipc.h
-@@ -30,6 +30,9 @@ typedef struct {
+@@ -30,6 +30,9 @@
      bool is_pip;
      bool has_pos;
      point_t pos;
@@ -254,7 +267,7 @@ index dc1c7f0..18b90b7 100644
  
  focused_win_status_t niri_query_focused_window(niri_conn_t *c, win_info_t *out);
  bool niri_query_windows(niri_conn_t *c, win_list_t *out);
-@@ -100,12 +104,18 @@ bool niri_query_workspaces(niri_conn_t *c, ws_list_t *out);
+@@ -100,12 +104,19 @@ bool niri_query_focused_output_size(niri_conn_t *c, dims_t *out);
  bool niri_query_focused_output_size(niri_conn_t *c, dims_t *out);
  
  bool niri_focus_tiling(niri_conn_t *c);
@@ -265,6 +278,7 @@ index dc1c7f0..18b90b7 100644
  move_result_t niri_move_window_to_workspace(niri_conn_t *c, uint64_t win_id, uint64_t ws_id, bool focus);
  bool niri_adjust_floating_pos(niri_conn_t *c, uint64_t win_id, point_t delta);
 -bool niri_set_float_geometry_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct, point_t pos_pct);
++bool niri_set_window_width_pct(niri_conn_t *c, uint64_t win_id, double width_pct);
 +bool niri_set_window_size_pct(niri_conn_t *c, uint64_t win_id, dims_t size_pct);
 +bool niri_set_floating_pos_pct(niri_conn_t *c, uint64_t win_id, point_t pos_pct);
 +bool niri_place_floating_corner(niri_conn_t *c, const win_info_t *win, const char *corner);
@@ -275,10 +289,19 @@ index dc1c7f0..18b90b7 100644
  bool nirius_scratchpad_remove(const char *sock_path, uint64_t id);
  bool nirius_scratchpad_hide_all(const char *sock_path);
 diff --git a/main.c b/main.c
-index d361028..2405dde 100644
+index d36102805e..f00350fc39 100644
 --- a/main.c
 +++ b/main.c
-@@ -11,15 +11,25 @@
+@@ -3,6 +3,8 @@
+ #include "ipc.h"
+ #include "state.h"
+ 
++#include <ctype.h>
++#include <errno.h>
+ #include <limits.h>
+ #include <math.h>
+ #include <stdbool.h>
+@@ -11,15 +13,27 @@
  #include <stdlib.h>
  #include <string.h>
  #include <sys/un.h>
@@ -300,11 +323,13 @@ index d361028..2405dde 100644
  
  typedef struct {
 +    bool active_window;
++    bool has_tiled_width;
++    double tiled_width_pct;
 +    const char *corner;
      const char *niri_sock;
      char nirius_sock[PATH_MAX];
      bool has_nirius_sock;
-@@ -49,33 +59,51 @@ static bool is_eligible_float(const win_info_t *w) {
+@@ -49,33 +63,51 @@ static bool is_eligible_float(const win_info_t *w) {
      return w != NULL && w->is_floating && !w->is_pip;
  }
  
@@ -366,7 +391,7 @@ index d361028..2405dde 100644
              return true;
          }
          desktop_snapshot_free(snap);
-@@ -293,6 +321,11 @@ static bool collect_visible_ordinary_floats(
+@@ -293,6 +325,11 @@ static bool collect_visible_ordinary_floats(
  
  /* --- Command implementations --- */
  
@@ -378,7 +403,7 @@ index d361028..2405dde 100644
  static bool float_window(
      niri_conn_t *c,
      const ctl_config_t *cfg,
-@@ -309,7 +342,7 @@ static bool float_window(
+@@ -309,7 +346,7 @@ static bool float_window(
      if (!first) {
          return true;
      }
@@ -387,7 +412,7 @@ index d361028..2405dde 100644
          (!cfg->has_state_path || local_state_save(cfg->state_path, st));
  }
  
-@@ -320,37 +353,45 @@ static bool cmd_float(
+@@ -320,37 +357,45 @@ static bool cmd_float(
      local_state_t *st
  ) {
      const win_info_t *fw = snap->fw;
@@ -447,7 +472,7 @@ index d361028..2405dde 100644
          point_t pos = {
              .x = out.w * (DEFAULT_FLOAT_POS_PCT.x / 100.0),
              .y = out.h * (DEFAULT_FLOAT_POS_PCT.y / 100.0),
-@@ -361,6 +402,7 @@ static bool cmd_float(
+@@ -361,6 +406,7 @@ static bool cmd_float(
      }
  
  cleanup:
@@ -455,7 +480,7 @@ index d361028..2405dde 100644
      point_list_free(&peers);
      return ok;
  }
-@@ -409,16 +451,12 @@ static bool stash_window(
+@@ -409,16 +455,12 @@ static bool stash_window(
      return result == MOVE_HANDLED;
  }
  
@@ -475,7 +500,7 @@ index d361028..2405dde 100644
      bool matching = false;
      for (size_t i = 0; i < parked->len; i++) {
          if (parked->items[i].ws_id == ws_id) {
-@@ -429,10 +467,26 @@ static bool restore_local_floats(
+@@ -429,10 +471,26 @@ static bool collect_restore_targets(
      for (size_t i = 0; i < parked->len; i++) {
          parked_entry_t entry = parked->items[i];
          bool restore = matching ? entry.ws_id == ws_id : !ws_list_contains(&snap->wss, entry.ws_id);
@@ -504,7 +529,7 @@ index d361028..2405dde 100644
      for (size_t i = 0; i < targets.len; i++) {
          uint64_t id = targets.items[i];
          if (niri_move_window_to_workspace(c, id, ws_id, i + 1 == targets.len) != MOVE_HANDLED) {
-@@ -603,9 +657,222 @@ static bool prune_local_state(local_state_t *st, const win_list_t *wins) {
+@@ -603,9 +661,222 @@ static bool prune_local_state(local_state_t *st, const win_list_t *wins) {
              changed = true;
          }
      }
@@ -727,7 +752,7 @@ index d361028..2405dde 100644
  static bool run_command(
      ctl_command_t cmd,
      niri_conn_t *c,
-@@ -613,14 +880,60 @@ static bool run_command(
+@@ -613,14 +884,66 @@ static bool run_command(
      const desktop_snapshot_t *snap,
      local_state_t *st
  ) {
@@ -759,7 +784,13 @@ index d361028..2405dde 100644
 +                return true;
 +            }
 +            if (!fw->is_pip) {
-+                return fw->is_floating ? cmd_float(c, cfg, snap, st) : niri_reset_window_height(c, fw->id);
++                if (fw->is_floating) {
++                    return cmd_float(c, cfg, snap, st);
++                }
++                if (cfg->has_tiled_width && !niri_set_window_width_pct(c, fw->id, cfg->tiled_width_pct)) {
++                    return false;
++                }
++                return niri_reset_window_height(c, fw->id);
 +            }
 +            /* fall through */
 +        case CMD_RESET_PIP:
@@ -794,7 +825,7 @@ index d361028..2405dde 100644
  
      bool ok = false;
      bool dirty = prune_local_state(st, &snap->wins);
-@@ -661,18 +974,12 @@ static bool run_command(
+@@ -661,18 +984,12 @@ static bool run_command(
          }
      }
      const id_list_t *scratchpad = st->nirius_owned ? &daemon_ids : &st->hidden_ids;
@@ -819,18 +850,34 @@ index d361028..2405dde 100644
      }
  cleanup:
      id_list_free(&daemon_ids);
-@@ -682,22 +989,41 @@ cleanup:
+@@ -682,22 +999,55 @@ static bool run_command(
  /* --- Startup configuration & dispatch --- */
  
  static void print_usage(FILE *stream) {
 -    fprintf(stream, "Usage: niri-float-ctl [--state PATH] <float | float-hide | scratchpad-toggle | scratchpad-hide>\n");
+-}
+-
+-static bool parse_command(const char *arg, ctl_command_t *out) {
 +    fprintf(stream,
-+        "Usage: niri-float-ctl [--state PATH] [--active-window] COMMAND\n"
++        "Usage: niri-float-ctl [--state PATH] [--active-window] [--tiled-width PCT] COMMAND\n"
 +        "  float | toggle | reset [pip] | corner [pip] <tl|tr|bl|br>\n"
 +        "  float-hide | pip-hide | pip-focus | scratchpad-toggle | scratchpad-hide\n");
- }
- 
--static bool parse_command(const char *arg, ctl_command_t *out) {
++}
++
++static bool parse_pct(const char *s, double *out) {
++    if (!s || !s[0] || isspace((unsigned char)s[0])) {
++        return false;
++    }
++    char *end = NULL;
++    errno = 0;
++    double val = strtod(s, &end);
++    if (errno != 0 || end == s || *end != '\0' || !isfinite(val) || val <= 0.0 || val > 100.0) {
++        return false;
++    }
++    *out = val;
++    return true;
++}
++
 +static bool parse_command(int count, const char **args, ctl_config_t *cfg, ctl_command_t *out) {
      static const struct {
          const char *name;
@@ -866,7 +913,7 @@ index d361028..2405dde 100644
              return true;
          }
      }
-@@ -705,8 +1031,6 @@ static bool parse_command(const char *arg, ctl_command_t *out) {
+@@ -705,8 +1055,6 @@ static bool parse_command(const char *arg, ctl_command_t *out) {
  }
  
  static bool load_config(ctl_config_t *cfg, const char *state_path) {
@@ -875,7 +922,7 @@ index d361028..2405dde 100644
      const char *niri_sock = getenv("NIRI_SOCKET");
      if (!niri_sock || niri_sock[0] == '\0') {
          fprintf(stderr, "niri-float-ctl: NIRI_SOCKET is not set\n");
-@@ -784,32 +1108,31 @@ static bool load_config(ctl_config_t *cfg, const char *state_path) {
+@@ -784,32 +1132,37 @@ static bool load_config(ctl_config_t *cfg, const char *state_path) {
  
  int main(int argc, char **argv) {
      const char *state_path = NULL;
@@ -892,6 +939,8 @@ index d361028..2405dde 100644
 -    if (!command || (state_path && !*state_path)) {
 -        print_usage(stderr);
 -        return 2;
+-    }
+-    if (strcmp(command, "--help") == 0 || strcmp(command, "-h") == 0) {
 +    ctl_config_t cfg = {0};
 +    const char *args[3];
 +    int count = 0;
@@ -901,14 +950,19 @@ index d361028..2405dde 100644
 +            state_path = argv[++i];
 +        } else if (!strcmp(argv[i], "--active-window") && !cfg.active_window) {
 +            cfg.active_window = true;
++        } else if (!strcmp(argv[i], "--tiled-width") && !cfg.has_tiled_width && i + 1 < argc) {
++            if (!parse_pct(argv[++i], &cfg.tiled_width_pct)) {
++                print_usage(stderr);
++                return 2;
++            }
++            cfg.has_tiled_width = true;
 +        } else if (count < 3) {
 +            args[count++] = argv[i];
 +        } else {
 +            print_usage(stderr);
 +            return 2;
 +        }
-     }
--    if (strcmp(command, "--help") == 0 || strcmp(command, "-h") == 0) {
++    }
 +    if (count == 1 && (!strcmp(args[0], "--help") || !strcmp(args[0], "-h"))) {
          print_usage(stdout);
          return 0;
@@ -916,7 +970,7 @@ index d361028..2405dde 100644
      ctl_command_t cmd;
 -    if (!parse_command(command, &cmd)) {
 -        fprintf(stderr, "niri-float-ctl: unknown command: %s\n", command);
-+    if (!parse_command(count, args, &cfg, &cmd)) {
++    if (!parse_command(count, args, &cfg, &cmd) || (cfg.has_tiled_width && cmd != CMD_RESET)) {
          print_usage(stderr);
          return 2;
      }
@@ -925,7 +979,7 @@ index d361028..2405dde 100644
      if (!load_config(&cfg, state_path)) {
          return 1;
      }
-@@ -829,7 +1152,8 @@ int main(int argc, char **argv) {
+@@ -829,7 +1182,8 @@ int main(int argc, char **argv) {
          fprintf(stderr, "niri-float-ctl: failed to connect to NIRI_SOCKET (%s)\n", cfg.niri_sock);
          goto cleanup;
      }
@@ -936,7 +990,7 @@ index d361028..2405dde 100644
      }
  
 diff --git a/state.c b/state.c
-index b47e11f..253aedd 100644
+index b47e11f56a..253aeddfe1 100644
 --- a/state.c
 +++ b/state.c
 @@ -107,8 +107,8 @@ static bool load_id_array(json_t *obj, const char *key, id_list_t *out) {
@@ -1007,10 +1061,10 @@ index b47e11f..253aedd 100644
 +    parked_list_free(&st->parked_pips);
  }
 diff --git a/state.h b/state.h
-index a2f8651..010776a 100644
+index a2f8651241..010776a791 100644
 --- a/state.h
 +++ b/state.h
-@@ -19,6 +19,7 @@ typedef struct {
+@@ -19,6 +19,7 @@
      id_list_t floated_ids;
      id_list_t hidden_ids;
      parked_list_t parked_floats;

@@ -11,9 +11,18 @@
 }:
 let
   noctaliaTemplateDirectory = "${config.programs.noctalia.package}/share/noctalia/assets/templates";
+  # Stable user-profile paths keep wlr-which-key/config.yaml decoupled from
+  # large desktop app closures (Electron, Zed, Zen, Aven) while staying
+  # independent of ambient PATH.
+  profileBin = "${config.home.profileDirectory}/bin";
+  aercOpenMail = "${profileBin}/aerc-open-mail";
+  beeper = "${profileBin}/${pkgs.beeper.meta.mainProgram}";
   brightnessctl = lib.getExe pkgs.brightnessctl;
   ghostty = lib.getExe config.programs.ghostty.package;
+  ghosttyProfile = "${profileBin}/${config.programs.ghostty.package.meta.mainProgram}";
   luciole = lib.getExe config.programs.luciole.package;
+  obsidian = "${profileBin}/${config.programs.obsidian.package.meta.mainProgram}";
+  zeditor = "${profileBin}/${config.programs.zed-editor.package.meta.mainProgram}";
   niriusPackage = pkgs.nirius.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./nirius-scratchpad-id-and-hide.patch ];
   });
@@ -128,14 +137,23 @@ let
   wlrWhichKeyPackage = pkgs.wlr-which-key.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./wlr-which-key-v3.patch ];
   });
+  # Noctalia renders only the three live theme colors; niri-which-key combines
+  # them with the Nix-store menu YAML so switches never serve stale menus.
+  whichKeyColorsTemplate = pkgs.writeText "wlr-which-key-colors.yaml" ''
+    background: "{{colors.surface.default.hex}}e6"
+    color: "{{colors.on_surface.default.hex}}"
+    border: "{{colors.primary.default.hex}}"
+  '';
   whichKey = pkgs.writeShellApplication {
     name = "niri-which-key";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.gnugrep
       pkgs.util-linux
     ];
     text = ''
       runtime_root="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      config_home="''${XDG_CONFIG_HOME:-$HOME/.config}"
       display="''${WAYLAND_DISPLAY:-wayland-0}"
       state_dir="$runtime_root/niri-which-key"
       if [ -L "$state_dir" ]; then
@@ -144,15 +162,17 @@ let
       fi
       install -d -m 0700 "$state_dir"
       pid_file="$state_dir/''${display##*/}.pid"
+      key_file="$state_dir/''${display##*/}.key"
       lock_file="$state_dir/''${display##*/}.lock"
-      if [ -L "$pid_file" ] || [ -L "$lock_file" ]; then
+      runtime_cfg="$state_dir/''${display##*/}.yaml"
+      if [ -L "$pid_file" ] || [ -L "$key_file" ] || [ -L "$lock_file" ] || [ -L "$runtime_cfg" ]; then
         printf 'niri-which-key: refusing symlinked state file in %s\n' "$state_dir" >&2
         exit 1
       fi
 
-      # A newer menu replaces the older one, so menus never stack and a stuck
-      # one never blocks the next. The lock covers only this handover: a menu
-      # that kept it would pass it on to every application it launches.
+      # Pressing the same menu key closes the open menu (toggle); pressing a
+      # different menu key replaces it. The lock covers only this handover so
+      # launched applications never inherit it.
       exec 9>"$lock_file"
       flock 9
 
@@ -160,6 +180,11 @@ let
       if [ -f "$pid_file" ] && [ ! -L "$pid_file" ]; then
         IFS= read -r previous < "$pid_file" || true
       fi
+      previous_key=""
+      if [ -f "$key_file" ] && [ ! -L "$key_file" ]; then
+        IFS= read -r previous_key < "$key_file" || true
+      fi
+      current_key="$*"
 
       # The PID may belong to an unrelated process by now. It is still this
       # wrapper if the previous launch has not reached its final exec yet.
@@ -179,12 +204,42 @@ let
         if is_previous_menu; then
           kill -KILL "$previous" 2>/dev/null || true
         fi
+        if [ "$previous_key" = "$current_key" ]; then
+          rm -f "$pid_file" "$key_file"
+          exit 0
+        fi
       fi
 
-      tmp_file="$pid_file.tmp.$$"
-      printf '%s\n' "$$" > "$tmp_file"
-      mv -fT "$tmp_file" "$pid_file"
+      tmp_pid="$pid_file.tmp.$$"
+      printf '%s\n' "$$" > "$tmp_pid"
+      mv -fT "$tmp_pid" "$pid_file"
+
+      tmp_key="$key_file.tmp.$$"
+      printf '%s\n' "$current_key" > "$tmp_key"
+      mv -fT "$tmp_key" "$key_file"
+
+      base_cfg="$config_home/wlr-which-key/config.yaml"
+      colors_file="$config_home/wlr-which-key/noctalia-colors.yaml"
+      use_runtime_cfg=0
+      if [ -f "$colors_file" ] && [ ! -L "$colors_file" ] && [ -r "$base_cfg" ]; then
+        if [ "$(grep -Ec '^(background|color|border): "#[0-9a-fA-F]{6,8}"$' "$colors_file")" -eq 3 ] \
+          && grep -Eq '^background: "#[0-9a-fA-F]{6,8}"$' "$colors_file" \
+          && grep -Eq '^color: "#[0-9a-fA-F]{6,8}"$' "$colors_file" \
+          && grep -Eq '^border: "#[0-9a-fA-F]{6,8}"$' "$colors_file"; then
+          tmp_cfg="$runtime_cfg.tmp.$$"
+          {
+            grep -Ev '^(background|color|border):' "$base_cfg" || true
+            grep -E '^(background|color|border): "#[0-9a-fA-F]{6,8}"$' "$colors_file"
+          } > "$tmp_cfg"
+          mv -fT "$tmp_cfg" "$runtime_cfg"
+          use_runtime_cfg=1
+        fi
+      fi
+
       exec 9>&-
+      if [ "$use_runtime_cfg" -eq 1 ]; then
+        exec ${lib.getExe wlrWhichKeyPackage} "$runtime_cfg" "$@"
+      fi
       exec ${lib.getExe wlrWhichKeyPackage} "$@"
     '';
   };
@@ -230,13 +285,45 @@ let
     '';
   };
 
-  # Module arguments ignore function defaults, so read this one directly: the
-  # Aven module supplies it only where Aven is part of the workstation.
+  # Module arguments ignore function defaults, so read these directly: each
+  # workstation module supplies its entry only where that feature is enabled.
   avenDesktopPackage = config._module.args.avenDesktopPackage or null;
+  zenBrowserProgram = config._module.args.zenBrowserProgram or null;
   # Noctalia switches profiles through UPower's D-Bus name, which only TuneD's
   # PPD shim serves on these hosts.
   hasPowerProfiles =
     (osConfig.services.tuned.enable or false) && (osConfig.services.tuned.ppdSupport or false);
+
+  # One canonical width scale drives default-column-width, preset-column-widths,
+  # Resize 1-4, and tiled Reset so defaults and presets never drift apart.
+  widthPresets = [
+    {
+      key = "1";
+      proportion = 0.33333;
+      pct = "33.333%";
+    }
+    {
+      key = "2";
+      proportion = 0.5;
+      pct = "50%";
+    }
+    {
+      key = "3";
+      proportion = 0.66667;
+      pct = "66.667%";
+      default = true;
+    }
+    {
+      key = "4";
+      proportion = 1.0;
+      pct = "100%";
+    }
+  ];
+  defaultColumnWidth =
+    lib.findSingle (w: w.default or false) (throw "widthPresets must mark a default width")
+      (throw "widthPresets must mark exactly one default width")
+      widthPresets;
+  defaultColumnWidthPctNum = lib.removeSuffix "%" defaultColumnWidth.pct;
 
   # wlr-which-key and Niri's hotkey overlay parse labels as Pango markup and show
   # nothing at all for a string which is not valid markup.
@@ -245,6 +332,7 @@ let
   niriAction = action: "${niriBin} msg action ${action}";
   noctaliaMsg = message: "${noctalia} msg ${message}";
   floatCtl = command: "${niriFloatCtlBin} --active-window ${command}";
+  resetSizeCmd = floatCtl "reset --tiled-width ${defaultColumnWidthPctNum}";
   capture = command: "${lib.getExe whichKeyCapture} ${command}";
 
   run = key: desc: cmd: { inherit key desc cmd; };
@@ -266,12 +354,14 @@ let
   ];
   corners =
     desc: target:
-    group "q w / a s" [
-      (run "q" desc (floatCtl "corner ${target}tl"))
-      (run "w" desc (floatCtl "corner ${target}tr"))
-      (run "a" desc (floatCtl "corner ${target}bl"))
-      (run "s" desc (floatCtl "corner ${target}br"))
-    ];
+    group "q w / a s" (
+      map sticky [
+        (run "q" desc (floatCtl "corner ${target}tl"))
+        (run "w" desc (floatCtl "corner ${target}tr"))
+        (run "a" desc (floatCtl "corner ${target}bl"))
+        (run "s" desc (floatCtl "corner ${target}br"))
+      ]
+    );
   monitorArrows =
     desc: action:
     group "← ↓ ↑ →" (
@@ -331,22 +421,38 @@ let
   # Each branch is a page of the hub (Mod+Slash) and has its own direct
   # Mod+<key> binding.
   branches = [
+    (submenu "a" "Apps" (
+      [ (run "t" "Terminal (Ghostty)" "${ghosttyProfile} +new-window") ]
+      ++ lib.optional (zenBrowserProgram != null) (
+        run "b" "Browser (Zen)" "${profileBin}/${zenBrowserProgram}"
+      )
+      ++ [
+        (run "e" "Editor (Zed)" zeditor)
+        (run "f" "Files (Luciole)" luciole)
+        (run "m" "Mail (aerc)" aercOpenMail)
+        (run "c" "Chat (Beeper)" beeper)
+        (run "n" "Notes (Obsidian)" obsidian)
+      ]
+      ++ lib.optional (avenDesktopPackage != null) (
+        run "a" "Agenda (Aven)" "${profileBin}/${avenDesktopPackage.meta.mainProgram}"
+      )
+    ))
     (submenu "m" "Move" (
-      horizontal "Move column left / right" "move-column-left" "move-column-right"
+      horizontal "Column left / right" "move-column-left" "move-column-right"
       ++
-        vertical "Move window up / down" "move-window-up-or-to-workspace-up"
+        vertical "Window up / down" "move-window-up-or-to-workspace-up"
           "move-window-down-or-to-workspace-down"
       ++ group "[ ]" [
-        (sticky (run "[" "Join / detach column" (niriAction "consume-or-expel-window-left")))
-        (sticky (run "]" "Join / detach column" (niriAction "consume-or-expel-window-right")))
+        (sticky (run "[" "Join / split column" (niriAction "consume-or-expel-window-left")))
+        (sticky (run "]" "Join / split column" (niriAction "consume-or-expel-window-right")))
       ]
       ++ group ", ." [
-        (sticky (run "," "Swap left / right (< >)" (niriAction "swap-window-left")))
-        (sticky (run "." "Swap left / right (< >)" (niriAction "swap-window-right")))
+        (sticky (run "," "Swap window left / right" (niriAction "swap-window-left")))
+        (sticky (run "." "Swap window left / right" (niriAction "swap-window-right")))
       ]
       ++ [
-        (run "t" "Tabs / split toggle" (niriAction "toggle-column-tabbed-display"))
-        (run "n" "New workspace below" (niriAction "move-window-to-new-workspace-below"))
+        (run "t" "Toggle tabs / split" (niriAction "toggle-column-tabbed-display"))
+        (run "n" "Send to new workspace" (niriAction "move-window-to-new-workspace-below"))
         (submenu "c" "Column" (
           monitorArrows "To monitor" "move-column-to-monitor"
           ++ group "Home / End" [
@@ -367,8 +473,15 @@ let
         ))
         (submenu "w" "Workspace" (
           vertical "Reorder workspace" "move-workspace-up" "move-workspace-down"
-          ++ [
-            (submenu "m" "Monitor" (monitorArrows "Move workspace to monitor" "move-workspace-to-monitor"))
+          ++ group "← →" [
+            (run "Left" "Send to left / right monitor" (niriAction "move-workspace-to-monitor-left"))
+            (run "h" "Send to left / right monitor" (niriAction "move-workspace-to-monitor-left"))
+            (run "Right" "Send to left / right monitor" (niriAction "move-workspace-to-monitor-right"))
+            (run "l" "Send to left / right monitor" (niriAction "move-workspace-to-monitor-right"))
+          ]
+          ++ group "u / d" [
+            (run "u" "Send to upper / lower monitor" (niriAction "move-workspace-to-monitor-up"))
+            (run "d" "Send to upper / lower monitor" (niriAction "move-workspace-to-monitor-down"))
           ]
           ++ done
         ))
@@ -378,47 +491,50 @@ let
     (submenu "r" "Resize" (
       horizontal "Width ∓5%" "set-window-width -5%" "set-window-width +5%"
       ++ vertical "Height ∓5%" "set-window-height -5%" "set-window-height +5%"
-      ++ group "1–4" [
-        (run "1" "Width ⅓ · ½ · ⅔ · full" (niriAction "set-window-width 33.333%"))
-        (run "2" "Width ½" (niriAction "set-window-width 50%"))
-        (run "3" "Width ⅔" (niriAction "set-window-width 66.667%"))
-        (run "4" "Width full" (niriAction "set-window-width 100%"))
-      ]
+      ++ group "1–4" (
+        map (
+          preset:
+          sticky (run preset.key "Width ⅓ · ½ · ⅔* · full" (niriAction "set-window-width ${preset.pct}"))
+        ) widthPresets
+      )
       ++ [
-        (run "e" "Expand to fill space" (niriAction "expand-column-to-available-width"))
+        (run "f" "Fullscreen" (niriAction "fullscreen-window"))
+        (run "w" "Windowed fullscreen" (niriAction "toggle-windowed-fullscreen"))
+        (run "e" "Expand to free space" (niriAction "expand-column-to-available-width"))
         (run "c" "Center window" (niriAction "center-window"))
-        (run "r" "Reset size" (floatCtl "reset"))
-        (run "m" "Maximize to edges" (niriAction "maximize-window-to-edges"))
-        (submenu "f" "Fullscreen" [
-          (run "f" "Fullscreen" (niriAction "fullscreen-window"))
-          (run "w" "Windowed fullscreen" (niriAction "toggle-windowed-fullscreen"))
-        ])
+        (run "r" "Reset size (⅔)" resetSizeCmd)
       ]
       ++ done
     ))
-    (submenu "f" "Float" [
-      (run "f" "Float / tile" (floatCtl "toggle"))
-      (run "Tab" "Switch focus floating ↔ tiled" (niriAction "switch-focus-between-floating-and-tiling"))
-      (run "h" "Hide / show workspace floats" (floatCtl "float-hide"))
-      (run "r" "Reset size" (floatCtl "reset"))
-      (submenu "c" "Corner" (corners "↖ ↗ / ↙ ↘ Move to corner" ""))
-      (run "d" "Drawer open / close" (floatCtl "scratchpad-hide"))
-      (run "s" "Stash window in / out of drawer" (floatCtl "scratchpad-toggle"))
-    ])
+    (submenu "f" "Float" (
+      [
+        (run "f" "Float / tile" (floatCtl "toggle"))
+        (run "Tab" "Focus floating ↔ tiled" (niriAction "switch-focus-between-floating-and-tiling"))
+        (run "r" "Reset size" resetSizeCmd)
+      ]
+      ++ corners "↖ ↗ / ↙ ↘ Corner" ""
+      ++ [
+        (run "h" "Hide / show workspace floats" (floatCtl "float-hide"))
+        (run "d" "Drawer open / close (global)" (floatCtl "scratchpad-hide"))
+        (run "t" "Toggle window in drawer" (floatCtl "scratchpad-toggle"))
+      ]
+      ++ done
+    ))
     (submenu "p" "PiP" (
       [ (run "r" "Reset size & bottom-right" (floatCtl "reset pip")) ]
-      ++ corners "↖ ↗ / ↙ ↘ Move corner, keep size" "pip "
+      ++ corners "↖ ↗ / ↙ ↘ Corner, keep size" "pip "
       ++ [
         (run "h" "Hide / show PiP" (floatCtl "pip-hide"))
-        (run "Tab" "Switch focus PiP ↔ work" (floatCtl "pip-focus"))
+        (run "Tab" "Focus PiP ↔ work" (floatCtl "pip-focus"))
       ]
+      ++ done
     ))
     (submenu "c" "Capture & Cast" [
-      (run "a" "Area & annotate" (capture (noctaliaMsg "screenshot-region --annotate")))
-      (run "w" "Window" (niriAction "screenshot-window"))
-      (run "s" "Screen" (capture (niriAction "screenshot-screen")))
+      (run "a" "Area screenshot & annotate" (capture (noctaliaMsg "screenshot-region --annotate")))
+      (run "w" "Window screenshot" (niriAction "screenshot-window"))
+      (run "s" "Screen screenshot" (capture (niriAction "screenshot-screen")))
       (run "m" "Monitors (all)" (capture (noctaliaMsg "screenshot-fullscreen all")))
-      (run "f" "Freeze & draw" (capture (noctaliaMsg "screenshot-annotate")))
+      (run "f" "Freeze screen & draw" (capture (noctaliaMsg "screenshot-annotate")))
       (run "d" "Draw live" (capture (noctaliaMsg "annotate")))
       (run "p" "Pick color" (capture (noctaliaMsg "color-pick")))
       (submenu "c" "Cast / screen share" [
@@ -428,13 +544,13 @@ let
       ])
     ])
     (submenu "s" "System" [
-      (run "v" "Clipboard history (Ctrl+V paste)" (noctaliaMsg "panel-toggle clipboard"))
+      (run "c" "Clipboard history" (noctaliaMsg "panel-toggle clipboard"))
       (run "n" "Notifications" (noctaliaMsg "panel-toggle control-center notifications"))
-      (run "c" "Control center" (noctaliaMsg "panel-toggle control-center"))
+      (run "q" "Quick settings (control center)" (noctaliaMsg "panel-toggle control-center"))
       (run "d" "Do Not Disturb" (noctaliaMsg "notification-dnd-toggle"))
       (run "k" "Keep awake" (noctaliaMsg "caffeine-toggle"))
       # Not "s": a double-tapped Mod+S must not suspend the machine.
-      (run "z" "Sleep (lock & suspend)" (noctaliaMsg "session lock-and-suspend"))
+      (run "z" "Sleep / suspend (Zzz)" (noctaliaMsg "session lock-and-suspend"))
       (run "p" "Power & session" (noctaliaMsg "panel-toggle session"))
       (submenu "m" "More" (
         [
@@ -450,10 +566,6 @@ let
     ])
   ];
   hub = branches ++ [
-    (submenu "a" "Apps" (
-      [ (run "f" "Files (Luciole)" luciole) ]
-      ++ lib.optional (avenDesktopPackage != null) (run "v" "Aven" (lib.getExe avenDesktopPackage))
-    ))
     (run "?" "Direct shortcuts" (niriAction "show-hotkey-overlay"))
   ];
   renderEntry =
@@ -472,9 +584,16 @@ let
       inherit repeat;
       allow-when-locked = true;
       allow-inhibiting = false;
+      hotkey-overlay-title = null;
     };
     spawn = command;
   };
+  withTitle =
+    title: action:
+    {
+      _props.hotkey-overlay-title = if title == null then null else escapePango title;
+    }
+    // action;
   once =
     title: action:
     {
@@ -541,15 +660,10 @@ in
       hotkey-overlay.skip-at-startup = [ ];
 
       layout = {
-        default-column-width.proportion = 0.75;
+        default-column-width.proportion = defaultColumnWidth.proportion;
         gaps = 20;
 
-        preset-column-widths._children = [
-          { proportion = 0.33333; }
-          { proportion = 0.5; }
-          { proportion = 0.66667; }
-          { proportion = 0.75; }
-        ];
+        preset-column-widths._children = map (w: { inherit (w) proportion; }) widthPresets;
         preset-window-heights._children = [
           { proportion = 0.33333; }
           { proportion = 0.5; }
@@ -687,7 +801,7 @@ in
           ];
         };
         "Mod+Q" = once "Close window" { close-window = [ ]; };
-        "Mod+Z" = once "Maximize column" { maximize-column = [ ]; };
+        "Mod+Z" = once "Zoom column (maximize)" { maximize-column = [ ]; };
         "Mod+Escape" = once "Lock the session" {
           spawn = [
             noctalia
@@ -709,7 +823,7 @@ in
           _props = {
             repeat = false;
             "allow-when-locked" = true;
-            hotkey-overlay-title = "Push-to-talk (hold to unmute mic)";
+            hotkey-overlay-title = "Voice push-to-talk (hold)";
           };
           press.spawn = [
             (lib.getExe pushToTalk)
@@ -721,25 +835,37 @@ in
           ];
         };
 
-        "Mod+Page_Up".focus-workspace-up = [ ];
-        "Mod+Page_Down".focus-workspace-down = [ ];
+        "Mod+Page_Up" = withTitle "Workspace above" { focus-workspace-up = [ ]; };
+        "Mod+Page_Down" = withTitle "Workspace below" { focus-workspace-down = [ ]; };
         "Mod+Tab" = once "Previous workspace" { focus-workspace-previous = [ ]; };
 
         # Without a cooldown one flick of the wheel crosses several workspaces.
         "Mod+WheelScrollDown" = {
-          _props.cooldown-ms = 150;
+          _props = {
+            cooldown-ms = 150;
+            hotkey-overlay-title = "Scroll workspaces";
+          };
           focus-workspace-down = [ ];
         };
         "Mod+WheelScrollUp" = {
-          _props.cooldown-ms = 150;
+          _props = {
+            cooldown-ms = 150;
+            hotkey-overlay-title = null;
+          };
           focus-workspace-up = [ ];
         };
         "Mod+Shift+WheelScrollDown" = {
-          _props.cooldown-ms = 100;
+          _props = {
+            cooldown-ms = 100;
+            hotkey-overlay-title = "Scroll columns";
+          };
           focus-column-right = [ ];
         };
         "Mod+Shift+WheelScrollUp" = {
-          _props.cooldown-ms = 100;
+          _props = {
+            cooldown-ms = 100;
+            hotkey-overlay-title = null;
+          };
           focus-column-left = [ ];
         };
 
@@ -795,41 +921,59 @@ in
       //
         lib.concatMapAttrs
           (_: direction: {
-            "Mod+${direction.arrow}".${direction.focus} = [ ];
-            "Mod+${direction.letter}".${direction.focus} = [ ];
-            "Mod+Shift+${direction.arrow}".${direction.move} = [ ];
-            "Mod+Shift+${direction.letter}".${direction.move} = [ ];
+            "Mod+${direction.arrow}" = withTitle "${direction.focusTitle} (or ${direction.letter})" {
+              ${direction.focus} = [ ];
+            };
+            "Mod+${direction.letter}" = withTitle null { ${direction.focus} = [ ]; };
+            "Mod+Shift+${direction.arrow}" = withTitle "${direction.moveTitle} (or ${direction.letter})" {
+              ${direction.move} = [ ];
+            };
+            "Mod+Shift+${direction.letter}" = withTitle null { ${direction.move} = [ ]; };
           })
           {
             left = {
               arrow = "Left";
               letter = "H";
               focus = "focus-column-or-monitor-left";
+              focusTitle = "Focus left";
               move = "move-column-left-or-to-monitor-left";
+              moveTitle = "Move column left";
             };
             right = {
               arrow = "Right";
               letter = "L";
               focus = "focus-column-or-monitor-right";
+              focusTitle = "Focus right";
               move = "move-column-right-or-to-monitor-right";
+              moveTitle = "Move column right";
             };
             up = {
               arrow = "Up";
               letter = "K";
               focus = "focus-window-or-workspace-up";
+              focusTitle = "Focus up";
               move = "move-window-up-or-to-workspace-up";
+              moveTitle = "Move window up";
             };
             down = {
               arrow = "Down";
               letter = "J";
               focus = "focus-window-or-workspace-down";
+              focusTitle = "Focus down";
               move = "move-window-down-or-to-workspace-down";
+              moveTitle = "Move window down";
             };
           }
       // lib.mergeAttrsList (
         map (index: {
-          "Mod+${toString index}".focus-workspace = index;
-          "Mod+Shift+${toString index}".move-window-to-workspace = index;
+          "Mod+${toString index}" = withTitle (if index == 1 then "Go to workspace 1–9" else null) {
+            focus-workspace = index;
+          };
+          "Mod+Shift+${toString index}" =
+            withTitle (if index == 1 then "Move window to workspace 1–9" else null)
+              {
+                move-window-to-workspace = index;
+              };
         }) (lib.range 1 9)
       )
       // lib.listToAttrs (
@@ -854,9 +998,10 @@ in
     package = wlrWhichKeyPackage;
     settings = {
       font = "${appearance.fonts.monospace} 13";
-      background = "#181825e6";
-      color = "#cdd6f4";
-      border = "#89b4fa";
+      # Fallback palette (Rosé Pine Dawn) used until Noctalia writes live colors.
+      background = "#faf4ede6";
+      color = "#575279";
+      border = "#907aa9";
       separator = " ➜ ";
       border_width = 2;
       corner_r = 10;
@@ -866,16 +1011,27 @@ in
       column_padding = 28;
       anchor = "bottom";
       margin_bottom = 24;
-      inhibit_compositor_keyboard_shortcuts = true;
+      # Leave compositor binds active so menu keys toggle/switch and Mod+arrows
+      # move focus across windows while a sticky menu stays open, without
+      # relaxing remote-desktop shortcut inhibition.
+      inhibit_compositor_keyboard_shortcuts = false;
       auto_kbd_layout = true;
       menu = map renderEntry hub;
     };
   };
 
-  programs.noctalia.settings.theme.templates.user.nix_niri = {
-    enabled = true;
-    input_path = "${noctaliaTemplateDirectory}/niri/niri.kdl";
-    output_path = "${config.xdg.configHome}/niri/noctalia.kdl";
-    index = 500;
+  programs.noctalia.settings.theme.templates.user = {
+    nix_niri = {
+      enabled = true;
+      input_path = "${noctaliaTemplateDirectory}/niri/niri.kdl";
+      output_path = "${config.xdg.configHome}/niri/noctalia.kdl";
+      index = 500;
+    };
+    nix_wlr_which_key_colors = {
+      enabled = true;
+      input_path = whichKeyColorsTemplate;
+      output_path = "${config.xdg.configHome}/wlr-which-key/noctalia-colors.yaml";
+      index = 510;
+    };
   };
 }

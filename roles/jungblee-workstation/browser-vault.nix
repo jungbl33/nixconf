@@ -84,6 +84,11 @@ in
   };
 
   home-manager.users.jungblee = {
+    # home/desktop/niri.nix lists Zen in its Apps menu via profileBin without
+    # pulling the full browser closure into wlr-which-key/config.yaml.
+    _module.args = {
+      zenBrowserProgram = browserProgram;
+    };
     home.packages = [ configuredZenPackage ];
     wayland.windowManager.niri.settings = {
       binds = {

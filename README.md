@@ -163,12 +163,12 @@ The Float (`Super+F`) and PiP (`Super+P`) menus run it on the active window:
 | `F F` | Float the window, or return it to tiling. A window floated for the first time gets `60% × 70%` of the screen and a place that does not cover other floats |
 | `F Tab` | Switch focus between floating and tiled windows |
 | `F H` | Hide or show the ordinary floats of the current workspace. PiP and drawer windows stay as they are. Floats whose workspace has closed return to the current one |
-| `F R` | Reset the size of a float, the height of a tiled window, or the size and corner of a PiP |
-| `F C`, then `Q W / A S` | Move the float to a corner; the four keys are laid out like the screen |
+| `F R` | Reset the size of a float, the default width (⅔) and height of a tiled window, or the size and corner of a PiP |
+| `F Q W / A S` | Move the float to a corner (stays open to compare corners); the four keys are laid out like the screen |
 | `F D` | Open or close the drawer, the `niriusd` scratchpad shared by all workspaces |
-| `F S` | Put the window into the drawer, or take it out to the current workspace. PiP windows cannot be stashed |
+| `F T` | Put the window into the drawer, or take it out to the current workspace. PiP windows cannot be stashed |
 | `P R` | Reset PiP to its default size in the bottom-right corner |
-| `P Q W / A S` | Move PiP to a corner and keep its size |
+| `P Q W / A S` | Move PiP to a corner and keep its size (stays open to compare corners) |
 | `P H` | Hide or show PiP |
 | `P Tab` | Switch focus between PiP and the other windows |
 
@@ -204,8 +204,8 @@ current monitor, not permanent workspace identities.
 | Wheel, `Shift`+wheel | Focus the next workspace, or the next column |
 | `` ` ``, `` Shift+` `` | Recent windows of the current application |
 | `Return`, `B`, `Shift+B` | Terminal, Zen Browser, Little Zen quick lookup |
-| `Q`, `Z` | Close the window, maximize the column |
-| `V` (hold) | Push-to-talk: unmute the microphone while held, also on the lock screen |
+| `Q`, `Z` | Close the window, zoom (maximize) the column |
+| `V` (hold) | Voice push-to-talk: unmute the microphone while held, also on the lock screen |
 | `Escape` | Lock |
 | `Ctrl+Escape` | Toggle application shortcut inhibition; an application cannot inhibit this key itself |
 
@@ -217,21 +217,24 @@ uses `Super+=`, `Super+-`, and `Super+Backspace` (mute) instead.
 
 | Menu | Contents |
 | --- | --- |
-| `Super+M` Move | Columns, windows, joining and swapping, tabs, new workspace, monitors, workspace order |
-| `Super+R` Resize | Width and height steps, ⅓ · ½ · ⅔ · full, fill free space, center, reset, maximize, fullscreen |
+| `Super+A` Apps | Role-first daily apps: Terminal (Ghostty), Browser (Zen), Editor (Zed), Files (Luciole), Mail (aerc), Chat (Beeper), Notes (Obsidian), Agenda (Aven) |
+| `Super+M` Move | Columns, windows, joining and splitting, swapping, tabs, new workspace, monitors, workspace order |
+| `Super+R` Resize | Width and height steps, ⅓ · ½ · ⅔ (default) · full, fullscreen, windowed fullscreen, fill free space, center, reset to default |
 | `Super+F` Float, `Super+P` PiP | See [Niri floating windows](#niri-floating-windows) |
 | `Super+C` Capture & Cast | Screenshots, annotation, live drawing, color picker, screen-share target |
-| `Super+S` System | Clipboard, notifications, control center, Do Not Disturb, keep awake, sleep, power, settings |
-| `Super+/`, then `A` Apps | Files (Luciole), and Aven where it is installed |
+| `Super+S` System | Clipboard, notifications, quick settings, Do Not Disturb, keep awake, sleep, power, settings |
 
 A menu closes after its action. Rows marked `↻` keep it open because pressing the
-key again does something more; `Esc` or `Enter` ends those pages. `Backspace`
-goes up one page. In Move and Resize, `H/J/K/L` work like the arrows. Super may
-still be held for the first keys of a menu.
+key again does something more; `Esc` or `Enter` ends those pages. Pressing the
+same menu key again closes it, pressing another `Super+<key>` switches menus, and
+`Super+arrows` or `H/J/K/L` moves focus across windows while a sticky menu stays
+open. `Backspace` goes up one page. In Move and Resize, `H/J/K/L` work like the
+arrows.
 
 `home/desktop/niri.nix` defines each menu once and derives both the page in
-`Super+/` and its direct key from it. Two wrappers support them:
-`niri-which-key` replaces a menu that is still open, and
+`Super+/` and its direct `Super+<key>` binding from it. Two wrappers support
+them: `niri-which-key` toggles/replaces an open menu and merges Noctalia's live
+three-color palette template onto the Nix-managed menu config, and
 `niri-which-key-capture` waits until the menu has disappeared before a capture
 starts. `home/desktop/wlr-which-key-v3.patch` closes a menu that loses keyboard
 focus, tolerates the Super key that opened it, and adds the `label` and `hidden`
