@@ -137,16 +137,27 @@ let
     text = ''
       runtime_root="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
       display="''${WAYLAND_DISPLAY:-wayland-0}"
-      pid_file="$runtime_root/niri-which-key.''${display##*/}.pid"
+      state_dir="$runtime_root/niri-which-key"
+      if [ -L "$state_dir" ]; then
+        printf 'niri-which-key: refusing symlinked state directory: %s\n' "$state_dir" >&2
+        exit 1
+      fi
+      install -d -m 0700 "$state_dir"
+      pid_file="$state_dir/''${display##*/}.pid"
+      lock_file="$state_dir/''${display##*/}.lock"
+      if [ -L "$pid_file" ] || [ -L "$lock_file" ]; then
+        printf 'niri-which-key: refusing symlinked state file in %s\n' "$state_dir" >&2
+        exit 1
+      fi
 
       # A newer menu replaces the older one, so menus never stack and a stuck
       # one never blocks the next. The lock covers only this handover: a menu
       # that kept it would pass it on to every application it launches.
-      exec 9>"$pid_file.lock"
+      exec 9>"$lock_file"
       flock 9
 
       previous=""
-      if [ -f "$pid_file" ]; then
+      if [ -f "$pid_file" ] && [ ! -L "$pid_file" ]; then
         IFS= read -r previous < "$pid_file" || true
       fi
 
@@ -170,7 +181,9 @@ let
         fi
       fi
 
-      printf '%s\n' "$$" > "$pid_file"
+      tmp_file="$pid_file.tmp.$$"
+      printf '%s\n' "$$" > "$tmp_file"
+      mv -fT "$tmp_file" "$pid_file"
       exec 9>&-
       exec ${lib.getExe wlrWhichKeyPackage} "$@"
     '';

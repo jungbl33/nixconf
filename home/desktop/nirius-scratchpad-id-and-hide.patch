@@ -834,7 +834,7 @@ index 42592d1..07c5968 100644
      pub mark_to_win_ids: HashMap<String, Vec<u64>>,
  }
  
-@@ -36,6 +126,137 @@ impl State {
+@@ -36,6 +126,140 @@ impl State {
          self.all_windows.iter().find(|w| w.is_focused).map(|w| w.id)
      }
  
@@ -849,6 +849,9 @@ index 42592d1..07c5968 100644
 +        mode: FollowMode,
 +        policy: Option<FollowPolicy>,
 +    ) -> Result<String, String> {
++        if self.all_windows.iter().any(|w| w.id == id && is_pip_window(w)) {
++            self.seen_pip_wins.insert(id);
++        }
 +        match mode {
 +            FollowMode::Off => {
 +                self.follow_mode_wins.remove(&id);
@@ -1036,7 +1039,7 @@ index 42592d1..07c5968 100644
          for v in self.mark_to_win_ids.values_mut() {
              v.retain(|i| i != id);
          }
-@@ -111,6 +347,58 @@ impl State {
+@@ -111,6 +350,69 @@ impl State {
          ))
      }
  
@@ -1084,6 +1087,17 @@ index 42592d1..07c5968 100644
 +            .retain(|id, _| floating_ids.contains(id));
 +        for v in self.mark_to_win_ids.values_mut() {
 +            v.retain(|id| live_ids.contains(id));
++        }
++        let new_pips: Vec<u64> = self
++            .all_windows
++            .iter()
++            .filter(|w| is_pip_window(w) && !self.is_win_parked_on_stash(w.id))
++            .map(|w| w.id)
++            .collect();
++        for id in new_pips {
++            if self.seen_pip_wins.insert(id) {
++                self.follow_mode_wins.insert(id, FollowPolicy::IfInvisible);
++            }
 +        }
 +
 +        Ok(format!(
