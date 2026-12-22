@@ -10,6 +10,9 @@ let
   secretsDir = "/var/lib/vega-restic-secrets";
   htpasswdFile = "${secretsDir}/htpasswd";
   orionPasswordFile = "${secretsDir}/orion-password";
+  r2RepoFile = "${secretsDir}/r2-repository";
+  r2PasswordFile = "${secretsDir}/r2-password";
+  r2EnvFile = "${secretsDir}/r2-env";
   hostSetupResticServer = pkgs.writeShellApplication {
     name = "host-setup-restic-server";
     runtimeInputs = [
@@ -17,7 +20,9 @@ let
       pkgs.coreutils
       pkgs.curl
       pkgs.openssl
+      pkgs.restic
       pkgs.systemd
+      pkgs.util-linux
     ];
     text = builtins.readFile ./host-setup-restic-server.sh;
   };
@@ -81,6 +86,66 @@ in
     serviceConfig = {
       Nice = 10;
       IOSchedulingClass = "idle";
+    };
+  };
+
+  # Weekly append-only off-site copy of Orion's latest snapshot from Vega to
+  # Cloudflare R2. Using `restic copy latest` (rather than rclone sync) keeps
+  # R2 isolated from local deletions on Vega and avoids uploading seven daily
+  # SQLite snapshots per week so storage stays inside R2's 10 GB free tier.
+  # Stays inert via ConditionPathExists until configured with
+  # `host-setup-restic-server --setup-r2`.
+  systemd.services.restic-copy-orion-to-r2 = {
+    description = "Copy latest Orion restic snapshot from Vega to Cloudflare R2";
+    after = [
+      "network-online.target"
+      "restic-backups-orion-maintenance.service"
+    ];
+    wants = [ "network-online.target" ];
+    unitConfig = {
+      ConditionPathExists = [
+        orionPasswordFile
+        "/srv/restic/orion/config"
+        r2RepoFile
+        r2PasswordFile
+        r2EnvFile
+      ];
+      RequiresMountsFor = [ "/srv" ];
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = "restic";
+      Group = "restic";
+      EnvironmentFile = r2EnvFile;
+      CacheDirectory = "restic-copy-orion-to-r2";
+      CacheDirectoryMode = "0700";
+      Environment = [ "RESTIC_CACHE_DIR=/var/cache/restic-copy-orion-to-r2" ];
+      Nice = 10;
+      IOSchedulingClass = "idle";
+      ExecStart = lib.concatStringsSep " " [
+        (lib.getExe pkgs.restic)
+        "--retry-lock"
+        "30m"
+        "--from-repo"
+        "/srv/restic/orion"
+        "--from-password-file"
+        orionPasswordFile
+        "--repository-file"
+        r2RepoFile
+        "--password-file"
+        r2PasswordFile
+        "copy"
+        "latest"
+      ];
+    };
+  };
+
+  systemd.timers.restic-copy-orion-to-r2 = {
+    description = "Weekly copy of latest Orion restic snapshot to Cloudflare R2";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "Sun *-*-* 06:30:00";
+      Persistent = true;
     };
   };
 

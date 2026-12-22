@@ -11,6 +11,8 @@ let
   resticServer = vegaCfg.services.restic.server;
   vegaMaint = vegaCfg.services.restic.backups.orion-maintenance;
   vegaMaintUnit = vegaCfg.systemd.services.restic-backups-orion-maintenance;
+  vegaR2CopyUnit = vegaCfg.systemd.services.restic-copy-orion-to-r2;
+  vegaR2CopyTimer = vegaCfg.systemd.timers.restic-copy-orion-to-r2;
   vegaServerUnit = vegaCfg.systemd.services.restic-rest-server;
   vegaTailscalePorts =
     vegaCfg.networking.firewall.interfaces.${vegaCfg.services.tailscale.interfaceName}.allowedTCPPorts;
@@ -37,6 +39,14 @@ let
     path: lib.any (frag: lib.hasInfix frag path) forbiddenPathFragments
   ) orionBackup.paths;
 
+  requiredPaths = [
+    "/home/jungblee/Projects"
+    "/home/jungblee/.local/share/t3code/workspaces/conversation"
+    "/home/jungblee/.claude/projects/-home-jungblee--local-state-t3code-orion-projects-bot-bus/memory"
+    "/home/jungblee/.config/systemd/user/bot-bus-telegram.service"
+  ];
+  missingPaths = builtins.filter (path: !(builtins.elem path orionBackup.paths)) requiredPaths;
+
   requiredExcludes = [
     "**/telegram.token"
     "**/protected-keys"
@@ -44,6 +54,8 @@ let
     "**/*.age"
     "**/.venv"
     "**/node_modules"
+    "**/.ruff_cache"
+    "/home/jungblee/Projects/cplings/build"
   ];
   missingExcludes = builtins.filter (pat: !(builtins.elem pat orionBackup.exclude)) requiredExcludes;
 
@@ -77,12 +89,28 @@ assert vegaMaint.runCheck;
 assert builtins.length vegaMaint.pruneOpts > 0;
 assert builtins.elem "/srv" vegaMaintUnit.unitConfig.RequiresMountsFor;
 
+# Vega weekly R2 off-site copy runs as `restic`, gated on R2 credentials and /srv mount.
+assert vegaR2CopyUnit.serviceConfig.User == "restic";
+assert vegaR2CopyUnit.serviceConfig.Group == "restic";
+assert vegaR2CopyUnit.serviceConfig.EnvironmentFile == "/var/lib/vega-restic-secrets/r2-env";
+assert vegaR2CopyUnit.serviceConfig.CacheDirectory == "restic-copy-orion-to-r2";
+assert builtins.elem "/srv" vegaR2CopyUnit.unitConfig.RequiresMountsFor;
+assert builtins.elem "/var/lib/vega-restic-secrets/r2-repository"
+  vegaR2CopyUnit.unitConfig.ConditionPathExists;
+assert builtins.elem "/var/lib/vega-restic-secrets/r2-password"
+  vegaR2CopyUnit.unitConfig.ConditionPathExists;
+assert builtins.elem "/var/lib/vega-restic-secrets/r2-env"
+  vegaR2CopyUnit.unitConfig.ConditionPathExists;
+assert vegaR2CopyTimer.timerConfig.OnCalendar == "Sun *-*-* 06:30:00";
+assert vegaR2CopyTimer.timerConfig.Persistent;
+
 # Orion client: credentials kept out of Nix store, sensitive/cache trees excluded.
 assert orionBackup.repository == null;
 assert orionBackup.repositoryFile == "/var/lib/orion-backup-secrets/repository";
 assert orionBackup.passwordFile == "/var/lib/orion-backup-secrets/repo-password";
 assert orionBackup.initialize;
 assert leakedBackupPaths == [ ];
+assert missingPaths == [ ];
 assert missingExcludes == [ ];
 assert orionBackupUnit.serviceConfig.PrivateTmp;
 assert builtins.elem "/var/lib/orion-backup-secrets/repository"
@@ -168,6 +196,26 @@ pkgs.runCommand "backup-contract" { } ''
   ${lib.getExe pkgs.restic} check --read-data >/dev/null
   ${lib.getExe pkgs.restic} restore latest --target "$restore" >/dev/null
   check_snapshots "$restore$staged"
+
+  # Exercise Vega-to-R2 append-only `restic copy latest`: initialize a second
+  # repository with copied chunker parameters, copy twice (idempotency), destroy
+  # the primary repo, and verify independent recovery from the off-site copy.
+  restore_r2="$work/restore-r2"
+  mkdir -p "$restore_r2"
+  ${lib.getExe pkgs.restic} init --copy-chunker-params \
+    --from-repo "$work/repo" --from-password-file "$RESTIC_PASSWORD_FILE" \
+    --repo "$work/r2-repo" --password-file "$RESTIC_PASSWORD_FILE" >/dev/null
+  ${lib.getExe pkgs.restic} copy \
+    --from-repo "$work/repo" --from-password-file "$RESTIC_PASSWORD_FILE" \
+    --repo "$work/r2-repo" --password-file "$RESTIC_PASSWORD_FILE" latest >/dev/null
+  ${lib.getExe pkgs.restic} copy \
+    --from-repo "$work/repo" --from-password-file "$RESTIC_PASSWORD_FILE" \
+    --repo "$work/r2-repo" --password-file "$RESTIC_PASSWORD_FILE" latest >/dev/null
+  test "$(${lib.getExe pkgs.restic} --repo "$work/r2-repo" --password-file "$RESTIC_PASSWORD_FILE" snapshots --json | ${lib.getExe pkgs.python3} -c 'import json,sys; print(len(json.load(sys.stdin)))')" = 1
+  rm -rf "$work/repo"
+  ${lib.getExe pkgs.restic} --repo "$work/r2-repo" --password-file "$RESTIC_PASSWORD_FILE" check --read-data >/dev/null
+  ${lib.getExe pkgs.restic} --repo "$work/r2-repo" --password-file "$RESTIC_PASSWORD_FILE" restore latest --target "$restore_r2" >/dev/null
+  check_snapshots "$restore_r2$staged"
 
   if ORION_BACKUP_STAGING_DIR="$work/missing" ORION_BACKUP_T3_DB="$work/missing.sqlite" \
     ${prepareScript} 2>"$work/error"; then

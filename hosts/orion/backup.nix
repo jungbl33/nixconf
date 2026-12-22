@@ -38,10 +38,10 @@ in
   ];
 
   # Daily encrypted backup of Orion's irreplaceable state (SQLite snapshots,
-  # remote-less T3 projects, attachments, bot-bus docs, skills, toolbox) to
-  # Vega's append-only Tailscale Restic REST server. Credentials and caches
-  # are strictly excluded. Runs at 03:30 KST ahead of Orion's 04:00 flake
-  # update and Vega's 04:30 morning build.
+  # remote-less T3 projects and conversation workspaces, attachments, ~/Projects,
+  # bot-bus docs/user units/Claude memories, skills) to Vega's append-only
+  # Tailscale Restic REST server. Credentials and caches are strictly excluded.
+  # Runs at 03:30 KST ahead of Orion's 04:00 flake update and Vega's 05:00 build.
   services.restic.backups.orion-to-vega = {
     inherit repositoryFile passwordFile;
     initialize = true;
@@ -64,10 +64,18 @@ in
       "/home/jungblee/.local/state/t3code/orion/userdata/client-settings.json"
       "/home/jungblee/.local/state/t3code/orion/userdata/desktop-settings.json"
       "/home/jungblee/.local/state/t3code/orion/projects"
+      "/home/jungblee/.local/share/t3code/workspaces/conversation"
       "/home/jungblee/.local/state/bot-bus/cases.md"
       "/home/jungblee/.local/state/bot-bus/design"
       "/home/jungblee/.local/state/codex/t3-orion/skills"
-      "/home/jungblee/Projects/toolbox"
+      "/home/jungblee/.claude/projects/-home-jungblee--local-state-t3code-orion-projects-bot-bus/memory"
+      "/home/jungblee/.claude/projects/-home-jungblee-Projects-noctalia-jmap-mail-notifier/memory"
+      "/home/jungblee/.config/systemd/user/bot-bus-telegram.service"
+      "/home/jungblee/.config/systemd/user/bot-bus-upkeep.service"
+      "/home/jungblee/.config/systemd/user/bot-bus-upkeep.timer"
+      "/home/jungblee/.config/systemd/user/bot-bus-watch.service"
+      "/home/jungblee/.config/systemd/user/bot-bus-watch.timer"
+      "/home/jungblee/Projects"
     ];
 
     exclude = [
@@ -77,6 +85,12 @@ in
       "**/target"
       "**/.direnv"
       "**/.cache"
+      "**/.ruff_cache"
+      "**/.mypy_cache"
+      "**/.pytest_cache"
+      "**/.astro"
+      "**/.wrangler"
+      "/home/jungblee/Projects/cplings/build"
       "**/telegram.token"
       "**/protected-keys"
       "**/secrets"
