@@ -40,10 +40,11 @@ let
   ) orionBackup.paths;
 
   requiredPaths = [
+    "/home/jungblee/Documents"
     "/home/jungblee/Projects"
     "/home/jungblee/.local/share/t3code/workspaces/conversation"
     "/home/jungblee/.claude/projects/-home-jungblee--local-state-t3code-orion-projects-bot-bus/memory"
-    "/home/jungblee/.config/systemd/user/bot-bus-telegram.service"
+    "/home/jungblee/.config/systemd/user"
   ];
   missingPaths = builtins.filter (path: !(builtins.elem path orionBackup.paths)) requiredPaths;
 
