@@ -219,7 +219,7 @@ uses `Super+=`, `Super+-`, and `Super+Backspace` (mute) instead.
 | --- | --- |
 | `Super+A` Apps | Role-first daily apps: Terminal (Ghostty), Browser (Zen), Editor (Zed), Files (Luciole), Mail (aerc), Chat (Beeper), Notes (Obsidian), Agenda (Aven) |
 | `Super+M` Move | Columns, windows, joining and splitting, swapping, tabs, new workspace, monitors, workspace order |
-| `Super+R` Resize | Width and height steps, ⅓ · ½ · ⅔ (default) · full, fullscreen, windowed fullscreen, fill free space, center, reset to default |
+| `Super+R` Resize | Width and height steps, ⅓ · ½ · ⅔ (default) · full, fullscreen, windowed fullscreen, center, reset to default |
 | `Super+F` Float, `Super+P` PiP | See [Niri floating windows](#niri-floating-windows) |
 | `Super+C` Capture & Cast | Screenshots, annotation, live drawing, color picker, screen-share target |
 | `Super+S` System | Clipboard, notifications, quick settings, Do Not Disturb, keep awake, sleep, power, settings |
