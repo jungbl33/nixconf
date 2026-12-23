@@ -500,7 +500,6 @@ let
       ++ [
         (run "f" "Fullscreen" (niriAction "fullscreen-window"))
         (run "w" "Windowed fullscreen" (niriAction "toggle-windowed-fullscreen"))
-        (run "e" "Expand to free space" (niriAction "expand-column-to-available-width"))
         (run "c" "Center window" (niriAction "center-window"))
         (run "r" "Reset size (⅔)" resetSizeCmd)
       ]
