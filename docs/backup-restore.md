@@ -16,7 +16,7 @@ Orion의 비대체 상태를 Vega와 Cloudflare R2로 이중 보관하고, 실�
 ## 2. 백업 범위와 제외 정책
 
 - **SQLite 스냅샷 (`/var/tmp/orion-backup-sqlite`)**: `t3-statev2.sqlite`(필수), `aven-db.sqlite`, `aven-sync-server.sqlite`, `bot-bus-bot.sqlite`, `bot-bus-bus.sqlite`를 각 소유 UID로 `.backup`해 WAL/SHM 손상 없이 복사한다.
-- **파일 트리**: T3 attachments/settings/projects 및 `~/.local/share/t3code/workspaces/conversation`, `~/Projects`, `bot-bus` 문서·수동 systemd 유저 유닛 5개·Claude 메모리(`bot-bus`, `noctalia-jmap-mail-notifier`), 공유 `skills`.
+- **파일 트리**: T3 attachments/settings/projects 및 `~/.local/share/t3code/workspaces/conversation`, `~/Documents`, `~/Projects`, `bot-bus` 문서·Claude 메모리(`bot-bus`, `noctalia-jmap-mail-notifier`), `~/.config/systemd/user`(수동 `bot-bus-*` 유닛 및 `.d` 드롭인 포함), 공유 `skills`.
 - **제외**: 인증 토큰·개인키·`.env*`·`*.age`·`node_modules`·`.venv`·`__pycache__`·`.ruff_cache`·`.mypy_cache`·`.pytest_cache`·`target`·`.direnv`·`.cache`·`~/Projects/cplings/build`.
 
 ## 3. Cloudflare R2 오프사이트 복제 최초 설정 (`vega`)
@@ -87,6 +87,7 @@ done
 
 # 2) 핵심 비대체 파일 존재 확인
 ls -la \
+  "$RESTORE_DIR/home/jungblee/Documents" \
   "$RESTORE_DIR/home/jungblee/Projects" \
   "$RESTORE_DIR/home/jungblee/.local/share/t3code/workspaces/conversation" \
   "$RESTORE_DIR/home/jungblee/.local/state/bot-bus/cases.md" \

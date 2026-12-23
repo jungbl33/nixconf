@@ -39,9 +39,10 @@ in
 
   # Daily encrypted backup of Orion's irreplaceable state (SQLite snapshots,
   # remote-less T3 projects and conversation workspaces, attachments, ~/Projects,
-  # bot-bus docs/user units/Claude memories, skills) to Vega's append-only
-  # Tailscale Restic REST server. Credentials and caches are strictly excluded.
-  # Runs at 03:30 KST ahead of Orion's 04:00 flake update and Vega's 05:00 build.
+  # ~/Documents, bot-bus docs/Claude memories, ~/.config/systemd/user units,
+  # skills) to Vega's append-only Tailscale Restic REST server. Credentials and
+  # caches are strictly excluded. Runs at 03:30 KST ahead of Orion's 04:00 flake
+  # update and Vega's 05:00 build.
   services.restic.backups.orion-to-vega = {
     inherit repositoryFile passwordFile;
     initialize = true;
@@ -70,11 +71,8 @@ in
       "/home/jungblee/.local/state/codex/t3-orion/skills"
       "/home/jungblee/.claude/projects/-home-jungblee--local-state-t3code-orion-projects-bot-bus/memory"
       "/home/jungblee/.claude/projects/-home-jungblee-Projects-noctalia-jmap-mail-notifier/memory"
-      "/home/jungblee/.config/systemd/user/bot-bus-telegram.service"
-      "/home/jungblee/.config/systemd/user/bot-bus-upkeep.service"
-      "/home/jungblee/.config/systemd/user/bot-bus-upkeep.timer"
-      "/home/jungblee/.config/systemd/user/bot-bus-watch.service"
-      "/home/jungblee/.config/systemd/user/bot-bus-watch.timer"
+      "/home/jungblee/.config/systemd/user"
+      "/home/jungblee/Documents"
       "/home/jungblee/Projects"
     ];
 
