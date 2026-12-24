@@ -32,6 +32,7 @@ let
     "telegram.token"
     "protected-keys"
     ".ssh"
+    ".codex/auth.json"
     "atticd-secrets"
     "orion-backup-secrets"
   ];
@@ -42,6 +43,7 @@ let
   requiredPaths = [
     "/home/jungblee/Documents"
     "/home/jungblee/Projects"
+    "/home/jungblee/.codex/history.jsonl"
     "/home/jungblee/.local/share/t3code/workspaces/conversation"
     "/home/jungblee/.claude/projects/-home-jungblee--local-state-t3code-orion-projects-bot-bus/memory"
     "/home/jungblee/.config/systemd/user"
@@ -111,6 +113,7 @@ assert orionBackup.repositoryFile == "/var/lib/orion-backup-secrets/repository";
 assert orionBackup.passwordFile == "/var/lib/orion-backup-secrets/repo-password";
 assert orionBackup.initialize;
 assert leakedBackupPaths == [ ];
+assert !(builtins.elem "/home/jungblee/.codex" orionBackup.paths);
 assert missingPaths == [ ];
 assert missingExcludes == [ ];
 assert orionBackupUnit.serviceConfig.PrivateTmp;

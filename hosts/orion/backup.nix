@@ -69,6 +69,8 @@ in
       "/home/jungblee/.local/state/bot-bus/cases.md"
       "/home/jungblee/.local/state/bot-bus/design"
       "/home/jungblee/.local/state/codex/t3-orion/skills"
+      # Back up only history.jsonl (400 early user prompts); never the sibling auth.json.
+      "/home/jungblee/.codex/history.jsonl"
       "/home/jungblee/.claude/projects/-home-jungblee--local-state-t3code-orion-projects-bot-bus/memory"
       "/home/jungblee/.claude/projects/-home-jungblee-Projects-noctalia-jmap-mail-notifier/memory"
       "/home/jungblee/.config/systemd/user"
