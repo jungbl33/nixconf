@@ -504,20 +504,19 @@ test_gui_apps() {
     "$gui_home/config/t3code-v2" \
     "$gui_home/config/zen" \
     "$gui_home/config/obsidian" \
-    "$gui_home/data/remmina" \
+    "$gui_home/config/freerdp" \
     "$gui_home/config/vesktop/settings"
   touch "$gui_home/config/vesktop/settings.json" "$gui_home/config/vesktop/settings/settings.json"
   local status_out=""
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
-  # Activation-seeded $XDG_DATA_HOME/remmina must not mark ritchie initialized.
+  # An empty $XDG_CONFIG_HOME/freerdp directory without accepted server certs must not mark ritchie initialized.
   grep -qE 'ritchie[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
   grep -qE 'vesktop[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
   touch "$gui_home/config/vesktop/state.json"
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
   grep -qE 'vesktop[[:space:]]+\[INIT\]' <<<"$status_out"
   grep -qE 'ritchie[[:space:]]+\[OPTIONAL\]' <<<"$status_out"
-  mkdir -p "$gui_home/config/remmina"
-  : > "$gui_home/config/remmina/remmina.pref"
+  mkdir -p "$gui_home/config/freerdp/server"
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
   grep -qE 'ritchie[[:space:]]+\[INIT\]' <<<"$status_out"
   grep -qE 'vesktop[[:space:]]+\[INIT\]' <<<"$status_out"

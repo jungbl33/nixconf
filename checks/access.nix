@@ -62,20 +62,19 @@ let
     name: home:
     let
       package = lib.findFirst (candidate: lib.getName candidate == "ritchie-rdp") null home.home.packages;
-      remmina = lib.findFirst (
-        candidate: (candidate.outPath or null) == pkgs.remmina.outPath
-      ) null home.home.packages;
+      freerdp = lib.findFirst (candidate: lib.getName candidate == "freerdp") null home.home.packages;
+      remmina = lib.findFirst (candidate: lib.getName candidate == "remmina") null home.home.packages;
       desktopPackage = lib.findFirst (
         candidate: lib.getName candidate == "ritchie-rdp.desktop"
       ) null home.home.packages;
-      activation = home.home.activation.seedRitchieRemminaProfile or null;
+      legacyActivation = home.home.activation.seedRitchieRemminaProfile or null;
     in
     {
       inherit
+        freerdp
         remmina
-        activation
+        legacyActivation
         ;
-      expectedProfileDir = "${home.xdg.dataHome}/remmina";
       launcher =
         if package == null then
           throw "${name} is missing the declarative Ritchie RDP client."
@@ -94,19 +93,38 @@ let
   ];
   ritchieRdpFirst = builtins.head ritchieRdpClients;
   ritchieRdpLauncher = ritchieRdpFirst.launcher;
-  ritchieRdpProfileDir = ritchieRdpFirst.expectedProfileDir;
-  ritchieRdpActivationData =
-    if ritchieRdpFirst.activation == null then null else ritchieRdpFirst.activation.data;
+  ritchieFreerdp = ritchieRdpFirst.freerdp;
+  ritchieFreerdpFlagsOk =
+    ritchieFreerdp != null
+    && builtins.elem "-DWITH_OPENH264:BOOL=FALSE" (ritchieFreerdp.cmakeFlags or [ ])
+    && builtins.elem "-DWITH_RDPEUDP:BOOL=TRUE" (ritchieFreerdp.cmakeFlags or [ ]);
   ritchieRdpProjectionOk =
-    ritchieRdpActivationData != null
+    ritchieFreerdpFlagsOk
     && lib.all (
       client:
-      client.remmina != null
-      && client.activation != null
+      client.freerdp != null
+      && client.remmina == null
+      && client.legacyActivation == null
+      && client.freerdp.outPath == ritchieFreerdp.outPath
       && client.launcher == ritchieRdpLauncher
-      && client.activation.data == ritchieRdpActivationData
-      && client.expectedProfileDir == ritchieRdpProfileDir
     ) ritchieRdpClients;
+
+  workstationKeyringContractOk =
+    lib.all
+      (
+        system:
+        let
+          pamText = builtins.unsafeDiscardStringContext system.config.security.pam.services.greetd.text;
+        in
+        system.config.services.gnome.gnome-keyring.enable
+        && lib.hasInfix "pam_gnome_keyring.so" pamText
+        && system.config.xdg.portal.config.niri."org.freedesktop.impl.portal.Secret" == "gnome-keyring"
+      )
+      [
+        neumann
+        torvalds
+        turing
+      ];
 
   fleetSystems = [
     {
@@ -287,6 +305,12 @@ in
       else
         throw "Neumann, Torvalds, and Turing must share one T3 desktop, Grok Bot, and Moonlight client with generated mimeapps."
     }
+    ${
+      if workstationKeyringContractOk then
+        ""
+      else
+        throw "Workstations must keep GNOME Keyring, greetd PAM unlock, and the Secret portal configured."
+    }
     ${lib.getExe pkgs.python3} - ${
       lib.escapeShellArg (
         builtins.toJSON (
@@ -316,38 +340,31 @@ in
 
   ritchie-rdp-contract =
     let
-      ritchieKeyringContractOk =
-        lib.all
-          (
-            system:
-            let
-              pamText = builtins.unsafeDiscardStringContext system.config.security.pam.services.greetd.text;
-            in
-            system.config.services.gnome.gnome-keyring.enable
-            && lib.hasInfix "pam_gnome_keyring.so" pamText
-            && system.config.services.pipewire.pulse.enable
-            && system.config.xdg.portal.config.niri."org.freedesktop.impl.portal.Secret" == "gnome-keyring"
-          )
-          [
-            neumann
-            torvalds
-            turing
-          ];
-      ritchieActivationFile = pkgs.writeText "ritchie-remmina-activation" ritchieRdpActivationData;
+      ritchieAudioContractOk = lib.all (system: system.config.services.pipewire.pulse.enable) [
+        neumann
+        torvalds
+        turing
+      ];
+      sdlFreerdpBin = lib.getExe' ritchieFreerdp "sdl-freerdp";
     in
     if !ritchieRdpProjectionOk then
-      throw "The Neumann, Torvalds, and Turing Ritchie RDP projections disagree."
-    else if !ritchieKeyringContractOk then
-      throw "The Ritchie RDP client requires the workstation GNOME Keyring and Secret portal contract."
+      throw "The Neumann, Torvalds, and Turing Ritchie RDP projections disagree or retain legacy Remmina state."
+    else if !ritchieAudioContractOk then
+      throw "The Ritchie RDP client requires PipeWire PulseAudio compatibility for /sound:sys:pulse."
     else
       pkgs.runCommand "ritchie-rdp-contract" { } ''
-            mkdir -m 0700 "$TMPDIR/home" "$TMPDIR/runtime"
-        full_version="$TMPDIR/remmina-full-version"
-        HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime" \
-          ${lib.getExe pkgs.remmina} --full-version >"$full_version" 2>&1
-        for expected in "H.264 Yes" "glibsecret"; do
-          if ! ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" "$full_version"; then
-            echo "Remmina runtime capability is missing: $expected" >&2
+        build_config="$TMPDIR/sdl-freerdp-build-config"
+        ${sdlFreerdpBin} +buildconfig >"$build_config" 2>&1
+        for expected in \
+          'WITH_CLIENT_SDL3=(ON|TRUE)' \
+          'WITH_CLIENT_SDL2=(OFF|FALSE)' \
+          'WITH_OPENH264=(OFF|FALSE)' \
+          'WITH_VIDEO_FFMPEG=(ON|TRUE)' \
+          'WITH_GFX_H264=(ON|TRUE)' \
+          'WITH_RDPEUDP=(ON|TRUE)'; do
+          if ! ${pkgs.gnugrep}/bin/grep -Eq -- "$expected" "$build_config"; then
+            echo "FreeRDP build capability mismatch: $expected" >&2
+            cat "$build_config" >&2
             exit 1
           fi
         done
@@ -359,7 +376,7 @@ in
           for expected in \
             ${lib.escapeShellArg "Exec=${ritchieRdpLauncher}"} \
             ${lib.escapeShellArg "Name=Ritchie Remote Desktop"} \
-            ${lib.escapeShellArg "StartupWMClass=org.remmina.Remmina"} \
+            ${lib.escapeShellArg "StartupWMClass=ritchie-rdp"} \
             ${lib.escapeShellArg "Terminal=false"}; do
             if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$desktop"; then
               echo "Ritchie desktop entry is missing: $expected" >&2
@@ -368,151 +385,53 @@ in
           done
         done
 
-        # Exercise the shipped scripts with private files and a Remmina recorder.
-        profile_dir="$TMPDIR/profiles"
-        export RITCHIE_TEST_CONNECTION="$TMPDIR/connection"
-        export RITCHIE_TEST_PATH="$TMPDIR/remmina-path"
-        cat > "$TMPDIR/remmina" <<'EOF'
+        # Exercise the shipped launcher script with a mock sdl-freerdp recorder.
+        export RITCHIE_TEST_ARGS="$TMPDIR/args"
+        export RITCHIE_TEST_ENV="$TMPDIR/env"
+        cat > "$TMPDIR/sdl-freerdp" <<'EOF'
         #!${pkgs.runtimeShell}
-        printf '%s\n' "$@" > "$RITCHIE_TEST_CONNECTION"
-        printf '%s\n' "$PATH" > "$RITCHIE_TEST_PATH"
+        printf '%s\n' "$@" > "$RITCHIE_TEST_ARGS"
+        printf 'SDL_VIDEO_DRIVER=%s\n' "''${SDL_VIDEO_DRIVER:-}" > "$RITCHIE_TEST_ENV"
         EOF
-        chmod +x "$TMPDIR/remmina"
+        chmod +x "$TMPDIR/sdl-freerdp"
         substitute ${lib.escapeShellArg ritchieRdpLauncher} "$TMPDIR/ritchie-rdp" \
-          --replace-fail ${lib.escapeShellArg ritchieRdpProfileDir} "$profile_dir" \
-          --replace-fail ${lib.escapeShellArg (lib.getExe pkgs.remmina)} "$TMPDIR/remmina"
+          --replace-fail ${lib.escapeShellArg sdlFreerdpBin} "$TMPDIR/sdl-freerdp"
 
-        cat > "$TMPDIR/activation-prologue" <<'EOF'
-        run() {
-          if [ -n "''${DRY_RUN:-}" ]; then return 0; fi
-          "$@"
-        }
-        warnEcho() { printf '%s\n' "$*" >&2; }
-        errorEcho() { printf '%s\n' "$*" >&2; }
-        verboseEcho() { :; }
-        EOF
+        if "$BASH" "$TMPDIR/ritchie-rdp" extra-arg >/dev/null 2>&1; then
+          echo "Ritchie launcher accepted an unexpected argument" >&2
+          exit 1
+        fi
+        test ! -e "$RITCHIE_TEST_ARGS"
 
-        substitute ${lib.escapeShellArg (toString ritchieActivationFile)} "$TMPDIR/activation" \
-          --replace-fail ${lib.escapeShellArg ritchieRdpProfileDir} "$profile_dir"
-        cat "$TMPDIR/activation-prologue" "$TMPDIR/activation" > "$TMPDIR/activate-ritchie"
-
-        rm -rf "$profile_dir"
-        mkdir "$profile_dir"
-        rm -f "$RITCHIE_TEST_CONNECTION"
-          if "$BASH" "$TMPDIR/ritchie-rdp"; then
-            echo "Ritchie launcher accepted a missing profile" >&2
+        "$BASH" "$TMPDIR/ritchie-rdp"
+        ${pkgs.gnugrep}/bin/grep -Fqx -- "SDL_VIDEO_DRIVER=wayland" "$RITCHIE_TEST_ENV"
+        for expected in \
+          /v:ritchie \
+          /u:User \
+          /d:RITCHIE \
+          /sec:nla \
+          /cert:tofu \
+          /gfx:avc444 \
+          /multitransport:udp \
+          /network:auto \
+          +dynamic-resolution \
+          +auto-reconnect \
+          /auto-reconnect-max-retries:10 \
+          /clipboard:direction-to:all,files-to:off \
+          /sound:sys:pulse \
+          /t:Ritchie \
+          /wm-class:ritchie-rdp; do
+          if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$RITCHIE_TEST_ARGS"; then
+            echo "Ritchie launcher is missing required argument: $expected" >&2
             exit 1
           fi
-          test ! -e "$RITCHIE_TEST_CONNECTION"
-          rmdir "$profile_dir"
-
-          DRY_RUN=1 "$BASH" -e "$TMPDIR/activate-ritchie"
-          test ! -e "$profile_dir"
-          "$BASH" -e "$TMPDIR/activate-ritchie"
-          seed="$profile_dir/nixconf-ritchie-seed.remmina"
-          test "$(stat -c %a "$profile_dir")" = 700
-          test "$(stat -c %a "$seed")" = 600
-          for expected in \
-            '[remmina]' \
-            nixconf_id=ritchie-rdp-v1 \
-            protocol=RDP \
-            server=ritchie \
-            password= \
-            security=nla \
-            audio-output=sys:pulse \
-            cert_ignore=0 \
-            gateway_usage=0 \
-            ssh_tunnel_enabled=0; do
-            if ! ${pkgs.gnugrep}/bin/grep -Fqx -- "$expected" "$seed"; then
-              echo "Seeded Ritchie Remmina profile is missing: $expected" >&2
-              exit 1
-            fi
-          done
-          if ${pkgs.gnugrep}/bin/grep -Eq \
-            '^(password=.+|cert_ignore=1|drive=.+|microphone=.+|usb=.+|share(printer|serial|parallel|smartcard)=1|server=100\.)' \
-            "$seed"; then
-            echo "Seeded Ritchie Remmina profile contains a secret, certificate bypass, fixed IP, or device redirection." >&2
-            exit 1
-          fi
-
-          edited="$profile_dir/edited Ritchie.remmina"
-          mv "$seed" "$edited"
-          printf '\n# a user edit\n' >> "$edited"
-          cp "$edited" "$TMPDIR/edited-profile"
-          # An unrelated unmarked .remmina profile must be ignored by both activation and launcher.
-          printf '[remmina]\nname=Unrelated\nprotocol=RDP\n' > "$profile_dir/other.remmina"
-          "$BASH" -e "$TMPDIR/activate-ritchie"
-          test ! -e "$seed"
-          cmp "$TMPDIR/edited-profile" "$edited"
-
-          PATH="/sentinel/session/bin:$PATH" "$BASH" "$TMPDIR/ritchie-rdp"
-          printf -- '--connect\n%s\n' "$edited" > "$TMPDIR/expected-connection"
-          cmp "$TMPDIR/expected-connection" "$RITCHIE_TEST_CONNECTION"
-          ${pkgs.gnugrep}/bin/grep -Fq -- "/sentinel/session/bin" "$RITCHIE_TEST_PATH"
-          rm "$RITCHIE_TEST_CONNECTION" "$RITCHIE_TEST_PATH"
-
-          # An unreadable .remmina profile must fail closed in the launcher, and warn+skip
-          # without clobbering or seeding a duplicate during Home Manager activation.
-          printf '[remmina]\nnixconf_id=ritchie-rdp-v1\n' > "$profile_dir/unreadable.remmina"
-          chmod 000 "$profile_dir/unreadable.remmina"
-          if "$BASH" "$TMPDIR/ritchie-rdp" >/dev/null 2>&1; then
-            chmod 600 "$profile_dir/unreadable.remmina"
-            echo "Ritchie launcher ignored an unreadable profile" >&2
-            exit 1
-          fi
-          test ! -e "$RITCHIE_TEST_CONNECTION"
-          "$BASH" -e "$TMPDIR/activate-ritchie" 2>"$TMPDIR/unreadable.err"
-          ${pkgs.gnugrep}/bin/grep -Fq "Skipping Ritchie Remmina profile seed" "$TMPDIR/unreadable.err"
-          test ! -e "$seed"
-          chmod 600 "$profile_dir/unreadable.remmina"
-          rm -f "$profile_dir/unreadable.remmina" "$profile_dir/other.remmina"
-
-          # Unreadable (search-only 100) and unsearchable (read-only 400) profile directories
-          # must fail closed with launcher exit 2 (not exit 1 missing-profile), and warn+skip
-          # activation without seeding.
-          for bad_mode in 100 400; do
-            chmod "$bad_mode" "$profile_dir"
-            rc=0
-            "$BASH" "$TMPDIR/ritchie-rdp" >/dev/null 2>&1 || rc=$?
-            if [ "$rc" -ne 2 ]; then
-              chmod 700 "$profile_dir"
-              echo "Ritchie launcher exited $rc (expected 2) on mode-$bad_mode profile directory" >&2
-              exit 1
-            fi
-            test ! -e "$RITCHIE_TEST_CONNECTION"
-            "$BASH" -e "$TMPDIR/activate-ritchie" 2>"$TMPDIR/bad-dir.err"
-            ${pkgs.gnugrep}/bin/grep -Fq "Skipping Ritchie Remmina profile seed" "$TMPDIR/bad-dir.err"
-            chmod 700 "$profile_dir"
-            test ! -e "$seed"
-          done
-
-          if "$BASH" "$TMPDIR/ritchie-rdp" unrelated.remmina; then
-            echo "Ritchie launcher accepted an argument" >&2
-            exit 1
-          fi
-          test ! -e "$RITCHIE_TEST_CONNECTION"
-
-          cp "$edited" "$profile_dir/duplicate.remmina"
-          if "$BASH" "$TMPDIR/ritchie-rdp"; then
-            echo "Ritchie launcher accepted an ambiguous profile" >&2
-            exit 1
-          fi
-          test ! -e "$RITCHIE_TEST_CONNECTION"
-          rm "$edited" "$profile_dir/duplicate.remmina"
-
-          # Unmarked regular files or symlinks at the seed path must be left untouched with a warning.
-          printf '%s\n' unmanaged > "$seed"
-          chmod 0640 "$seed"
-          "$BASH" -e "$TMPDIR/activate-ritchie" 2>"$TMPDIR/collision.err"
-          ${pkgs.gnugrep}/bin/grep -Fq "refusing to overwrite unmarked path" "$TMPDIR/collision.err"
-          printf '%s\n' unmanaged | cmp - "$seed"
-          test "$(stat -c %a "$seed")" = 640
-          rm "$seed"
-          ln -s "$profile_dir/untouched" "$seed"
-          "$BASH" -e "$TMPDIR/activate-ritchie" 2>"$TMPDIR/symlink.err"
-          ${pkgs.gnugrep}/bin/grep -Fq "refusing to overwrite unmarked path" "$TMPDIR/symlink.err"
-          test -L "$seed"
-          test ! -e "$profile_dir/untouched"
+        done
+        if ${pkgs.gnugrep}/bin/grep -Eq \
+          '^(/p:|/from-stdin|/cert:ignore|/v:100\.|/drive:|/microphone|/usb|/printer|/smartcard|/serial|/parallel)' \
+          "$RITCHIE_TEST_ARGS"; then
+          echo "Ritchie launcher passed a secret, certificate bypass, fixed IP, or device redirection." >&2
+          exit 1
+        fi
 
         touch "$out"
       '';

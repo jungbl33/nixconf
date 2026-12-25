@@ -40,7 +40,7 @@
           # T3 Code desktop client; t3-workstation-prepare-runtime disables Local environment.
           t3CodeDesktopPackage
           grokBotPackage
-          # Ritchie game-streaming client, alongside the shared Remmina client.
+          # Ritchie game-streaming client, alongside the shared SDL3 FreeRDP client.
           moonlight-qt
           telegram-desktop
           mission-center

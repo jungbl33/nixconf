@@ -857,50 +857,43 @@ Defender Firewall inbound TCP `443` to the `Tailscale` interface.
 
 ### Ritchie Remote Desktop
 
-Neumann, Torvalds, and Turing install the declarative `ritchie-rdp` launcher. Search for
-**Ritchie Remote Desktop** in Noctalia or run this command in a graphical Niri
-session:
+Neumann, Torvalds, and Turing install the declarative `ritchie-rdp` launcher
+and its matching `sdl-freerdp` binary (`home/desktop/remote-access.nix`).
+Search for **Ritchie Remote Desktop** in Noctalia or run this command in a
+graphical Niri session:
 
 ```nu
 ritchie-rdp
 ```
 
-The launcher opens a dedicated profile in the pinned Remmina graphical
-frontend. Remmina uses libfreerdp 3 directly as its RDP backend, with
-H.264, NLA, dynamic resolution, automatic reconnect, remote audio, clipboard,
-and RDP-UDP transport available. It connects through the Tailscale MagicDNS
-name `ritchie` as the local Windows account `RITCHIE\User`; no fixed tailnet IP
-is part of the profile.
+The launcher runs the SDL3 native Wayland `sdl-freerdp` client
+(`SDL_VIDEO_DRIVER=wayland`) from a locally overridden FreeRDP 3 build with
+`openh264 = null` (so FreeRDP selects FFmpeg `libavcodec` instead of OpenH264
+for Windows GPU-encoded H.264/AVC444 streams) and `WITH_RDPEUDP=ON` (enabling
+UDP multitransport). It connects through the Tailscale MagicDNS name `ritchie`
+as the local Windows account `RITCHIE\User` with `/sec:nla`, `/cert:tofu`,
+`/gfx:avc444`, `/multitransport:udp`, `/network:auto`, `+dynamic-resolution`,
+`+auto-reconnect` (`/auto-reconnect-max-retries:10`), text-only clipboard
+(`/clipboard:direction-to:all,files-to:off`), and `/sound:sys:pulse`. No fixed
+tailnet IP, password, PIN, certificate bypass, file clipboard, or device
+redirection (drive, microphone, USB, printer, smart-card) is enabled.
 
-Home Manager seeds one private mutable profile under
-`~/.local/share/remmina/` only when no profile carries the managed Ritchie
-marker. Remmina may rename its profile file after graphical edits, so the
-launcher resolves that marker instead of depending on a filename. Open the
-full Remmina app, select **Ritchie**, and choose edit to change display,
-toolbar, fullscreen, quality, monitor, clipboard, audio, or device options.
-Later activations preserve the edited profile; an ambiguous duplicate marker
-fails closed instead of opening an arbitrary connection.
-
-The safe initial profile uses a single dynamically resizing window because
-native Wayland multi-monitor behavior is less reliable; enable multi-monitor
-in Remmina only after testing it with the current Niri layout. Clipboard and
-local audio are enabled, while drive, microphone, USB, printer, serial,
-parallel, smart-card, gateway, and SSH-tunnel redirection start disabled.
-
-Enter the account's actual Windows password in Remmina; a Windows Hello PIN
-will not work for RDP. Selecting password storage uses the workstation's
-GNOME Keyring/libsecret integration. No password, PIN, certificate bypass, or
-credential is stored in this repository or placed on the command line. The
-initial profile keeps NLA and certificate verification enabled; confirm the
-first fingerprint and investigate an unexpected later certificate change
-instead of selecting an ignore-certificate option.
+Enter the account's actual Windows password in the SDL credential dialog; a
+Windows Hello PIN will not work for RDP. FreeRDP stores accepted TOFU server
+certificates under `~/.config/freerdp/server`. Confirm the first fingerprint
+and investigate any unexpected later certificate change rather than bypassing
+verification. For one-off overrides (such as `/gfx:avc420` or
+`/multitransport:tcp-only`), invoke the installed `sdl-freerdp` binary directly.
 
 Ritchie remains Windows-owned mutable state: Remote Desktop and NLA must stay
 enabled, Tailscale must run unattended, and the PC must remain powered and
-awake. Its Windows Firewall should permit RDP only from the intended tailnet
-peers. Tailnet policy should separately grant only the owner identity access to
-Ritchie TCP and UDP 3389. Do not expose 3389 through a router port-forward or
-Tailscale Funnel.
+awake. Full-screen 60 FPS GPU H.264 encoding additionally relies on Windows
+Terminal Services policies (`bEnumerateHWBeforeSW=1`,
+`AVCHardwareEncodePreferred=1`, `AVC444ModePreferred=1`, and
+`DWMFRAMEINTERVAL=15`). Its Windows Firewall should permit RDP only from the
+intended tailnet peers. Tailnet policy should separately grant only the owner
+identity access to Ritchie TCP and UDP 3389. Do not expose 3389 through a
+router port-forward or Tailscale Funnel.
 
 ### Ritchie game streaming
 
