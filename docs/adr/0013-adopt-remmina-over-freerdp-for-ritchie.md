@@ -1,6 +1,6 @@
 # ADR 0013: Ritchie RDP에 Remmina와 FreeRDP 3을 채택한다
 
-- 상태: Accepted
+- 상태: Superseded by [ADR 0022](0022-return-to-sdl3-freerdp-with-ffmpeg-and-udp-for-ritchie.md)
 - 날짜: 2026-08-27
 - 선행 결정: [ADR 0012](0012-adopt-private-tailnet-rdp-for-ritchie.md)
 - 대체 범위: ADR 0012의 SDL3 direct frontend와 immutable connection policy

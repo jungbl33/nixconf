@@ -28,7 +28,7 @@ declare -rA app_markers=(
   [obsidian]="$config_home/obsidian"
   [vesktop]="$config_home/vesktop/state.json"
   [steam]="$data_home/Steam"
-  [ritchie]="$config_home/Moonlight Game Streaming Project|$config_home/remmina/remmina.pref"
+  [ritchie]="$config_home/Moonlight Game Streaming Project|$config_home/freerdp/server"
   [sober]="$HOME/.var/app/org.vinegarhq.Sober"
 )
 
@@ -58,7 +58,7 @@ declare -rA app_note=(
   [obsidian]='Sign in to Obsidian Sync'
   [vesktop]='Sign in to Discord account'
   [steam]='Sign in to Steam'
-  [ritchie]='Pair Moonlight PIN or save Ritchie RDP credentials in Remmina (ritchie-rdp)'
+  [ritchie]='Pair Moonlight PIN or accept Ritchie RDP host certificate on first connect (ritchie-rdp)'
   [sober]='Launch Sober, keep Automatic Roblox install, and sign in to Roblox'
 )
 
