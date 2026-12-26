@@ -15,6 +15,7 @@
     ./memory.nix
     (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
+    ./study-board.nix
     rexNixosModule
     (import ./t3/t3-runtime.nix {
       inherit
