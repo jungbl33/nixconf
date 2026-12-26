@@ -57,7 +57,11 @@
     intelBusId = "PCI:0:2:0";
     nvidiaBusId = "PCI:1:0:0";
   };
-  hardware.enableAllFirmware = true;
+  # Match neumann and torvalds: linux-firmware, sof-firmware, alsa-firmware,
+  # and Intel microcode cover the GX701GX. enableAllFirmware pulls unfree
+  # MacBook facetimehd (unar -> gnustep-base) and nixos-hardware's legacy
+  # intel-ocl download that the laptop does not need.
+  hardware.enableRedistributableFirmware = true;
   hardware.graphics.enable32Bit = true;
 
   networking.hostName = "turing";
