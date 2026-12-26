@@ -191,11 +191,19 @@ pkgs.runCommand "grimoire-contract" { } ''
           '    fh.write(json.dumps({"cmd": "ssh", "argv": sys.argv[2:]}) + "\\n")\n'
           'EOF\n'
           'is_remote_build=0\n'
+          'is_remote_probe=0\n'
           'for arg in "$@"; do\n'
           '  case "$arg" in\n'
           '    *"nix-command"*"build"*) is_remote_build=1 ;;\n'
+          '    *"for p in "*"[ -e "*) is_remote_probe=1 ;;\n'
           '  esac\n'
           'done\n'
+          'if [ "$is_remote_probe" -eq 1 ]; then\n'
+          '  if [ -n "''${GRIMOIRE_REMOTE_PARTIAL_OUT:-}" ]; then\n'
+          '    printf "%s\\n" "$GRIMOIRE_REMOTE_PARTIAL_OUT"\n'
+          '  fi\n'
+          '  exit 0\n'
+          'fi\n'
           'if [ "$is_remote_build" -eq 1 ]; then\n'
           '  if [ "''${GRIMOIRE_REMOTE_RC:-0}" -ne 0 ]; then\n'
           '    exit "$GRIMOIRE_REMOTE_RC"\n'
@@ -312,11 +320,32 @@ pkgs.runCommand "grimoire-contract" { } ''
       assert [e["cmd"] for e in events] == ["ssh", "nix", "nix", "ssh", "ssh"], events
       assert "--dry-run" in shlex.split(events[3]["argv"][-1]), events[3]
 
-      # 6. Remote build failure propagates exit code, skips copy, and closes ControlMaster.
+      # 6. Remote build failure propagates exit code, skips copy without -k,
+      #    probes + cleans up uploaded .drv files on grimoire, and closes ControlMaster.
       res, events = run([".#fail"], {"GRIMOIRE_REMOTE_RC": "17"})
       assert res.returncode == 17, res
-      assert [e["cmd"] for e in events] == ["ssh", "nix", "nix", "ssh", "ssh"], events
-      assert events[4]["argv"][-2:] == ["--", "grimoire"] and "-O" in events[4]["argv"], events[4]
+      assert [e["cmd"] for e in events] == ["ssh", "nix", "nix", "ssh", "ssh", "ssh", "ssh"], events
+      assert "[ -e " in events[4]["argv"][-1], events[4]
+      assert "nix-store --delete" in events[5]["argv"][-1] and "/nix/store/111-pkg.drv" in events[5]["argv"][-1], events[5]
+      assert events[6]["argv"][-2:] == ["--", "grimoire"] and "-O" in events[6]["argv"], events[6]
+
+      # 6b. Partial --keep-going failure (real Nix emits empty stdout on exit 1) probes
+      #     realized outputs, copies them back, deletes outputs + uploaded .drv files on
+      #     grimoire, skips local link, and propagates exit code.
+      res, events = run(
+          ["-k", "--no-link", "--print-out-paths", ".#partial"],
+          {"GRIMOIRE_REMOTE_RC": "1", "GRIMOIRE_REMOTE_PARTIAL_OUT": "/nix/store/aaa-test"},
+      )
+      assert res.returncode == 1, res
+      assert res.stdout.splitlines() == ["/nix/store/aaa-test"], res.stdout
+      assert [e["cmd"] for e in events] == ["ssh", "nix", "nix", "ssh", "ssh", "nix", "ssh", "ssh"], events
+      assert "[ -e " in events[4]["argv"][-1] and "/nix/store/aaa-test" in events[4]["argv"][-1], events[4]
+      assert events[5]["argv"] == [
+          "copy", "--no-check-sigs", "--substitute-on-destination",
+          "--from", "ssh-ng://grimoire", "/nix/store/aaa-test",
+      ], events[5]
+      assert "nix-store --delete" in events[6]["argv"][-1] and "/nix/store/aaa-test" in events[6]["argv"][-1], events[6]
+      assert events[7]["argv"][-2:] == ["--", "grimoire"] and "-O" in events[7]["argv"], events[7]
 
       # 7. Realized store paths (no drvPath) fail closed without uploading and still close ControlMaster.
       res, events = run(["/nix/store/aaa-test"], {"GRIMOIRE_EVAL_JSON": '["/nix/store/aaa-test"]'})

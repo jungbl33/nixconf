@@ -56,6 +56,7 @@ out_link="result"
 no_link=0
 print_out_paths=0
 dry_run=0
+keep_going=0
 remote_flags=()
 eval_args=()
 
@@ -129,6 +130,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     -k | --keep-going)
+      keep_going=1
       remote_flags+=("--keep-going")
       shift
       ;;
@@ -223,6 +225,16 @@ while IFS= read -r line; do
   fi
 done <"$target_file"
 
+expected_file="$tmpdir/expected-outputs"
+jq -er '[ .[] | .outputs[] ] | unique | .[]' "$eval_json" >"$expected_file"
+
+expected_outputs=()
+while IFS= read -r line; do
+  if [ -n "$line" ]; then
+    expected_outputs+=("$line")
+  fi
+done <"$expected_file"
+
 export NIX_SSHOPTS="-o ForwardAgent=no -o ControlMaster=no -o ControlPath=$ctl${NIX_SSHOPTS:+ $NIX_SSHOPTS}"
 store_uri="ssh-ng://$ssh_host"
 
@@ -264,7 +276,8 @@ if [ "$dry_run" -eq 1 ]; then
 fi
 
 out_file="$tmpdir/out-paths"
-ssh -S "$ctl" -o ForwardAgent=no -- "$ssh_host" "$remote_cmd" >"$out_file"
+build_rc=0
+ssh -S "$ctl" -o ForwardAgent=no -- "$ssh_host" "$remote_cmd" >"$out_file" || build_rc=$?
 
 out_paths=()
 while IFS= read -r line; do
@@ -273,30 +286,53 @@ while IFS= read -r line; do
   fi
 done <"$out_file"
 
-if [ "${#out_paths[@]}" -eq 0 ]; then
-  printf 'grimoire-build: remote build produced no output paths\n' >&2
-  exit 1
+# `nix build --print-out-paths --keep-going` prints nothing on stdout when any
+# target fails. Probe expected outputs so realized builds are still recovered
+# (under -k) and cleaned up on grimoire.
+if [ "$build_rc" -ne 0 ] && [ "$build_rc" -ne 255 ] && [ "${#out_paths[@]}" -eq 0 ] && [ "${#expected_outputs[@]}" -gt 0 ]; then
+  probe_quoted=""
+  for path in "${expected_outputs[@]}"; do
+    probe_quoted+="${probe_quoted:+ }$(sq "$path")"
+  done
+  probe_cmd="for p in ${probe_quoted}; do [ -e \"\$p\" ] && printf '%s\\n' \"\$p\"; done"
+  probe_rc=0
+  ssh -S "$ctl" -o ForwardAgent=no -- "$ssh_host" "$probe_cmd" >"$out_file" </dev/null 2>/dev/null || probe_rc=$?
+  if [ "$probe_rc" -eq 255 ]; then
+    build_rc=255
+  else
+    while IFS= read -r line; do
+      if [ -n "$line" ]; then
+        out_paths+=("$line")
+      fi
+    done <"$out_file"
+  fi
 fi
 
-nix copy \
-  --no-check-sigs \
-  --substitute-on-destination \
-  --from "$store_uri" \
-  "${out_paths[@]}"
+copy_rc=0
+if [ "${#out_paths[@]}" -gt 0 ] && [ "$build_rc" -ne 255 ] && { [ "$build_rc" -eq 0 ] || [ "$keep_going" -eq 1 ]; }; then
+  nix copy \
+    --no-check-sigs \
+    --substitute-on-destination \
+    --from "$store_uri" \
+    "${out_paths[@]}" || copy_rc=$?
+fi
 
 # Remove only the outputs and .drv files we created on grimoire (preserving
 # liveness checks and shared build toolchains for the rest of the club).
 # Delete built outputs before .drv files with a fixed-point fallback so an
 # alive .drv or cross-output reference never blocks freeing multi-GiB outputs.
-out_quoted=""
-for path in "${out_paths[@]}"; do
-  out_quoted+="${out_quoted:+ }$(sq "$path")"
-done
-drv_quoted=""
-for path in "${drv_paths[@]}"; do
-  drv_quoted+="${drv_quoted:+ }$(sq "$path")"
-done
-read -r -d '' delete_fn <<'EOF' || true
+# Run cleanup even when a remote build fails so uploaded .drv files and partial
+# --keep-going outputs are not left behind on the shared host.
+if [ "$build_rc" -ne 255 ]; then
+  out_quoted=""
+  for path in "${out_paths[@]}"; do
+    out_quoted+="${out_quoted:+ }$(sq "$path")"
+  done
+  drv_quoted=""
+  for path in "${drv_paths[@]}"; do
+    drv_quoted+="${drv_quoted:+ }$(sq "$path")"
+  done
+  read -r -d '' delete_fn <<'EOF' || true
 del_group() {
   [ "$#" -eq 0 ] && return 0
   nix-store --delete "$@" >/dev/null 2>&1 && return 0
@@ -311,11 +347,28 @@ del_group() {
   done
 }
 EOF
-delete_cmd="${delete_fn}
+  delete_cmd="${delete_fn}
 del_group ${out_quoted}
 del_group ${drv_quoted}"
-ssh -S "$ctl" -o ForwardAgent=no -- "$ssh_host" "$delete_cmd" \
-  </dev/null >/dev/null 2>&1 || true
+  ssh -S "$ctl" -o ForwardAgent=no -- "$ssh_host" "$delete_cmd" \
+    </dev/null >/dev/null 2>&1 || true
+fi
+
+if [ "$copy_rc" -ne 0 ]; then
+  exit "$copy_rc"
+fi
+
+if [ "$build_rc" -ne 0 ]; then
+  if [ "$print_out_paths" -eq 1 ] && [ "$keep_going" -eq 1 ] && [ "${#out_paths[@]}" -gt 0 ]; then
+    printf '%s\n' "${out_paths[@]}"
+  fi
+  exit "$build_rc"
+fi
+
+if [ "${#out_paths[@]}" -eq 0 ]; then
+  printf 'grimoire-build: remote build produced no output paths\n' >&2
+  exit 1
+fi
 
 if [ "$no_link" -eq 0 ]; then
   nix build --offline --out-link "$out_link" "${out_paths[@]}"
