@@ -112,6 +112,34 @@ def read_local_attic_args(pubkey_path: Path, local_cache_url: str) -> list[str]:
     ]
 
 
+def expected_drv_outputs(drvs: list[str]) -> list[str]:
+    """Return expected store output paths for derivations via `nix derivation show`."""
+    if not drvs:
+        return []
+    show = run_cmd(["nix", "derivation", "show", *drvs], capture=True, check=False)
+    if show.returncode != 0:
+        return []
+    raw = json.loads(show.stdout)
+    derivs = raw.get("derivations", raw)
+    if not isinstance(derivs, dict):
+        return []
+    paths: list[str] = []
+    for info in derivs.values():
+        if not isinstance(info, dict):
+            continue
+        outputs = info.get("outputs") or {}
+        env = info.get("env") or {}
+        for out_name, out_info in outputs.items():
+            raw_path = out_info.get("path") if isinstance(out_info, dict) else None
+            if not raw_path and isinstance(env.get(out_name), str):
+                raw_path = env[out_name]
+            if isinstance(raw_path, str) and raw_path:
+                full = raw_path if raw_path.startswith("/nix/store/") else f"/nix/store/{raw_path}"
+                if full not in paths:
+                    paths.append(full)
+    return paths
+
+
 def select_heavy_drvs_for_grimoire(
     drvs_to_build: list[str],
 ) -> list[str]:
@@ -301,10 +329,57 @@ class GrimoireSession:
                     remote_cmd,
                 ],
                 capture=True,
+                check=False,
             )
+            if built.returncode == 255:
+                log("grimoire SSH session dropped during offload; falling back to local vega build")
+                self.close()
+                return False
             out_paths = [line.strip() for line in built.stdout.splitlines() if line.strip()]
+            if built.returncode != 0 and not out_paths:
+                # `nix build --print-out-paths --keep-going` prints nothing on stdout when
+                # any target fails; probe expected outputs so completed builds are still
+                # copied back and deleted on grimoire.
+                candidates = expected_drv_outputs(drvs)
+                if candidates:
+                    probe_quoted = " ".join(shlex.quote(path) for path in candidates)
+                    probe_cmd = (
+                        f"for p in {probe_quoted}; do "
+                        '[ -e "$p" ] && printf "%s\\n" "$p"; done'
+                    )
+                    probed = run_cmd(
+                        [
+                            "ssh",
+                            "-S",
+                            str(self.ctl),
+                            "-o",
+                            "ForwardAgent=no",
+                            "--",
+                            self.host,
+                            probe_cmd,
+                        ],
+                        capture=True,
+                        check=False,
+                    )
+                    if probed.returncode == 255:
+                        log("grimoire SSH session dropped during probe; falling back to local vega build")
+                        self.close()
+                        return False
+                    out_paths = [
+                        line.strip() for line in probed.stdout.splitlines() if line.strip()
+                    ]
+            if built.returncode != 0:
+                log(
+                    f"grimoire offload exited {built.returncode}"
+                    + (
+                        f" with {len(out_paths)} succeeded path(s); copying completed outputs"
+                        if out_paths
+                        else "; falling back to local vega build"
+                    )
+                )
             if not out_paths:
-                log("grimoire returned no output paths; continuing with local vega build")
+                if built.returncode == 0:
+                    log("grimoire returned no output paths; continuing with local vega build")
                 return False
             self._remember_paths(out_paths)
             run_cmd(
@@ -320,10 +395,9 @@ class GrimoireSession:
                 env=env,
             )
             log(f"copied {len(out_paths)} built path(s) back from grimoire")
-            return True
+            return built.returncode == 0
         except subprocess.CalledProcessError as exc:
             log(f"grimoire offload failed (exit {exc.returncode}); falling back to local vega build")
-            self.close()
             return False
 
     def cleanup_remote_paths(self) -> None:
@@ -376,6 +450,12 @@ class GrimoireSession:
             capture=True,
             check=False,
         )
+        if res.returncode == 255:
+            log(
+                f"grimoire SSH unavailable during cleanup; "
+                f"{len(self.created_paths)} path(s) may remain on grimoire"
+            )
+            return
         summary = "; ".join(
             line.strip()
             for line in (res.stdout + "\n" + res.stderr).splitlines()
@@ -548,31 +628,40 @@ def main(argv: list[str]) -> int:
         grimoire.open()
 
     link_dir = Path(tempfile.mkdtemp(prefix="vmb-links."))
+    failed_hosts: list[str] = []
     try:
         for host in hosts:
             target = f"{repo_dir}#nixosConfigurations.{host}.config.system.build.toplevel"
-            log(f"=== evaluating {host} ===")
-            dry = run_cmd(
-                ["nix", "build", "--no-link", "--dry-run", "--json", *attic_extra_args, target],
-                capture=True,
-            )
-            drvs_to_build = parse_dry_run_drvs(dry.stderr)
-            heavy_drvs = select_heavy_drvs_for_grimoire(drvs_to_build) if drvs_to_build else []
-            log(
-                f"{host}: {len(drvs_to_build)} derivation(s) to build, "
-                f"{len(heavy_drvs)} selected for grimoire offload"
-            )
-            if args.dry_run:
-                continue
-
-            if heavy_drvs and grimoire.active:
-                grimoire.offload(heavy_drvs)
-
             out_link = link_dir / f"result-{host}"
-            run_cmd(["nix", "build", "--out-link", str(out_link), *attic_extra_args, target])
-            log(f"pushing {host} closure to {args.attic_cache}")
-            run_cmd(["attic", "push", args.attic_cache, str(out_link)])
-            out_link.unlink(missing_ok=True)
+            log(f"=== evaluating {host} ===")
+            try:
+                dry = run_cmd(
+                    ["nix", "build", "--no-link", "--dry-run", "--json", *attic_extra_args, target],
+                    capture=True,
+                )
+                drvs_to_build = parse_dry_run_drvs(dry.stderr)
+                heavy_drvs = select_heavy_drvs_for_grimoire(drvs_to_build) if drvs_to_build else []
+                log(
+                    f"{host}: {len(drvs_to_build)} derivation(s) to build, "
+                    f"{len(heavy_drvs)} selected for grimoire offload"
+                )
+                if args.dry_run:
+                    continue
+
+                if heavy_drvs and grimoire.active:
+                    grimoire.offload(heavy_drvs)
+
+                run_cmd(["nix", "build", "--out-link", str(out_link), *attic_extra_args, target])
+                log(f"pushing {host} closure to {args.attic_cache}")
+                run_cmd(["attic", "push", args.attic_cache, str(out_link)])
+            except subprocess.CalledProcessError as exc:
+                log(
+                    f"{host}: build/push failed (exit {exc.returncode}); "
+                    "continuing with remaining hosts"
+                )
+                failed_hosts.append(host)
+            finally:
+                out_link.unlink(missing_ok=True)
 
         if grimoire_home_needed:
             desired_home = eval_grimoire_home_out_path(repo_dir, args.grimoire_home_attr)
@@ -594,10 +683,14 @@ def main(argv: list[str]) -> int:
         return 0
 
     if builds_needed:
-        marker_file.write_text(f"{commit}\n", encoding="utf-8")
+        if not failed_hosts:
+            marker_file.write_text(f"{commit}\n", encoding="utf-8")
         if not args.no_gc:
             log("running nix store gc to keep vega root disk lean")
             run_cmd(["nix", "store", "gc"])
+    if failed_hosts:
+        log(f"morning run finished with failed host(s): {', '.join(failed_hosts)}")
+        return 1
     log(f"completed morning run for commit {commit[:12]}")
     return 0
 

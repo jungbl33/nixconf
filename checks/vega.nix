@@ -183,6 +183,9 @@ pkgs.runCommand "vega-contract" { } ''
           'if "-O" in argv:\n'
           '    sys.exit(0)\n'
           'if argv and "nix-store --delete" in argv[-1]:\n'
+          '    rc = int(os.environ.get("VMB_DELETE_RC", "0"))\n'
+          '    if rc != 0:\n'
+          '        sys.exit(rc)\n'
           '    print("4 store paths deleted, 100.00 MiB freed")\n'
           '    sys.exit(0)\n'
           'if argv and "readlink -f" in argv[-1]:\n'
@@ -190,6 +193,10 @@ pkgs.runCommand "vega-contract" { } ''
           '    sys.exit(0)\n'
           'if argv and "expire-generations" in argv[-1]:\n'
           '    sys.exit(int(os.environ.get("VMB_GRIMOIRE_HM_RC", "0")))\n'
+          'if argv and "for p in " in argv[-1] and "[ -e " in argv[-1]:\n'
+          '    if os.environ.get("VMB_REMOTE_PARTIAL_OUT"):\n'
+          '        print(os.environ["VMB_REMOTE_PARTIAL_OUT"])\n'
+          '    sys.exit(0)\n'
           'if int(os.environ.get("VMB_REMOTE_RC", "0")) != 0:\n'
           '    sys.exit(int(os.environ["VMB_REMOTE_RC"]))\n'
           'print("/nix/store/out-niri")\n'
@@ -230,8 +237,8 @@ pkgs.runCommand "vega-contract" { } ''
           '    print(json.dumps({\n'
           '        "version": 4,\n'
           '        "derivations": {\n'
-          '            "111-niri.drv": {"outputs": {"out": {}}, "env": {"stdenv": "/nix/store/stdenv", "name": "niri"}},\n'
-          '            "222-aerc.drv": {"outputs": {"out": {}}, "env": {"out": "/nix/store/out-aerc"}, "structuredAttrs": {"stdenv": "/nix/store/stdenv", "name": "aerc"}},\n'
+          '            "111-niri.drv": {"outputs": {"out": {"path": "out-niri"}}, "env": {"stdenv": "/nix/store/stdenv", "name": "niri"}},\n'
+          '            "222-aerc.drv": {"outputs": {"out": {"path": "/nix/store/out-aerc"}}, "env": {"out": "/nix/store/out-aerc"}, "structuredAttrs": {"stdenv": "/nix/store/stdenv", "name": "aerc"}},\n'
           '            "333-needs-noctalia.drv": {"outputs": {"out": {}}, "env": {"stdenv": "/nix/store/stdenv", "name": "needs-noctalia"}},\n'
           '            "444-etc.drv": {"outputs": {"out": {}}, "env": {"stdenv": "/nix/store/stdenv", "preferLocalBuild": "1", "buildCommand": "true"}},\n'
           '            "555-src.drv": {"outputs": {"out": {"hash": "abc"}}, "env": {"stdenv": "/nix/store/stdenv"}},\n'
@@ -247,7 +254,12 @@ pkgs.runCommand "vega-contract" { } ''
           '        )\n'
           '    else:\n'
           '        sys.stderr.write(f"these 1 derivations will be built:\\n  {target.split(\x27^\x27)[0]}\\n")\n'
+          'elif argv[0] == "copy" and "--no-check-sigs" in argv:\n'
+          '    if int(os.environ.get("VMB_COPY_BACK_RC", "0")) != 0:\n'
+          '        sys.exit(int(os.environ["VMB_COPY_BACK_RC"]))\n'
           'elif argv[0] == "build" and "--out-link" in argv:\n'
+          '    if os.environ.get("VMB_FAIL_HOST") and os.environ["VMB_FAIL_HOST"] in argv[-1]:\n'
+          '        sys.exit(1)\n'
           '    out_link = pathlib.Path(argv[argv.index("--out-link") + 1])\n'
           '    out_link.symlink_to("/nix/store/out-built")\n'
           'EOF\n'
@@ -374,7 +386,48 @@ pkgs.runCommand "vega-contract" { } ''
       res, events, _ = run_case("midfail", extra_env={"VMB_REMOTE_RC": "1"})
       assert res.returncode == 0, res.stderr
       assert len([e for e in events if e["cmd"] == "attic" and e["argv"][0] == "push"]) == 2, events
+      assert any(e["cmd"] == "ssh" and "nix-store --delete" in e["argv"][-1] for e in events), events
+      assert any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
       assert any(e["cmd"] == "ssh" and "-O" in e["argv"] for e in events), events
+
+      # 6. Partial remote --keep-going failure still copies back succeeded outputs, deletes them
+      #    along with uploaded drvs, and keeps the ControlMaster open for Home Manager sync.
+      res, events, _ = run_case(
+          "partial-offload",
+          extra_env={"VMB_REMOTE_RC": "1", "VMB_REMOTE_PARTIAL_OUT": "/nix/store/out-niri"},
+      )
+      assert res.returncode == 0, res.stderr
+      copies = [e for e in events if e["cmd"] == "nix" and e["argv"][:3] == ["copy", "--no-check-sigs", "--substitute-on-destination"]]
+      assert len(copies) == 1 and copies[0]["argv"][-1] == "/nix/store/out-niri", copies
+      deletes = [e for e in events if e["cmd"] == "ssh" and "nix-store --delete" in e["argv"][-1]]
+      assert len(deletes) == 1 and "/nix/store/out-niri" in deletes[0]["argv"][-1], deletes
+      assert any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
+
+      # 7. A single failing host does not block remaining hosts, grimoire cleanup/sync, or GC,
+      #    leaves last-built-commit unset, and exits non-zero.
+      res, events, st_hostfail = run_case("hostfail", extra_env={"VMB_FAIL_HOST": "orion"})
+      assert res.returncode == 1, res.stderr
+      pushes = [e for e in events if e["cmd"] == "attic" and e["argv"][:2] == ["push", "vega:nixconf"]]
+      assert len(pushes) == 1 and pushes[0]["argv"][2].endswith("result-torvalds"), pushes
+      assert any(e["cmd"] == "ssh" and "nix-store --delete" in e["argv"][-1] for e in events), events
+      assert any(e["cmd"] == "nix" and e["argv"] == ["store", "gc"] for e in events), events
+      assert not (st_hostfail / "last-built-commit").exists()
+      assert (st_hostfail / "last-grimoire-home-commit").read_text().strip() == "deadbeef1234567890"
+
+      # 8. Failed copy-back keeps the SSH session alive so remote cleanup still deletes
+      #    realized outputs + drvs on grimoire and Home Manager sync still runs; SSH 255
+      #    during cleanup logs honestly instead of claiming paths were deleted.
+      res, events, st_copyfail = run_case("copyfail", extra_env={"VMB_COPY_BACK_RC": "1"})
+      assert res.returncode == 0, res.stderr
+      deletes = [e for e in events if e["cmd"] == "ssh" and "nix-store --delete" in e["argv"][-1]]
+      assert len(deletes) == 1, deletes
+      assert "/nix/store/out-niri" in deletes[0]["argv"][-1] and "/nix/store/111-niri.drv" in deletes[0]["argv"][-1], deletes
+      assert any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
+      assert (st_copyfail / "last-grimoire-home-commit").read_text().strip() == "deadbeef1234567890"
+
+      res, events, _ = run_case("del255", extra_env={"VMB_DELETE_RC": "255"})
+      assert res.returncode == 0, res.stderr
+      assert "may remain on grimoire" in res.stderr and "cleaned " not in res.stderr, res.stderr
   PY
   touch "$out"
 ''
