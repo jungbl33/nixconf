@@ -185,7 +185,19 @@ in
         };
 
         border.off = [ ];
-        shadow.on = [ ];
+        shadow = {
+          on = [ ];
+          # Match the quiet UI window cast (0 18px 40px rgb(0 0 0 / 0.30));
+          # Niri scales inactive windows to 75% of color and leaves
+          # draw-behind-window off so translucent blurred windows stay clear.
+          softness = 40;
+          spread = 0;
+          offset._props = {
+            x = 0;
+            y = 18;
+          };
+          color = "#0000004d";
+        };
         always-center-single-column = true;
         center-focused-column = "on-overflow";
         empty-workspace-above-first = true;
@@ -204,7 +216,7 @@ in
       window-rule = [
         {
           match = [ ];
-          geometry-corner-radius = 20;
+          geometry-corner-radius = 12;
           clip-to-geometry = true;
           # CSD clients can otherwise get a solid focus-ring rectangle behind
           # their transparent content, hiding the wallpaper and tinting colors.
