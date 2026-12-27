@@ -1,8 +1,16 @@
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   study = "/home/jungblee/Projects/study";
   port = "7310";
-  tailscale = lib.getExe pkgs.tailscale;
+  domain = "${config.networking.hostName}.tailscale.jungbl33.com";
+  boardDomain = "board.${domain}";
+  authGroup = config.services.tailscaleAuth.group;
+  authSocket = config.services.tailscaleAuth.socketPath;
 in
 {
   # Browser editor for the .excalidraw files in the private study repository.
@@ -26,8 +34,9 @@ in
         study
         port
       ];
-      # Serve sets the caller's login; the server refuses every other one, so
-      # sharing Orion or inviting someone to the tailnet does not open the board.
+      # Caddy forward_auth injects the verified Tailscale user header via
+      # services.tailscaleAuth; the server refuses every other login, so sharing
+      # Orion or inviting someone to the tailnet does not open the board.
       # Keep the address out of this public repo; no leading `-` so a missing
       # file fails the unit rather than starting without login checks.
       EnvironmentFile = "${study}/board/board.env";
@@ -47,25 +56,36 @@ in
     Install.WantedBy = [ "default.target" ];
   };
 
-  # The server listens on loopback only. Serve adds HTTPS on the tailnet
-  # address and keeps the Host header, which the server compares with Origin.
-  systemd.services.study-board-tailscale-serve = {
-    description = "Tailscale Serve for the study board";
-    # Serve updates replace one shared config; do not race Rex's at boot.
-    after = [
-      "tailscaled.service"
-      "rex-tailscale-serve.service"
-    ];
-    requires = [ "tailscaled.service" ];
-    wantedBy = [ "multi-user.target" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStartPre = "${tailscale} wait";
-      ExecStart = "${tailscale} serve --bg --https=${port} http://127.0.0.1:${port}";
-      ExecStop = "${tailscale} serve --https=${port} off";
-      Restart = "on-failure";
-      RestartSec = 5;
-    };
+  services.tailscaleAuth.enable = true;
+
+  # Give Caddy access to the WhoIs auth socket; SupplementaryGroups on the unit
+  # also forces a restart (not reload) so a running Caddy picks up the group.
+  users.users.caddy.extraGroups = [ authGroup ];
+  systemd.services.caddy = {
+    wants = [ "tailscale-nginx-auth.socket" ];
+    after = [ "tailscale-nginx-auth.socket" ];
+    serviceConfig.SupplementaryGroups = [ authGroup ];
+  };
+
+  # The upstream unit bind-mounts /run/tailscale/tailscaled.sock by path, so
+  # recreate it whenever tailscaled restarts and replaces the socket inode.
+  systemd.services.tailscale-nginx-auth.partOf = [ "tailscaled.service" ];
+
+  # The server listens on loopback only. Caddy terminates HTTPS on the wildcard
+  # tailnet domain, injects the verified Tailscale user via WhoIs forward_auth,
+  # and preserves Host so the server's WebSocket Origin check holds unchanged.
+  services.caddy.virtualHosts.${boardDomain} = {
+    useACMEHost = domain;
+    extraConfig = ''
+      forward_auth unix/${authSocket} {
+        uri /auth
+        header_up Remote-Addr {remote_host}
+        header_up Remote-Port {remote_port}
+        copy_headers {
+          Tailscale-User>Tailscale-User-Login
+        }
+      }
+      reverse_proxy http://127.0.0.1:${port}
+    '';
   };
 }
