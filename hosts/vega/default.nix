@@ -13,6 +13,7 @@ in
     ./attic.nix
     ./morning-build.nix
     ./restic-server.nix
+    ./mail.nix
     ../../profiles/baseline.nix
     ../../profiles/sshd-policy.nix
     ../../profiles/tailscale-client.nix
@@ -96,6 +97,15 @@ in
   # Vega's OS disk (/dev/vda) is 60 GB; keep GC bounded like Orion while /srv
   # on /dev/vdb (2 TB) stays dedicated to backups, caches, and services.
   programs.nh.clean.extraArgs = lib.mkForce "--keep 2 --keep-since 3d --no-direnv";
+
+  # Production mail ingress (mx.jungbl33.com for Stalwart MX/JMAP/Admin,
+  # mail.jungbl33.com for Bulwark webmail).
+  vega.mail = {
+    mailDomain = "mx.jungbl33.com";
+    webmailDomain = "mail.jungbl33.com";
+    openPublicMailPorts = true;
+    exposeBulwarkPublicly = true;
+  };
 
   time.timeZone = "Asia/Seoul";
   users.motd = "Welcome to vega — storage and services, declared, locked, and tracked.";

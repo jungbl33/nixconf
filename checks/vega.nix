@@ -23,6 +23,19 @@ let
   hostSetupTailscale = findSysPkg "host-setup-tailscale";
   hostSetupAttic = findSysPkg "host-setup-attic";
   hostSetupMorning = findSysPkg "host-setup-morning-builder";
+  hostSetupMail = findSysPkg "host-setup-mail";
+  stalwartSvc = cfg.systemd.services.stalwart;
+  bulwarkSvc = cfg.systemd.services.bulwark;
+  mailBackupSvc = cfg.systemd.services.restic-backups-vega-mail;
+  vegaClosedMail =
+    (vega.extendModules {
+      modules = [
+        {
+          vega.mail.openPublicMailPorts = lib.mkForce false;
+          vega.mail.exposeBulwarkPublicly = lib.mkForce false;
+        }
+      ];
+    }).config;
   vegaHostSetupBin = pkgs.symlinkJoin {
     name = "vega-host-setup-bin";
     paths = [
@@ -30,6 +43,7 @@ let
       hostSetupTailscale
       hostSetupAttic
       hostSetupMorning
+      hostSetupMail
     ];
   };
 in
@@ -105,6 +119,76 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   !(vega.options ? home-manager)
 ) "Vega Phase 1/2 must stay decoupled from Home Manager and workstation AI CLIs.";
+assert lib.assertMsg
+  (
+    cfg.vega.mail.openPublicMailPorts == true
+    && cfg.vega.mail.exposeBulwarkPublicly == true
+    && cfg.vega.mail.mailDomain == "mx.jungbl33.com"
+    && cfg.vega.mail.webmailDomain == "mail.jungbl33.com"
+    && cfg.services.caddy.enable
+    && !cfg.services.caddy.openFirewall
+    && cfg.security.acme.certs ? "mx.jungbl33.com"
+    && cfg.security.acme.certs."mx.jungbl33.com".group == "mail-certs"
+    && cfg.security.acme.certs."mx.jungbl33.com".webroot == "/var/lib/acme-challenge"
+    && lib.all (p: builtins.elem p cfg.networking.firewall.allowedTCPPorts) [
+      25
+      80
+      443
+      465
+      993
+    ]
+    && !(cfg.systemd.services ? stalwart-admin-tailscale-serve)
+    && !(cfg.systemd.services ? bulwark-tailscale-serve)
+  )
+  "Vega test-domain mail ingress must open 25/80/443/465/993, share mail-certs ACME, and hand Stalwart/Bulwark HTTP to Caddy.";
+assert lib.assertMsg
+  (
+    builtins.elem "/srv" stalwartSvc.unitConfig.RequiresMountsFor
+    && builtins.elem "/var/lib/vega-mail-secrets/stalwart-admin-password" stalwartSvc.unitConfig.ConditionPathExists
+    && stalwartSvc.serviceConfig.Type == "simple"
+    && stalwartSvc.serviceConfig.StateDirectory == "stalwart"
+    && builtins.elem "/srv/stalwart" stalwartSvc.serviceConfig.ReadWritePaths
+    && builtins.elem "/var/lib/acme/mx.jungbl33.com" stalwartSvc.serviceConfig.ReadOnlyPaths
+    && cfg.services.bulwark.enable
+    && cfg.services.bulwark.hostname == "127.0.0.1"
+    && cfg.services.bulwark.port == 3000
+    && cfg.services.bulwark.package.version == "1.26.1"
+    && cfg.services.bulwark.settings.jmapServerUrl == "https://mx.jungbl33.com"
+    && bulwarkSvc.unitConfig.ConditionPathExists == "/var/lib/vega-mail-secrets/bulwark-session-secret"
+    && bulwarkSvc.serviceConfig.DynamicUser == false
+    && findSysPkg "stalwart" != null
+    && findSysPkg "stalwart-cli" != null
+    && findSysPkg "vandelay" != null
+    && hostSetupMail != null
+  )
+  "Vega mail stack must wire NVMe/HDD Stalwart 1.x, shared ACME cert, Bulwark 1.26.1, migration CLIs, and secret guards.";
+assert lib.assertMsg
+  (
+    builtins.elem "/srv" mailBackupSvc.unitConfig.RequiresMountsFor
+    && builtins.elem "/var/lib/vega-mail-secrets/mail-restic-password" mailBackupSvc.unitConfig.ConditionPathExists
+    && builtins.elem "/var/lib/stalwart/db" cfg.services.restic.backups.vega-mail.paths
+    && builtins.elem "/srv/stalwart/blobs" cfg.services.restic.backups.vega-mail.paths
+    && builtins.elem "/var/lib/bulwark" cfg.services.restic.backups.vega-mail.paths
+    && (cfg.services.restic.backups.vega-mail.backupPrepareCommand or null) != null
+    && (cfg.services.restic.backups.vega-mail.backupCleanupCommand or null) != null
+    && cfg.systemd.services ? restic-copy-vega-mail-to-r2
+  )
+  "Vega mail backup must quiesce NVMe RocksDB + HDD blobs together and wire optional R2 off-site copy.";
+assert lib.assertMsg
+  (
+    !vegaClosedMail.services.caddy.enable
+    && vegaClosedMail.services.bulwark.settings.jmapServerUrl == "https://vega.tail40b338.ts.net:8081"
+    && vegaClosedMail.systemd.services ? stalwart-admin-tailscale-serve
+    && vegaClosedMail.systemd.services ? bulwark-tailscale-serve
+    && lib.all (p: !(builtins.elem p vegaClosedMail.networking.firewall.allowedTCPPorts)) [
+      25
+      80
+      443
+      465
+      993
+    ]
+  )
+  "Closing vega.mail public ingress must keep WAN mail/web ports closed and route Bulwark over Tailscale.";
 pkgs.runCommand "vega-contract" { } ''
   test -f ${bootstrapDisk}
   test -x ${bootstrapDisk}
@@ -114,7 +198,7 @@ pkgs.runCommand "vega-contract" { } ''
   export HOME="$TMPDIR/vega-home"
   mkdir -p "$HOME"
   list_out="$(PATH="${vegaHostSetupBin}/bin" host-setup)"
-  for cmd in host-setup-tailscale host-setup-attic host-setup-morning-builder; do
+  for cmd in host-setup-tailscale host-setup-attic host-setup-morning-builder host-setup-mail; do
     row="$(${pkgs.gnugrep}/bin/grep -E "^[[:space:]]*$cmd[[:space:]]+[^[:space:]].*$" <<<"$list_out")"
     if ${pkgs.gnugrep}/bin/grep -qF "(no description)" <<<"$row"; then
       echo "vega: missing # host-setup description for $cmd" >&2
@@ -131,6 +215,30 @@ pkgs.runCommand "vega-contract" { } ''
   rc=0
   PATH="${vegaHostSetupBin}/bin" host-setup-attic --status --rotate-builder-token >/dev/null 2>&1 || rc=$?
   test "$rc" -eq 2
+  rc=0
+  PATH="${vegaHostSetupBin}/bin" host-setup-mail --status --check >/dev/null 2>&1 || rc=$?
+  test "$rc" -eq 2
+  PATH="${vegaHostSetupBin}/bin" host-setup-mail --help | ${pkgs.gnugrep}/bin/grep -qF -- "--setup-relay"
+  PATH="${vegaHostSetupBin}/bin" host-setup-mail --help | ${pkgs.gnugrep}/bin/grep -qF -- "--setup-r2"
+
+  # Validate stalwart.service unit syntax (catches quoting/ExecStart regressions before switch).
+  verify_out="$(${pkgs.systemd}/bin/systemd-analyze verify ${
+    lib.escapeShellArg (toString cfg.systemd.units."stalwart.service".unit)
+  }/stalwart.service 2>&1 || true)"
+  if ${pkgs.gnugrep}/bin/grep -qiE 'fatal error|bad unit file setting|Unbalanced quoting' <<<"$verify_out"; then
+    echo "vega: stalwart.service failed systemd-analyze verify:" >&2
+    echo "$verify_out" >&2
+    exit 1
+  fi
+
+  # Validate public Caddyfile adaptation (ACME HTTP-01 webroot + Stalwart/Bulwark proxies).
+  ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config ${lib.escapeShellArg (toString cfg.services.caddy.configFile)} > vega-mail-caddy.json
+  ${lib.getExe pkgs.jq} -e '
+    .apps.http.servers | to_entries | length > 0
+    and any(.. | objects; .match? == [{path: ["/.well-known/acme-challenge/*"]}] and any(.. | objects; .handler? == "file_server"))
+    and any(.. | objects; .handler? == "reverse_proxy" and (.upstreams // [])[0].dial == "127.0.0.1:8081")
+    and any(.. | objects; .handler? == "reverse_proxy" and (.upstreams // [])[0].dial == "127.0.0.1:3000")
+  ' vega-mail-caddy.json
 
   # Exercise vega-morning-build orchestration, cache-split grimoire offload, and fallbacks.
   ${lib.getExe pkgs.python3} - \
