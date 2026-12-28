@@ -6,9 +6,10 @@
   ...
 }:
 let
-  fastmailSessionUrl = "https://api.fastmail.com/jmap/session";
-  fastmailNotifyTokenPath = "/run/agenix/fastmail-jmap-notify";
-  fastmailMailTokenPath = "/run/agenix/fastmail-jmap-mail";
+  jmapSessionUrl = "https://mx.jungbl33.com/jmap/session";
+  jmapUsername = "me@jungbl33.com";
+  jmapNotifyTokenPath = "/run/agenix/jmap-mail-notify";
+  jmapMailTokenPath = "/run/agenix/jmap-mail";
 
   aercPackage = pkgs.aerc.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
@@ -44,8 +45,8 @@ in
     package = aercPackage;
     extraConfig = {
       general = {
-        # Store-backed accounts.conf contains no credentials (tokens come from
-        # agenix at /run/agenix/fastmail-jmap-mail via source-cred-cmd), so relax
+        # Store-backed accounts.conf contains no credentials (app passwords come from
+        # agenix at /run/agenix/jmap-mail via source-cred-cmd), so relax
         # aerc's 0600 mode check.
         unsafe-accounts-conf = true;
         default-save-path = "~/Downloads";
@@ -72,9 +73,9 @@ in
         "application/octet-stream" = "xdg-open";
       };
     };
-    extraAccounts.Fastmail = {
-      source = "jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session";
-      source-cred-cmd = "${pkgs.coreutils}/bin/cat ${fastmailMailTokenPath}";
+    extraAccounts.Mail = {
+      source = "jmap://me%40jungbl33.com@mx.jungbl33.com/jmap/session";
+      source-cred-cmd = "${pkgs.coreutils}/bin/cat ${jmapMailTokenPath}";
       outgoing = "jmap://";
       from = "jungblee <me@jungbl33.com>";
       default = "Inbox";
@@ -96,8 +97,10 @@ in
       ];
     };
     plugin_settings."jungbl33/jmap-mail-notifier" = {
-      session_url = fastmailSessionUrl;
-      token_file = fastmailNotifyTokenPath;
+      session_url = jmapSessionUrl;
+      auth_mode = "basic";
+      username = jmapUsername;
+      token_file = jmapNotifyTokenPath;
       open_command = aercOpenMailPath;
       open_message_command = "${aercOpenMailPath} -- {id}";
     };

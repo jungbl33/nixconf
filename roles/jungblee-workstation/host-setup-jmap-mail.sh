@@ -1,32 +1,32 @@
-# host-setup: Encrypt and verify agenix Fastmail JMAP tokens for workstations
+# host-setup: Encrypt and verify agenix JMAP mail credentials for workstations
 usage() {
   cat <<EOF
-Usage: host-setup-fastmail [--force] [--notify-only | --mail-only]
-       host-setup-fastmail --status
-       host-setup-fastmail --rekey [-i|--identity <path>]
+Usage: host-setup-jmap-mail [--force] [--notify-only | --mail-only]
+       host-setup-jmap-mail --status
+       host-setup-jmap-mail --rekey [-i|--identity <path>]
 
-Encrypt or verify the agenix-backed Fastmail JMAP API tokens for workstations
+Encrypt or verify the agenix-backed Vega Stalwart JMAP app passwords for workstations
 ($HOST_NAME, enrolled in build: $HOST_ENROLLED).
 
 Options:
-  --status            Check host enrollment, repo .age files, and runtime decrypted tokens
+  --status            Check host enrollment, repo .age files, and runtime decrypted credentials
   --force             Re-prompt and overwrite existing .age files
-  --notify-only       Encrypt only fastmail-jmap-notify.age (Mail read-only scope)
-  --mail-only         Encrypt only fastmail-jmap-mail.age (Mail + Submission scope)
-  --rekey             Re-encrypt existing .age files to current fastmail-enrollment.nix keys
+  --notify-only       Encrypt only jmap-mail-notify.age (Noctalia JMAP notifier)
+  --mail-only         Encrypt only jmap-mail.age (aerc JMAP client)
+  --rekey             Re-encrypt existing .age files to current jmap-mail-enrollment.nix keys
   -i, --identity KEY  Identity key path for --rekey (defaults to $AGE_IDENTITY_PATH via sudo)
   -h, --help          Show this help and post-setup steps
 
-Token scopes (Fastmail -> Settings -> Privacy & Security -> Integrations -> API tokens):
-  1. fastmail-jmap-notify.age  Mail (read-only) -> decrypted to $NOTIFY_SECRET_PATH
-  2. fastmail-jmap-mail.age    Mail + Submission -> decrypted to $MAIL_SECRET_PATH
+App passwords (https://mail.jungbl33.com/settings/security -> App Passwords):
+  1. jmap-mail-notify.age  Noctalia notifier -> decrypted to $NOTIFY_SECRET_PATH
+  2. jmap-mail.age         aerc mail client  -> decrypted to $MAIL_SECRET_PATH
 
 After encrypting or rekeying:
-  nh os switch
+  nh os switch <flake-dir>
 EOF
 }
 
-policy_file="${FASTMAIL_POLICY_NIX:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fastmail-policy.nix}"
+policy_file="${JMAP_MAIL_POLICY_NIX:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/jmap-mail-policy.nix}"
 
 encrypt_args=()
 staged_files=()
@@ -49,7 +49,7 @@ rollback_transaction() {
       if [[ -z "$backup" ]]; then
         rm -f -- "$target"
       elif ! mv -fT -- "$backup" "$target"; then
-        printf 'host-setup-fastmail: rollback failed, restore %s from %s\n' "$target" "$backup" >&2
+        printf 'host-setup-jmap-mail: rollback failed, restore %s from %s\n' "$target" "$backup" >&2
         rollback_ok=false
         continue
       fi
@@ -89,13 +89,13 @@ eval_enrollment_json() {
     -E '{ policy, dir }:
       let
         p = import (/. + policy);
-        enrollment = import (/. + dir + "/fastmail-enrollment.nix");
-        rules = import (/. + dir + "/fastmail-agenix-rules.nix");
+        enrollment = import (/. + dir + "/jmap-mail-enrollment.nix");
+        rules = import (/. + dir + "/jmap-mail-agenix-rules.nix");
       in
         if !p.validEnrollment enrollment then
-          throw ("invalid host keys or independent age1 recovery keys in " + dir + "/fastmail-enrollment.nix")
+          throw ("invalid host keys or independent age1 recovery keys in " + dir + "/jmap-mail-enrollment.nix")
         else if !p.validRules enrollment rules then
-          throw "both Fastmail recipient lists must match the enrolled host and recovery keys"
+          throw "both JMAP mail recipient lists must match the enrolled host and recovery keys"
         else {
           inherit (enrollment) hosts;
           recipients = p.recipients enrollment;
@@ -123,7 +123,7 @@ read_token() {
   local label="$1"
   local token=""
   if [[ -t 0 ]]; then
-    read -r -s -p "Enter Fastmail $label API token: " token || true
+    read -r -s -p "Enter Stalwart $label app password: " token || true
     printf '\n' >&2
   else
     IFS= read -r token || true
@@ -132,11 +132,11 @@ read_token() {
   token="${token#"${token%%[![:space:]]*}"}"
   token="${token%"${token##*[![:space:]]}"}"
   if [[ -z "$token" ]]; then
-    printf 'host-setup-fastmail: empty token for %s\n' "$label" >&2
+    printf 'host-setup-jmap-mail: empty credential for %s\n' "$label" >&2
     return 1
   fi
-  if [[ "$token" != fmu1-* ]]; then
-    printf "host-setup-fastmail: warning: token for %s does not start with 'fmu1-'\n" "$label" >&2
+  if [[ "$token" != app_* ]]; then
+    printf "host-setup-jmap-mail: warning: credential for %s does not start with 'app_'\n" "$label" >&2
   fi
   printf '%s' "$token"
 }
@@ -199,14 +199,15 @@ commit_staged_files() {
   done
   staged_targets=()
   sync_jj_state "$flake_dir"
-  printf '\nNext:\n  nh os switch\n  host-setup fastmail --status\n'
+  printf '\nNext:\n  nh os switch %s\n  host-setup jmap-mail --status\n' "$flake_dir"
 }
 
 run_status() {
   local rules_dir="$1"
   local notify_age="$2"
   local mail_age="$3"
-  local enrollment_file="$rules_dir/fastmail-enrollment.nix"
+  local flake_dir="$4"
+  local enrollment_file="$rules_dir/jmap-mail-enrollment.nix"
 
   local live_enrolled="unknown"
   if [[ -f "$enrollment_file" ]] && command -v nix-instantiate >/dev/null 2>&1; then
@@ -234,16 +235,16 @@ run_status() {
   runtime_token_present "$MAIL_SECRET_PATH" && mail_runtime="present"
 
   printf 'Host: %s (enrolled in build: %s, repo enrollment: %s)\n' "$HOST_NAME" "$HOST_ENROLLED" "$live_enrolled"
-  printf 'Repo secret fastmail-jmap-notify.age: %s (%s)\n' "$notify_age_state" "$notify_age"
-  printf 'Repo secret fastmail-jmap-mail.age:   %s (%s)\n' "$mail_age_state" "$mail_age"
-  printf 'Runtime notify token: %s (%s)\n' "$notify_runtime" "$NOTIFY_SECRET_PATH"
-  printf 'Runtime mail token:   %s (%s)\n' "$mail_runtime" "$MAIL_SECRET_PATH"
+  printf 'Repo secret jmap-mail-notify.age: %s (%s)\n' "$notify_age_state" "$notify_age"
+  printf 'Repo secret jmap-mail.age:        %s (%s)\n' "$mail_age_state" "$mail_age"
+  printf 'Runtime notify credential: %s (%s)\n' "$notify_runtime" "$NOTIFY_SECRET_PATH"
+  printf 'Runtime mail credential:   %s (%s)\n' "$mail_runtime" "$MAIL_SECRET_PATH"
 
   if [[ ! -d "$rules_dir" ]]; then
-    printf "\nNext: set NH_FLAKE to your nixconf checkout (missing %s) and re-run 'host-setup fastmail --status'.\n" \
+    printf "\nNext: set NH_FLAKE to your nixconf checkout (missing %s) and re-run 'host-setup jmap-mail --status'.\n" \
       "$rules_dir"
   elif [[ "$live_enrolled" == "unknown" ]]; then
-    printf "\nNext: verify the enrollment and agenix rules in %s with nix-instantiate, then re-run 'host-setup fastmail --status'.\n" \
+    printf "\nNext: verify the enrollment and agenix rules in %s with nix-instantiate, then re-run 'host-setup jmap-mail --status'.\n" \
       "$rules_dir"
   elif [[ "$live_enrolled" == "false" ]]; then
     printf "\nNext: run 'host-setup age-key' on %s, add '%s = \"age1...\";' to %s, then rekey and nh os switch.\n" \
@@ -251,15 +252,16 @@ run_status() {
   elif [[ "$notify_age_state" == unsafe || "$mail_age_state" == unsafe ]]; then
     printf "\nNext: inspect the unsafe ciphertext paths above. Each must be a regular file, never a symlink.\n"
   elif [[ "$notify_age_state" == empty || "$mail_age_state" == empty ]]; then
-    printf "\nNext: restore the empty ciphertext from backup or run 'host-setup fastmail --force' to replace both tokens.\n"
+    printf "\nNext: restore the empty ciphertext from backup or run 'host-setup jmap-mail --force' to replace both credentials.\n"
   elif [[ "$notify_age_state" == missing || "$mail_age_state" == missing ]]; then
-    printf "\nNext: run 'host-setup fastmail' to encrypt missing tokens, then 'nh os switch'.\n"
+    printf "\nNext: run 'host-setup jmap-mail' to encrypt missing credentials, then 'nh os switch %s'.\n" \
+      "$flake_dir"
   elif [[ "$HOST_ENROLLED" != "true" ]]; then
-    printf "\nNext: run 'nh os switch' so this build enrolls %s with the repo Fastmail secrets.\n" \
-      "$HOST_NAME"
+    printf "\nNext: run 'nh os switch %s' so this build enrolls %s with the repo JMAP mail secrets.\n" \
+      "$flake_dir" "$HOST_NAME"
   elif [[ "$notify_runtime" != present || "$mail_runtime" != present ]]; then
-    printf "\nNext: run 'nh os switch' to decrypt both tokens to %s and %s.\n" \
-      "$NOTIFY_SECRET_PATH" "$MAIL_SECRET_PATH"
+    printf "\nNext: run 'nh os switch %s' to decrypt both credentials to %s and %s.\n" \
+      "$flake_dir" "$NOTIFY_SECRET_PATH" "$MAIL_SECRET_PATH"
   else
     return 0
   fi
@@ -269,15 +271,15 @@ run_status() {
 verify_host_identity() {
   local enrollment_file="$1" enrollment_json="$2"
   if ! jq -e --arg host "$HOST_NAME" '.hosts | has($host)' >/dev/null <<<"$enrollment_json"; then
-    printf "host-setup-fastmail: host '%s' is not in %s.\n" "$HOST_NAME" "$enrollment_file" >&2
-    printf "Run 'host-setup age-key', add '%s = \"age1...\";' to %s, then re-run 'host-setup fastmail' or '--rekey'.\n" \
+    printf "host-setup-jmap-mail: host '%s' is not in %s.\n" "$HOST_NAME" "$enrollment_file" >&2
+    printf "Run 'host-setup age-key', add '%s = \"age1...\";' to %s, then re-run 'host-setup jmap-mail' or '--rekey'.\n" \
       "$HOST_NAME" "$enrollment_file" >&2
     return 1
   fi
 
   local age_key_bin="${HOST_SETUP_AGE_KEY_BIN:-host-setup-age-key}"
   if ! command -v "$age_key_bin" >/dev/null 2>&1; then
-    printf 'host-setup-fastmail: %s is required on PATH.\n' "$age_key_bin" >&2
+    printf 'host-setup-jmap-mail: %s is required on PATH.\n' "$age_key_bin" >&2
     return 1
   fi
 
@@ -288,12 +290,12 @@ verify_host_identity() {
     return 1
   fi
   if [[ -z "$public_key" ]]; then
-    printf 'host-setup-fastmail: %s --public-key returned no key for %s.\n' "$age_key_bin" "$AGE_IDENTITY_PATH" >&2
+    printf 'host-setup-jmap-mail: %s --public-key returned no key for %s.\n' "$age_key_bin" "$AGE_IDENTITY_PATH" >&2
     return 1
   fi
 
   if ! jq -e --arg host "$HOST_NAME" --arg key "$public_key" '.hosts[$host] == $key' >/dev/null <<<"$enrollment_json"; then
-    printf 'host-setup-fastmail: %s does not match the public key for %s in %s\n' "$AGE_IDENTITY_PATH" "$HOST_NAME" "$enrollment_file" >&2
+    printf 'host-setup-jmap-mail: %s does not match the public key for %s in %s\n' "$AGE_IDENTITY_PATH" "$HOST_NAME" "$enrollment_file" >&2
     return 1
   fi
 }
@@ -302,13 +304,13 @@ encrypt_tokens() {
   local flake_dir="$1" notify_age="$2" mail_age="$3" force="$4" scope="$5"
 
   if [[ ( "$scope" == "notify" && ! -s "$mail_age" ) || ( "$scope" == "mail" && ! -s "$notify_age" ) ]]; then
-    printf 'host-setup-fastmail: scoped setup requires the sibling ciphertext. Run full setup first.\n' >&2
+    printf 'host-setup-jmap-mail: scoped setup requires the sibling ciphertext. Run full setup first.\n' >&2
     return 1
   fi
 
   if [[ "$force" == "false" && "$scope" == "both" ]]; then
     if [[ -s "$notify_age" && -s "$mail_age" ]] && runtime_token_present "$NOTIFY_SECRET_PATH" && runtime_token_present "$MAIL_SECRET_PATH"; then
-      printf 'Fastmail JMAP tokens are already provisioned on %s (use --force to rotate).\n' "$HOST_NAME"
+      printf 'JMAP mail credentials are already provisioned on %s (use --force to rotate).\n' "$HOST_NAME"
       return 0
     fi
     if [[ -s "$notify_age" && -s "$mail_age" ]]; then
@@ -324,14 +326,14 @@ encrypt_tokens() {
         "$age_bin" -d -i "$key_path" "$notify_age" >/dev/null
         "$age_bin" -d -i "$key_path" "$mail_age" >/dev/null
       ' _ "$age_bin" "$AGE_IDENTITY_PATH" "$notify_age" "$mail_age" 2>&1)"; then
-        printf 'Encrypted Fastmail JMAP secrets are decryptable by %s:\n  %s\n  %s\n' \
+        printf 'Encrypted JMAP mail secrets are decryptable by %s:\n  %s\n  %s\n' \
           "$HOST_NAME" "$notify_age" "$mail_age"
-        printf "Run 'nh os switch' to decrypt them (or re-run with --force to overwrite tokens).\n"
+        printf "Run 'nh os switch %s' to decrypt them (or re-run with --force to overwrite credentials).\n" "$flake_dir"
         return 0
       fi
-      printf 'host-setup-fastmail: failed to decrypt existing .age files on %s (%s): %s\n' \
+      printf 'host-setup-jmap-mail: failed to decrypt existing .age files on %s (%s): %s\n' \
         "$HOST_NAME" "$AGE_IDENTITY_PATH" "${decrypt_err:-unknown error}" >&2
-      printf "If sudo was cancelled, retry. Otherwise run 'host-setup fastmail --rekey -i <recovery.key>' or pass --force to overwrite tokens.\n" >&2
+      printf "If sudo was cancelled, retry. Otherwise run 'host-setup jmap-mail --rekey -i <recovery.key>' or pass --force to overwrite credentials.\n" >&2
       return 1
     fi
   fi
@@ -340,14 +342,14 @@ encrypt_tokens() {
   for target in "$notify_age" "$mail_age"; do
     if [[ "$target" == "$notify_age" ]]; then
       [[ "$scope" != mail ]] || continue
-      label="JMAP notify (Mail read-only)"
+      label="JMAP notify (Noctalia)"
     else
       [[ "$scope" != notify ]] || continue
-      label="JMAP mail (Mail + Submission)"
+      label="JMAP mail (aerc)"
     fi
     if [[ "$force" != true && -e "$target" ]]; then
       [[ "$scope" != both ]] || continue
-      printf 'host-setup-fastmail: use --force to overwrite %s\n' "$target" >&2
+      printf 'host-setup-jmap-mail: use --force to overwrite %s\n' "$target" >&2
       return 1
     fi
 
@@ -363,7 +365,7 @@ rekey_tokens() {
   local -a decrypt=(sudo "$(command -v age)" -d -i "$AGE_IDENTITY_PATH")
   if [[ -n "$identity_path" ]]; then
     if [[ ! -r "$identity_path" ]]; then
-      printf 'host-setup-fastmail: cannot read identity key: %s\n' "$identity_path" >&2
+      printf 'host-setup-jmap-mail: cannot read identity key: %s\n' "$identity_path" >&2
       return 1
     fi
     decrypt=(age -d -i "$identity_path")
@@ -390,7 +392,7 @@ main() {
         ;;
       --status)
         if [[ "$mode" == "rekey" ]]; then
-          printf 'host-setup-fastmail: --status and --rekey cannot be combined\n' >&2
+          printf 'host-setup-jmap-mail: --status and --rekey cannot be combined\n' >&2
           return 2
         fi
         mode="status"
@@ -398,7 +400,7 @@ main() {
         ;;
       --rekey)
         if [[ "$mode" == "status" ]]; then
-          printf 'host-setup-fastmail: --status and --rekey cannot be combined\n' >&2
+          printf 'host-setup-jmap-mail: --status and --rekey cannot be combined\n' >&2
           return 2
         fi
         mode="rekey"
@@ -410,7 +412,7 @@ main() {
         ;;
       --notify-only)
         if [[ "$scope" == "mail" ]]; then
-          printf 'host-setup-fastmail: --notify-only and --mail-only cannot be combined\n' >&2
+          printf 'host-setup-jmap-mail: --notify-only and --mail-only cannot be combined\n' >&2
           return 2
         fi
         scope="notify"
@@ -418,7 +420,7 @@ main() {
         ;;
       --mail-only)
         if [[ "$scope" == "notify" ]]; then
-          printf 'host-setup-fastmail: --notify-only and --mail-only cannot be combined\n' >&2
+          printf 'host-setup-jmap-mail: --notify-only and --mail-only cannot be combined\n' >&2
           return 2
         fi
         scope="mail"
@@ -426,14 +428,14 @@ main() {
         ;;
       -i|--identity)
         if [[ $# -lt 2 || -z "$2" ]]; then
-          printf 'host-setup-fastmail: missing or empty value for %s\n' "$1" >&2
+          printf 'host-setup-jmap-mail: missing or empty value for %s\n' "$1" >&2
           return 2
         fi
         identity_path="$2"
         shift 2
         ;;
       *)
-        printf 'host-setup-fastmail: unknown argument: %s\n' "$1" >&2
+        printf 'host-setup-jmap-mail: unknown argument: %s\n' "$1" >&2
         usage >&2
         return 2
         ;;
@@ -441,19 +443,19 @@ main() {
   done
 
   if [[ -n "$identity_path" && "$mode" != "rekey" ]]; then
-    printf 'host-setup-fastmail: -i/--identity is only valid with --rekey\n' >&2
+    printf 'host-setup-jmap-mail: -i/--identity is only valid with --rekey\n' >&2
     return 2
   fi
   if [[ "$mode" == "rekey" && "$force" == "true" ]]; then
-    printf 'host-setup-fastmail: --rekey cannot be combined with --force\n' >&2
+    printf 'host-setup-jmap-mail: --rekey cannot be combined with --force\n' >&2
     return 2
   fi
   if [[ "$mode" == "rekey" && "$scope" != "both" ]]; then
-    printf 'host-setup-fastmail: --rekey cannot be combined with --notify-only or --mail-only\n' >&2
+    printf 'host-setup-jmap-mail: --rekey cannot be combined with --notify-only or --mail-only\n' >&2
     return 2
   fi
   if [[ "$mode" == "status" && ( "$force" == "true" || "$scope" != "both" ) ]]; then
-    printf 'host-setup-fastmail: --status cannot be combined with --force, --notify-only, or --mail-only\n' >&2
+    printf 'host-setup-jmap-mail: --status cannot be combined with --force, --notify-only, or --mail-only\n' >&2
     return 2
   fi
 
@@ -463,27 +465,27 @@ main() {
     flake_dir="$(cd "$flake_dir_raw" && pwd -P)"
   fi
   local rules_dir="$flake_dir/roles/jungblee-workstation"
-  local rules_file="$rules_dir/fastmail-agenix-rules.nix"
-  local enrollment_file="$rules_dir/fastmail-enrollment.nix"
-  local notify_age="$rules_dir/fastmail-jmap-notify.age"
-  local mail_age="$rules_dir/fastmail-jmap-mail.age"
+  local rules_file="$rules_dir/jmap-mail-agenix-rules.nix"
+  local enrollment_file="$rules_dir/jmap-mail-enrollment.nix"
+  local notify_age="$rules_dir/jmap-mail-notify.age"
+  local mail_age="$rules_dir/jmap-mail.age"
 
   if [[ "$mode" == "status" ]]; then
-    run_status "$rules_dir" "$notify_age" "$mail_age"
+    run_status "$rules_dir" "$notify_age" "$mail_age" "$flake_dir"
     return $?
   fi
 
   if [[ "$(id -u)" -eq 0 ]]; then
-    printf 'host-setup-fastmail: run as %s without sudo so encrypted .age files and repo state stay user-owned.\n' "$USER_NAME" >&2
+    printf 'host-setup-jmap-mail: run as %s without sudo so encrypted .age files and repo state stay user-owned.\n' "$USER_NAME" >&2
     return 1
   fi
   if [[ ! -f "$rules_file" || ! -f "$enrollment_file" ]]; then
-    printf 'host-setup-fastmail: expected %s and %s inside NH_FLAKE (%s).\n' \
+    printf 'host-setup-jmap-mail: expected %s and %s inside NH_FLAKE (%s).\n' \
       "$rules_file" "$enrollment_file" "$flake_dir" >&2
     return 1
   fi
   if ! command -v nix-instantiate >/dev/null 2>&1; then
-    printf 'host-setup-fastmail: nix-instantiate is required on PATH.\n' >&2
+    printf 'host-setup-jmap-mail: nix-instantiate is required on PATH.\n' >&2
     return 1
   fi
 
@@ -491,7 +493,7 @@ main() {
   # the backups or interleave its two renames with this one.
   exec 9<"$rules_dir"
   if ! flock -n 9; then
-    printf 'host-setup-fastmail: another setup is running in %s\n' "$rules_dir" >&2
+    printf 'host-setup-jmap-mail: another setup is running in %s\n' "$rules_dir" >&2
     return 1
   fi
   local enrollment_json
@@ -501,18 +503,18 @@ main() {
   for target in "$notify_age" "$mail_age"; do
     state="$(ciphertext_state "$target")"
     if [[ "$state" == unsafe ]]; then
-      printf 'host-setup-fastmail: unsafe ciphertext destination %s\n' "$target" >&2
+      printf 'host-setup-jmap-mail: unsafe ciphertext destination %s\n' "$target" >&2
       return 1
     fi
     if [[ "$mode" == rekey && "$state" == missing ]]; then
-      printf 'host-setup-fastmail: missing %s to rekey.\n' "$target" >&2
+      printf 'host-setup-jmap-mail: missing %s to rekey.\n' "$target" >&2
       return 1
     fi
     if [[ "$state" == empty && "$force" != true ]]; then
       if [[ "$mode" == "rekey" ]]; then
-        printf "host-setup-fastmail: empty ciphertext %s cannot be rekeyed; run 'host-setup fastmail --force' to re-encrypt tokens.\n" "$target" >&2
+        printf "host-setup-jmap-mail: empty ciphertext %s cannot be rekeyed; run 'host-setup jmap-mail --force' to re-encrypt credentials.\n" "$target" >&2
       else
-        printf 'host-setup-fastmail: empty ciphertext %s requires --force\n' "$target" >&2
+        printf 'host-setup-jmap-mail: empty ciphertext %s requires --force\n' "$target" >&2
       fi
       return 1
     fi
@@ -527,7 +529,7 @@ main() {
     encrypt_args+=(-r "$key")
   done <<<"$recipients"
   if ! age "${encrypt_args[@]}" </dev/null >/dev/null; then
-    printf 'host-setup-fastmail: invalid age recipient in %s\n' "$enrollment_file" >&2
+    printf 'host-setup-jmap-mail: invalid age recipient in %s\n' "$enrollment_file" >&2
     return 1
   fi
 

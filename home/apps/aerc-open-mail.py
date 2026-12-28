@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="aerc-open-mail",
         description="Focus or launch aerc and optionally open a specific JMAP email UID.",
     )
-    parser.add_argument("--account", default="Fastmail", help="aerc account name (default: Fastmail)")
+    parser.add_argument("--account", default="Mail", help="aerc account name (default: Mail)")
     parser.add_argument(
         "--folder", default="Inbox", help="Mailbox name containing the email (default: Inbox)"
     )

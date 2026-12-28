@@ -72,7 +72,7 @@ in
         userName
         ;
     })
-    (import ./fastmail-secrets.nix {
+    (import ./jmap-mail-secrets.nix {
       inherit agenixNixosModule userName;
     })
   ];

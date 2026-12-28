@@ -19,7 +19,7 @@ OPENER = sys.argv[1:2] or [
     str(Path(__file__).resolve().parents[1] / "home/apps/aerc-open-mail.py"),
 ]
 BASH = sys.argv[2] if len(sys.argv) > 2 else shutil.which("bash")
-VIEW = [":view-uid", "-a", "Fastmail", "-f", "Inbox", "--"]
+VIEW = [":view-uid", "-a", "Mail", "-f", "Inbox", "--"]
 
 
 def stub(path, body):
@@ -175,7 +175,7 @@ def test_aerc(root, env):
     )
     (root / "empty").mkdir()
     (root / "accounts.conf").write_text(
-        f"[Fastmail]\nsource=maildir://{root}/mail\nfrom=test@example.org\ndefault=Archive\n"
+        f"[Mail]\nsource=maildir://{root}/mail\nfrom=test@example.org\ndefault=Archive\n"
         f"[Empty]\nsource=maildir://{root}/empty\nfrom=empty@example.org\n"
     )
     (root / "accounts.conf").chmod(0o600)

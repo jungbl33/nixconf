@@ -1,10 +1,10 @@
 {
   agenixNixosModule,
   userName,
-  enrollmentData ? import ./fastmail-enrollment.nix,
-  rules ? import ./fastmail-agenix-rules.nix,
-  notifyFile ? ./fastmail-jmap-notify.age,
-  mailFile ? ./fastmail-jmap-mail.age,
+  enrollmentData ? import ./jmap-mail-enrollment.nix,
+  rules ? import ./jmap-mail-agenix-rules.nix,
+  notifyFile ? ./jmap-mail-notify.age,
+  mailFile ? ./jmap-mail.age,
 }:
 {
   config,
@@ -13,7 +13,7 @@
   ...
 }:
 let
-  policy = import ./fastmail-policy.nix;
+  policy = import ./jmap-mail-policy.nix;
   hostName = config.networking.hostName;
   ciphertextType = path: if builtins.pathExists path then builtins.readFileType path else null;
   notifyType = ciphertextType notifyFile;
@@ -27,8 +27,8 @@ let
     group = config.users.users.${userName}.group;
     mode = "0400";
   };
-  hostSetupFastmail = pkgs.writeShellApplication {
-    name = "host-setup-fastmail";
+  hostSetupJmapMail = pkgs.writeShellApplication {
+    name = "host-setup-jmap-mail";
     runtimeInputs = [
       pkgs.age
       pkgs.coreutils
@@ -43,13 +43,13 @@ let
           "/etc/age/host.key"
         else
           builtins.head config.age.identityPaths;
-      NOTIFY_SECRET_PATH = "/run/agenix/fastmail-jmap-notify";
-      MAIL_SECRET_PATH = "/run/agenix/fastmail-jmap-mail";
+      NOTIFY_SECRET_PATH = "/run/agenix/jmap-mail-notify";
+      MAIL_SECRET_PATH = "/run/agenix/jmap-mail";
       DEFAULT_FLAKE_DIR = "/home/${userName}/nixconf";
-      FASTMAIL_POLICY_NIX = "${./fastmail-policy.nix}";
+      JMAP_MAIL_POLICY_NIX = "${./jmap-mail-policy.nix}";
       USER_NAME = userName;
     };
-    text = builtins.readFile ./host-setup-fastmail.sh;
+    text = builtins.readFile ./host-setup-jmap-mail.sh;
   };
 in
 {
@@ -57,25 +57,25 @@ in
 
   # `pkgs.age`, `/etc/age`, and `age.identityPaths` are owned by
   # profiles/tailscale-https.nix on every workstation.
-  environment.systemPackages = [ hostSetupFastmail ];
+  environment.systemPackages = [ hostSetupJmapMail ];
 
   age.secrets = lib.optionalAttrs hostEnrolled {
-    fastmail-jmap-notify = mkSecret notifyFile;
-    fastmail-jmap-mail = mkSecret mailFile;
+    jmap-mail-notify = mkSecret notifyFile;
+    jmap-mail = mkSecret mailFile;
   };
 
   assertions = [
     {
       assertion = config.age.identityPaths != [ ];
-      message = "Fastmail JMAP agenix secrets require a host age identity path (profiles/tailscale-https.nix).";
+      message = "JMAP mail agenix secrets require a host age identity path (profiles/tailscale-https.nix).";
     }
     {
       assertion = hasPair || (notifyType == null && mailType == null);
-      message = "Provide fastmail-jmap-notify.age and fastmail-jmap-mail.age together as regular files, or omit both.";
+      message = "Provide jmap-mail-notify.age and jmap-mail.age together as regular files, or omit both.";
     }
     {
       assertion = validRules;
-      message = "Fastmail JMAP agenix enrollment requires every enrolled host key plus an independent administrator age recovery recipient (all recipients must be age1 public keys).";
+      message = "JMAP mail agenix enrollment requires every enrolled host key plus an independent administrator age recovery recipient (all recipients must be age1 public keys).";
     }
   ];
 }

@@ -954,10 +954,11 @@ References: [Sunshine setup](https://docs.lizardbyte.dev/projects/sunshine/lates
 [display/network options](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html),
 and [Moonlight setup and shortcuts](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide).
 
-### Fastmail JMAP on workstations (experiment)
+### JMAP mail on workstations (Vega Stalwart)
 
 [The mail module](home/apps/mail.nix) configures Neumann, Torvalds, and Turing
-for `me@jungbl33.com` at `https://api.fastmail.com/jmap/session`. It registers
+for `me@jungbl33.com` at `https://mx.jungbl33.com/jmap/session` (HTTP Basic with
+Stalwart app passwords). It registers
 the pinned [JMAP Mail Notifier](https://github.com/jungbl33/noctalia-jmap-mail-notifier)
 flake source as a read-only Noctalia `path` plugin source (`jmap-mail`, after the
 built-in `official` and `community` git sources in
@@ -982,34 +983,34 @@ settings, which override the managed configuration.
 
 #### Provisioning and rotation
 
-[agenix](roles/jungblee-workstation/fastmail-secrets.nix) uses the enrolled
+[agenix](roles/jungblee-workstation/jmap-mail-secrets.nix) uses the enrolled
 workstation's `/etc/age/host.key` to install two files owned by `jungblee` with
-mode `0400`. Noctalia reads `/run/agenix/fastmail-jmap-notify` (read-only Mail).
-aerc reads `/run/agenix/fastmail-jmap-mail` (Mail and Submission) through
-`source-cred-cmd`.
+mode `0400`. Noctalia reads `/run/agenix/jmap-mail-notify`, and aerc reads
+`/run/agenix/jmap-mail` through `source-cred-cmd`. Create two Stalwart app
+passwords at `https://mail.jungbl33.com/settings/security` (**App Passwords**).
 
 1. Run `host-setup age-key` on each new workstation. Add its public key to
-   [fastmail-enrollment.nix](roles/jungblee-workstation/fastmail-enrollment.nix).
-   Keep an independent recovery recipient. [Both agenix rules](roles/jungblee-workstation/fastmail-agenix-rules.nix)
+   [jmap-mail-enrollment.nix](roles/jungblee-workstation/jmap-mail-enrollment.nix).
+   Keep an independent recovery recipient. [Both agenix rules](roles/jungblee-workstation/jmap-mail-agenix-rules.nix)
    use all enrolled host and recovery keys.
 2. Point `NH_FLAKE` at the checkout. Run the appropriate
-   [setup command](roles/jungblee-workstation/host-setup-fastmail.sh) as your
-   regular user. Enter tokens only at the prompts.
-   - For initial setup, run `host-setup fastmail`. It prompts for the
-     notification token first, then the mail token.
-   - After changing recipients, run `host-setup fastmail --rekey` on an enrolled
+   [setup command](roles/jungblee-workstation/host-setup-jmap-mail.sh) as your
+   regular user. Enter app passwords only at the prompts.
+   - For initial setup, run `host-setup jmap-mail`. It prompts for the
+     notification app password first, then the aerc mail app password.
+   - After changing recipients, run `host-setup jmap-mail --rekey` on an enrolled
      host that can decrypt the existing pair, or use
-     `host-setup fastmail --rekey -i /path/to/recovery.agekey`. Rekeying preserves
-     the token values.
-   - To replace tokens, run `host-setup fastmail --force`. Add `--notify-only`
+     `host-setup jmap-mail --rekey -i /path/to/recovery.agekey`. Rekeying preserves
+     the credential values.
+   - To replace credentials, run `host-setup jmap-mail --force`. Add `--notify-only`
      or `--mail-only` to replace just one when the other ciphertext exists.
 3. Include both encrypted `.age` files in the checkout used by each workstation,
-   then run `nh os switch` there. Neither file is needed for bootstrap. A lone
+   then run `nh os switch <flake-dir>` there. Neither file is needed for bootstrap. A lone
    ciphertext, directory, or symlink fails the NixOS assertion. Hosts outside
    the enrollment list receive neither secret.
-4. Run `host-setup fastmail --status` to check enrollment, the two ciphertext
+4. Run `host-setup jmap-mail --status` to check enrollment, the two ciphertext
    paths, and the presence of readable, nonempty runtime files. This check
-   does not authenticate to Fastmail or compare the decrypted tokens.
+   does not authenticate to Stalwart or compare the decrypted credentials.
 
 ### Other workstation applications
 

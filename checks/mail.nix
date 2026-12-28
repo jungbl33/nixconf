@@ -20,16 +20,16 @@ let
     {
       inherit home sources jmapSource;
       opener = package "aerc-open-mail" home.home.packages;
-      setup = package "host-setup-fastmail" systemPackages;
+      setup = package "host-setup-jmap-mail" systemPackages;
       ageKey = package "host-setup-age-key" systemPackages;
       secrets = host.config.age.secrets;
     }
   ) { inherit neumann torvalds turing; };
   workstation = workstations.torvalds;
 
-  evalFastmailSecrets =
+  evalMailSecrets =
     extraArgs:
-    (import ../roles/jungblee-workstation/fastmail-secrets.nix (
+    (import ../roles/jungblee-workstation/jmap-mail-secrets.nix (
       {
         agenixNixosModule = { };
         userName = "jungblee";
@@ -45,17 +45,17 @@ let
   hasAssertionFailure = evaluated: builtins.any (entry: !entry.assertion) evaluated.assertions;
   rejectsRecipients =
     recovery: notifyKeys: mailKeys:
-    hasAssertionFailure (evalFastmailSecrets {
+    hasAssertionFailure (evalMailSecrets {
       enrollmentData = {
         hosts.torvalds = syntheticHostKey;
         inherit recovery;
       };
       rules = {
-        "fastmail-jmap-notify.age".publicKeys = notifyKeys;
-        "fastmail-jmap-mail.age".publicKeys = mailKeys;
+        "jmap-mail-notify.age".publicKeys = notifyKeys;
+        "jmap-mail.age".publicKeys = mailKeys;
       };
     });
-  enrollment = import ../roles/jungblee-workstation/fastmail-enrollment.nix;
+  enrollment = import ../roles/jungblee-workstation/jmap-mail-enrollment.nix;
   enrolledKeys = builtins.attrValues enrollment.hosts ++ enrollment.recovery;
   validKeys = [
     syntheticHostKey
@@ -76,10 +76,10 @@ let
       ];
   acceptsPair =
     notifyFile: mailFile:
-    !(hasAssertionFailure (evalFastmailSecrets {
+    !(hasAssertionFailure (evalMailSecrets {
       inherit notifyFile mailFile;
     }));
-  missingFile = ./nonexistent-fastmail-mail.age;
+  missingFile = ./nonexistent-jmap-mail.age;
 
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
@@ -114,8 +114,8 @@ let
         ];
         enrolled =
           builtins.hasAttr name enrollment.hosts
-          && builtins.pathExists ../roles/jungblee-workstation/fastmail-jmap-notify.age
-          && builtins.pathExists ../roles/jungblee-workstation/fastmail-jmap-mail.age;
+          && builtins.pathExists ../roles/jungblee-workstation/jmap-mail-notify.age
+          && builtins.pathExists ../roles/jungblee-workstation/jmap-mail.age;
         secretMatches =
           token:
           let
@@ -131,18 +131,21 @@ let
             && baseNameOf secret.file == "${token}.age";
       in
       lib.optional (ws.opener == null) "${name}-aerc-open-mail-missing"
-      ++ lib.optional (ws.setup == null) "${name}-host-setup-fastmail-missing"
+      ++ lib.optional (ws.setup == null) "${name}-host-setup-jmap-mail-missing"
       ++ lib.optional (ws.ageKey == null) "${name}-host-setup-age-key-missing"
       ++ lib.optional (
         !(home.programs.aerc.enable && home.programs.noctalia.enable)
       ) "${name}-mail-disabled"
       # Reject inline credentials before generating any store-backed config.
       ++ lib.optional (
-        lib.hasInfix "fmu1-" accounts || (settings.api_token or "") != ""
+        lib.hasInfix "app_" accounts
+        || lib.hasInfix "API_" accounts
+        || lib.hasInfix "fmu1-" accounts
+        || (settings.api_token or "") != ""
       ) "${name}-mail-plaintext-token"
       ++ lib.optional (
-        !(secretMatches "fastmail-jmap-notify" && secretMatches "fastmail-jmap-mail")
-      ) "${name}-fastmail-secret-enrollment-or-permissions"
+        !(secretMatches "jmap-mail-notify" && secretMatches "jmap-mail")
+      ) "${name}-jmap-mail-secret-enrollment-or-permissions"
       # Keep Noctalia's built-in git sources first and append the pinned path source.
       ++ lib.optional (
         jmapSource == null
@@ -157,25 +160,25 @@ let
     workstationFailures
     ++ lib.optional (rejectsRecipients [
       syntheticRecoveryKey
-    ] validKeys validKeys) "fastmail-secrets-rejected-valid-keys"
-    ++ lib.optional (!invalidRecoveryRejected) "fastmail-secrets-accepted-invalid-recovery"
+    ] validKeys validKeys) "jmap-mail-secrets-rejected-valid-keys"
+    ++ lib.optional (!invalidRecoveryRejected) "jmap-mail-secrets-accepted-invalid-recovery"
     ++ lib.optional (
       !rejectsRecipients [ syntheticRecoveryKey ] [ syntheticHostKey ] validKeys
-    ) "fastmail-secrets-accepted-missing-notify-recovery-key"
+    ) "jmap-mail-secrets-accepted-missing-notify-recovery-key"
     ++ lib.optional (
       !rejectsRecipients [ syntheticRecoveryKey ] validKeys [ syntheticHostKey ]
-    ) "fastmail-secrets-accepted-missing-mail-recovery-key"
+    ) "jmap-mail-secrets-accepted-missing-mail-recovery-key"
     ++ lib.optional (
       !rejectsRecipients [ syntheticRecoveryKey ] keysWithExtraRecipient validKeys
-    ) "fastmail-secrets-accepted-extra-notify-recipient"
+    ) "jmap-mail-secrets-accepted-extra-notify-recipient"
     ++ lib.optional (
       !rejectsRecipients [ syntheticRecoveryKey ] validKeys keysWithExtraRecipient
-    ) "fastmail-secrets-accepted-extra-mail-recipient"
-    ++ lib.optional (!acceptsPair missingFile missingFile) "fastmail-secrets-blocked-bootstrap"
-    ++ lib.optional (acceptsPair ./mail.nix missingFile) "fastmail-secrets-accepted-half-provisioned-age-pair"
+    ) "jmap-mail-secrets-accepted-extra-mail-recipient"
+    ++ lib.optional (!acceptsPair missingFile missingFile) "jmap-mail-secrets-blocked-bootstrap"
+    ++ lib.optional (acceptsPair ./mail.nix missingFile) "jmap-mail-secrets-accepted-half-provisioned-age-pair"
     ++ lib.optional (
       acceptsPair ./. ./mail.nix || acceptsPair ./. ./.
-    ) "fastmail-secrets-accepted-directory";
+    ) "jmap-mail-secrets-accepted-directory";
 
   # Check the actual Home Manager files, including the serialized command lines.
   clientConfigs = lib.mapAttrs (
@@ -217,32 +220,32 @@ in
           ];
         }
         ''
-          fastmail_setup=${lib.escapeShellArg (lib.getExe workstation.setup)}
+          mail_setup=${lib.escapeShellArg (lib.getExe workstation.setup)}
           for bad_args in "--bogus-flag" "--notify-only --mail-only" "--rekey --force"; do
-            if "$fastmail_setup" $bad_args >/dev/null 2>&1; then
-              echo "host-setup-fastmail accepted $bad_args" >&2
+            if "$mail_setup" $bad_args >/dev/null 2>&1; then
+              echo "host-setup-jmap-mail accepted $bad_args" >&2
               exit 1
             else
               rc=$?
               test "$rc" -eq 2
             fi
           done
-          if "$fastmail_setup" --rekey -i "" >/dev/null 2>&1; then
-            echo "host-setup-fastmail accepted empty -i value" >&2
+          if "$mail_setup" --rekey -i "" >/dev/null 2>&1; then
+            echo "host-setup-jmap-mail accepted empty -i value" >&2
             exit 1
           else
             rc=$?
             test "$rc" -eq 2
           fi
-          if HOME="$TMPDIR/fastmail-home" NH_FLAKE="$TMPDIR/missing" "$fastmail_setup" --status >"$TMPDIR/fastmail-status.out" 2>&1; then
-            echo "host-setup-fastmail --status succeeded without tokens" >&2
+          if HOME="$TMPDIR/mail-home" NH_FLAKE="$TMPDIR/missing" "$mail_setup" --status >"$TMPDIR/mail-status.out" 2>&1; then
+            echo "host-setup-jmap-mail --status succeeded without tokens" >&2
             exit 1
           else
             rc=$?
             test "$rc" -eq 1
           fi
-          grep -Fq 'repo enrollment: unknown' "$TMPDIR/fastmail-status.out"
-          grep -Fq 'set NH_FLAKE to your nixconf checkout' "$TMPDIR/fastmail-status.out"
+          grep -Fq 'repo enrollment: unknown' "$TMPDIR/mail-status.out"
+          grep -Fq 'set NH_FLAKE to your nixconf checkout' "$TMPDIR/mail-status.out"
 
           for key in ${lib.escapeShellArgs enrolledKeys}; do
             age -r "$key" </dev/null >/dev/null
@@ -252,23 +255,23 @@ in
           (
             export NH_FLAKE="$TMPDIR/fixture" NIX_REMOTE=dummy:// HOME="$TMPDIR"
             export HOST_NAME=fixture HOST_ENROLLED=true USER_NAME=fixture
-            export FASTMAIL_POLICY_NIX=${../roles/jungblee-workstation/fastmail-policy.nix}
+            export JMAP_MAIL_POLICY_NIX=${../roles/jungblee-workstation/jmap-mail-policy.nix}
             export AGE_IDENTITY_PATH="$TMPDIR/fixture.key"
             export NOTIFY_SECRET_PATH="$TMPDIR/notify" MAIL_SECRET_PATH="$TMPDIR/mail"
             export HOST_SETUP_AGE_KEY_BIN=${ageKeyShim}
             rules="$NH_FLAKE/roles/jungblee-workstation"
             mkdir -p "$rules"
-            cp "$FASTMAIL_POLICY_NIX" "$rules/fastmail-policy.nix"
-            cp ${../roles/jungblee-workstation/fastmail-agenix-rules.nix} "$rules/fastmail-agenix-rules.nix"
-            notify="$rules/fastmail-jmap-notify.age"
-            mail="$rules/fastmail-jmap-mail.age"
+            cp "$JMAP_MAIL_POLICY_NIX" "$rules/jmap-mail-policy.nix"
+            cp ${../roles/jungblee-workstation/jmap-mail-agenix-rules.nix} "$rules/jmap-mail-agenix-rules.nix"
+            notify="$rules/jmap-mail-notify.age"
+            mail="$rules/jmap-mail.age"
             recovery="$TMPDIR/recovery.key"
             age-keygen -pq=false -o "$AGE_IDENTITY_PATH"
             age-keygen -pq=false -o "$recovery"
             host_key=$(age-keygen -y "$AGE_IDENTITY_PATH")
             recovery_key=$(age-keygen -y "$recovery")
             enroll() {
-              printf '{ hosts.fixture = "%s"; recovery = [ "%s" ]; }\n' "$1" "$2" >"$rules/fastmail-enrollment.nix"
+              printf '{ hosts.fixture = "%s"; recovery = [ "%s" ]; }\n' "$1" "$2" >"$rules/jmap-mail-enrollment.nix"
             }
             sudo() { "$@"; }
             mv() {
@@ -279,7 +282,7 @@ in
               command mv "$@" || return $?
               if [[ "''${COMPETE_ON_NOTIFY:-}" == yes && "''${!#}" == "$notify" ]]; then
                 # A second rotation may start while the first still owns its backups.
-                bash -euo pipefail "$0" --force --mail-only <<<fmu1-rival >rival.log 2>&1 || true
+                bash -euo pipefail "$0" --force --mail-only <<<app_rival >rival.log 2>&1 || true
               fi
               if [[ -n "''${TERM_AFTER_NOTIFY_ONCE:-}" && -f "$TERM_AFTER_NOTIFY_ONCE" && "''${!#}" == "$notify" ]]; then
                 rm -f "$TERM_AFTER_NOTIFY_ONCE"
@@ -289,7 +292,7 @@ in
             export -f sudo mv
             export FAIL_MAIL_MOVE=no TERM_AFTER_NOTIFY_ONCE="" mail notify
             setup() {
-              bash -euo pipefail ${../roles/jungblee-workstation/host-setup-fastmail.sh} "$@"
+              bash -euo pipefail ${../roles/jungblee-workstation/host-setup-jmap-mail.sh} "$@"
             }
             reject() {
               expected=$1
@@ -310,12 +313,12 @@ in
             enroll "${syntheticHostKey}" "$recovery_key"
             reject "does not match" </dev/null
             enroll "$host_key" "$recovery_key"
-            # A rule for either token can invalidate the whole recipient set.
-            mv "$rules/fastmail-agenix-rules.nix" "$rules/correct-rules.nix"
-            printf '(import ./correct-rules.nix) // { "fastmail-jmap-mail.age".publicKeys = [ "%s" ]; }\n' \
-              "$host_key" > "$rules/fastmail-agenix-rules.nix"
-            reject "both Fastmail recipient lists" </dev/null
-            mv "$rules/correct-rules.nix" "$rules/fastmail-agenix-rules.nix"
+            # A rule for either credential can invalidate the whole recipient set.
+            mv "$rules/jmap-mail-agenix-rules.nix" "$rules/correct-rules.nix"
+            printf '(import ./correct-rules.nix) // { "jmap-mail.age".publicKeys = [ "%s" ]; }\n' \
+              "$host_key" > "$rules/jmap-mail-agenix-rules.nix"
+            reject "both JMAP mail recipient lists" </dev/null
+            mv "$rules/correct-rules.nix" "$rules/jmap-mail-agenix-rules.nix"
             # Delegated host-setup-age-key must reject a symlinked identity directory.
             mkdir "$TMPDIR/real-keydir"
             ln -s "$TMPDIR/real-keydir" "$TMPDIR/sym-keydir"
@@ -326,23 +329,23 @@ in
             reject "unsafe ciphertext destination" --force </dev/null
             rmdir "$mail"
 
-            setup <<< $'fmu1-notify\nfmu1-mail'
-            test "$(age -d -i "$AGE_IDENTITY_PATH" "$notify")" = fmu1-notify
-            test "$(age -d -i "$recovery" "$mail")" = fmu1-mail
+            setup <<< $'app_notify\napp_mail'
+            test "$(age -d -i "$AGE_IDENTITY_PATH" "$notify")" = app_notify
+            test "$(age -d -i "$recovery" "$mail")" = app_mail
             rm "$mail"
-            setup --mail-only <<<fmu1-mail
-            test "$(age -d -i "$AGE_IDENTITY_PATH" "$mail")" = fmu1-mail
+            setup --mail-only <<<app_mail
+            test "$(age -d -i "$AGE_IDENTITY_PATH" "$mail")" = app_mail
             reject "use --force to overwrite" --notify-only </dev/null
             reject "use --force to overwrite" --mail-only </dev/null
             cp "$mail" mail.original
-            COMPETE_ON_NOTIFY=yes setup --force --notify-only <<<fmu1-rotated
+            COMPETE_ON_NOTIFY=yes setup --force --notify-only <<<app_rotated
             grep -Fq 'another setup' rival.log
-            test "$(age -d -i "$recovery" "$notify")" = fmu1-rotated
+            test "$(age -d -i "$recovery" "$notify")" = app_rotated
             cmp "$mail" mail.original
             cp "$notify" notify.original
             # Neither a missing second answer nor a decryption failure may
-            # publish an encrypted empty token or replace the first file.
-            reject "empty token" --force <<<fmu1-uncommitted
+            # publish an encrypted empty credential or replace the first file.
+            reject "empty credential" --force <<<app_uncommitted
             cmp "$notify" notify.original
             cmp "$mail" mail.original
             printf 'invalid ciphertext' > "$mail"
@@ -353,7 +356,7 @@ in
             cmp "$notify" notify.original
             test "$(cat "$mail")" = 'invalid ciphertext'
             cp mail.original "$mail"
-            FAIL_MAIL_MOVE=yes reject "simulated second rename failure" --force <<< $'fmu1-new\nfmu1-other'
+            FAIL_MAIL_MOVE=yes reject "simulated second rename failure" --force <<< $'app_new\napp_other'
             cmp "$notify" notify.original
             cmp "$mail" mail.original
 
@@ -362,11 +365,11 @@ in
             term_flag="$TMPDIR/term-once"
             touch "$term_flag"
             term_rc=0
-            TERM_AFTER_NOTIFY_ONCE="$term_flag" setup --force <<< $'fmu1-term1\nfmu1-term2' >term.log 2>&1 || term_rc=$?
+            TERM_AFTER_NOTIFY_ONCE="$term_flag" setup --force <<< $'app_term1\napp_term2' >term.log 2>&1 || term_rc=$?
             test "$term_rc" -eq 143
             cmp "$notify" notify.original
             cmp "$mail" mail.original
-            test -z "$(find "$rules" -maxdepth 1 \( -name '*.backup.*' -o -name '.fastmail-jmap-*' \))"
+            test -z "$(find "$rules" -maxdepth 1 \( -name '*.backup.*' -o -name '.jmap-mail*' \))"
 
             # --status must fail closed on contradictory build/repo/runtime states.
             printf 'runtime-notify' > "$NOTIFY_SECRET_PATH"
@@ -374,22 +377,22 @@ in
             setup --status >/dev/null
             HOST_ENROLLED=false reject "so this build enrolls fixture" --status
             rm "$NOTIFY_SECRET_PATH"
-            reject "to decrypt both tokens" --status
+            reject "to decrypt both credentials" --status
             printf 'runtime-notify' > "$NOTIFY_SECRET_PATH"
             rm "$MAIL_SECRET_PATH"
             mkdir "$MAIL_SECRET_PATH"
-            reject "to decrypt both tokens" --status
+            reject "to decrypt both credentials" --status
             rmdir "$MAIL_SECRET_PATH"
             printf 'runtime-mail' > "$TMPDIR/mail-generation"
             ln -s "$TMPDIR/mail-generation" "$MAIL_SECRET_PATH"
             setup --status >/dev/null
             mv "$mail" "$mail.saved"
-            reject "encrypt missing tokens" --status
+            reject "encrypt missing credentials" --status
             ln -s "$mail.saved" "$mail"
             reject "unsafe ciphertext" --status
             rm "$mail"
             mv "$mail.saved" "$mail"
-            printf '{ hosts.other = "%s"; recovery = [ "%s" ]; }\n' "${syntheticHostKey}" "$recovery_key" >"$rules/fastmail-enrollment.nix"
+            printf '{ hosts.other = "%s"; recovery = [ "%s" ]; }\n' "${syntheticHostKey}" "$recovery_key" >"$rules/jmap-mail-enrollment.nix"
             reject "add 'fixture = \"age1...\";'" --status
             enroll "$host_key" "$recovery_key"
 
@@ -405,10 +408,10 @@ in
             new_host_key=$(age-keygen -y "$new_host")
             enroll "$new_host_key" "$recovery_key"
             setup --rekey -i "$recovery"
-            test "$(age -d -i "$new_host" "$notify")" = fmu1-rotated
-            test "$(age -d -i "$new_host" "$mail")" = fmu1-mail
-            test "$(age -d -i "$recovery" "$notify")" = fmu1-rotated
-            test "$(age -d -i "$recovery" "$mail")" = fmu1-mail
+            test "$(age -d -i "$new_host" "$notify")" = app_rotated
+            test "$(age -d -i "$new_host" "$mail")" = app_mail
+            test "$(age -d -i "$recovery" "$notify")" = app_rotated
+            test "$(age -d -i "$recovery" "$mail")" = app_mail
             if age -d -i "$AGE_IDENTITY_PATH" "$notify" >/dev/null 2>&1; then
               echo "removed host still decrypts the rekeyed notify secret" >&2
               exit 1
@@ -445,11 +448,11 @@ in
                                     input="<p>Preview <em>mail</em></p>", capture_output=True, timeout=5)
               assert "Preview mail" in html.stdout, (host, html.stdout)
 
-              account = read_ini(files["accounts"])["Fastmail"]
-              assert account["source"] == "jmap+oauthbearer://me%40jungbl33.com@api.fastmail.com/jmap/session", host
+              account = read_ini(files["accounts"])["Mail"]
+              assert account["source"] == "jmap://me%40jungbl33.com@mx.jungbl33.com/jmap/session", host
               assert account["outgoing"] == "jmap://", host
               cred = shlex.split(account["source-cred-cmd"])
-              assert cred == ["${lib.getExe' pkgs.coreutils "cat"}", "/run/agenix/fastmail-jmap-mail"], host
+              assert cred == ["${lib.getExe' pkgs.coreutils "cat"}", "/run/agenix/jmap-mail"], host
 
               path = files["noctalia"]
               result = subprocess.run([sys.argv[1], "config", "validate", path], text=True, capture_output=True)
@@ -466,8 +469,10 @@ in
               manifest = tomllib.loads((jmap_root / plugin_subdir / "plugin.toml").read_text())
               assert manifest["id"] == plugin, (host, manifest)
               settings = cfg["plugin_settings"][plugin]
-              assert settings["session_url"] == "https://api.fastmail.com/jmap/session", host
-              assert settings["token_file"] == "/run/agenix/fastmail-jmap-notify", host
+              assert settings["session_url"] == "https://mx.jungbl33.com/jmap/session", host
+              assert settings["auth_mode"] == "basic", host
+              assert settings["username"] == "me@jungbl33.com", host
+              assert settings["token_file"] == "/run/agenix/jmap-mail-notify", host
               assert os.access(files["opener"], os.X_OK), host
               assert shlex.split(settings["open_command"]) == [files["openerPath"]], host
               assert shlex.split(settings["open_message_command"]) == [files["openerPath"], "--", "{id}"], host

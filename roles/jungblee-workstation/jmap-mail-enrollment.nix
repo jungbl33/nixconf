@@ -4,7 +4,7 @@ in
 {
   # Verified workstation /etc/age/host.key public keys.
   # Add neumann / turing here after `host-setup age-key`, then run
-  # `host-setup fastmail --rekey` and `nh os switch`.
+  # `host-setup jmap-mail --rekey` and `nh os switch <flake-dir>`.
   hosts = {
     torvalds = "age1e6kc428x2qz2l55ya7yslsx80amg7k3nqrh957uw63kn969fhqlschmlhu";
   };
