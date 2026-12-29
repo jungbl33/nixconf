@@ -1,11 +1,12 @@
 # nixconf
 
-Personal NixOS configurations for four machines. The Windows host `ritchie`
+Personal NixOS configurations for five machines. The Windows host `ritchie`
 is an external tailnet peer rather than a NixOS configuration.
 
 | Host | Nixpkgs / Home Manager | Deployment |
 | --- | --- | --- |
 | `orion` | unstable / master | Headless remote server |
+| `vega` | unstable / none | Headless storage, Attic cache, backup, and mail VPS |
 | `neumann` | unstable / master | Intel/NVIDIA Niri + Noctalia desktop |
 | `torvalds` | unstable / master | Niri + Noctalia workstation |
 | `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
@@ -21,8 +22,10 @@ Declarative Nix builds and switches cover packages, services, and policy; follow
 these four stages to complete non-declarative setup on a new or recovered host:
 
 1. **Install or switch**: mount filesystems and run `sudo ./install <host>` on a
-   fresh machine (`orion`, `neumann`, `torvalds`, `turing`), or `nh os switch`
-   from `~/nixconf` on an existing host (rebooting first if kernel/NVIDIA changed).
+   fresh machine (`orion`, `vega`, `neumann`, `torvalds`, `turing`; Vega's
+   kexec bootstrap uses `.#packages.x86_64-linux.vega-bootstrap-disk` so `/dev/vdb`
+   `/srv` is formatted only when blank), or `nh os switch` on an existing host
+   (rebooting first if kernel/NVIDIA changed).
 2. **Run host-scoped CLI setup**: execute `host-setup` to list only the
    `host-setup-*` commands enabled on this machine, run `host-setup status`
    (`--status`) to inspect every enabled command at once (or
@@ -34,8 +37,10 @@ these four stages to complete non-declarative setup on a new or recovered host:
    T3 desktop sign-in + `host-setup t3-connect` / `host-setup t3-link`, Tailscale
    exit-node approval, Torvalds BIOS/firmware, and any active
    feature module post-steps).
-4. **Verify**: run `nu scripts/doctor.nu` in a fresh session and repair any
-   remaining `FAIL` or `UNPROVEN` prerequisites.
+4. **Verify**: run `nu scripts/doctor.nu` in a fresh session on Orion and the
+   graphical workstations (on Vega, which omits Home Manager and Nushell, use
+   `sudo host-setup status`) and repair any remaining `FAIL` or `UNPROVEN`
+   prerequisites.
 
 ## Architecture
 
@@ -47,10 +52,11 @@ concrete host capabilities:
 - `hosts/<name>/default.nix` is an auditable bill of materials. Hardware facts,
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
-  shared Home Manager environment across all hosts. Codex, Antigravity CLI,
-  and Claude Code are installed here for every host from Numtide's pinned agent
-  package set. Orion's host-local T3 capsule separately owns its persistent user
-  service.
+  shared Home Manager environment across Orion and the three workstations.
+  Codex, Antigravity CLI, and Claude Code are installed here from Numtide's
+  pinned agent package set. Orion's host-local T3 capsule separately owns its
+  persistent user service, and Vega declares a lean bash account directly in
+  `hosts/vega/default.nix` without Home Manager or AI CLIs.
 - `roles/jungblee-workstation/` is Jungblee's exact graphical persona, not a
   generic workstation interface. It pairs the NixOS and Home Manager session
   and explicitly selects Niri, Noctalia, Stylix, Zen, Obsidian, Zed, the
@@ -63,8 +69,10 @@ concrete host capabilities:
   because hardware, firmware, storage, and power behavior are independent
   change axes. Neumann keeps its discovered physical swap and does not inherit a
   laptop tuning policy without hardware-specific evidence.
-- `profiles/baseline.nix` is the common operator baseline. All hosts explicitly
-  select `profiles/nix-ld.nix`; the SSH daemon policy is selected by Orion alone.
+- `profiles/baseline.nix` is the common operator baseline across all five hosts.
+  Orion and the three workstations explicitly select `profiles/nix-ld.nix`
+  (Vega omits it); the SSH daemon policy (`profiles/sshd-policy.nix`) is
+  selected by the two server hosts, Orion and Vega.
 
 Only an explicit import activates configuration. There is no filesystem scan,
 module catalogue, global input injection, implicit channel repinning, or generic
@@ -93,13 +101,14 @@ Start with the manifest for the scope you want to change:
 | Question | Starting point |
 | --- | --- |
 | Which capabilities does a machine select? | `hosts/<name>/default.nix` |
-| Which interactive tools are shared by all machines? | `home/common.nix` |
+| Which interactive tools are shared across Orion and workstations? | `home/common.nix` |
 | Which desktop applications and integrations are selected? | `home/workstation.nix` |
 | Where are Ghostty's settings, service and theme connection? | `home/apps/ghostty.nix` |
 | Where are local Zed and remote language settings? | `home/apps/zed/desktop.nix` and `home/apps/zed/base.nix` |
 | Where are compositor behavior, shell startup, and theme bootstrap? | `home/desktop/niri.nix`, `noctalia.nix`, and `theme/` |
 | Where are OS + Niri vertical policies (browser, 1Password, input method)? | `roles/jungblee-workstation/{browser-vault,onepassword,input-method}.nix` |
-| Where are Orion's persistent capabilities? | `hosts/orion/t3/` and `grok-bot.nix` |
+| Where are Orion's persistent capabilities? | `hosts/orion/t3/`, `grok-bot.nix`, and `backup.nix` |
+| Where are Vega's storage, cache, backup, and mail services? | `hosts/vega/{attic,morning-build,restic-server,mail}.nix` and `bootstrap-disk.nix` |
 | Where are package sources, validation, and host diagnostics? | `flake.nix`, `checks/default.nix`, and `scripts/doctor.nu` (`scripts/doctor/`) |
 
 App modules keep their package selection, settings and integration together.
@@ -998,11 +1007,37 @@ latency for avoiding an old executable merely because garbage collection has
 not removed it yet. Plain `comma` and `nix-index` packages are not installed in
 parallel with the database-provided wrappers.
 
-The shared `a` alias and tmux bindings are general interactive tools across all
-hosts. `a` creates or reattaches the `main` session.
+The shared `a` alias and tmux bindings are general interactive tools across
+Orion and the three workstations. `a` creates or reattaches the `main` session.
 Detach with `Ctrl-a d`; use `Ctrl-a c` for a window, `Ctrl-a |` / `Ctrl-a -`
 for panes, `Ctrl-a h/j/k/l` to move, `Ctrl-a H/J/K/L` to resize, `Ctrl-a z` to
 zoom, and `Ctrl-a [` for vi-style copy mode.
+
+## Vega storage, cache, backup, and mail
+
+`hosts/vega/` configures a headless KVM VPS (60 GB OS volume `/dev/vda` labeled
+`vega-root` + 2 TB data volume `/dev/vdb` labeled `vega-data` mounted at `/srv`
+with `nofail`) with static `systemd-networkd` IPv4/IPv6, key-only SSH
+(`profiles/sshd-policy.nix`), Tailscale client, and no Home Manager or
+`profiles/nix-ld.nix`:
+
+- **Bootstrap disk layout** (`hosts/vega/bootstrap-disk.nix`): kexec-only
+  `parted`/`mkfs.ext4` script that formats `/dev/vda` (GPT + 1 MiB `bios_grub`
+  + ext4 root) and initializes `/dev/vdb` only when blank (`blkid` guard) so OS
+  reinstalls preserve `/srv`.
+- **Attic binary cache and morning builds** (`hosts/vega/attic.nix`,
+  `morning-build.nix`): Tailscale-only Attic cache (`http://vega:8080/nixconf`)
+  populated daily at 05:00 Asia/Seoul by offloading all five host closures to
+  `grimoire` (setup via `sudo host-setup attic` and `sudo host-setup morning-builder`).
+- **Append-only backups** (`hosts/vega/restic-server.nix`, `hosts/orion/backup.nix`):
+  Tailscale-only Restic REST server storing Orion's daily 03:30 SQLite-safe
+  snapshots on `/srv` with optional Cloudflare R2 off-site copy (setup via
+  `sudo host-setup restic-server`; see [docs/backup-restore.md](docs/backup-restore.md)).
+- **Self-hosted mail** (`hosts/vega/mail.nix`): Stalwart 1.3.1 (RocksDB metadata
+  on NVMe `/var/lib/stalwart/db`, FileSystem blobs on `/srv/stalwart/blobs`,
+  SMTP2GO outbound relay, Caddy HTTPS/ACME on `mx.jungbl33.com`) + Bulwark
+  1.26.1 webmail (`mail.jungbl33.com`), with daily local Restic snapshots and
+  Cloudflare R2 off-site copy (setup via `sudo host-setup mail`).
 
 ## Laptop power and fingerprint
 
@@ -1447,14 +1482,15 @@ nu scripts/doctor.nu --host orion   # select Orion; reject a known-host mismatch
 nu scripts/doctor.nu --host turing  # select the GX701GX workstation
 ```
 
-`nix flake check` builds all four hosts, checks formatting and doctor syntax,
+`nix flake check` builds all five hosts, checks formatting and doctor syntax,
 compares the Zed and Helix nixd project expressions, verifies the derived Orion
 access contract, and exercises invalid compositions against their owning
 assertions.
 
 The doctor entrypoint (`scripts/doctor.nu`) delegates to domain modules under
 `scripts/doctor/{common,t3,workstation,orion}.nu`. It accepts `auto`,
-`neumann`, `orion`, `torvalds`, or `turing` and is read-only. `auto` uses
+`neumann`, `orion`, `torvalds`, or `turing` (the four Home Manager hosts; Vega
+verifies via `sudo host-setup status`) and is read-only. `auto` uses
 the observed short hostname and fails when it is unknown. An explicit selector
 is allowed in a recovery or container context with an unknown hostname, but a
 known host mismatches and an invalid selector fail immediately. Results are `PASS`,
@@ -1481,7 +1517,7 @@ login server and Tailscale Serve units. Missing external Tailscale
 enrollment remains `UNPROVEN`; runtime drift after those prerequisites is a failure.
 These are boundary observations, not proof of
 complete end-to-end health. The canonical checkout path is `~/nixconf`, matching
-`NH_FLAKE` on all hosts.
+`NH_FLAKE` on Orion and the three workstations.
 
 The doctor never applies templates, enrolls a fingerprint or Tailscale node,
 changes Serve/Funnel state, performs HTTPS consent, starts a
