@@ -1033,7 +1033,7 @@ with `nofail`) with static `systemd-networkd` IPv4/IPv6, key-only SSH
   Tailscale-only Restic REST server storing Orion's daily 03:30 SQLite-safe
   snapshots on `/srv` with optional Cloudflare R2 off-site copy (setup via
   `sudo host-setup restic-server`; see [docs/backup-restore.md](docs/backup-restore.md)).
-- **Self-hosted mail** (`hosts/vega/mail.nix`): Stalwart 1.3.1 (RocksDB metadata
+- **Self-hosted mail** (`hosts/vega/mail.nix`): Stalwart 1.x (RocksDB metadata
   on NVMe `/var/lib/stalwart/db`, FileSystem blobs on `/srv/stalwart/blobs`,
   SMTP2GO outbound relay, Caddy HTTPS/ACME on `mx.jungbl33.com`) + Bulwark
   1.26.1 webmail (`mail.jungbl33.com`), with daily local Restic snapshots and

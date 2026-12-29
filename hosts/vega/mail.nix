@@ -143,7 +143,7 @@ in
       "d /srv/restic/vega-mail 0750 root root -"
     ];
 
-    # Stalwart 1.3.1 (stalwart_1) uses a minimal JSON DataStore pointer:
+    # Stalwart 1.x (stalwart_1) uses a minimal JSON DataStore pointer:
     # RocksDB metadata on NVMe (/var/lib/stalwart/db) plus FileSystem BlobStore
     # on the 2 TB HDD (/srv/stalwart/blobs). nixpkgs's built-in services.stalwart
     # module still targets 0.15 TOML.

@@ -4,7 +4,7 @@ usage() {
   cat <<'EOF'
 Usage: host-setup-mail [--check | --status | --init | --setup-relay | --setup-r2]
 
-Manage Vega's Stalwart 1.3.1 + Bulwark 1.26.1 mail stack (NVMe RocksDB metadata,
+Manage Vega's Stalwart 1.x + Bulwark 1.26.1 mail stack (NVMe RocksDB metadata,
 2 TB HDD FileSystem blob store, inbound SMTP :25, outbound SMTP2GO relay).
 
 Options:
