@@ -158,7 +158,6 @@
             aiCliPackages
             // {
               inherit
-                grokBotPackage
                 t3CodePackage
                 ;
               homeManagerModule = home-manager.nixosModules.home-manager;

@@ -1,6 +1,6 @@
 # 새 머신 온보딩과 복구 절차
 
-새 호스트를 설치하거나 재구성한 뒤, 선언형 NixOS 스위치만으로 복구되지 않는 단계를 시간 순서대로 마치는 체크리스트다. 각 호스트의 CLI 커맨드 목록·플래그·후속 명령은 `host-setup`과 `host-setup <name> --help`가 소유하며, 아키텍처와 일상 운영 상세는 [README](../README.md), [t3-operations.md](t3-operations.md), [orion-grok-bot.md](orion-grok-bot.md)가 소유한다.
+새 호스트를 설치하거나 재구성한 뒤, 선언형 NixOS 스위치만으로 복구되지 않는 단계를 시간 순서대로 마치는 체크리스트다. 각 호스트의 CLI 커맨드 목록·플래그·후속 명령은 `host-setup`과 `host-setup <name> --help`가 소유하며, 아키텍처와 일상 운영 상세는 [README](../README.md)와 [t3-operations.md](t3-operations.md)가 소유한다.
 
 ## 1. 설치와 첫 전환 (공통)
 
@@ -20,7 +20,7 @@ host-setup <name>          # 멱등 실행 또는 대화형 안내·검증
 host-setup <name> --help   # 옵션 및 CLI 이후 수동 후속 단계 확인
 ```
 
-공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, `agy`), `host-setup gh`, `host-setup grok-bot`, `host-setup t3-connect`, `host-setup t3-link`가 제공되며, 워크스테이션에는 `host-setup age-key`와 `host-setup gui-apps`가, 호스트별로는 `neumann`의 `host-setup sober`, `torvalds`의 `host-setup fingerprint`, `orion`의 `host-setup t3-pair`가 추가된다.
+공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, `agy`), `host-setup gh`, `host-setup t3-connect`, `host-setup t3-link`가 제공되며, 워크스테이션에는 `host-setup age-key`, `host-setup grok-bot`, `host-setup gui-apps`가, 호스트별로는 `neumann`의 `host-setup sober`, `torvalds`의 `host-setup fingerprint`, `orion`의 `host-setup t3-pair`가 추가된다.
 
 ## 3. 워크스테이션 공통 설정 (`neumann`, `torvalds`, `turing`)
 
@@ -33,7 +33,7 @@ GUI 상태와 외부 계정 연결은 각 `host-setup-*` 래퍼가 앱 실행·�
   4. 앱 자체의 **Start at login**은 끈 상태로 둔다(Niri가 시작 소유).
   5. 엔터를 누르면 `~/.1password/agent.sock`, JJ 서명 키, `/run/wrappers/bin/op` 연동을 한 번에 검증한다.
 - **AI CLI & GitHub CLI**: `host-setup ai`(Codex · Claude Code · Antigravity CLI)와 `host-setup gh`로 로그인 상태를 확인하고 빠진 CLI 로그인을 마친다.
-- **Grok Bot** (`host-setup grok-bot`, [README](../README.md#grok-bot-on-workstations-and-orion)): `host-setup grok-bot`을 실행해 브라우저 인증을 마치고 `egressTunnelEnabled=false` 정책을 검증한다. 워크스테이션 앱에서는 트래픽 라우팅을 끈 상태로 유지한다.
+- **Grok Bot** (`host-setup grok-bot`, [README](../README.md#grok-bot-on-workstations)): `host-setup grok-bot`을 실행해 브라우저 인증을 마치고 `egressTunnelEnabled=false` 정책을 검증한다. 워크스테이션 앱에서는 트래픽 라우팅을 끈 상태로 유지한다.
 - **나머지 GUI 앱 초기화 및 로그인** (`host-setup gui-apps`): `host-setup gui-apps --status`로 핵심 앱(`t3`, `zen`, `obsidian`) 및 선택 앱 초기화 여부와 로그인 체크리스트를 확인하고 `host-setup gui-apps --launch`(또는 `<app>`)로 실행해 로그인한다.
   - **T3 Code 데스크톱** ([README](../README.md#workstation-desktop-clients-for-orion)): `t3code.service`의 `t3-workstation-prepare-runtime`이 `~/.t3/userdata/desktop-settings.json`에 `localEnvironmentEnabled: false`를 자동 기록하므로 Orion과 동일한 **T3 Connect** 계정으로 로그인해 **Orion** 등 연결된 호스트를 선택하고, 이 워크스테이션을 T3 Connect에 노출하려면 `host-setup t3-connect`를, Tailscale HTTPS peer 연동을 구성하려면 양쪽 T3 UI에서 **Settings → Labs → Linked environments**를 켠 뒤 `host-setup t3-link`를 실행한다(T3 내부 Antigravity 인증은 T3 UI **Settings → Providers → Antigravity → Sign in**에서 별도 완료).
 
@@ -53,7 +53,6 @@ GUI 상태와 외부 계정 연결은 각 `host-setup-*` 래퍼가 앱 실행·�
 - **CLI 연동 후속 확인**:
   - `host-setup onepassword` 후 Nushell에서 `op-login` 동작을 확인한다.
   - T3 Connect 장애 복구가 필요할 때만 워크스테이션에서 SSH 로컬 포트 포워딩을 연 뒤 `host-setup t3-pair`로 임시 페어링 링크를 만든다([t3-operations.md](t3-operations.md)).
-- **Orion Grok Bot (선택: 웹 egress 라우팅 사용 시)**: 적용 중 `~/.config/mimeapps.list` 소유권 충돌이 나면 기존 파일을 보관하고, `host-setup grok-bot`(또는 Xfce Chrome 콜백)으로 로그인한 뒤 앱 설정에서 **Route traffic through this computer**를 켠다([orion-grok-bot.md](orion-grok-bot.md)).
 
 ## 6. 검증 (`doctor.nu`, 공통)
 

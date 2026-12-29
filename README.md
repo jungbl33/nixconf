@@ -99,7 +99,7 @@ Start with the manifest for the scope you want to change:
 | Where are local Zed and remote language settings? | `home/apps/zed/desktop.nix` and `home/apps/zed/base.nix` |
 | Where are compositor behavior, shell startup, and theme bootstrap? | `home/desktop/niri.nix`, `noctalia.nix`, and `theme/` |
 | Where are OS + Niri vertical policies (browser, 1Password, input method)? | `roles/jungblee-workstation/{browser-vault,onepassword,input-method}.nix` |
-| Where are Orion's persistent capabilities? | `hosts/orion/t3/` and `grok-bot.nix` |
+| Where are Orion's persistent capabilities? | `hosts/orion/t3/` |
 | Where are package sources, validation, and host diagnostics? | `flake.nix`, `checks/default.nix`, and `scripts/doctor.nu` (`scripts/doctor/`) |
 
 App modules keep their package selection, settings and integration together.
@@ -466,24 +466,23 @@ the official NixOS binary cache, while its upstream flake input supplies only
 the NixOS module. Initrd `*-modules-shrunk` derivations select and copy the
 required kernel modules rather than recompiling the kernel.
 
-### Grok Bot on workstations and Orion
+### Grok Bot on workstations
 
-Torvalds, Turing, Neumann, and Orion install the official **Grok Bot desktop
+Torvalds, Turing, and Neumann install the official **Grok Bot desktop
 client** through the existing `numtide/llm-agents.nix` package. This is separate from Grok chat and the Grok
 Build CLI. All reuse the same package from the existing input lock; update it
 through the flake inputs.
 
 The upstream Linux package launcher includes `--no-sandbox`. This configuration
 reuses that launcher; it is an explicit limitation of this packaged client.
-Grok Bot's computer is provider-managed. Orion reuses its existing Xfce session
-and standard XDG autostart for this client; it adds no Bot backend or T3 provider.
+Grok Bot's computer is provider-managed.
 
 On a workstation, apply the configuration with the `nh os switch` workflow. Open
 **Grok Bot** from the launcher or run
 `grok-bot`. Complete the browser sign-in described in the
 [official setup guide](https://docs.x.ai/grok-bot/get-started). The app currently
 uses Cursor authentication; let the account screen show which access or account
-link is required. All four hosts register `grokbot://` and the older `sand://`
+link is required. All three workstations register `grokbot://` and the older `sand://`
 callback with `grok-bot.desktop` so the browser can return to the app. Complete
 passwords, two-factor authentication, plan selection, and payment yourself.
 
@@ -494,16 +493,9 @@ Cursor account. It shares the desktop's Bots and cloud computer; follow the
 needs linking. ChatGPT remains a separate subscription; model selection and
 ChatGPT usage sharing are not promised by this configuration.
 
-Orion also installs Google Chrome for browser sign-in and registers its web URL
-handlers. Its Grok Bot window opens in the existing Xfce/provider console.
-For using Orion as the preferred web egress, follow the
-[Orion setup and validation plan](docs/orion-grok-bot.md). The Bot's browser
-remains in the provider cloud; T3 Default website logins are separate.
-
 Package and configuration checks do not establish a successful GUI launch,
 browser callback, login, or routing. Verify those after activation. To remove
-the client, remove its shared workstation package and protocol associations,
-and Orion's separate package, protocol associations, and autostart;
+the client, remove its shared workstation package and protocol associations;
 local app data and the provider's account/cloud data need separate user review.
 
 ### Rex on Orion

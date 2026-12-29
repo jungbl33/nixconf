@@ -44,7 +44,10 @@ let
     assert builtins.all (hostName: hasCmd hostName "host-setup-onepassword") (builtins.attrNames hosts);
     assert builtins.all (hostName: hasCmd hostName "host-setup-ai") (builtins.attrNames hosts);
     assert builtins.all (hostName: hasCmd hostName "host-setup-gh") (builtins.attrNames hosts);
-    assert builtins.all (hostName: hasCmd hostName "host-setup-grok-bot") (builtins.attrNames hosts);
+    assert !hasCmd "orion" "host-setup-grok-bot";
+    assert hasCmd "neumann" "host-setup-grok-bot";
+    assert hasCmd "torvalds" "host-setup-grok-bot";
+    assert hasCmd "turing" "host-setup-grok-bot";
     assert !hasCmd "orion" "host-setup-gui-apps";
     assert hasCmd "neumann" "host-setup-gui-apps";
     assert hasCmd "torvalds" "host-setup-gui-apps";

@@ -2,7 +2,6 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
-  grokBotPackage,
   t3CodePackage,
   homeManagerModule,
   agenixNixosModule,
@@ -13,7 +12,6 @@
   imports = [
     ./hardware.nix
     ./memory.nix
-    (import ./grok-bot.nix { inherit grokBotPackage; })
     ./desktop-session.nix
     rexNixosModule
     (import ./t3/t3-runtime.nix {

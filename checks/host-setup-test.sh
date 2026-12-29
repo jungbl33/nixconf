@@ -484,15 +484,6 @@ test_grok_bot() {
   expect_exit 1 "torvalds: host-setup-grok-bot --status (malformed settings.json)" \
     env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
   rm -rf "$grok_ws"
-
-  local grok_orion="$PWD/grok-orion"
-  mkdir -p "$grok_orion/config/Grok Bot" "$grok_orion/home/.grokbot"
-  printf '{"signedIn":true}\n' > "$grok_orion/config/Grok Bot/desktop-status.json"
-  printf '{"egressTunnelEnabled":false}\n' > "$grok_orion/home/.grokbot/settings.json"
-  HOME="$grok_orion/home" XDG_CONFIG_HOME="$grok_orion/config" "$ORION_BIN/host-setup-grok-bot" --status >/dev/null
-  printf '{"egressTunnelEnabled":true}\n' > "$grok_orion/home/.grokbot/settings.json"
-  HOME="$grok_orion/home" XDG_CONFIG_HOME="$grok_orion/config" "$ORION_BIN/host-setup-grok-bot" --status >/dev/null
-  rm -rf "$grok_orion"
 }
 
 test_gui_apps() {
