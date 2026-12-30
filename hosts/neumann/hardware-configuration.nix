@@ -26,7 +26,11 @@
   fileSystems."/" = {
     device = "/dev/disk/by-uuid/d2b39cb1-ca10-42f3-ad15-cb343c89c52c";
     fsType = "btrfs";
-    options = [ "subvol=@" ];
+    options = [
+      "subvol=@"
+      "compress=zstd"
+      "noatime"
+    ];
   };
 
   fileSystems."/boot" = {
