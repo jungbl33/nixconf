@@ -137,6 +137,8 @@ assert lib.assertMsg
       465
       993
     ]
+    && !(builtins.elem 9108 cfg.networking.firewall.allowedTCPPorts)
+    && builtins.elem 9108 (cfg.networking.firewall.interfaces.${tailscaleIf}.allowedTCPPorts or [ ])
     && !(cfg.systemd.services ? stalwart-admin-tailscale-serve)
     && !(cfg.systemd.services ? bulwark-tailscale-serve)
   )
@@ -172,6 +174,11 @@ assert lib.assertMsg
     && (cfg.services.restic.backups.vega-mail.backupPrepareCommand or null) != null
     && (cfg.services.restic.backups.vega-mail.backupCleanupCommand or null) != null
     && cfg.systemd.services ? restic-copy-vega-mail-to-r2
+    && (mailBackupSvc.serviceConfig.ExecStartPost or "") != ""
+    && (cfg.systemd.services.restic-copy-vega-mail-to-r2.serviceConfig.ExecStartPost or "") != ""
+    && cfg.systemd.services ? vega-mail-health
+    && cfg.systemd.timers ? vega-mail-health
+    && findSysPkg "vega-mail-health" != null
   )
   "Vega mail backup must quiesce NVMe RocksDB + HDD blobs together and wire optional R2 off-site copy.";
 assert lib.assertMsg
@@ -187,6 +194,9 @@ assert lib.assertMsg
       465
       993
     ]
+    && !(builtins.elem 9108 (
+      vegaClosedMail.networking.firewall.interfaces.${tailscaleIf}.allowedTCPPorts or [ ]
+    ))
   )
   "Closing vega.mail public ingress must keep WAN mail/web ports closed and route Bulwark over Tailscale.";
 pkgs.runCommand "vega-contract" { } ''
@@ -231,14 +241,116 @@ pkgs.runCommand "vega-contract" { } ''
     exit 1
   fi
 
-  # Validate public Caddyfile adaptation (ACME HTTP-01 webroot + Stalwart/Bulwark proxies).
+  # Validate public Caddyfile adaptation (ACME HTTP-01 webroot + Stalwart/Bulwark proxies + Tailscale health JSON).
   ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config ${lib.escapeShellArg (toString cfg.services.caddy.configFile)} > vega-mail-caddy.json
   ${lib.getExe pkgs.jq} -e '
-    .apps.http.servers | to_entries | length > 0
+    (.apps.http.servers | to_entries | length > 0)
     and any(.. | objects; .match? == [{path: ["/.well-known/acme-challenge/*"]}] and any(.. | objects; .handler? == "file_server"))
     and any(.. | objects; .handler? == "reverse_proxy" and (.upstreams // [])[0].dial == "127.0.0.1:8081")
     and any(.. | objects; .handler? == "reverse_proxy" and (.upstreams // [])[0].dial == "127.0.0.1:3000")
+    and any(.apps.http.servers[]; ((.listen // []) | index(":9108") != null) and any(.. | objects; .match? == [{path: ["/health.json"]}]))
   ' vega-mail-caddy.json
+
+  # Exercise vega-mail-health collector and success markers (zero secrets, atomic JSON).
+  ${lib.getExe pkgs.python3} - \
+    ${../hosts/vega/mail-health.py} \
+    ${lib.escapeShellArg pkgs.runtimeShell} <<'PY'
+  import json
+  import os
+  from pathlib import Path
+  import subprocess
+  import sys
+  import tempfile
+
+  script = sys.argv[1]
+  runtime_shell = sys.argv[2]
+
+  with tempfile.TemporaryDirectory() as tmp:
+      work = Path(tmp)
+      stubs = work / "stubs"
+      stubs.mkdir()
+      state_dir = work / "health"
+      repo_dir = work / "repo"
+      (repo_dir / "snapshots").mkdir(parents=True)
+      r2_dir = work / "r2"
+      r2_dir.mkdir()
+
+      snap = repo_dir / "snapshots" / "4d0805dfdeadbeef"
+      snap.write_text("encrypted-bytes\n")
+      os.utime(snap, (1798454117, 1798454117))
+
+      for fname in ("r2-mail-repository", "r2-mail-password", "r2-env"):
+          (r2_dir / fname).write_text("TOP_SECRET_VALUE\n")
+
+      systemctl_stub = stubs / "systemctl"
+      systemctl_stub.write_text(
+          f"#!{runtime_shell}\n"
+          f'{sys.executable} - "$0" "$@" <<\'EOF\'\n'
+          'import sys\n'
+          'unit = sys.argv[-1]\n'
+          'if unit.endswith(".timer"):\n'
+          '    print("ActiveState=active")\n'
+          '    print("LastTriggerUSec=Wed 2026-12-30 04:00:00 KST")\n'
+          '    print("NextElapseUSecRealtime=Thu 2026-12-31 04:00:00 KST")\n'
+          'elif unit == "restic-copy-vega-mail-to-r2.service":\n'
+          '    print("ActiveState=failed")\n'
+          '    print("SubState=failed")\n'
+          '    print("Result=exit-code")\n'
+          '    print("ConditionResult=yes")\n'
+          '    print("ExecMainStatus=1")\n'
+          '    print("ExecMainExitTimestamp=Wed 2026-12-30 04:00:05 KST")\n'
+          'else:\n'
+          '    print("ActiveState=active")\n'
+          '    print("SubState=running")\n'
+          '    print("Result=success")\n'
+          '    print("ConditionResult=yes")\n'
+          '    print("ExecMainStatus=0")\n'
+          '    print("ExecMainExitTimestamp=Wed 2026-12-30 03:45:10 KST")\n'
+          'EOF\n'
+      )
+      systemctl_stub.chmod(0o700)
+
+      env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"}
+      # Record marker for mail-backup only; leave mail-r2-copy unmarked.
+      subprocess.run(
+          [sys.executable, script, "--state-dir", str(state_dir), "--mark-success", "mail-backup"],
+          env=env,
+          check=True,
+      )
+      subprocess.run(
+          [
+              sys.executable,
+              script,
+              "--state-dir",
+              str(state_dir),
+              "--mail-domain",
+              "mx.jungbl33.com",
+              "--repo-dir",
+              str(repo_dir),
+              "--r2-secrets-dir",
+              str(r2_dir),
+              "--disk-path",
+              str(work),
+          ],
+          env=env,
+          check=True,
+      )
+
+      raw_json = (state_dir / "health.json").read_text(encoding="utf-8")
+      assert "TOP_SECRET_VALUE" not in raw_json, raw_json
+      data = json.loads(raw_json)
+      assert data["schema_version"] == 1
+      assert data["r2_configured"] is True
+      assert data["local_mail_repo"]["snapshot_count"] == 1
+      assert data["local_mail_repo"]["latest_snapshot_at"] is not None
+      assert data["markers"]["mail_backup_last_success"] is not None
+      assert data["markers"]["mail_r2_copy_last_success"] is None
+      assert data["units"]["restic-backups-vega-mail.service"]["result"] == "success"
+      assert data["units"]["restic-copy-vega-mail-to-r2.service"]["result"] == "exit-code"
+      assert data["units"]["restic-copy-vega-mail-to-r2.service"]["exec_main_status"] == 1
+      assert data["timers"]["restic-copy-vega-mail-to-r2.timer"]["active_state"] == "active"
+      assert str(work) in data["disks"] and data["disks"][str(work)]["total_bytes"] > 0
+  PY
 
   # Exercise vega-morning-build orchestration, cache-split grimoire offload, and fallbacks.
   ${lib.getExe pkgs.python3} - \

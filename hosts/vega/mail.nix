@@ -6,11 +6,13 @@
 }:
 let
   cfg = config.vega.mail;
+  tailscaleInterface = config.services.tailscale.interfaceName;
   bulwarkPkg = pkgs.callPackage ./bulwark-pkg.nix { };
   stalwartPkg = pkgs.stalwart_1;
   tailscale = lib.getExe pkgs.tailscale;
 
   secretsDir = "/var/lib/vega-mail-secrets";
+  healthDir = "/var/lib/vega-health";
   stalwartAdminPwFile = "${secretsDir}/stalwart-admin-password";
   bulwarkSessionSecretFile = "${secretsDir}/bulwark-session-secret";
   mailResticPwFile = "${secretsDir}/mail-restic-password";
@@ -23,6 +25,7 @@ let
   stalwartBlobDir = "/srv/stalwart/blobs";
   stalwartHttpPort = 8081; # Avoids atticd (8080) and restic-rest-server (8000).
   bulwarkPort = 3000;
+  mailHealthPort = 9108; # Tailscale-only read-only health JSON (never exposed on WAN).
   stalwartPublicUrl =
     if cfg.openPublicMailPorts then
       "https://${cfg.mailDomain}"
@@ -38,6 +41,17 @@ let
 
   stalwartBackupMarker = "/run/vega-mail-backup-stopped-stalwart";
   systemctlBin = "${pkgs.systemd}/bin/systemctl";
+
+  vegaMailHealth = pkgs.writeShellApplication {
+    name = "vega-mail-health";
+    runtimeInputs = [
+      pkgs.python3
+      pkgs.systemd
+    ];
+    text = ''
+      exec python3 ${./mail-health.py} "$@"
+    '';
+  };
 
   hostSetupMail = pkgs.writeShellApplication {
     name = "host-setup-mail";
@@ -136,6 +150,7 @@ in
 
     systemd.tmpfiles.rules = [
       "d ${secretsDir} 0750 root root -"
+      "d ${healthDir} 0755 root root -"
       "d /var/lib/stalwart 0750 stalwart stalwart -"
       "d ${stalwartDbDir} 0750 stalwart stalwart -"
       "d /srv/stalwart 0750 stalwart stalwart -"
@@ -321,6 +336,17 @@ in
           tls /var/lib/acme/${cfg.mailDomain}/fullchain.pem /var/lib/acme/${cfg.mailDomain}/key.pem
           reverse_proxy http://127.0.0.1:${toString stalwartHttpPort}
         '';
+        # Read-only operational health JSON (backup/R2/ACME/disk state, zero
+        # secrets) served strictly over Tailscale via tailscale0 firewall rule.
+        "http://:${toString mailHealthPort}".extraConfig = ''
+          handle /health.json {
+            root * ${healthDir}
+            file_server
+          }
+          handle {
+            respond 404
+          }
+        '';
       }
       // lib.optionalAttrs cfg.exposeBulwarkPublicly {
         ${cfg.webmailDomain}.extraConfig = ''
@@ -342,6 +368,11 @@ in
       465
       993
     ];
+    networking.firewall.interfaces.${tailscaleInterface}.allowedTCPPorts =
+      lib.mkIf cfg.openPublicMailPorts
+        [
+          mailHealthPort
+        ];
 
     # Daily consistent backup of NVMe RocksDB metadata + 2 TB HDD blobs +
     # Bulwark state into /srv/restic/vega-mail. Stopping Stalwart briefly at
@@ -399,6 +430,7 @@ in
       serviceConfig = {
         Nice = 10;
         IOSchedulingClass = "idle";
+        ExecStartPost = "${lib.getExe vegaMailHealth} --mark-success mail-backup";
       };
     };
 
@@ -444,6 +476,7 @@ in
           "copy"
           "latest"
         ];
+        ExecStartPost = "${lib.getExe vegaMailHealth} --mark-success mail-r2-copy";
       };
     };
 
@@ -456,11 +489,36 @@ in
       };
     };
 
+    # Periodically snapshot non-sensitive unit, backup, R2, ACME, and disk
+    # status into /var/lib/vega-health/health.json so Orion can monitor mail
+    # backup/R2 failures over Tailscale without SSH keys or extra secrets.
+    systemd.services.vega-mail-health = {
+      description = "Collect read-only Vega mail backup, R2 copy, ACME, and disk health status";
+      after = [ "local-fs.target" ];
+      unitConfig.RequiresMountsFor = [ "/srv" ];
+      serviceConfig = {
+        Type = "oneshot";
+        Nice = 10;
+        ExecStart = "${lib.getExe vegaMailHealth} --mail-domain ${cfg.mailDomain}";
+      };
+    };
+
+    systemd.timers.vega-mail-health = {
+      description = "Refresh Vega mail health JSON on boot and every 15 minutes";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "1min";
+        OnCalendar = "*:0/15";
+        Persistent = false;
+      };
+    };
+
     environment.systemPackages = [
       stalwartPkg
       pkgs.stalwart-cli
       pkgs.stalwart-vandelay
       hostSetupMail
+      vegaMailHealth
     ];
   };
 }
