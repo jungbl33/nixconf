@@ -1,0 +1,28 @@
+[editor]
+bufferline = "multiple"
+line-number = "relative"
+cursorline = true
+color-modes = true
+
+[editor.whitespace.render]
+space = "none"
+tab = "all"
+
+[editor.cursor-shape]
+insert = "bar"
+normal = "block"
+select = "underline"
+
+# Every command in one Helix process is spawned by the same parent. Its PID
+# gives the Yazi chooser a private rendezvous path without persistent state;
+# fall back to $HOME/.cache when $XDG_RUNTIME_DIR is unset on minimal hosts.
+[keys.normal]
+C-y = [
+  ':sh d="${XDG_RUNTIME_DIR:-$HOME/.cache}"; mkdir -p -- "$d" && rm -f -- "$d/helix-yazi-$PPID"',
+  ':insert-output d="${XDG_RUNTIME_DIR:-$HOME/.cache}"; umask 077; yazi --chooser-file="$d/helix-yazi-$PPID"',
+  ''':sh printf '\033[?1049h\033[?2004h' > /dev/tty''',
+  ':open %sh{d="${XDG_RUNTIME_DIR:-$HOME/.cache}"; cat -- "$d/helix-yazi-$PPID" 2>/dev/null; rm -f -- "$d/helix-yazi-$PPID"}',
+  ":redraw",
+  ":set mouse false",
+  ":set mouse true",
+]

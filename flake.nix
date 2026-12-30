@@ -40,6 +40,10 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    hjem = {
+      url = "github:feel-co/hjem";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nix-index-database = {
       url = "github:nix-community/nix-index-database";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -88,6 +92,7 @@
       llm-agents,
       rex,
       home-manager,
+      hjem,
       nix-index-database,
       nixos-hardware,
       niri-nix,
@@ -161,7 +166,7 @@
                 grokBotPackage
                 t3CodePackage
                 ;
-              homeManagerModule = home-manager.nixosModules.home-manager;
+              hjemModule = hjem.nixosModules.default;
               agenixNixosModule = agenix.nixosModules.default;
               rexNixosModule = rex.nixosModules.default;
             }

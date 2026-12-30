@@ -1,16 +1,5 @@
 let
   pythonLineLength = 79;
-in
-{
-  # Shared Nix and Python language tools that execute on whichever host owns
-  # the buffer (Helix, local Zed, CLI, and Zed Remote on Orion).
-  sharedLanguageTools =
-    pkgs: with pkgs; [
-      nixd
-      nixfmt
-      ruff
-      ty
-    ];
 
   # Personal fallback for loose Python files. A project's pyproject.toml
   # remains authoritative for its checking contract (`[tool.ty]` and `[tool.ruff]`).
@@ -76,5 +65,49 @@ in
         "F"
       ];
     };
+  };
+in
+{
+  # Shared Nix and Python language tools that execute on whichever host owns
+  # the buffer (Helix, local Zed, CLI, and Zed Remote on Orion).
+  sharedLanguageTools =
+    pkgs: with pkgs; [
+      nixd
+      nixfmt
+      ruff
+      ty
+    ];
+
+  inherit ruffSettings tySettings;
+
+  # Helix language/LSP document derived from the same checking contract as Zed.
+  helixLanguages = {
+    language-server.ty = {
+      command = "ty";
+      args = [ "server" ];
+      config = tySettings;
+    };
+    language-server.ruff = {
+      command = "ruff";
+      args = [ "server" ];
+      config.settings = ruffSettings;
+    };
+
+    language = [
+      {
+        name = "nix";
+        language-servers = [ "nixd" ];
+        formatter.command = "nixfmt";
+        auto-format = true;
+      }
+      {
+        name = "python";
+        language-servers = [
+          "ty"
+          "ruff"
+        ];
+        auto-format = true;
+      }
+    ];
   };
 }

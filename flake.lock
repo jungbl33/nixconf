@@ -214,6 +214,26 @@
         "type": "gitlab"
       }
     },
+    "hjem": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798581216,
+        "narHash": "sha256-185V9XkUsBkIVpNO/pWF8sZcXdtsko5lJCEwOBiPu2E=",
+        "owner": "feel-co",
+        "repo": "hjem",
+        "rev": "c498394da46e48fd817dfeefe513ad60fadaab23",
+        "type": "github"
+      },
+      "original": {
+        "owner": "feel-co",
+        "repo": "hjem",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -496,6 +516,7 @@
     "root": {
       "inputs": {
         "agenix": "agenix",
+        "hjem": "hjem",
         "home-manager": "home-manager",
         "llm-agents": "llm-agents",
         "luciole": "luciole",

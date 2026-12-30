@@ -7,6 +7,7 @@
   turing,
 }:
 let
+  getUserEnv = import ./user-env.nix { inherit lib; };
   hosts = {
     inherit
       neumann
@@ -19,24 +20,41 @@ let
   hostConfigs = lib.mapAttrsToList (
     name: host:
     let
-      home = host.config.home-manager.users.jungblee;
-      direnv = home.programs.direnv;
+      userEnv = getUserEnv host;
+      direnvFiles =
+        lib.mapAttrsToList
+          (_: file: {
+            target = userEnv.relTarget file;
+            inherit (file) source;
+          })
+          (
+            lib.filterAttrs (
+              fileName: file: file.enable && lib.hasPrefix "direnv/" fileName
+            ) userEnv.xdgConfigFiles
+          );
+      direnvOwnerOk =
+        if userEnv.isHjem then
+          direnvFiles != [ ]
+        else
+          let
+            direnv = userEnv.user.programs.direnv;
+          in
+          direnv.enable
+          && direnv.nix-direnv.enable
+          && direnv.enableNushellIntegration
+          && !direnv.enableBashIntegration
+          && !direnv.enableFishIntegration
+          && !direnv.enableZshIntegration;
     in
     {
-      inherit name;
-      direnvOwnerOk =
-        direnv.enable
-        && direnv.nix-direnv.enable
-        && direnv.enableNushellIntegration
-        && !direnv.enableBashIntegration
-        && !direnv.enableFishIntegration
-        && !direnv.enableZshIntegration;
-      nuConf = home.home.file."${home.programs.nushell.configDir}/config.nu".source;
-      bashrc = home.home.file.".bashrc".source;
-      direnvPackage = direnv.package;
-      direnvFiles = builtins.attrValues (
-        lib.filterAttrs (name: file: file.enable && lib.hasPrefix "direnv/" name) home.xdg.configFile
-      );
+      inherit
+        direnvFiles
+        direnvOwnerOk
+        name
+        ;
+      nuConf = userEnv.nuConfigSource;
+      bashrc = userEnv.bashrcSource;
+      inherit (userEnv) direnvPackage;
     }
   ) hosts;
 

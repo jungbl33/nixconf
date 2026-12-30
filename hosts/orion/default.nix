@@ -4,7 +4,7 @@
   claudeCodePackage,
   grokBotPackage,
   t3CodePackage,
-  homeManagerModule,
+  hjemModule,
   agenixNixosModule,
   rexNixosModule,
 }:
@@ -41,9 +41,8 @@
         codexPackage
         antigravityPackage
         claudeCodePackage
-        homeManagerModule
+        hjemModule
         ;
-      homeStateVersion = "26.05";
       t3StateRel = ".local/state/t3code/orion";
     })
   ];
@@ -98,15 +97,12 @@
   # so linger belongs to the host rather than any application capsule.
   users.users.jungblee.linger = true;
 
-  # Deployment history and local paths belong to this Home instance, not to
-  # the reusable personal environment behind the Jungblee capsule. File
-  # ownership conflicts fail activation and are migrated explicitly.
-  home-manager = {
-    useGlobalPkgs = true;
-    useUserPackages = true;
+  # Keep file ownership explicit: never silently clobber local user edits.
+  hjem = {
+    clobberByDefault = false;
     users.jungblee = {
       imports = [ ./home.nix ];
-      home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+      environment.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
     };
   };
 

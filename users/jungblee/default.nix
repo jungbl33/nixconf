@@ -2,8 +2,9 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
-  homeManagerModule,
-  homeStateVersion,
+  homeManagerModule ? null,
+  hjemModule ? null,
+  homeStateVersion ? null,
   t3StateRel ? ".t3",
 }:
 {
@@ -27,11 +28,19 @@ let
     };
     text = builtins.readFile ./host-setup-ai.sh;
   };
+  useHomeManager = homeManagerModule != null;
+  useHjem = hjemModule != null;
 in
+assert lib.assertMsg (
+  useHomeManager != useHjem
+) "users/jungblee requires exactly one of homeManagerModule or hjemModule.";
+assert lib.assertMsg (
+  !useHomeManager || homeStateVersion != null
+) "users/jungblee requires homeStateVersion when using Home Manager.";
 {
-  imports = [ homeManagerModule ];
+  imports = lib.optional useHomeManager homeManagerModule ++ lib.optional useHjem hjemModule;
 
-  # This concrete capsule keeps the system identity and its shared Home
+  # This concrete capsule keeps the system identity and its shared user
   # environment atomic without introducing a generic user registry or DSL.
   users.users.jungblee = {
     isNormalUser = true;
@@ -49,7 +58,8 @@ in
 
   programs.ssh.knownHosts."github.com".publicKey =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
-
+}
+// lib.optionalAttrs useHomeManager {
   home-manager.users.jungblee = {
     imports = [ ../../home/common.nix ];
     home = {
@@ -63,5 +73,16 @@ in
         hostSetupAi
       ];
     };
+  };
+}
+// lib.optionalAttrs useHjem {
+  hjem.users.jungblee = {
+    imports = [ ../../hjem/jungblee.nix ];
+    packages = [
+      codexPackage
+      antigravityPackage
+      claudeCodePackage
+      hostSetupAi
+    ];
   };
 }

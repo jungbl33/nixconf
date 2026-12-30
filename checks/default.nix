@@ -54,7 +54,8 @@ in
 // {
   t3-keyring-unlock = import ./t3-keyring.nix { pkgs = orion.pkgs; };
   nix-cache-trust = import ./nix-cache-trust.nix fleetHosts;
-  inspect-contract = import ./inspect.nix { inherit pkgs torvalds; };
+  inspect-contract = import ./inspect.nix { inherit orion pkgs torvalds; };
+  orion-hjem-contract = import ./hjem-orion.nix { inherit lib orion pkgs; };
   package-search = import ./package-search.nix fleetArgs;
   project-shell = import ./project-shell.nix fleetArgs;
   agent-reply-policy = import ./agent-reply-policy.nix fleetArgs;

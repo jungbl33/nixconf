@@ -163,17 +163,18 @@ let
       file = pkgs.writeText "turing-ssh-config" turingHome.home.file.".ssh/config".text;
     }
   ];
+  getUserEnv = import ./user-env.nix { inherit lib; };
   fleetBashrcFiles = map (
     entry:
     let
-      home = entry.system.config.home-manager.users.jungblee;
+      userEnv = getUserEnv entry.system;
     in
     {
       inherit (entry) name;
-      inherit (home.home) homeDirectory;
-      file = home.home.file.".bashrc".source;
-      sshRc = home.home.file.".ssh/rc".source;
-      nu = lib.getExe home.programs.nushell.package;
+      inherit (userEnv) homeDirectory;
+      file = userEnv.bashrcSource;
+      sshRc = userEnv.sshRcSource;
+      nu = lib.getExe userEnv.nushellPackage;
     }
   ) fleetSystems;
 

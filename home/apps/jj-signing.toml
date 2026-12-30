@@ -1,0 +1,33 @@
+[signing]
+behavior = "drop"
+backend = "ssh"
+key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBMcC3Kw9vXOtBbZXf2Xb1M06E58weWBzSupj6gCElA6"
+
+# Use Watchman for change discovery. Keep its optional background snapshot
+# trigger off: that would add wakeups and jj metadata writes for every edit,
+# while explicit jj commands remain the snapshot boundary for this repository.
+[fsmonitor]
+backend = "watchman"
+
+[fsmonitor.watchman]
+register-snapshot-trigger = false
+
+# Sign unsigned local main commits before pushing main. When a local main commit
+# was already uploaded unsigned under an integration bookmark on the same
+# remote, bare `jj git push -b main` skips sign-on-push because the object
+# already exists on origin.
+[aliases]
+push-main = [
+  "util",
+  "exec",
+  "--",
+  "sh",
+  "-c",
+  """jj sign -r 'main@origin..main & ~signed() & mine()' && jj git push --bookmark main "$@"""",
+  "jj-push-main",
+]
+
+# Sign every unsigned outgoing commit on main/master/trunk plus any pushed
+# bookmark tip, without re-signing deep unmerged topic stacks.
+[revsets]
+git-sign-on-push = '~signed() & mine() & (::bookmarks(exact:"main") | ::bookmarks(exact:"master") | ::bookmarks(exact:"trunk") | bookmarks())'
