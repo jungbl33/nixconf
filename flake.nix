@@ -231,6 +231,14 @@
           ))
         ];
       };
+      portableDotfiles = import ./portable-dotfiles.nix {
+        inherit pkgs;
+        inherit (nixpkgs) lib;
+      };
+      guestCli = import ./guest-cli.nix {
+        inherit pkgs portableDotfiles;
+        inherit (nixpkgs) lib;
+      };
     in
     {
       nixosConfigurations = {
@@ -245,12 +253,16 @@
       packages.${system} = {
         agenix = agenix.packages.${system}.default;
         bootvine = pkgs.bootvine;
+        portable-dotfiles = portableDotfiles;
+        guest-cli = guestCli;
       };
 
       checks.${system} =
         (import ./checks {
           inherit
             pkgs
+            portableDotfiles
+            guestCli
             orion
             neumann
             torvalds

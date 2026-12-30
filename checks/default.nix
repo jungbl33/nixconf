@@ -1,5 +1,7 @@
 {
   pkgs,
+  portableDotfiles,
+  guestCli,
   orion,
   neumann,
   torvalds,
@@ -56,6 +58,14 @@ in
   nix-cache-trust = import ./nix-cache-trust.nix fleetHosts;
   inspect-contract = import ./inspect.nix { inherit orion pkgs torvalds; };
   orion-hjem-contract = import ./hjem-orion.nix { inherit lib orion pkgs; };
+  portable-dotfiles-contract = import ./portable-dotfiles.nix {
+    inherit
+      guestCli
+      lib
+      pkgs
+      portableDotfiles
+      ;
+  };
   package-search = import ./package-search.nix fleetArgs;
   project-shell = import ./project-shell.nix fleetArgs;
   agent-reply-policy = import ./agent-reply-policy.nix fleetArgs;
