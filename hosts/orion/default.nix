@@ -89,7 +89,6 @@
     package:
     builtins.elem (package.pname or null) [
       "1password-cli"
-      "google-chrome"
     ];
 
   # Orion's user manager owns persistent background lifecycles (such as T3),

@@ -16,7 +16,6 @@ let
     lib.filter (
       package:
       builtins.elem (lib.getName package) [
-        "grok-bot"
         "moonlight-qt"
       ]
       || (lib.getName package == "t3code" && (package.outputName or "out") == "desktop")
@@ -25,7 +24,6 @@ let
   workstationClientPaths = packages: lib.sort builtins.lessThan (map (p: p.outPath) packages);
   workstationClientsAgree =
     lib.sort builtins.lessThan (map lib.getName referenceWorkstationClients) == [
-      "grok-bot"
       "moonlight-qt"
       "t3code"
     ]
@@ -35,28 +33,13 @@ let
           home:
           workstationClientPaths (workstationClientPackages home)
           == workstationClientPaths referenceWorkstationClients
-          && (home.xdg.configFile."mimeapps.list".enable or false)
+          && !(builtins.any (p: lib.getName p == "grok-bot") home.home.packages)
         )
         [
           neumannHome
           torvaldsHome
           turingHome
         ];
-
-  workstationMimeappsFiles = [
-    {
-      name = "neumann";
-      file = neumannHome.xdg.configFile."mimeapps.list".source;
-    }
-    {
-      name = "torvalds";
-      file = torvaldsHome.xdg.configFile."mimeapps.list".source;
-    }
-    {
-      name = "turing";
-      file = turingHome.xdg.configFile."mimeapps.list".source;
-    }
-  ];
 
   ritchieRdpClient =
     name: home:
@@ -285,32 +268,8 @@ in
       if workstationClientsAgree then
         ""
       else
-        throw "Neumann, Torvalds, and Turing must share one T3 desktop, Grok Bot, and Moonlight client with generated mimeapps."
+        throw "Neumann, Torvalds, and Turing must share one T3 desktop and Moonlight client without Grok Bot."
     }
-    ${lib.getExe pkgs.python3} - ${
-      lib.escapeShellArg (
-        builtins.toJSON (
-          map (e: {
-            inherit (e) name;
-            file = toString e.file;
-          }) workstationMimeappsFiles
-        )
-      )
-    } <<'PY'
-    import configparser
-    import json
-    import sys
-
-    for entry in json.loads(sys.argv[1]):
-        parser = configparser.ConfigParser(interpolation=None)
-        parser.optionxform = str
-        parser.read(entry["file"], encoding="utf-8")
-        assert parser.has_section("Default Applications"), (entry["name"], "missing [Default Applications]")
-        defaults = parser["Default Applications"]
-        for scheme in ("x-scheme-handler/grokbot", "x-scheme-handler/sand"):
-            handlers = [h for h in defaults.get(scheme, "").split(";") if h]
-            assert handlers == ["grok-bot.desktop"], (entry["name"], scheme, handlers)
-    PY
     touch "$out"
   '';
 

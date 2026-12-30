@@ -2,7 +2,6 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
-  grokBotPackage,
   lucioleHomeModule,
   luciolePackage,
   niriFloatCtlPackage,
@@ -100,7 +99,6 @@ in
     _module.args = {
       inherit
         appearance
-        grokBotPackage
         luciolePackage
         niriFloatCtlPackage
         niriPackage

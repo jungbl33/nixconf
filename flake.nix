@@ -108,7 +108,6 @@
         antigravityPackage = llmAgentsPackages.antigravity-cli;
         claudeCodePackage = llmAgentsPackages.claude-code;
       };
-      grokBotPackage = llmAgentsPackages.grok-bot;
       # Keep all three AI agent CLIs wrapped into every host's T3 runtime.
       # Reuse upstream's Connect-enabled build and cached implementation.
       t3CodePackage = llmAgentsPackages.t3code.override {
@@ -133,7 +132,6 @@
         aiCliPackages
         // {
           inherit
-            grokBotPackage
             niriPackage
             niriWindowRules
             t3CodePackage

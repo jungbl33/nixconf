@@ -30,7 +30,7 @@ these four stages to complete non-declarative setup on a new or recovered host:
    command flags and post-CLI notes).
 3. **Complete remaining GUI/external steps**: follow the chronological checklist in
    [docs/onboarding.md](docs/onboarding.md) (`host-setup ai`, `host-setup gh`,
-   `host-setup onepassword` / `host-setup grok-bot` / `host-setup gui-apps`,
+   `host-setup onepassword` / `host-setup gui-apps`,
    T3 desktop sign-in + `host-setup t3-connect` / `host-setup t3-link`, Tailscale
    exit-node approval, Torvalds BIOS/firmware, and any active
    feature module post-steps).
@@ -380,7 +380,7 @@ sudo chown -R $"($env.USER):users" .jj .git
 ## Applications and command-line tools
 
 Codex, Antigravity CLI, and Claude Code are user capabilities on every host. Their packages,
-along with fleet-wide T3 Code and Grok Bot, come from the separately pinned
+along with fleet-wide T3 Code, come from the separately pinned
 `numtide/llm-agents.nix` input. Numtide tests this input against its own
 `nixpkgs-unstable` graph, so this repository intentionally does not make that
 input follow the root flake's `nixpkgs`. The root flake projects the already
@@ -465,38 +465,6 @@ package so login remains aligned with the system Mesa/NVIDIA graphics ABI and
 the official NixOS binary cache, while its upstream flake input supplies only
 the NixOS module. Initrd `*-modules-shrunk` derivations select and copy the
 required kernel modules rather than recompiling the kernel.
-
-### Grok Bot on workstations
-
-Torvalds, Turing, and Neumann install the official **Grok Bot desktop
-client** through the existing `numtide/llm-agents.nix` package. This is separate from Grok chat and the Grok
-Build CLI. All reuse the same package from the existing input lock; update it
-through the flake inputs.
-
-The upstream Linux package launcher includes `--no-sandbox`. This configuration
-reuses that launcher; it is an explicit limitation of this packaged client.
-Grok Bot's computer is provider-managed.
-
-On a workstation, apply the configuration with the `nh os switch` workflow. Open
-**Grok Bot** from the launcher or run
-`grok-bot`. Complete the browser sign-in described in the
-[official setup guide](https://docs.x.ai/grok-bot/get-started). The app currently
-uses Cursor authentication; let the account screen show which access or account
-link is required. All three workstations register `grokbot://` and the older `sand://`
-callback with `grok-bot.desktop` so the browser can return to the app. Complete
-passwords, two-factor authentication, plan selection, and payment yourself.
-
-On iPhone with iOS 18 or later, install the separate
-[Grok Bot app](https://apps.apple.com/app/id6794501026) and sign in with the same
-Cursor account. It shares the desktop's Bots and cloud computer; follow the
-[mobile guide](https://docs.x.ai/grok-bot/mobile) if an existing Grok subscription
-needs linking. ChatGPT remains a separate subscription; model selection and
-ChatGPT usage sharing are not promised by this configuration.
-
-Package and configuration checks do not establish a successful GUI launch,
-browser callback, login, or routing. Verify those after activation. To remove
-the client, remove its shared workstation package and protocol associations;
-local app data and the provider's account/cloud data need separate user review.
 
 ### Rex on Orion
 

@@ -95,7 +95,6 @@ test_cli_flags() {
     host-setup-onepassword \
     host-setup-ai \
     host-setup-gh \
-    host-setup-grok-bot \
     host-setup-gui-apps; do
     expect_exit 2 "torvalds: $setup_cmd --bogus-flag" \
       env HOME="$home_dir" PATH="$TORVALDS_BIN" "$setup_cmd" --bogus-flag
@@ -447,45 +446,6 @@ assert not pair_umask_file.exists(), "t3 should not run when host-setup-t3-pair 
 PY
 }
 
-test_grok_bot() {
-  local grok_ws="$PWD/grok-torvalds"
-  mkdir -p "$grok_ws/config/Grok Bot" "$grok_ws/home/.grokbot"
-  expect_exit 1 "torvalds: host-setup-grok-bot --status (empty)" \
-    env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
-  printf '{"signedIn":true}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
-  # Absent settings.json defaults to off and passes when signed in.
-  HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status >/dev/null
-  printf '{"egressTunnelEnabled":false}\n' > "$grok_ws/home/.grokbot/settings.json"
-  HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status >/dev/null
-  printf '{"egressTunnelEnabled":true}\n' > "$grok_ws/home/.grokbot/settings.json"
-  expect_exit 1 "torvalds: host-setup-grok-bot --status (egressTunnelEnabled=true)" \
-    env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
-  printf '{"egressTunnelEnabled":"false"}\n' > "$grok_ws/home/.grokbot/settings.json"
-  expect_exit 1 "Grok Bot routing must be boolean" \
-    env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
-
-  printf '{"activeAccountScope":"fixture","egressTunnelEnabled":false}\n' > "$grok_ws/home/.grokbot/settings.json"
-  printf '{}\n' > "$grok_ws/config/Grok Bot/sand-secrets.json"
-  printf '{}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
-  expect_exit 1 "Grok Bot fallback rejects empty sand-secrets.json" \
-    env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
-  printf '{"token":"fixture"}\n' > "$grok_ws/config/Grok Bot/sand-secrets.json"
-  local fallback_out=""
-  fallback_out="$(HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status)"
-  grep -Fq -- 'Grok Bot login:   local account markers present' <<<"$fallback_out"
-  for primary in false null '"true"'; do
-    printf '{"signedIn":%s}\n' "$primary" > "$grok_ws/config/Grok Bot/desktop-status.json"
-    expect_exit 1 "Grok Bot fallback cannot override signedIn=$primary" \
-      env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
-  done
-  printf '{"signedIn":true}\n' > "$grok_ws/config/Grok Bot/desktop-status.json"
-  # Existing but malformed settings.json must fail closed under policy=off.
-  printf '{invalid json\n' > "$grok_ws/home/.grokbot/settings.json"
-  expect_exit 1 "torvalds: host-setup-grok-bot --status (malformed settings.json)" \
-    env HOME="$grok_ws/home" XDG_CONFIG_HOME="$grok_ws/config" PATH="$TORVALDS_BIN" host-setup-grok-bot --status
-  rm -rf "$grok_ws"
-}
-
 test_gui_apps() {
   local gui_home="$PWD/gui-torvalds"
   mkdir -p "$gui_home/home" "$gui_home/config" "$gui_home/data"
@@ -534,7 +494,6 @@ main() {
   test_ai_and_gh
   test_onepassword_agent
   test_status_probes
-  test_grok_bot
   test_gui_apps
 }
 

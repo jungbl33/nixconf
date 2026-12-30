@@ -61,16 +61,6 @@ in
   home.packages = [
     hostSetupOnePassword
     pkgs._1password-cli
-    pkgs.google-chrome
     pkgs.osc
   ];
-
-  xdg.mimeApps = {
-    enable = true;
-    defaultApplications = {
-      "text/html" = [ "google-chrome.desktop" ];
-      "x-scheme-handler/http" = [ "google-chrome.desktop" ];
-      "x-scheme-handler/https" = [ "google-chrome.desktop" ];
-    };
-  };
 }

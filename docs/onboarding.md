@@ -20,7 +20,7 @@ host-setup <name>          # 멱등 실행 또는 대화형 안내·검증
 host-setup <name> --help   # 옵션 및 CLI 이후 수동 후속 단계 확인
 ```
 
-공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, `agy`), `host-setup gh`, `host-setup t3-connect`, `host-setup t3-link`가 제공되며, 워크스테이션에는 `host-setup age-key`, `host-setup grok-bot`, `host-setup gui-apps`가, 호스트별로는 `neumann`의 `host-setup sober`, `torvalds`의 `host-setup fingerprint`, `orion`의 `host-setup t3-pair`가 추가된다.
+공통으로 `host-setup tailscale`, `host-setup onepassword`, `host-setup ai` (`codex`, `claude`, `agy`), `host-setup gh`, `host-setup t3-connect`, `host-setup t3-link`가 제공되며, 워크스테이션에는 `host-setup age-key`, `host-setup gui-apps`가, 호스트별로는 `neumann`의 `host-setup sober`, `torvalds`의 `host-setup fingerprint`, `orion`의 `host-setup t3-pair`가 추가된다.
 
 ## 3. 워크스테이션 공통 설정 (`neumann`, `torvalds`, `turing`)
 
@@ -33,7 +33,6 @@ GUI 상태와 외부 계정 연결은 각 `host-setup-*` 래퍼가 앱 실행·�
   4. 앱 자체의 **Start at login**은 끈 상태로 둔다(Niri가 시작 소유).
   5. 엔터를 누르면 `~/.1password/agent.sock`, JJ 서명 키, `/run/wrappers/bin/op` 연동을 한 번에 검증한다.
 - **AI CLI & GitHub CLI**: `host-setup ai`(Codex · Claude Code · Antigravity CLI)와 `host-setup gh`로 로그인 상태를 확인하고 빠진 CLI 로그인을 마친다.
-- **Grok Bot** (`host-setup grok-bot`, [README](../README.md#grok-bot-on-workstations)): `host-setup grok-bot`을 실행해 브라우저 인증을 마치고 `egressTunnelEnabled=false` 정책을 검증한다. 워크스테이션 앱에서는 트래픽 라우팅을 끈 상태로 유지한다.
 - **나머지 GUI 앱 초기화 및 로그인** (`host-setup gui-apps`): `host-setup gui-apps --status`로 핵심 앱(`t3`, `zen`, `obsidian`) 및 선택 앱 초기화 여부와 로그인 체크리스트를 확인하고 `host-setup gui-apps --launch`(또는 `<app>`)로 실행해 로그인한다.
   - **T3 Code 데스크톱** ([README](../README.md#workstation-desktop-clients-for-orion)): `t3code.service`의 `t3-workstation-prepare-runtime`이 `~/.t3/userdata/desktop-settings.json`에 `localEnvironmentEnabled: false`를 자동 기록하므로 Orion과 동일한 **T3 Connect** 계정으로 로그인해 **Orion** 등 연결된 호스트를 선택하고, 이 워크스테이션을 T3 Connect에 노출하려면 `host-setup t3-connect`를, Tailscale HTTPS peer 연동을 구성하려면 양쪽 T3 UI에서 **Settings → Labs → Linked environments**를 켠 뒤 `host-setup t3-link`를 실행한다(T3 내부 Antigravity 인증은 T3 UI **Settings → Providers → Antigravity → Sign in**에서 별도 완료).
 
