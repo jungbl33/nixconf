@@ -20,6 +20,28 @@
         "type": "github"
       }
     },
+    "ardia": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "dir": "packaging/nix",
+        "lastModified": 1798633830,
+        "narHash": "sha256-nrvKN4QYrBjhbF6EPDzwTFFI7mc5e0uZWg8dRYHGRoU=",
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "rev": "6d841ac3c894ed59030fbe1a268fff9687d1770d",
+        "type": "github"
+      },
+      "original": {
+        "dir": "packaging/nix",
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "type": "github"
+      }
+    },
     "base16": {
       "inputs": {
         "fromYaml": "fromYaml",
@@ -496,6 +518,7 @@
     "root": {
       "inputs": {
         "agenix": "agenix",
+        "ardia": "ardia",
         "home-manager": "home-manager",
         "llm-agents": "llm-agents",
         "luciole": "luciole",

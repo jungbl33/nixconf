@@ -16,6 +16,7 @@
   stylixHomeModule,
   t3CodePackage,
   zenPackage,
+  ardiaPackage,
 }:
 let
   userName = "jungblee";
@@ -111,6 +112,7 @@ in
     };
     home.packages = [
       hostSetupGuiApps
+      ardiaPackage
     ];
     imports = [
       niriHomeModule

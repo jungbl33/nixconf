@@ -79,6 +79,10 @@
       url = "github:youwen5/zen-browser-flake";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    ardia = {
+      url = "github:ardia-browser/ardia?dir=packaging/nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -97,6 +101,7 @@
       noctalia-greeter,
       stylix,
       zen-browser,
+      ardia,
       ...
     }:
     let
@@ -148,6 +153,7 @@
           lucioleHomeModule = luciole.homeModules.default;
           stylixHomeModule = stylix.homeModules.stylix;
           zenPackage = zen-browser.packages.${system}.default;
+          ardiaPackage = ardia.packages.${system}.default;
         }
       );
 
