@@ -178,6 +178,7 @@ assert lib.assertMsg
     && (cfg.systemd.services.restic-copy-vega-mail-to-r2.serviceConfig.ExecStartPost or "") != ""
     && cfg.systemd.services ? vega-mail-health
     && cfg.systemd.timers ? vega-mail-health
+    && cfg.systemd.timers ? "acme-renew-mx.jungbl33.com"
     && findSysPkg "vega-mail-health" != null
   )
   "Vega mail backup must quiesce NVMe RocksDB + HDD blobs together and wire optional R2 off-site copy.";
@@ -349,6 +350,7 @@ pkgs.runCommand "vega-contract" { } ''
       assert data["units"]["restic-copy-vega-mail-to-r2.service"]["result"] == "exit-code"
       assert data["units"]["restic-copy-vega-mail-to-r2.service"]["exec_main_status"] == 1
       assert data["timers"]["restic-copy-vega-mail-to-r2.timer"]["active_state"] == "active"
+      assert data["timers"]["acme-renew-mx.jungbl33.com.timer"]["active_state"] == "active"
       assert str(work) in data["disks"] and data["disks"][str(work)]["total_bytes"] > 0
   PY
 

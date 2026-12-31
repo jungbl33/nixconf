@@ -165,7 +165,7 @@ def collect(
     timer_units = (
         "restic-backups-vega-mail.timer",
         "restic-copy-vega-mail-to-r2.timer",
-        f"acme-order-renew-{mail_domain}.timer",
+        f"acme-renew-{mail_domain}.timer",
     )
     r2_configured = all(
         (r2_secrets_dir / name).is_file()
