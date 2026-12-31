@@ -89,11 +89,15 @@ in
     };
   };
 
-  # Weekly append-only off-site copy of Orion's latest snapshot from Vega to
-  # Cloudflare R2. Using `restic copy latest` (rather than rclone sync) keeps
-  # R2 isolated from local deletions on Vega and avoids uploading seven daily
-  # SQLite snapshots per week so storage stays inside R2's 10 GB free tier.
-  # Stays inert via ConditionPathExists until configured with
+  # Weekly non-destructive off-site copy of Orion's latest snapshot from Vega
+  # to Cloudflare R2. Using `restic copy latest` (rather than rclone sync or
+  # automated prune) keeps R2 isolated from accidental local deletions on Vega
+  # and avoids uploading seven daily SQLite snapshots per week so storage stays
+  # inside R2's 10 GB free tier. Note: unlike Orion->Vega's --append-only REST
+  # endpoint, this is NOT server-enforced against a root compromise of Vega
+  # because R2's Object Read & Write token permits DeleteObject unless
+  # Cloudflare R2 Bucket Lock rules (excluding `locks/`) are configured on the
+  # bucket. Stays inert via ConditionPathExists until configured with
   # `host-setup-restic-server --setup-r2`.
   systemd.services.restic-copy-orion-to-r2 = {
     description = "Copy latest Orion restic snapshot from Vega to Cloudflare R2";

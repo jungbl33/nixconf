@@ -8,10 +8,11 @@ Orion의 비대체 상태를 Vega와 Cloudflare R2로 이중 보관하고, 실�
 | --- | --- | --- | --- |
 | 매일 03:30 | `orion` | `restic-backups-orion-to-vega` | SQLite WAL 안전 스냅샷 생성 후 Vega append-only REST 서버(`http://vega:8000/orion`)로 암호화 업로드 |
 | 매주 일 05:30 | `vega` | `restic-backups-orion-maintenance` | `/srv/restic/orion` 로컬 보관 주기 정리(`14d / 8w / 6m`) 및 5% 데이터 무결성 검사 |
-| 매주 일 06:30 | `vega` | `restic-copy-orion-to-r2` | `/srv/restic/orion`의 최신 스냅샷 1개를 Cloudflare R2로 append-only `restic copy latest` 복제 |
+| 매주 일 06:30 | `vega` | `restic-copy-orion-to-r2` | `/srv/restic/orion`의 최신 스냅샷 1개를 Cloudflare R2로 비파괴 `restic copy latest` 복제 |
 
 - Orion의 HTTP 업로드 계정은 `--append-only`로 제한되어 있어 Orion이 손상되어도 Vega의 과거 스냅샷을 지울 수 없다.
-- Vega→R2 복제는 `rclone sync` 대신 `restic copy latest`를 사용하므로 Vega에서 실수로 저장소가 지워져도 R2 스냅샷이 따라 지워지지 않으며, 주 1개 최신 스냅샷만 복사해 R2 무료 10 GB 한도 안에서 장기간 유지한다.
+- Vega→R2 복제는 `rclone sync`나 자동 `forget`/`prune` 없이 `restic copy latest`만 실행하므로, 정상 운영 중 Vega의 로컬 정리나 실수 삭제가 R2 스냅샷으로 전파되지 않으며 주 1개 최신 스냅샷만 복사해 R2 무료 10 GB 한도 안에서 장기간 유지한다.
+- **위협 경계 주의**: Orion→Vega와 달리 Vega→R2는 서버 강제 append-only가 아니다. Cloudflare R2 API 토큰은 **Object Read & Write**(삭제·덮어쓰기 포함) 단위로만 발급되며 `restic copy` 자체도 `locks/` 아래 잠금 파일을 생성·삭제하므로, `r2-env`에 접근 가능한 수준으로 Vega 루트가 침해되면 해당 토큰으로 R2 사본도 삭제될 수 있다. Vega 루트 침해까지 차단하려면 Cloudflare 대시보드에서 `locks/`를 제외한 prefix(`orion/config`, `orion/data/`, `orion/index/`, `orion/keys/`, `orion/snapshots/`, 메일 저장소도 동일 5개)에 R2 Bucket Lock 규칙을 별도 설정해야 한다(대시보드 소유자 권한으로만 해제 가능하며 Vega의 R2 S3 토큰으로는 해제할 수 없다).
 
 ## 2. 백업 범위와 제외 정책
 
@@ -24,7 +25,7 @@ Orion의 비대체 상태를 Vega와 Cloudflare R2로 이중 보관하고, 실�
 R2 설정 전에도 `restic-copy-orion-to-r2.service`는 `ConditionPathExists`로 조용히 건너뛰므로 기존 Vega 운영에 영향을 주지 않는다.
 
 1. Cloudflare 대시보드 → **R2 Object Storage**에서 전용 버킷(예: `jungblee-orion-backup`)을 만든다.
-2. **Manage R2 API Tokens → Create API token**에서 위 버킷 하나에만 **Object Read & Write** 권한을 부여한 토큰을 발급한다.
+2. **Manage R2 API Tokens → Create API token**에서 위 버킷 하나에만 **Object Read & Write** 권한을 부여한 토큰을 발급한다(이 권한은 객체 삭제를 포함하므로, Vega 루트 침해 시의 R2 삭제까지 막고 싶다면 §1의 선택 항목대로 `locks/`를 제외한 prefix에 R2 Bucket Lock 규칙을 별도 추가한다).
 3. 발급된 버킷 URL(`s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>/orion`), Access Key ID, Secret Access Key를 **1Password**에 저장한다.
 4. `vega`를 최신 구성으로 전환한 뒤 아래 명령으로 R2 자격 증명을 저장하고 chunker 파라미터를 맞춘 저장소를 초기화한다:
 

@@ -201,7 +201,7 @@ pkgs.runCommand "backup-contract" { } ''
   ${lib.getExe pkgs.restic} restore latest --target "$restore" >/dev/null
   check_snapshots "$restore$staged"
 
-  # Exercise Vega-to-R2 append-only `restic copy latest`: initialize a second
+  # Exercise Vega-to-R2 non-destructive `restic copy latest`: initialize a second
   # repository with copied chunker parameters, copy twice (idempotency), destroy
   # the primary repo, and verify independent recovery from the off-site copy.
   restore_r2="$work/restore-r2"
