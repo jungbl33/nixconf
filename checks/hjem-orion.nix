@@ -21,6 +21,8 @@ assert lib.assertMsg orionHjem.enable "Orion Hjem must be enabled for jungblee."
 assert lib.assertMsg (
   !orionCfg.hjem.clobberByDefault && !orionHjem.clobberFiles
 ) "Orion Hjem must keep clobberFiles disabled by default.";
+assert lib.assertMsg (!orionCfg.programs.nano.defaultEditor)
+  "Orion Hjem hosts must disable NixOS's global EDITOR=nano default so Hjem's EDITOR=hx takes effect.";
 pkgs.runCommand "orion-hjem-contract" { } ''
   ${lib.getExe pkgs.python3} - \
     ${lib.escapeShellArg "${activateScript}"} \

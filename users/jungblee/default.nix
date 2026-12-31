@@ -76,6 +76,12 @@ assert lib.assertMsg (
   };
 }
 // lib.optionalAttrs useHjem {
+  # NixOS defaults programs.nano.defaultEditor = true, which exports
+  # EDITOR=nano in /etc/set-environment before Hjem's default-only shell
+  # loader runs. Disable nano's global default so Hjem's per-user EDITOR=hx
+  # takes effect while preserving explicit caller overrides (EDITOR=vim ...).
+  programs.nano.defaultEditor = lib.mkDefault false;
+
   hjem.users.jungblee = {
     imports = [ ../../hjem/jungblee.nix ];
     packages = [
