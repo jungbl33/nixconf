@@ -9,8 +9,11 @@
           "nixos": {
             "expr": "(builtins.getFlake (builtins.toString ./.)).nixosConfigurations.torvalds.options"
           },
+          "hjem": {
+            "expr": "(builtins.getFlake (builtins.toString ./.)).nixosConfigurations.torvalds.options.hjem.users.type.getSubOptions []"
+          },
           "home-manager": {
-            "expr": "(builtins.getFlake (builtins.toString ./.)).nixosConfigurations.torvalds.options.home-manager.users.type.getSubOptions []"
+            "expr": "(builtins.getFlake (builtins.toString ./.)).homeConfigurations.\"jungblee@grimoire\".options"
           }
         }
       }

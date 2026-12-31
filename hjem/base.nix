@@ -5,6 +5,7 @@
   config,
   hjem-lib,
   lib,
+  osConfig,
   pkgs,
   ...
 }:
@@ -88,6 +89,11 @@ in
     EDITOR = "hx";
     VISUAL = "hx";
     STARSHIP_CONFIG = lib.mkDefault "${config.xdg.config.directory}/starship.toml";
+  }
+  // lib.optionalAttrs (osConfig.programs.nix-index.enable or false) {
+    # Re-evaluate the selected package against the current Nixpkgs reference
+    # instead of retaining a realized store path until garbage collection.
+    COMMA_CACHING = "1";
   };
 
   files = {
@@ -197,6 +203,9 @@ in
 
       $env.config = ($env.config? | default {})
       $env.config.hooks = ($env.config.hooks? | default {})
+      ${lib.optionalString (osConfig.programs.nix-index.enable or false) ''
+        $env.config.hooks.command_not_found = (source ${osConfig.programs.nix-index.package}/etc/profile.d/command-not-found.nu)
+      ''}
       $env.config.hooks.pre_prompt = (
         $env.config.hooks.pre_prompt?
         | default []

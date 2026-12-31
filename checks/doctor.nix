@@ -1,8 +1,18 @@
 { pkgs, torvalds }:
 let
-  torvaldsHome = torvalds.config.home-manager.users.jungblee;
-  expectedJjSignOnPush = torvaldsHome.programs.jujutsu.settings.revsets."git-sign-on-push";
-  expectedOrionSshHost = torvaldsHome.programs.ssh.settings.orion.data.HostName;
+  torvaldsHjem = torvalds.config.hjem.users.jungblee;
+  jjSigning = builtins.fromTOML (
+    builtins.readFile torvaldsHjem.xdg.config.files."jj/conf.d/20-signing.toml".source
+  );
+  expectedJjSignOnPush = jjSigning.revsets."git-sign-on-push";
+  orionHostMatch =
+    builtins.match ".*Host orion\n[[:space:]]*HostName ([^\n]+).*"
+      torvaldsHjem.files.".ssh/config".text;
+  expectedOrionSshHost =
+    if orionHostMatch == null then
+      throw "Missing Host orion HostName in torvalds .ssh/config"
+    else
+      builtins.head orionHostMatch;
   nonExecStoreFile = pkgs.writeText "doctor-non-exec-store-file" "fixture\n";
 in
 pkgs.runCommand "nixconf-doctor-syntax"

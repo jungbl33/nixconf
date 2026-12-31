@@ -3,7 +3,6 @@
   userName,
 }:
 {
-  config,
   lib,
   pkgs,
   ...
@@ -18,7 +17,7 @@ let
     ];
     runtimeEnv = {
       AVEN_BIN = lib.getExe avenDesktopPackage;
-      DAEMON_PROGRAM = "${config.home-manager.users.${userName}.home.profileDirectory}/bin/aven";
+      DAEMON_PROGRAM = "/etc/profiles/per-user/${userName}/bin/aven";
       USER_NAME = userName;
       SYNC_JOINED_JQ_FILE = syncJoinedJqFile;
     };
@@ -26,15 +25,15 @@ let
   };
 in
 {
-  home-manager.users.${userName} = {
-    home.packages = [
+  hjem.users.${userName} = {
+    packages = [
       avenDesktopPackage
       hostSetupAven
     ];
     # `aven daemon install` manages ~/.config/systemd/user/aven-daemon.service;
     # override only the stop timeout via a drop-in so mid-sync shutdown cannot
     # hang ~30s after the host tears down Tailscale and NetworkManager.
-    xdg.configFile."systemd/user/aven-daemon.service.d/shutdown-timeout.conf".text = ''
+    xdg.config.files."systemd/user/aven-daemon.service.d/shutdown-timeout.conf".text = ''
       [Service]
       TimeoutStopSec=5s
     '';

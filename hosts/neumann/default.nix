@@ -3,10 +3,10 @@
   antigravityPackage,
   claudeCodePackage,
   hardwareModules,
-  homeManagerModule,
+  hjemModule,
   agenixNixosModule,
   jungbleeWorkstationRole,
-  nixIndexDatabaseHomeModule,
+  nixIndexDatabaseNixosModule,
 }:
 { lib, pkgs, ... }:
 {
@@ -25,9 +25,8 @@
         codexPackage
         antigravityPackage
         claudeCodePackage
-        homeManagerModule
+        hjemModule
         ;
-      homeStateVersion = "25.05";
     })
     jungbleeWorkstationRole
     (import ../../profiles/workstation/gaming.nix {
@@ -39,7 +38,7 @@
       dedicatedServer = false;
     })
     (import ../../profiles/workstation/package-search.nix {
-      inherit nixIndexDatabaseHomeModule;
+      inherit nixIndexDatabaseNixosModule;
     })
   ];
 
@@ -88,10 +87,10 @@
   # software a visible host-level policy.
   nixpkgs.config.allowUnfree = true;
 
-  home-manager = {
-    useUserPackages = true;
+  hjem = {
+    clobberByDefault = false;
     users.jungblee = {
-      home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+      environment.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
       programs.noctalia.settings.idle = {
         behavior_order = lib.mkAfter [ "lock-and-suspend" ];
         behavior = {

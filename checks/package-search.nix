@@ -37,35 +37,34 @@ let
   workstationResults =
     { name, host }:
     let
-      home = host.config.home-manager.users.jungblee;
-      index = home.programs.nix-index;
-      homePackageNames = packageNames home.home.packages;
-      systemPackageNames = packageNames host.config.environment.systemPackages;
+      sysCfg = host.config;
+      hjemUser = sysCfg.hjem.users.jungblee;
+      index = sysCfg.programs.nix-index;
+      userPackageNames = packageNames hjemUser.packages;
+      systemPackageNames = packageNames sysCfg.environment.systemPackages;
     in
     [
       {
         label = "${name} Nushell-only nix-index integration";
         assertion =
           index.enable
-          && index.enableNushellIntegration
           && !index.enableBashIntegration
           && !index.enableFishIntegration
-          && !index.enableZshIntegration;
+          && !index.enableZshIntegration
+          && !(sysCfg.programs.command-not-found.enable or false);
       }
       {
         label = "${name} database-wrapped package ownership";
         assertion =
           lib.hasPrefix "nix-index-with-full-db" (packageName index.package)
-          && builtins.elem index.package home.home.packages
-          && home.programs.nix-index-database.comma.enable
-          && hasPackagePrefix "comma-with-db" homePackageNames
-          && !builtins.elem "nix-index" homePackageNames
-          && !builtins.elem "comma" homePackageNames
-          && !hasPackagePrefix "nix-index-with-" systemPackageNames
-          && !hasPackagePrefix "comma-with-db" systemPackageNames
+          && builtins.elem index.package sysCfg.environment.systemPackages
+          && sysCfg.programs.nix-index-database.comma.enable
+          && hasPackagePrefix "comma-with-db" systemPackageNames
+          && !builtins.elem "nix-index" userPackageNames
+          && !builtins.elem "comma" userPackageNames
           && !builtins.elem "nix-index" systemPackageNames
           && !builtins.elem "comma" systemPackageNames
-          && (home.home.sessionVariables.COMMA_CACHING or null) == "1";
+          && (hjemUser.environment.sessionVariables.COMMA_CACHING or null) == "1";
       }
     ];
 
@@ -73,7 +72,7 @@ let
     {
       label = "Orion package-search exclusion";
       assertion =
-        (orionEnv.isHjem || !orionEnv.user.programs.nix-index.enable)
+        !(orion.config.programs.nix-index.enable or false)
         && !hasPackagePrefix "nix-index-with-" orionPackageNames
         && !hasPackagePrefix "comma-with-db" orionPackageNames
         && !builtins.elem "nix-index" orionPackageNames

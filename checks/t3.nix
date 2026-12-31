@@ -602,7 +602,7 @@ in
       workstationT3Units = lib.mapAttrs (_: host: {
         unit =
           toString
-            host.config.home-manager.users.jungblee.xdg.configFile."systemd/user/t3code.service".source;
+            host.config.hjem.users.jungblee.xdg.config.files."systemd/user/t3code.service".source;
         exe = findHostT3Exe "t3code" host;
       }) workstationHosts;
       systemdHelpers = import ./systemd-helpers.nix { inherit lib; };
@@ -611,10 +611,10 @@ in
           name: host:
           let
             cfg = host.config;
-            hm = cfg.home-manager.users.jungblee;
-            t3Service = hm.systemd.user.services.t3code or null;
-            unit = if t3Service == null then { } else t3Service.Unit or { };
-            svc = if t3Service == null then { } else t3Service.Service or { };
+            hjemUser = cfg.hjem.users.jungblee;
+            t3Service = hjemUser.systemd.services.t3code or null;
+            unit = if t3Service == null then { } else t3Service.unitConfig or { };
+            svc = if t3Service == null then { } else t3Service.serviceConfig or { };
             startLimitOk = systemdHelpers.hasReachableStartLimit {
               restart = svc.Restart or null;
               interval = unit.StartLimitIntervalSec or null;

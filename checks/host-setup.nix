@@ -152,7 +152,13 @@ pkgs.runCommand "host-setup-contract"
     NEUMANN_BIN="${hostBins.neumann}/bin" \
     FIRST_CMD=${lib.escapeShellArg firstCmd} \
     FIRST_SHORT=${lib.escapeShellArg firstShort} \
-    EXPECTED_SIGNING_KEY=${lib.escapeShellArg torvalds.config.home-manager.users.jungblee.programs.jujutsu.settings.signing.key} \
+    EXPECTED_SIGNING_KEY=${
+      lib.escapeShellArg
+        (builtins.fromTOML (
+          builtins.readFile
+            torvalds.config.hjem.users.jungblee.xdg.config.files."jj/conf.d/20-signing.toml".source
+        )).signing.key
+    } \
     MOCK_SSH_AGENT_PY=${lib.escapeShellArg "${./mock-ssh-agent.py}"} \
     MOCK_OP_BIN="${mockOpStub}/bin" \
     RUNTIME_SHELL=${lib.escapeShellArg pkgs.runtimeShell} \

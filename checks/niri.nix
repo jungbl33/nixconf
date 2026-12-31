@@ -17,45 +17,50 @@ let
   findPkgByName = target: packages: builtins.filter (pkg: (lib.getName pkg) == target) packages;
   findPkgByPname = target: packages: builtins.filter (pkg: (pkg.pname or null) == target) packages;
 
-  torvaldsHome = torvalds.config.home-manager.users.jungblee;
+  torvaldsHome = torvalds.config.hjem.users.jungblee;
   torvaldsNiri = torvalds.config.programs.niri.package;
-  torvaldsNiriFloatCtlPkgs = findPkgByName "niri-float-ctl" torvaldsHome.home.packages;
-  torvaldsNiriusPkgs = findPkgByPname "nirius" torvaldsHome.home.packages;
-  torvaldsWhichKeyWrapPkgs = findPkgByName "niri-which-key" torvaldsHome.home.packages;
-  torvaldsCaptureWrapPkgs = findPkgByName "niri-which-key-capture" torvaldsHome.home.packages;
+  torvaldsNiriFloatCtlPkgs = findPkgByName "niri-float-ctl" torvaldsHome.packages;
+  torvaldsNiriusPkgs = findPkgByPname "nirius" torvaldsHome.packages;
+  torvaldsPushToTalkPkgs = findPkgByName "niri-push-to-talk" torvaldsHome.packages;
+  torvaldsWhichKeyWrapPkgs = findPkgByName "niri-which-key" torvaldsHome.packages;
+  torvaldsCaptureWrapPkgs = findPkgByName "niri-which-key-capture" torvaldsHome.packages;
   torvaldsNiriFloatCtl = builtins.head torvaldsNiriFloatCtlPkgs;
   torvaldsNirius = builtins.head torvaldsNiriusPkgs;
   torvaldsWlrWhichKey = lib.getExe torvaldsHome.programs.wlr-which-key.package;
   torvaldsWhichKeyWrap = lib.getExe (builtins.head torvaldsWhichKeyWrapPkgs);
   torvaldsCaptureWrap = lib.getExe (builtins.head torvaldsCaptureWrapPkgs);
   torvaldsWpctl = lib.getExe' torvalds.config.services.pipewire.wireplumber.package "wpctl";
-  torvaldsPushToTalkSpawn =
-    (torvaldsHome.wayland.windowManager.niri.settings.binds."Mod+V".press or { }).spawn or [ ];
   torvaldsPushToTalk =
-    if builtins.length torvaldsPushToTalkSpawn == 2 then builtins.head torvaldsPushToTalkSpawn else "";
+    if torvaldsPushToTalkPkgs == [ ] then "" else lib.getExe (builtins.head torvaldsPushToTalkPkgs);
 
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
       name: host:
       let
         sysCfg = host.config;
-        home = sysCfg.home-manager.users.jungblee;
+        home = sysCfg.hjem.users.jungblee;
         sysNiri = sysCfg.programs.niri.package;
-        hmNiri = home.wayland.windowManager.niri.package;
+        hjemNiri = home.programs.niri.package;
         portal = sysCfg.xdg.portal.config.niri or { };
-        niriFloatCtlPkgs = findPkgByName "niri-float-ctl" home.home.packages;
-        niriusPkgs = findPkgByPname "nirius" home.home.packages;
-        whichKeyWrapPkgs = findPkgByName "niri-which-key" home.home.packages;
-        captureWrapPkgs = findPkgByName "niri-which-key-capture" home.home.packages;
-        startup = home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
+        niriFloatCtlPkgs = findPkgByName "niri-float-ctl" home.packages;
+        niriusPkgs = findPkgByPname "nirius" home.packages;
+        pttPkgs = findPkgByName "niri-push-to-talk" home.packages;
+        whichKeyWrapPkgs = findPkgByName "niri-which-key" home.packages;
+        captureWrapPkgs = findPkgByName "niri-which-key-capture" home.packages;
+        startup = home.programs.niri.spawnAtStartup or [ ];
         niriusdExe = if niriusPkgs == [ ] then "" else lib.getExe' (builtins.head niriusPkgs) "niriusd";
         niriusdStartupEntries = builtins.filter (
           entry: entry != [ ] && lib.hasSuffix "/niriusd" (builtins.head entry)
         ) startup;
-        pttPressSpawn = (home.wayland.windowManager.niri.settings.binds."Mod+V".press or { }).spawn or [ ];
+        pttExe = if pttPkgs == [ ] then "" else lib.getExe (builtins.head pttPkgs);
       in
       lib.optional (!(sysCfg.programs.niri.enable or false)) "${name}-niri-disabled"
-      ++ lib.optional (sysNiri.outPath != hmNiri.outPath) "${name}-niri-package-mismatch"
+      ++ lib.optional (sysNiri.outPath != hjemNiri.outPath) "${name}-niri-package-mismatch"
+      ++ lib.optional (
+        (sysCfg.systemd.user.services.niri.restartIfChanged or true) != false
+        || (sysCfg.systemd.user.services.niri.enableDefaultPath or true) != false
+      ) "${name}-niri-session-continuity-unsafe"
+      ++ lib.optional (!(sysCfg.xdg.autostart.enable or false)) "${name}-xdg-autostart-disabled"
       ++ lib.optional (
         (portal."org.freedesktop.impl.portal.GlobalShortcuts" or null) != "gnome"
       ) "${name}-global-shortcuts-portal-missing"
@@ -82,24 +87,19 @@ let
           (home.programs.noctalia.settings.theme.templates.user.nix_wlr_which_key_colors.enabled or false)
           &&
             (home.programs.noctalia.settings.theme.templates.user.nix_wlr_which_key_colors.output_path or null)
-            == "${home.xdg.configHome}/wlr-which-key/noctalia-colors.yaml"
+            == "${home.xdg.config.directory}/wlr-which-key/noctalia-colors.yaml"
         )
       ) "${name}-wlr-which-key-noctalia-template-invalid"
       ++ lib.optional (
-        torvaldsPushToTalk == ""
-        ||
-          pttPressSpawn != [
-            torvaldsPushToTalk
-            "press"
-          ]
+        torvaldsPushToTalk == "" || pttExe != torvaldsPushToTalk
       ) "${name}-push-to-talk-package-mismatch"
     ) workstations
   );
 
   validatedNiriConfigs = lib.mapAttrsToList (
     name: host:
-    "${name}=${host.config.home-manager.users.jungblee.xdg.configFile."niri/config.kdl".source}=${
-      host.config.home-manager.users.jungblee.xdg.configFile."wlr-which-key/config.yaml".source
+    "${name}=${host.config.hjem.users.jungblee.xdg.config.files."niri/config.kdl".source}=${
+      host.config.hjem.users.jungblee.xdg.config.files."wlr-which-key/config.yaml".source
     }"
   ) workstations;
 in

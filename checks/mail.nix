@@ -12,14 +12,15 @@ let
   workstations = lib.mapAttrs (
     _: host:
     let
-      home = host.config.home-manager.users.jungblee;
+      home = host.config.hjem.users.jungblee;
       systemPackages = host.config.environment.systemPackages;
       sources = home.programs.noctalia.settings.plugins.source or [ ];
       jmapSource = lib.findFirst (src: (src.name or null) == "jmap-mail") null sources;
     in
     {
       inherit home sources jmapSource;
-      opener = package "aerc-open-mail" home.home.packages;
+      aerc = package "aerc" home.packages;
+      opener = package "aerc-open-mail" home.packages;
       setup = package "host-setup-jmap-mail" systemPackages;
       ageKey = package "host-setup-age-key" systemPackages;
       secrets = host.config.age.secrets;
@@ -86,7 +87,6 @@ let
       name: ws:
       let
         inherit (ws) home sources jmapSource;
-        accounts = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".text;
         settings = home.programs.noctalia.settings.plugin_settings.${pluginId};
         expectedSources = [
           {
@@ -108,7 +108,7 @@ let
             enabled = true;
           }
         ];
-        legacyDataFiles = builtins.any (rel: builtins.hasAttr rel home.xdg.dataFile) [
+        legacyDataFiles = builtins.any (rel: builtins.hasAttr rel home.xdg.data.files) [
           "noctalia/plugins/jmap-mail-notifier"
           "noctalia/plugins/jungbl33-jmap-mail-notifier"
         ];
@@ -133,16 +133,8 @@ let
       lib.optional (ws.opener == null) "${name}-aerc-open-mail-missing"
       ++ lib.optional (ws.setup == null) "${name}-host-setup-jmap-mail-missing"
       ++ lib.optional (ws.ageKey == null) "${name}-host-setup-age-key-missing"
-      ++ lib.optional (
-        !(home.programs.aerc.enable && home.programs.noctalia.enable)
-      ) "${name}-mail-disabled"
-      # Reject inline credentials before generating any store-backed config.
-      ++ lib.optional (
-        lib.hasInfix "app_" accounts
-        || lib.hasInfix "API_" accounts
-        || lib.hasInfix "fmu1-" accounts
-        || (settings.api_token or "") != ""
-      ) "${name}-mail-plaintext-token"
+      ++ lib.optional (!(ws.aerc != null && home.programs.noctalia.enable)) "${name}-mail-disabled"
+      ++ lib.optional ((settings.api_token or "") != "") "${name}-mail-plaintext-token"
       ++ lib.optional (
         !(secretMatches "jmap-mail-notify" && secretMatches "jmap-mail")
       ) "${name}-jmap-mail-secret-enrollment-or-permissions"
@@ -180,18 +172,18 @@ let
       acceptsPair ./. ./mail.nix || acceptsPair ./. ./.
     ) "jmap-mail-secrets-accepted-directory";
 
-  # Check the actual Home Manager files, including the serialized command lines.
+  # Check the actual Hjem files, including the serialized command lines.
   clientConfigs = lib.mapAttrs (
     _: ws:
     let
       inherit (ws) home;
     in
     {
-      aerc = home.home.file."${home.xdg.configHome}/aerc/aerc.conf".source;
-      accounts = home.home.file."${home.xdg.configHome}/aerc/accounts.conf".source;
-      noctalia = home.xdg.configFile."noctalia/config.toml".source;
+      aerc = home.xdg.config.files."aerc/aerc.conf".source;
+      accounts = home.xdg.config.files."aerc/accounts.conf".source;
+      noctalia = home.xdg.config.files."noctalia/config.toml".source;
       opener = lib.getExe ws.opener;
-      openerPath = "${home.home.profileDirectory}/bin/aerc-open-mail";
+      openerPath = "/etc/profiles/per-user/${home.user}/bin/aerc-open-mail";
     }
   ) workstations;
   noctalia = lib.getExe workstation.home.programs.noctalia.package;
@@ -220,6 +212,18 @@ in
           ];
         }
         ''
+          for accounts_file in ${
+            lib.escapeShellArgs (
+              map (ws: "${ws.home.xdg.config.files."aerc/accounts.conf".source}") (
+                builtins.attrValues workstations
+              )
+            )
+          }; do
+            if grep -Eq 'app_|API_|fmu1-' "$accounts_file"; then
+              echo "plaintext credential leaked into aerc/accounts.conf: $accounts_file" >&2
+              exit 1
+            fi
+          done
           mail_setup=${lib.escapeShellArg (lib.getExe workstation.setup)}
           for bad_args in "--bogus-flag" "--notify-only --mail-only" "--rekey --force"; do
             if "$mail_setup" $bad_args >/dev/null 2>&1; then
@@ -481,7 +485,7 @@ in
           python3 ${./test-aerc-open-mail.py} \
             ${lib.getExe workstation.opener} \
             ${pkgs.runtimeShell} \
-            ${lib.getExe workstation.home.programs.aerc.package}
+            ${lib.getExe workstation.aerc}
 
           touch "$out"
         '';

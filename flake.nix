@@ -55,10 +55,6 @@
       url = "github:NixOS/nixos-hardware";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    niri-nix = {
-      url = "git+https://codeberg.org/BANanaD3V/niri-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     niri-float-ctl = {
       url = "github:jungbl33/niri-float-ctl";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -81,10 +77,6 @@
       url = "github:jungbl33/noctalia-jmap-mail-notifier";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    stylix = {
-      url = "github:nix-community/stylix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     zen-browser = {
       url = "github:youwen5/zen-browser-flake";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -105,13 +97,11 @@
       hjem,
       nix-index-database,
       nixos-hardware,
-      niri-nix,
       niri-float-ctl,
       noctalia,
       luciole,
       noctalia-greeter,
       noctalia-jmap-mail-notifier,
-      stylix,
       zen-browser,
       ardia,
       ...
@@ -137,7 +127,7 @@
         ];
       };
 
-      niriPackage = niri-nix.packages.${system}.niri-unstable;
+      niriPackage = pkgs.niri;
       # Consume System76's released exception data through the existing
       # Nixpkgs pin. This builds only the conversion, never COSMIC itself.
       niriWindowRules = import ./roles/jungblee-workstation/window-rules {
@@ -156,16 +146,13 @@
             niriWindowRules
             t3CodePackage
             ;
-          niriNixosModule = niri-nix.nixosModules.default;
-          niriHomeModule = niri-nix.homeModules.default;
           niriFloatCtlPackage = niri-float-ctl.packages.${system}.default;
           noctaliaGreeterModule = noctalia-greeter.nixosModules.default;
-          noctaliaHomeModule = noctalia.homeModules.default;
+          noctaliaHjemModule = noctalia.hjemModules.default;
           noctaliaPackage = noctalia.packages.${system}.default;
           jmapMailPluginSource = noctalia-jmap-mail-notifier.outPath;
           luciolePackage = luciole.packages.${system}.default;
-          lucioleHomeModule = luciole.homeModules.default;
-          stylixHomeModule = stylix.homeModules.stylix;
+          lucioleHjemModule = luciole.hjemModules.default;
           zenPackage = zen-browser.packages.${system}.default;
           agenixNixosModule = agenix.nixosModules.default;
           ardiaPackage = ardia.packages.${system}.default;
@@ -203,9 +190,9 @@
             // {
               inherit jungbleeWorkstationRole;
               hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
-              homeManagerModule = home-manager.nixosModules.home-manager;
+              hjemModule = hjem.nixosModules.default;
               agenixNixosModule = agenix.nixosModules.default;
-              nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
+              nixIndexDatabaseNixosModule = nix-index-database.nixosModules.default;
             }
           ))
         ];
@@ -225,9 +212,9 @@
                 nixos-hardware.nixosModules.common-pc-laptop
                 nixos-hardware.nixosModules.common-pc-ssd
               ];
-              homeManagerModule = home-manager.nixosModules.home-manager;
+              hjemModule = hjem.nixosModules.default;
               agenixNixosModule = agenix.nixosModules.default;
-              nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
+              nixIndexDatabaseNixosModule = nix-index-database.nixosModules.default;
             }
           ))
         ];
@@ -245,9 +232,9 @@
                 nixos-hardware.nixosModules.common-gpu-nvidia-nonprime
                 nixos-hardware.nixosModules.common-pc-ssd
               ];
-              homeManagerModule = home-manager.nixosModules.home-manager;
+              hjemModule = hjem.nixosModules.default;
               agenixNixosModule = agenix.nixosModules.default;
-              nixIndexDatabaseHomeModule = nix-index-database.homeModules.default;
+              nixIndexDatabaseNixosModule = nix-index-database.nixosModules.default;
             }
           ))
         ];

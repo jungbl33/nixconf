@@ -43,16 +43,9 @@ let
       caddyExtraGroups = cfg.users.users.caddy.extraGroups or [ ];
       caddySupGroups = caddyUnit.serviceConfig.SupplementaryGroups or [ ];
       authUnit = cfg.systemd.services.tailscale-nginx-auth or { };
-      studyBoardUnit =
-        if (cfg ? hjem) && (cfg.hjem.users ? jungblee) then
-          cfg.hjem.users.jungblee.systemd.services.study-board or null
-        else
-          cfg.home-manager.users.jungblee.systemd.user.services.study-board or null;
+      studyBoardUnit = cfg.hjem.users.jungblee.systemd.services.study-board or null;
       studyBoardEnvFile =
-        if studyBoardUnit == null then
-          null
-        else
-          studyBoardUnit.serviceConfig.EnvironmentFile or studyBoardUnit.Service.EnvironmentFile or null;
+        if studyBoardUnit == null then null else studyBoardUnit.serviceConfig.EnvironmentFile or null;
       expectedRootUpstreams = lib.optional (name == "orion") "127.0.0.1:3746";
       expectedT3Port = if name == "orion" then 39773 else 3773;
       expectedBoardUpstream = if hasStudyBoard then "127.0.0.1:7310" else "";

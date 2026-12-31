@@ -1,29 +1,26 @@
-{ luciolePackage, niriPackage }:
+{
+  appearance,
+  luciolePackage,
+  niriPackage,
+}:
 { lib, pkgs, ... }:
 {
   programs.niri = {
     enable = true;
     package = niriPackage;
-  };
-
-  # niri-nix replaces the NixOS module, including its switch-time session
-  # protection. Keep the running compositor and its imported PATH intact.
-  systemd.user.services.niri = {
-    restartIfChanged = false;
-    enableDefaultPath = false;
+    useNautilus = false;
   };
 
   networking.networkmanager.enable = true;
   # Restart NetworkManager in one step instead of stopping it before activation.
   systemd.services.NetworkManager.stopIfChanged = false;
 
-  # niri-nix owns portal activation and the GNOME/GTK backends. This concrete
-  # session owns the complete routing policy and registers Luciole for
-  # FileChooser with GTK fallback.
-  programs.niri.useNautilus = false;
+  # NixOS's programs.niri enables portal activation and the GNOME/GTK backends.
+  # This concrete session owns the complete routing policy and registers Luciole
+  # for FileChooser with GTK fallback.
   xdg.portal = {
     extraPortals = [ luciolePackage ];
-    config.niri = {
+    config.niri = lib.mkForce {
       default = [
         "gnome"
         "gtk"
@@ -41,7 +38,31 @@
     };
   };
 
-  # Ghostty itself is private to the paired graphical Home configuration.
+  # System-wide non-locking dconf defaults supply cursor, font, and icon theme
+  # for GTK/Wayland apps across all interactive workstation accounts while
+  # leaving color-scheme and gtk-theme free for Noctalia at runtime.
+  programs.dconf = {
+    enable = true;
+    profiles.user.databases = [
+      {
+        settings."org/gnome/desktop/interface" = {
+          cursor-size = lib.gvariant.mkInt32 appearance.cursor.size;
+          cursor-theme = appearance.cursor.name;
+          font-name = "${appearance.fonts.sansSerif} ${toString appearance.fonts.applicationSize}";
+          icon-theme = appearance.icons.light;
+        };
+      }
+    ];
+  };
+
+  # Install Qt5/Qt6 qtct platformtheme plugins and wire QT_PLUGIN_PATH system-wide
+  # for all workstation users; Fusion is built into Qt without a style package.
+  qt = {
+    enable = true;
+    platformTheme = "qt5ct";
+  };
+
+  # Ghostty itself is private to the paired graphical Hjem configuration.
   xdg.terminal-exec = {
     enable = true;
     package = pkgs.xdg-terminal-exec;
@@ -112,10 +133,19 @@
   systemd.settings.Manager.DefaultTimeoutStopSec = lib.mkDefault "15s";
   systemd.user.settings.Manager.DefaultTimeoutStopSec = lib.mkDefault "15s";
 
-  fonts.packages = with pkgs; [
-    sarasa-gothic
-    nerd-fonts.symbols-only
-  ];
+  fonts = {
+    packages = with pkgs; [
+      sarasa-gothic
+      noto-fonts-color-emoji
+      nerd-fonts.symbols-only
+    ];
+    fontconfig.defaultFonts = {
+      monospace = [ appearance.fonts.monospace ];
+      sansSerif = [ appearance.fonts.sansSerif ];
+      serif = [ appearance.fonts.sansSerif ];
+      emoji = [ appearance.fonts.emoji ];
+    };
+  };
 
   # Remap Caps Lock to Left Ctrl at the evdev layer via keyd so Niri, Ghostty,
   # fcitx5, Noctalia Greeter, and Linux TTYs all see a standard Left Ctrl key.
@@ -131,6 +161,10 @@
   };
 
   environment.systemPackages = with pkgs; [
+    # Cursor, icon, and GTK3 base themes available across greeter and all users.
+    adw-gtk3
+    maplestory-cursor
+    whitesur-icon-theme
     # Niri discovers this helper on demand for X11 applications.
     xwayland-satellite
   ];

@@ -31,9 +31,9 @@ let
     text = builtins.readFile ../home/grimoire-build.sh;
   };
 
-  zedBaseSettings = (pkgs.formats.json { }).generate "zed-base-settings.json" (
-    import ../home/apps/zed/base-settings.nix
-  );
+  zedBaseSettings =
+    (pkgs.formats.json { }).generate "zed-base-settings.json"
+      config.programs.zed-sync.settings;
 
   # Reconcile Zed's mutable JSONC settings.json while preserving local
   # overrides (such as Zed Remote experiments or editor-managed keys).
@@ -164,60 +164,79 @@ in
 {
   imports = [ ./base.nix ];
 
-  packages = [
-    pkgs.gh
-    # Jujutsu invokes the Watchman CLI for large working-copy snapshots.
-    pkgs.watchman
-    grimoireBuild
-    hostSetupGh
-  ];
-
-  files = {
-    ".claude/CLAUDE.md".source = ../home/agent-reply-policy.md;
-    ".codex/AGENTS.md".source = ../home/agent-reply-policy.md;
-    ".gemini/AGENTS.md".source = ../home/agent-reply-policy.md;
-
-    ".ssh/config".text = ''
-      Host grimoire
-        HostName grimoire.tail6e4506.ts.net
-        User jungblee
-        ForwardAgent no
-        ConnectTimeout 10
-        ServerAliveInterval 15
-        ServerAliveCountMax 3
-    '';
-
-    ".ssh/rc".text = ''
-      if [ -n "$SSH_AUTH_SOCK" ] && [ -S "$SSH_AUTH_SOCK" ]; then
-        umask 077
-        ln -sfn -- "$SSH_AUTH_SOCK" "${stableAgentSocket}"
-      fi
-    '';
-
-    # Order 500 stays after base.nix's interactive/env guard (200) and before
-    # its exec-to-Nushell trampoline (900).
-    ".bashrc".text = lib.mkOrder 500 ''
-      # A local graphical agent must remain untouched. Remote shells follow the
-      # forwarded agent from the most recent SSH login instead.
-      if [[ -n "''${SSH_CONNECTION-}" && -S "''${SSH_AUTH_SOCK-}" && -S "${stableAgentSocket}" ]]; then
-        export SSH_AUTH_SOCK="${stableAgentSocket}"
-      fi
-    '';
+  options.programs.zed-sync = {
+    enable = lib.mkEnableOption "Reconciling declarative Zed settings into mutable settings.json" // {
+      default = true;
+    };
+    settings = lib.mkOption {
+      type = (pkgs.formats.json { }).type;
+      default = { };
+      description = "Declarative Zed settings merged into ~/.config/zed/settings.json.";
+    };
   };
 
-  xdg.config.files = {
-    "jj/conf.d/10-identity.toml".source = ../home/apps/jj-identity.toml;
-    "jj/conf.d/20-signing.toml".source = ../home/apps/jj-signing.toml;
-  };
+  config = {
+    programs.zed-sync.settings = import ../home/apps/zed/base-settings.nix;
 
-  systemd.services.zed-settings-sync = {
-    description = "Reconcile declarative Zed base settings into mutable settings.json";
-    wantedBy = [ "default.target" ];
-    restartTriggers = [ zedBaseSettings ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStart = lib.getExe zedSettingsSync;
+    packages = [
+      pkgs.gh
+      # Jujutsu invokes the Watchman CLI for large working-copy snapshots.
+      pkgs.watchman
+      grimoireBuild
+      hostSetupGh
+    ];
+
+    files = {
+      ".claude/CLAUDE.md".source = ../home/agent-reply-policy.md;
+      ".codex/AGENTS.md".source = ../home/agent-reply-policy.md;
+      ".gemini/AGENTS.md".source = ../home/agent-reply-policy.md;
+
+      ".ssh/config".text = lib.mkOrder 200 ''
+        Host grimoire
+          HostName grimoire.tail6e4506.ts.net
+          User jungblee
+          ForwardAgent no
+          ConnectTimeout 10
+          ServerAliveInterval 15
+          ServerAliveCountMax 3
+      '';
+
+      ".ssh/rc".text = ''
+        if [ -n "$SSH_AUTH_SOCK" ] && [ -S "$SSH_AUTH_SOCK" ]; then
+          umask 077
+          ln -sfn -- "$SSH_AUTH_SOCK" "${stableAgentSocket}"
+        fi
+      '';
+
+      # Order 500 stays after base.nix's interactive/env guard (200) and before
+      # its exec-to-Nushell trampoline (900).
+      ".bashrc".text = lib.mkOrder 500 ''
+        # A local graphical agent must remain untouched. Remote shells follow the
+        # forwarded agent from the most recent SSH login instead.
+        if [[ -n "''${SSH_CONNECTION-}" && -S "''${SSH_AUTH_SOCK-}" && -S "${stableAgentSocket}" ]]; then
+          export SSH_AUTH_SOCK="${stableAgentSocket}"
+        fi
+      '';
+    };
+
+    xdg.config.files = {
+      "jj/conf.d/10-identity.toml".source = ../home/apps/jj-identity.toml;
+      "jj/conf.d/20-signing.toml".source = ../home/apps/jj-signing.toml;
+    };
+
+    # Reconciles on user-manager start and whenever declared Zed settings
+    # change (restartTriggers). Under lingering user managers, run
+    # `systemctl --user restart zed-settings-sync` to reassert unchanged keys
+    # immediately after manual edits.
+    systemd.services.zed-settings-sync = lib.mkIf config.programs.zed-sync.enable {
+      description = "Reconcile declarative Zed base settings into mutable settings.json";
+      wantedBy = [ "default.target" ];
+      restartTriggers = [ zedBaseSettings ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = lib.getExe zedSettingsSync;
+      };
     };
   };
 }

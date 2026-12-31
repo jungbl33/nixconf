@@ -50,9 +50,9 @@ in
         lock_before_suspend = true;
       };
       wallpaper = {
-        directory = "${config.home.homeDirectory}/Pictures/Wallpapers";
-        directory_dark = "${config.home.homeDirectory}/Pictures/Wallpapers/dark";
-        directory_light = "${config.home.homeDirectory}/Pictures/Wallpapers/light";
+        directory = "${config.directory}/Pictures/Wallpapers";
+        directory_dark = "${config.directory}/Pictures/Wallpapers/dark";
+        directory_light = "${config.directory}/Pictures/Wallpapers/light";
       };
       idle = {
         pre_action_fade_seconds = 2.0;
@@ -79,12 +79,10 @@ in
   # Keep Noctalia shell startup explicit; theme maintenance registers its worker
   # in `./theme/default.nix`, and Niri owns compositor-helper startup (`niriusd`)
   # in `./niri.nix`.
-  wayland.windowManager.niri.settings = {
-    spawn-at-startup = [
-      [ noctalia ]
-    ];
-  };
+  programs.niri.spawnAtStartup = [
+    [ noctalia ]
+  ];
 
   # App-managed settings.toml remains a later, mutable per-host layer.
-  xdg.configFile."noctalia/10-shared-ui.toml".source = ./noctalia/10-shared-ui.toml;
+  xdg.config.files."noctalia/10-shared-ui.toml".source = ./noctalia/10-shared-ui.toml;
 }

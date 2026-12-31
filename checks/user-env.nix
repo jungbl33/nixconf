@@ -1,35 +1,23 @@
-# Read-only projection over a host's jungblee user environment while hosts
-# transition from Home Manager to Hjem.
+# Read-only projection over a NixOS host's Hjem jungblee user environment.
 { lib }:
 host:
 let
-  cfg = host.config;
-  isHjem = (cfg ? hjem) && (cfg.hjem.users ? jungblee) && cfg.hjem.users.jungblee.enable;
-  user = if isHjem then cfg.hjem.users.jungblee else cfg.home-manager.users.jungblee;
-  homeDirectory = if isHjem then user.directory else user.home.homeDirectory;
-  xdgConfigDir = if isHjem then user.xdg.config.directory else user.xdg.configHome;
-  xdgStateDir = if isHjem then user.xdg.state.directory else user.xdg.stateHome;
-  packages = if isHjem then user.packages else user.home.packages;
-  nushellPackage =
-    if isHjem then
-      lib.findFirst (
-        p: (lib.getName p) == "nushell"
-      ) (throw "Missing nushell package in Hjem user") packages
-    else
-      user.programs.nushell.package;
-  direnvPackage =
-    if isHjem then
-      lib.findFirst (
-        p: (lib.getName p) == "direnv"
-      ) (throw "Missing direnv package in Hjem user") packages
-    else
-      user.programs.direnv.package;
+  user = host.config.hjem.users.jungblee;
+  homeDirectory = user.directory;
+  xdgConfigDir = user.xdg.config.directory;
+  xdgStateDir = user.xdg.state.directory;
+  packages = user.packages;
+  nushellPackage = lib.findFirst (
+    p: (lib.getName p) == "nushell"
+  ) (throw "Missing nushell package in Hjem user") packages;
+  direnvPackage = lib.findFirst (
+    p: (lib.getName p) == "direnv"
+  ) (throw "Missing direnv package in Hjem user") packages;
 in
 {
   inherit
     direnvPackage
     homeDirectory
-    isHjem
     nushellPackage
     packages
     user
@@ -37,32 +25,23 @@ in
     xdgStateDir
     ;
 
-  sessionVariables = if isHjem then user.environment.sessionVariables else user.home.sessionVariables;
+  isHjem = true;
 
-  file = path: if isHjem then user.files.${path} or null else user.home.file.${path} or null;
+  sessionVariables = user.environment.sessionVariables;
 
-  xdgConfigFile =
-    path: if isHjem then user.xdg.config.files.${path} or null else user.xdg.configFile.${path} or null;
+  file = path: user.files.${path} or null;
 
-  xdgStateFile =
-    path:
-    if isHjem then
-      user.xdg.state.files.${path} or null
-    else
-      user.home.file.".local/state/${path}" or null;
+  xdgConfigFile = path: user.xdg.config.files.${path} or null;
 
-  xdgConfigFiles = if isHjem then user.xdg.config.files else user.xdg.configFile;
+  xdgStateFile = path: user.xdg.state.files.${path} or null;
 
-  # Relative path beneath $HOME for a managed file entry across both backends.
-  relTarget = file: if isHjem then lib.removePrefix "${homeDirectory}/" file.target else file.target;
+  xdgConfigFiles = user.xdg.config.files;
 
-  nuConfigSource =
-    if isHjem then
-      user.xdg.config.files."nushell/config.nu".source
-    else
-      user.home.file."${user.programs.nushell.configDir}/config.nu".source;
+  relTarget = file: lib.removePrefix "${homeDirectory}/" file.target;
 
-  bashrcSource = (if isHjem then user.files.".bashrc" else user.home.file.".bashrc").source;
+  nuConfigSource = user.xdg.config.files."nushell/config.nu".source;
 
-  sshRcSource = (if isHjem then user.files.".ssh/rc" else user.home.file.".ssh/rc").source;
+  bashrcSource = user.files.".bashrc".source;
+
+  sshRcSource = user.files.".ssh/rc".source;
 }

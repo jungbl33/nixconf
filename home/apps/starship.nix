@@ -8,7 +8,7 @@ let
   promptPolicy = import ../prompt-policy.nix {
     inherit lib pkgs;
   };
-  noctaliaStateDirectory = "${config.xdg.stateHome}/noctalia";
+  noctaliaStateDirectory = "${config.xdg.state.directory}/noctalia";
   # Noctalia 5.4 moved Starship out of its built-in templates. Keep the palette
   # with our prompt document; Noctalia still supplies and renders its colors.
   starshipTemplate = (pkgs.formats.toml { }).generate "noctalia-starship-template.toml" (
@@ -61,7 +61,10 @@ let
   ];
 in
 {
-  programs.starship.configPath = starshipStatePath;
+  # Noctalia owns the complete dynamic Starship document on workstations.
+  xdg.config.files."starship.toml".enable = lib.mkForce false;
+  environment.sessionVariables.STARSHIP_CONFIG = lib.mkForce starshipStatePath;
+
   programs.noctalia.settings.theme.templates.user.nix_starship = {
     enabled = true;
     input_path = toString starshipTemplate;

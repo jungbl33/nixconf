@@ -44,31 +44,10 @@ let
         /wm-class:ritchie-rdp
     '';
   };
-in
-{
-  programs.ssh = {
-    enable = true;
-    enableDefaultConfig = false;
 
-    settings.orion = {
-      HostName = "91.200.242.43";
-      User = "jungblee";
-      ForwardAgent = true;
-    };
-
-    settings.vega = {
-      HostName = "vega";
-      User = "jungblee";
-    };
-  };
-
-  home.packages = [
-    ritchieFreerdp
-    ritchieRdp
-  ];
-
-  xdg.desktopEntries.ritchie-rdp = {
-    name = "Ritchie Remote Desktop";
+  ritchieRdpDesktop = pkgs.makeDesktopItem {
+    name = "ritchie-rdp";
+    desktopName = "Ritchie Remote Desktop";
     genericName = "Remote Desktop";
     comment = "Control Ritchie privately over Tailscale";
     exec = lib.getExe ritchieRdp;
@@ -79,9 +58,31 @@ in
       "Network"
       "RemoteAccess"
     ];
-    settings = {
-      Keywords = "RDP;Remote Desktop;Windows;Tailscale;Ritchie;";
-      StartupWMClass = "ritchie-rdp";
-    };
+    keywords = [
+      "RDP"
+      "Remote Desktop"
+      "Windows"
+      "Tailscale"
+      "Ritchie"
+    ];
+    startupWMClass = "ritchie-rdp";
   };
+in
+{
+  files.".ssh/config".text = lib.mkOrder 500 ''
+    Host orion
+      HostName 91.200.242.43
+      User jungblee
+      ForwardAgent yes
+
+    Host vega
+      HostName vega
+      User jungblee
+  '';
+
+  packages = [
+    ritchieFreerdp
+    ritchieRdp
+    ritchieRdpDesktop
+  ];
 }

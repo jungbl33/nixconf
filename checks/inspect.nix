@@ -93,13 +93,14 @@ let
   };
 in
 assert realView.hosts.torvalds.system.networking.hostName == "torvalds";
-assert realView.hosts.torvalds.home.programs.helix.enable;
+assert realView.hosts.torvalds.home.enable;
+assert realView.hosts.torvalds.home.programs.noctalia.enable;
 assert realView.hosts.orion.system.networking.hostName == "orion";
 assert realView.hosts.orion.home.enable;
 assert realView.hosts.orion.packages.home != { };
 assert
-  builtins.isList realView.hosts.torvalds.options.home.programs.helix.enable.definitionsWithLocations
-  && realView.hosts.torvalds.options.home.programs.helix.enable.definitionsWithLocations != [ ];
+  builtins.isList realView.hosts.torvalds.options.home.programs.noctalia.enable.definitionsWithLocations
+  && realView.hosts.torvalds.options.home.programs.noctalia.enable.definitionsWithLocations != [ ];
 assert
   builtins.attrNames view.hosts == [
     "empty-home"

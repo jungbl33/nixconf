@@ -18,7 +18,7 @@ let
     expected: packages:
     expected != null && lib.any (candidate: (candidate.outPath or null) == expected.outPath) packages;
 
-  torvaldsHome = torvalds.config.home-manager.users.jungblee;
+  torvaldsHome = torvalds.config.hjem.users.jungblee;
   torvaldsLuciole = torvaldsHome.programs.luciole.package or null;
 
   failures = lib.concatLists (
@@ -26,7 +26,7 @@ let
       name: host:
       let
         sysCfg = host.config;
-        home = sysCfg.home-manager.users.jungblee;
+        home = sysCfg.hjem.users.jungblee;
         luciolePkg = home.programs.luciole.package or null;
         portal = sysCfg.xdg.portal.config.niri or { };
         wkMenu = home.programs.wlr-which-key.settings.menu or [ ];
@@ -37,7 +37,7 @@ let
         lucioleMenuCmd =
           if builtins.length lucioleEntries == 1 then (builtins.head lucioleEntries).cmd or null else null;
         template = home.programs.noctalia.settings.theme.templates.user.nix_luciole or { };
-        directoryApps = home.xdg.mimeApps.defaultApplications."inode/directory" or [ ];
+        directoryApps = home.xdg.mime-apps.default-applications."inode/directory" or [ ];
       in
       lib.optional (!(home.programs.luciole.enable or false)) "${name}:luciole-disabled"
       ++ lib.optional (luciolePkg == null) "${name}:luciole-package-missing"
@@ -60,13 +60,13 @@ let
       ++ lib.optional (
         !(
           (template.enabled or false)
-          && (template.output_path or null) == "${home.xdg.configHome}/luciole/colors.toml"
+          && (template.output_path or null) == "${home.xdg.config.directory}/luciole/colors.toml"
         )
       ) "${name}:luciole-noctalia-template-invalid"
     ) workstations
   );
 
-  validatedConfig = torvaldsHome.xdg.configFile."luciole/config.toml".source;
+  validatedConfig = torvaldsHome.xdg.config.files."luciole/config.toml".source;
 in
 {
   luciole-contract =

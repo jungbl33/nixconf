@@ -10,24 +10,26 @@
   ...
 }:
 let
+  cfg = config.programs.niri;
+  wkCfg = config.programs.wlr-which-key;
   noctaliaTemplateDirectory = "${config.programs.noctalia.package}/share/noctalia/assets/templates";
   # Stable user-profile paths keep wlr-which-key/config.yaml decoupled from
   # large desktop app closures (Electron, Zed, Zen, Aven) while staying
   # independent of ambient PATH.
-  profileBin = "${config.home.profileDirectory}/bin";
+  profileBin = "/etc/profiles/per-user/${config.user}/bin";
   aercOpenMail = "${profileBin}/aerc-open-mail";
   beeper = "${profileBin}/${pkgs.beeper.meta.mainProgram}";
   brightnessctl = lib.getExe pkgs.brightnessctl;
-  ghostty = lib.getExe config.programs.ghostty.package;
-  ghosttyProfile = "${profileBin}/${config.programs.ghostty.package.meta.mainProgram}";
+  ghostty = lib.getExe pkgs.ghostty;
+  ghosttyProfile = "${profileBin}/${pkgs.ghostty.meta.mainProgram}";
   luciole = lib.getExe config.programs.luciole.package;
-  obsidian = "${profileBin}/${config.programs.obsidian.package.meta.mainProgram}";
-  zeditor = "${profileBin}/${config.programs.zed-editor.package.meta.mainProgram}";
+  obsidian = "${profileBin}/${pkgs.obsidian.meta.mainProgram}";
+  zeditor = "${profileBin}/${pkgs.zed-editor.meta.mainProgram}";
   niriusPackage = pkgs.nirius.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./nirius-scratchpad-id-and-hide.patch ];
   });
   niriusd = lib.getExe' niriusPackage "niriusd";
-  niriBin = lib.getExe niriPackage;
+  niriBin = lib.getExe cfg.package;
   # Carry the v3 PiP/float/active-window work locally while testing in megamerge
   # before pushing exp/pip-hide to the public niri-float-ctl repository.
   niriFloatCtlPatched = niriFloatCtlPackage.overrideAttrs (old: {
@@ -37,6 +39,7 @@ let
   noctalia = lib.getExe config.programs.noctalia.package;
   playerctl = lib.getExe pkgs.playerctl;
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
+
   pushToTalk = pkgs.writeShellApplication {
     name = "niri-push-to-talk";
     runtimeInputs = [
@@ -576,473 +579,546 @@ let
     // lib.optionalAttrs (entry ? label) { label = escapePango entry.label; }
     // lib.optionalAttrs (entry ? submenu) { submenu = map renderEntry entry.submenu; };
 
+  kdlStr = s: builtins.toJSON s;
+  kdlArgs = args: lib.concatStringsSep " " (map kdlStr args);
+
+  spawnAtStartupKdl = lib.concatMapStringsSep "\n" (
+    argv: "spawn-at-startup ${kdlArgs argv}"
+  ) cfg.spawnAtStartup;
+
+  environmentKdl = lib.concatStringsSep "\n" (
+    lib.mapAttrsToList (name: value: "    ${name} ${kdlStr value}") cfg.environment
+  );
+
+  presetColumnWidthsKdl = lib.concatMapStringsSep "\n" (
+    w: "        proportion ${toString w.proportion}"
+  ) widthPresets;
+
   # Media keys stay usable on the lock screen, in a menu, and while a remote
   # desktop client inhibits shortcuts.
-  mediaKey = repeat: command: {
-    _props = {
-      inherit repeat;
-      allow-when-locked = true;
-      allow-inhibiting = false;
-      hotkey-overlay-title = null;
-    };
-    spawn = command;
-  };
-  withTitle =
-    title: action:
-    {
-      _props.hotkey-overlay-title = if title == null then null else escapePango title;
-    }
-    // action;
-  once =
-    title: action:
-    {
-      _props = {
-        repeat = false;
-        hotkey-overlay-title = escapePango title;
-      };
-    }
-    // action;
-in
-{
-  home.packages = [
-    niriFloatCtlPatched
-    niriusPackage
-    whichKey
-    whichKeyCapture
-  ];
+  mediaBind =
+    key: repeat: argv:
+    "    ${key} allow-inhibiting=false allow-when-locked=true hotkey-overlay-title=null repeat=${lib.boolToString repeat} { spawn ${kdlArgs argv}; }";
 
-  wayland.windowManager.niri = {
-    enable = true;
-    package = niriPackage;
-
-    settings = {
-      spawn-at-startup = [ [ niriusd ] ];
-      cursor = {
-        xcursor-theme = appearance.cursor.name;
-        xcursor-size = appearance.cursor.size;
-      };
-
-      # The palette file is rendered after startup and remains watched.
-      include = [
-        { _args = [ "${niriWindowRules}/rules.kdl" ]; }
+  directionBindsKdl =
+    lib.concatMapStringsSep "\n"
+      (d: ''
+        Mod+${d.arrow} hotkey-overlay-title=${kdlStr (escapePango "${d.focusTitle} (or ${d.letter})")} { ${d.focus}; }
+        Mod+${d.letter} hotkey-overlay-title=null { ${d.focus}; }
+        Mod+Shift+${d.arrow} hotkey-overlay-title=${kdlStr (escapePango "${d.moveTitle} (or ${d.letter})")} { ${d.move}; }
+        Mod+Shift+${d.letter} hotkey-overlay-title=null { ${d.move}; }'')
+      [
         {
-          _args = [ "noctalia.kdl" ];
-          _props.optional = true;
+          arrow = "Left";
+          letter = "H";
+          focus = "focus-column-or-monitor-left";
+          focusTitle = "Focus left";
+          move = "move-column-left-or-to-monitor-left";
+          moveTitle = "Move column left";
+        }
+        {
+          arrow = "Right";
+          letter = "L";
+          focus = "focus-column-or-monitor-right";
+          focusTitle = "Focus right";
+          move = "move-column-right-or-to-monitor-right";
+          moveTitle = "Move column right";
+        }
+        {
+          arrow = "Up";
+          letter = "K";
+          focus = "focus-window-or-workspace-up";
+          focusTitle = "Focus up";
+          move = "move-window-up-or-to-workspace-up";
+          moveTitle = "Move window up";
+        }
+        {
+          arrow = "Down";
+          letter = "J";
+          focus = "focus-window-or-workspace-down";
+          focusTitle = "Focus down";
+          move = "move-window-down-or-to-workspace-down";
+          moveTitle = "Move window down";
         }
       ];
 
+  workspaceBindsKdl = lib.concatMapStringsSep "\n" (
+    index:
+    let
+      focusTitle = if index == 1 then kdlStr "Go to workspace 1–9" else "null";
+      moveTitle = if index == 1 then kdlStr "Move window to workspace 1–9" else "null";
+    in
+    ''
+      Mod+${toString index} hotkey-overlay-title=${focusTitle} { focus-workspace ${toString index}; }
+      Mod+Shift+${toString index} hotkey-overlay-title=${moveTitle} { move-window-to-workspace ${toString index}; }''
+  ) (lib.range 1 9);
+
+  branchBindsKdl = lib.concatMapStringsSep "\n" (
+    branch:
+    "Mod+${lib.toUpper branch.key} hotkey-overlay-title=${kdlStr (escapePango "${branch.desc} menu")} repeat=false { spawn ${
+      kdlArgs [
+        (lib.getExe whichKey)
+        "-k"
+        branch.key
+      ]
+    }; }"
+  ) branches;
+
+  rawNiriConfig = pkgs.writeText "niri-config-raw.kdl" ''
+    // Generated by nixconf (validated at build time with `niri validate -c`).
+    ${spawnAtStartupKdl}
+
+    cursor {
+        xcursor-theme ${kdlStr appearance.cursor.name}
+        xcursor-size ${toString appearance.cursor.size}
+    }
+
+    // The palette file is rendered after startup and remains watched.
+    include ${kdlStr "${niriWindowRules}/rules.kdl"}
+    include optional=true "noctalia.kdl"
+
+    environment {
+    ${environmentKdl}
+    }
+
+    output "eDP-1" {
+        scale 1
+    }
+
+    input {
+        // `kr(kr104)` is a US-compatible Korean layout with physical right
+        // Alt as the dedicated Hangul key (and right Ctrl as Hanja).
+        keyboard {
+            xkb {
+                layout "kr"
+                variant "kr104"
+            }
+        }
+        mouse {
+            accel-profile "flat"
+        }
+        touchpad {
+            tap
+            natural-scroll
+        }
+        trackpoint {
+            accel-profile "flat"
+        }
+    }
+
+    prefer-no-csd
+
+    hotkey-overlay {
+        skip-at-startup
+    }
+
+    layout {
+        default-column-width {
+            proportion ${toString defaultColumnWidth.proportion}
+        }
+        gaps 20
+
+        preset-column-widths {
+    ${presetColumnWidthsKdl}
+        }
+        preset-window-heights {
+            proportion 0.33333
+            proportion 0.5
+            proportion 0.66667
+            proportion 1.0
+        }
+
+        focus-ring {
+            on
+            width 3
+        }
+
+        border {
+            off
+        }
+
+        shadow {
+            on
+            // Match the quiet UI window cast (0 18px 40px rgb(0 0 0 / 0.30));
+            // Niri scales inactive windows to 75% of color and leaves
+            // draw-behind-window off so translucent blurred windows stay clear.
+            softness 40
+            spread 0
+            offset x=0 y=18
+            color "#0000004d"
+        }
+
+        always-center-single-column
+        center-focused-column "on-overflow"
+        // Keep Mod+1 on the first real workspace.
+        empty-workspace-above-first false
+        background-color "transparent"
+
+        tab-indicator {
+            hide-when-single-tab
+            length total-proportion=1.0
+            gaps-between-tabs 8.0
+            corner-radius 16.0
+            position "left"
+            width 8.0
+        }
+    }
+
+    // Critically damped and quick, so repeated moves settle without wobbling.
+    animations {
+        window-movement {
+            spring damping-ratio=1.0 stiffness=1000 epsilon=0.0001
+        }
+    }
+
+    window-rule {
+        match
+        geometry-corner-radius 12
+        clip-to-geometry true
+        // CSD clients can otherwise get a solid focus-ring rectangle behind
+        // their transparent content, hiding the wallpaper and tinting colors.
+        draw-border-with-background false
+        background-effect {
+            blur true
+        }
+        popups {
+            background-effect {
+                blur true
+            }
+        }
+        opacity 0.86
+    }
+
+    window-rule {
+        // Keep the workspace's active window steady while a launcher has focus.
+        match is-active=true
+        opacity 0.94
+    }
+
+    window-rule {
+        match is-floating=true
+        opacity 0.92
+    }
+
+    window-rule {
+        match is-active=true is-floating=true
+        opacity 0.96
+    }
+
+    window-rule {
+        // PiP opens compact in the bottom-right corner without stealing focus
+        // and remains readable while another window has focus. Keep this after
+        // the appearance rules so they cannot fade the video.
+        match app-id="(firefox|zen)$" title="^(Picture-in-Picture|화면 속 화면)$"
+        open-floating true
+        open-focused false
+        default-floating-position x=20 y=20 relative-to="bottom-right"
+        default-column-width { proportion 0.25; }
+        default-window-height { proportion 0.25; }
+        opacity 1.0
+    }
+
+    ${cfg.extraWindowRules}
+
+    layer-rule {
+        // Noctalia supplies shaped blur regions through ext-background-effect.
+        // Forcing blur also covers its transparent fullscreen click shield.
+        exclude namespace="^noctalia($|-)"
+        background-effect {
+            blur true
+        }
+        popups {
+            background-effect {
+                blur true
+            }
+        }
+    }
+
+    layer-rule {
+        match namespace="^noctalia($|-)"
+        // Blur the actual scene below the shell, without replacing it with
+        // wallpaper. Leave blur unset to preserve the client-supplied regions.
+        background-effect {
+            xray false
+        }
+        popups {
+            background-effect {
+                xray false
+            }
+        }
+    }
+
+    layer-rule {
+        match namespace="^noctalia-backdrop$"
+        place-within-backdrop true
+    }
+
+    // An explicit list replaces the native MRU defaults, which would also
+    // claim Super+Tab.
+    recent-windows {
+        binds {
+            Alt+Tab { next-window; }
+            Alt+Shift+Tab { previous-window; }
+            Mod+grave { next-window filter="app-id"; }
+            Mod+Shift+grave { previous-window filter="app-id"; }
+        }
+    }
+
+    // Direct keys are for reflexes; everything else lives in the menus.
+    // Shift always takes the window along.
+    binds {
+        Mod {
+            release {
+                toggle-overview
+            }
+        }
+        Mod+Space hotkey-overlay-title="Application launcher" repeat=false {
+            spawn ${
+              kdlArgs [
+                noctalia
+                "msg"
+                "panel-toggle"
+                "launcher"
+              ]
+            }
+        }
+        Mod+Slash hotkey-overlay-title="All commands" repeat=false {
+            spawn ${kdlArgs [ (lib.getExe whichKey) ]}
+        }
+        Mod+Return hotkey-overlay-title="Terminal" repeat=false {
+            spawn ${
+              kdlArgs [
+                ghostty
+                "+new-window"
+              ]
+            }
+        }
+        Mod+Q hotkey-overlay-title="Close window" repeat=false { close-window; }
+        Mod+Z hotkey-overlay-title="Zoom column (maximize)" repeat=false { maximize-column; }
+        Mod+Escape hotkey-overlay-title="Lock the session" repeat=false {
+            spawn ${
+              kdlArgs [
+                noctalia
+                "msg"
+                "session"
+                "lock"
+              ]
+            }
+        }
+        Print hotkey-overlay-title="Screenshot" repeat=false { screenshot; }
+        Mod+Ctrl+Escape allow-inhibiting=false hotkey-overlay-title="Toggle application shortcut inhibition" repeat=false {
+            toggle-keyboard-shortcuts-inhibit
+        }
+        Mod+V allow-when-locked=true hotkey-overlay-title="Voice push-to-talk (hold)" repeat=false {
+            press {
+                spawn ${
+                  kdlArgs [
+                    (lib.getExe pushToTalk)
+                    "press"
+                  ]
+                }
+            }
+            release {
+                spawn ${
+                  kdlArgs [
+                    (lib.getExe pushToTalk)
+                    "release"
+                  ]
+                }
+            }
+        }
+
+        Mod+Page_Up hotkey-overlay-title="Workspace above" { focus-workspace-up; }
+        Mod+Page_Down hotkey-overlay-title="Workspace below" { focus-workspace-down; }
+        Mod+Tab hotkey-overlay-title="Previous workspace" repeat=false { focus-workspace-previous; }
+
+        // Without a cooldown one flick of the wheel crosses several workspaces.
+        Mod+WheelScrollDown cooldown-ms=150 hotkey-overlay-title="Scroll workspaces" { focus-workspace-down; }
+        Mod+WheelScrollUp cooldown-ms=150 hotkey-overlay-title=null { focus-workspace-up; }
+        Mod+Shift+WheelScrollDown cooldown-ms=100 hotkey-overlay-title="Scroll columns" { focus-column-right; }
+        Mod+Shift+WheelScrollUp cooldown-ms=100 hotkey-overlay-title=null { focus-column-left; }
+
+    ${mediaBind "XF86AudioRaiseVolume" true [
+      wpctl
+      "set-volume"
+      "@DEFAULT_AUDIO_SINK@"
+      "5%+"
+      "--limit"
+      "1.0"
+    ]}
+    ${mediaBind "XF86AudioLowerVolume" true [
+      wpctl
+      "set-volume"
+      "@DEFAULT_AUDIO_SINK@"
+      "5%-"
+    ]}
+    ${mediaBind "XF86AudioMute" false [
+      wpctl
+      "set-mute"
+      "@DEFAULT_AUDIO_SINK@"
+      "toggle"
+    ]}
+    ${mediaBind "XF86AudioMicMute" false [
+      wpctl
+      "set-mute"
+      "@DEFAULT_AUDIO_SOURCE@"
+      "toggle"
+    ]}
+    ${mediaBind "XF86MonBrightnessUp" true [
+      brightnessctl
+      "set"
+      "5%+"
+    ]}
+    ${mediaBind "XF86MonBrightnessDown" true [
+      brightnessctl
+      "set"
+      "5%-"
+    ]}
+    ${mediaBind "XF86AudioPlay" false [
+      playerctl
+      "play-pause"
+    ]}
+    ${mediaBind "XF86AudioNext" false [
+      playerctl
+      "next"
+    ]}
+    ${mediaBind "XF86AudioPrev" false [
+      playerctl
+      "previous"
+    ]}
+
+    ${directionBindsKdl}
+
+    ${workspaceBindsKdl}
+
+    ${branchBindsKdl}
+
+    ${cfg.extraBinds}
+    }
+  '';
+
+  validatedNiriConfig = pkgs.runCommand "niri-config.kdl" { } ''
+    ${niriBin} validate -c ${lib.escapeShellArg "${rawNiriConfig}"}
+    cp -- ${lib.escapeShellArg "${rawNiriConfig}"} "$out"
+  '';
+
+  yamlFormat = pkgs.formats.yaml { };
+  whichKeyConfig = yamlFormat.generate "wlr-which-key-config.yaml" wkCfg.settings;
+in
+{
+  options.programs = {
+    niri = {
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = niriPackage;
+        description = "Niri package used to validate config.kdl and invoke `niri msg`.";
+      };
+      environment = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        description = "Session environment variables merged into Niri's single `environment {}` block.";
+      };
+      spawnAtStartup = lib.mkOption {
+        type = lib.types.listOf (lib.types.listOf lib.types.str);
+        default = [ ];
+        description = "Commands emitted as `spawn-at-startup` entries in config.kdl.";
+      };
+      extraBinds = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+        description = "Additional KDL bind definitions emitted inside Niri's single `binds {}` block.";
+      };
+      extraWindowRules = lib.mkOption {
+        type = lib.types.lines;
+        default = "";
+        description = "Additional KDL `window-rule {}` blocks emitted after the base rules.";
+      };
+    };
+
+    wlr-which-key = {
+      enable = lib.mkEnableOption "wlr-which-key menu" // {
+        default = true;
+      };
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = wlrWhichKeyPackage;
+        description = "Patched wlr-which-key package.";
+      };
+      settings = lib.mkOption {
+        type = yamlFormat.type;
+        default = { };
+        description = "YAML configuration written to ~/.config/wlr-which-key/config.yaml.";
+      };
+    };
+  };
+
+  config = {
+    packages = [
+      niriFloatCtlPatched
+      niriusPackage
+      pushToTalk
+      whichKey
+      whichKeyCapture
+    ]
+    ++ lib.optional wkCfg.enable wkCfg.package;
+
+    programs.niri = {
+      package = niriPackage;
+      spawnAtStartup = [ [ niriusd ] ];
       environment = {
-        STARSHIP_CONFIG = config.programs.starship.configPath;
+        STARSHIP_CONFIG = config.environment.sessionVariables.STARSHIP_CONFIG;
         NIXOS_OZONE_WL = "1";
         QT_QPA_PLATFORM = "wayland";
       };
-
-      output = {
-        _args = [ "eDP-1" ];
-        scale = 1;
-      };
-
-      input = {
-        # `kr(kr104)` is a US-compatible Korean layout with physical right
-        # Alt as the dedicated Hangul key (and right Ctrl as Hanja).
-        keyboard.xkb = {
-          layout = "kr";
-          variant = "kr104";
-        };
-        mouse.accel-profile = "flat";
-        touchpad.tap = [ ];
-        touchpad.natural-scroll = [ ];
-        trackpoint.accel-profile = "flat";
-      };
-
-      prefer-no-csd = true;
-      hotkey-overlay.skip-at-startup = [ ];
-
-      layout = {
-        default-column-width.proportion = defaultColumnWidth.proportion;
-        gaps = 20;
-
-        preset-column-widths._children = map (w: { inherit (w) proportion; }) widthPresets;
-        preset-window-heights._children = [
-          { proportion = 0.33333; }
-          { proportion = 0.5; }
-          { proportion = 0.66667; }
-          { proportion = 1.0; }
-        ];
-
-        focus-ring = {
-          on = [ ];
-          width = 3;
-        };
-
-        border.off = [ ];
-        shadow = {
-          on = [ ];
-          # Match the quiet UI window cast (0 18px 40px rgb(0 0 0 / 0.30));
-          # Niri scales inactive windows to 75% of color and leaves
-          # draw-behind-window off so translucent blurred windows stay clear.
-          softness = 40;
-          spread = 0;
-          offset._props = {
-            x = 0;
-            y = 18;
-          };
-          color = "#0000004d";
-        };
-        always-center-single-column = true;
-        center-focused-column = "on-overflow";
-        # Keep Mod+1 on the first real workspace.
-        empty-workspace-above-first = false;
-        background-color = "transparent";
-
-        tab-indicator = {
-          hide-when-single-tab = true;
-          length._props.total-proportion = 1.0;
-          gaps-between-tabs = 8.0;
-          corner-radius = 16.0;
-          position = "left";
-          width = 8.0;
-        };
-      };
-
-      # Critically damped and quick, so repeated moves settle without wobbling.
-      animations.window-movement.spring._props = {
-        damping-ratio = 1.0;
-        stiffness = 1000;
-        epsilon = 0.0001;
-      };
-
-      window-rule = [
-        {
-          match = [ ];
-          geometry-corner-radius = 12;
-          clip-to-geometry = true;
-          # CSD clients can otherwise get a solid focus-ring rectangle behind
-          # their transparent content, hiding the wallpaper and tinting colors.
-          draw-border-with-background = false;
-          background-effect.blur = true;
-          popups.background-effect.blur = true;
-          opacity = 0.86;
-        }
-        {
-          # Keep the workspace's active window steady while a launcher has focus.
-          match._props.is-active = true;
-          opacity = 0.94;
-        }
-        {
-          match._props.is-floating = true;
-          opacity = 0.92;
-        }
-        {
-          match._props = {
-            is-active = true;
-            is-floating = true;
-          };
-          opacity = 0.96;
-        }
-        {
-          # PiP opens compact in the bottom-right corner without stealing focus
-          # and remains readable while another window has focus. Keep this after
-          # the appearance rules so they cannot fade the video.
-          match._props = {
-            app-id = "(firefox|zen)$";
-            title = "^(Picture-in-Picture|화면 속 화면)$";
-          };
-          open-floating = true;
-          open-focused = false;
-          default-floating-position._props = {
-            x = 20;
-            y = 20;
-            relative-to = "bottom-right";
-          };
-          default-column-width.proportion = 0.25;
-          default-window-height.proportion = 0.25;
-          opacity = 1.0;
-        }
-      ];
-
-      layer-rule = [
-        {
-          # Noctalia supplies shaped blur regions through ext-background-effect.
-          # Forcing blur also covers its transparent fullscreen click shield.
-          exclude._props.namespace = "^noctalia($|-)";
-          background-effect.blur = true;
-          popups.background-effect.blur = true;
-        }
-        {
-          match._props.namespace = "^noctalia($|-)";
-          # Blur the actual scene below the shell, without replacing it with
-          # wallpaper. Leave blur unset to preserve the client-supplied regions.
-          background-effect.xray = false;
-          popups.background-effect.xray = false;
-        }
-        {
-          match._props.namespace = "^noctalia-backdrop$";
-          place-within-backdrop = true;
-        }
-      ];
-
-      # An explicit list replaces the native MRU defaults, which would also
-      # claim Super+Tab.
-      recent-windows.binds = {
-        "Alt+Tab".next-window = [ ];
-        "Alt+Shift+Tab".previous-window = [ ];
-        "Mod+grave".next-window._props.filter = "app-id";
-        "Mod+Shift+grave".previous-window._props.filter = "app-id";
-      };
-
-      # Direct keys are for reflexes; everything else lives in the menus.
-      # Shift always takes the window along.
-      binds = {
-        Mod.release.toggle-overview = [ ];
-        "Mod+Space" = once "Application launcher" {
-          spawn = [
-            noctalia
-            "msg"
-            "panel-toggle"
-            "launcher"
-          ];
-        };
-        "Mod+Slash" = once "All commands" { spawn = [ (lib.getExe whichKey) ]; };
-
-        "Mod+Return" = once "Terminal" {
-          spawn = [
-            ghostty
-            "+new-window"
-          ];
-        };
-        "Mod+Q" = once "Close window" { close-window = [ ]; };
-        "Mod+Z" = once "Zoom column (maximize)" { maximize-column = [ ]; };
-        "Mod+Escape" = once "Lock the session" {
-          spawn = [
-            noctalia
-            "msg"
-            "session"
-            "lock"
-          ];
-        };
-        Print = once "Screenshot" { screenshot = [ ]; };
-        "Mod+Ctrl+Escape" = {
-          _props = {
-            repeat = false;
-            allow-inhibiting = false;
-            hotkey-overlay-title = "Toggle application shortcut inhibition";
-          };
-          toggle-keyboard-shortcuts-inhibit = [ ];
-        };
-        "Mod+V" = {
-          _props = {
-            repeat = false;
-            "allow-when-locked" = true;
-            hotkey-overlay-title = "Voice push-to-talk (hold)";
-          };
-          press.spawn = [
-            (lib.getExe pushToTalk)
-            "press"
-          ];
-          release.spawn = [
-            (lib.getExe pushToTalk)
-            "release"
-          ];
-        };
-
-        "Mod+Page_Up" = withTitle "Workspace above" { focus-workspace-up = [ ]; };
-        "Mod+Page_Down" = withTitle "Workspace below" { focus-workspace-down = [ ]; };
-        "Mod+Tab" = once "Previous workspace" { focus-workspace-previous = [ ]; };
-
-        # Without a cooldown one flick of the wheel crosses several workspaces.
-        "Mod+WheelScrollDown" = {
-          _props = {
-            cooldown-ms = 150;
-            hotkey-overlay-title = "Scroll workspaces";
-          };
-          focus-workspace-down = [ ];
-        };
-        "Mod+WheelScrollUp" = {
-          _props = {
-            cooldown-ms = 150;
-            hotkey-overlay-title = null;
-          };
-          focus-workspace-up = [ ];
-        };
-        "Mod+Shift+WheelScrollDown" = {
-          _props = {
-            cooldown-ms = 100;
-            hotkey-overlay-title = "Scroll columns";
-          };
-          focus-column-right = [ ];
-        };
-        "Mod+Shift+WheelScrollUp" = {
-          _props = {
-            cooldown-ms = 100;
-            hotkey-overlay-title = null;
-          };
-          focus-column-left = [ ];
-        };
-
-        XF86AudioRaiseVolume = mediaKey true [
-          wpctl
-          "set-volume"
-          "@DEFAULT_AUDIO_SINK@"
-          "5%+"
-          "--limit"
-          "1.0"
-        ];
-        XF86AudioLowerVolume = mediaKey true [
-          wpctl
-          "set-volume"
-          "@DEFAULT_AUDIO_SINK@"
-          "5%-"
-        ];
-        XF86AudioMute = mediaKey false [
-          wpctl
-          "set-mute"
-          "@DEFAULT_AUDIO_SINK@"
-          "toggle"
-        ];
-        XF86AudioMicMute = mediaKey false [
-          wpctl
-          "set-mute"
-          "@DEFAULT_AUDIO_SOURCE@"
-          "toggle"
-        ];
-        XF86MonBrightnessUp = mediaKey true [
-          brightnessctl
-          "set"
-          "5%+"
-        ];
-        XF86MonBrightnessDown = mediaKey true [
-          brightnessctl
-          "set"
-          "5%-"
-        ];
-        XF86AudioPlay = mediaKey false [
-          playerctl
-          "play-pause"
-        ];
-        XF86AudioNext = mediaKey false [
-          playerctl
-          "next"
-        ];
-        XF86AudioPrev = mediaKey false [
-          playerctl
-          "previous"
-        ];
-      }
-      //
-        lib.concatMapAttrs
-          (_: direction: {
-            "Mod+${direction.arrow}" = withTitle "${direction.focusTitle} (or ${direction.letter})" {
-              ${direction.focus} = [ ];
-            };
-            "Mod+${direction.letter}" = withTitle null { ${direction.focus} = [ ]; };
-            "Mod+Shift+${direction.arrow}" = withTitle "${direction.moveTitle} (or ${direction.letter})" {
-              ${direction.move} = [ ];
-            };
-            "Mod+Shift+${direction.letter}" = withTitle null { ${direction.move} = [ ]; };
-          })
-          {
-            left = {
-              arrow = "Left";
-              letter = "H";
-              focus = "focus-column-or-monitor-left";
-              focusTitle = "Focus left";
-              move = "move-column-left-or-to-monitor-left";
-              moveTitle = "Move column left";
-            };
-            right = {
-              arrow = "Right";
-              letter = "L";
-              focus = "focus-column-or-monitor-right";
-              focusTitle = "Focus right";
-              move = "move-column-right-or-to-monitor-right";
-              moveTitle = "Move column right";
-            };
-            up = {
-              arrow = "Up";
-              letter = "K";
-              focus = "focus-window-or-workspace-up";
-              focusTitle = "Focus up";
-              move = "move-window-up-or-to-workspace-up";
-              moveTitle = "Move window up";
-            };
-            down = {
-              arrow = "Down";
-              letter = "J";
-              focus = "focus-window-or-workspace-down";
-              focusTitle = "Focus down";
-              move = "move-window-down-or-to-workspace-down";
-              moveTitle = "Move window down";
-            };
-          }
-      // lib.mergeAttrsList (
-        map (index: {
-          "Mod+${toString index}" = withTitle (if index == 1 then "Go to workspace 1–9" else null) {
-            focus-workspace = index;
-          };
-          "Mod+Shift+${toString index}" =
-            withTitle (if index == 1 then "Move window to workspace 1–9" else null)
-              {
-                move-window-to-workspace = index;
-              };
-        }) (lib.range 1 9)
-      )
-      // lib.listToAttrs (
-        map (
-          branch:
-          lib.nameValuePair "Mod+${lib.toUpper branch.key}" (
-            once "${branch.desc} menu" {
-              spawn = [
-                (lib.getExe whichKey)
-                "-k"
-                branch.key
-              ];
-            }
-          )
-        ) branches
-      );
     };
-  };
 
-  programs.wlr-which-key = {
-    enable = true;
-    package = wlrWhichKeyPackage;
-    settings = {
-      font = "${appearance.fonts.monospace} 13";
-      # Fallback palette (Rosé Pine Dawn) used until Noctalia writes live colors.
-      background = "#faf4ede6";
-      color = "#575279";
-      border = "#907aa9";
-      separator = " ➜ ";
-      border_width = 2;
-      corner_r = 10;
-      padding = 16;
-      # Above the longest page, so that every page is a single column.
-      rows_per_column = 10;
-      column_padding = 28;
-      anchor = "bottom";
-      margin_bottom = 24;
-      # Leave compositor binds active so menu keys toggle/switch and Mod+arrows
-      # move focus across windows while a sticky menu stays open, without
-      # relaxing remote-desktop shortcut inhibition.
-      inhibit_compositor_keyboard_shortcuts = false;
-      auto_kbd_layout = true;
-      menu = map renderEntry hub;
+    programs.wlr-which-key = {
+      enable = true;
+      package = wlrWhichKeyPackage;
+      settings = {
+        font = "${appearance.fonts.monospace} 13";
+        # Fallback palette (Rosé Pine Dawn) used until Noctalia writes live colors.
+        background = "#faf4ede6";
+        color = "#575279";
+        border = "#907aa9";
+        separator = " ➜ ";
+        border_width = 2;
+        corner_r = 10;
+        padding = 16;
+        # Above the longest page, so that every page is a single column.
+        rows_per_column = 10;
+        column_padding = 28;
+        anchor = "bottom";
+        margin_bottom = 24;
+        # Leave compositor binds active so menu keys toggle/switch and Mod+arrows
+        # move focus across windows while a sticky menu stays open, without
+        # relaxing remote-desktop shortcut inhibition.
+        inhibit_compositor_keyboard_shortcuts = false;
+        auto_kbd_layout = true;
+        menu = map renderEntry hub;
+      };
     };
-  };
 
-  programs.noctalia.settings.theme.templates.user = {
-    nix_niri = {
-      enabled = true;
-      input_path = "${noctaliaTemplateDirectory}/niri/niri.kdl";
-      output_path = "${config.xdg.configHome}/niri/noctalia.kdl";
-      index = 500;
+    xdg.config.files = {
+      "niri/config.kdl".source = validatedNiriConfig;
+      "wlr-which-key/config.yaml" = lib.mkIf wkCfg.enable {
+        source = whichKeyConfig;
+      };
     };
-    nix_wlr_which_key_colors = {
-      enabled = true;
-      input_path = whichKeyColorsTemplate;
-      output_path = "${config.xdg.configHome}/wlr-which-key/noctalia-colors.yaml";
-      index = 510;
+
+    programs.noctalia.settings.theme.templates.user = {
+      nix_niri = {
+        enabled = true;
+        input_path = "${noctaliaTemplateDirectory}/niri/niri.kdl";
+        output_path = "${config.xdg.config.directory}/niri/noctalia.kdl";
+        index = 500;
+      };
+      nix_wlr_which_key_colors = {
+        enabled = true;
+        input_path = whichKeyColorsTemplate;
+        output_path = "${config.xdg.config.directory}/wlr-which-key/noctalia-colors.yaml";
+        index = 510;
+      };
     };
   };
 }

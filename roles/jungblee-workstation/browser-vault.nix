@@ -83,59 +83,42 @@ in
     mode = "0644";
   };
 
-  home-manager.users.jungblee = {
+  hjem.users.jungblee = {
     # home/desktop/niri.nix lists Zen in its Apps menu via profileBin without
     # pulling the full browser closure into wlr-which-key/config.yaml.
     _module.args = {
       zenBrowserProgram = browserProgram;
     };
-    home.packages = [ configuredZenPackage ];
-    wayland.windowManager.niri.settings = {
-      binds = {
-        "Mod+B" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Open Zen Browser";
-          };
-          spawn = [ browserExecutable ];
-        };
-        "Mod+Shift+B" = {
-          _props = {
-            repeat = false;
-            hotkey-overlay-title = "Open Little Zen quick lookup";
-          };
-          # Route through Zen's external-link Little Zen setting so Linux/Wayland
-          # gets a global Little Zen trigger despite ZenGlobalShortcuts being
-          # Windows/macOS-only.
-          spawn = [
-            browserExecutable
-            "https://www.google.com/ai"
-          ];
-        };
-      };
-
-      window-rule = lib.mkAfter [
-        {
-          # Little Zen is an ephemeral quick-lookup window; float it centered
-          # above the current workspace instead of claiming a tiling column.
-          match._props = {
-            app-id = "^zen$";
-            title = "(^|— )Little Zen$";
-          };
-          open-floating = true;
-          default-column-width.proportion = 0.65;
-          default-window-height.proportion = 0.78;
+    packages = [ configuredZenPackage ];
+    programs.niri = {
+      extraBinds = ''
+        Mod+B repeat=false hotkey-overlay-title="Open Zen Browser" {
+            spawn ${builtins.toJSON browserExecutable}
         }
-      ];
+        // Route through Zen's external-link Little Zen setting so Linux/Wayland
+        // gets a global Little Zen trigger despite ZenGlobalShortcuts being
+        // Windows/macOS-only.
+        Mod+Shift+B repeat=false hotkey-overlay-title="Open Little Zen quick lookup" {
+            spawn ${builtins.toJSON browserExecutable} "https://www.google.com/ai"
+        }
+      '';
+
+      extraWindowRules = lib.mkAfter ''
+        // Little Zen is an ephemeral quick-lookup window; float it centered
+        // above the current workspace instead of claiming a tiling column.
+        window-rule {
+            match app-id="^zen$" title="(^|— )Little Zen$"
+            open-floating true
+            default-column-width { proportion 0.65; }
+            default-window-height { proportion 0.78; }
+        }
+      '';
     };
 
-    xdg.mimeApps = {
-      enable = true;
-      defaultApplications = {
-        "text/html" = [ browserDesktop ];
-        "x-scheme-handler/http" = [ browserDesktop ];
-        "x-scheme-handler/https" = [ browserDesktop ];
-      };
+    xdg.mime-apps.default-applications = {
+      "text/html" = [ browserDesktop ];
+      "x-scheme-handler/http" = [ browserDesktop ];
+      "x-scheme-handler/https" = [ browserDesktop ];
     };
   };
 }

@@ -457,7 +457,12 @@ test_gui_apps() {
     "$gui_home/config/obsidian" \
     "$gui_home/config/freerdp" \
     "$gui_home/config/vesktop/settings"
+  # Declarative obsidian.json alone (created by obsidian-settings-sync) must NOT mark obsidian initialized.
+  printf '{"cli":true,"updateDisabled":true}\n' > "$gui_home/config/obsidian/obsidian.json"
   touch "$gui_home/config/vesktop/settings.json" "$gui_home/config/vesktop/settings/settings.json"
+  expect_exit 1 "torvalds: host-setup-gui-apps --status (obsidian.json only)" \
+    env HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status
+  touch "$gui_home/config/obsidian/Preferences"
   local status_out=""
   status_out="$(HOME="$gui_home/home" XDG_CONFIG_HOME="$gui_home/config" XDG_DATA_HOME="$gui_home/data" PATH="$TORVALDS_BIN" host-setup-gui-apps --status)"
   # An empty $XDG_CONFIG_HOME/freerdp directory without accepted server certs must not mark ritchie initialized.

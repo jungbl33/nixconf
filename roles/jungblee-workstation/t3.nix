@@ -55,26 +55,27 @@ in
     (t3Setup.mkClosedPortAssertion config "Workstation T3 loopback port must remain closed; Caddy proxies it over Tailscale HTTPS.")
   ];
 
-  home-manager.users.${userName} = {
-    home.packages = [
+  systemd.user.tmpfiles.users.${userName}.rules = [
+    "d ${t3State} 0700 - - -"
+  ];
+
+  hjem.users.${userName} = {
+    packages = [
       t3CodePackage
     ]
     ++ t3Setup.packages;
 
-    home.sessionVariables = t3Setup.sessionVariables;
+    environment.sessionVariables = t3Setup.sessionVariables;
 
-    systemd.user.tmpfiles.rules = [
-      "d ${t3State} 0700 - - -"
-    ];
-
-    systemd.user.services.t3code = {
-      Unit = {
-        Description = "T3 Code loopback backend on workstation";
+    systemd.services.t3code = {
+      description = "T3 Code loopback backend on workstation";
+      unitConfig = {
         StartLimitIntervalSec = 60;
         StartLimitBurst = 5;
       };
+      wantedBy = [ "default.target" ];
 
-      Service = {
+      serviceConfig = {
         Type = "simple";
         ExecStartPre = lib.getExe t3WorkstationPrepare;
         ExecStart = "${t3Executable} serve --host 127.0.0.1 --port ${toString listenPort} --base-dir ${t3State}";
@@ -100,8 +101,6 @@ in
         NoNewPrivileges = true;
         RestrictSUIDSGID = true;
       };
-
-      Install.WantedBy = [ "default.target" ];
     };
   };
 }

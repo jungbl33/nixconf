@@ -101,10 +101,10 @@ Start with the manifest for the scope you want to change:
 | Question | Starting point |
 | --- | --- |
 | Which capabilities does a machine select? | `hosts/<name>/default.nix` |
-| Which interactive tools are shared across Orion and workstations? | `home/common.nix` |
+| Which interactive CLI tools are shared across Orion and workstations? | `hjem/base.nix` and `hjem/jungblee.nix` |
 | Which desktop applications and integrations are selected? | `home/workstation.nix` |
 | Where are Ghostty's settings, service and theme connection? | `home/apps/ghostty.nix` |
-| Where are local Zed and remote language settings? | `home/apps/zed/desktop.nix` and `home/apps/zed/base.nix` |
+| Where are local Zed and shared language settings? | `home/apps/zed/desktop.nix` and `home/apps/zed/base-settings.nix` |
 | Where are compositor behavior, shell startup, and theme bootstrap? | `home/desktop/niri.nix`, `noctalia.nix`, and `theme/` |
 | Where are OS + Niri vertical policies (browser, 1Password, input method)? | `roles/jungblee-workstation/{browser-vault,onepassword,input-method}.nix` |
 | Where are Orion's persistent capabilities? | `hosts/orion/t3/` and `backup.nix` |
@@ -113,20 +113,20 @@ Start with the manifest for the scope you want to change:
 
 App modules keep their package selection, settings and integration together.
 Small installation-only choices remain directly visible in the manifests.
-The shared and graphical selections are `home/common.nix` and
-`home/workstation.nix`; app implementations live in `home/apps/`, and compositor
-and shell integration in `home/desktop/`. The account and persona keep their
-selection authority. See the [Home layout](home/README.md) for the base/desktop
-entry contracts and layout navigation tradeoffs.
+The shared interactive layers live in `hjem/base.nix` (persona-neutral) and
+`hjem/jungblee.nix`, while graphical selections live in `home/workstation.nix`,
+app implementations in `home/apps/`, and compositor/shell integration in
+`home/desktop/`. The account and persona keep their selection authority. See the
+[Home layout](home/README.md) for the Hjem/desktop entry contracts and layout
+navigation tradeoffs.
 Common palette generation, toolkit endpoints and shared language policy each
 retain their own authority. File order is not an execution schedule; existing
 module merge order, service dependencies and template indices remain significant.
 
-Use Nix's evaluated lists when you need the complete installation set, including
-packages added by `programs.*.enable`:
+Use Nix's evaluated lists when you need the complete installation set:
 
 ```sh
-nix eval --json .#nixosConfigurations.torvalds.config.home-manager.users.jungblee.home.packages --apply 'packages: map (p: p.name) packages'
+nix eval --json .#nixosConfigurations.torvalds.config.hjem.users.jungblee.packages --apply 'packages: map (p: p.name) packages'
 nix eval --json .#nixosConfigurations.torvalds.config.environment.systemPackages --apply 'packages: map (p: p.name) packages'
 ```
 
@@ -249,10 +249,11 @@ starts. `home/desktop/wlr-which-key-v3.patch` closes a menu that loses keyboard
 focus, tolerates the Super key that opened it, and adds the `label` and `hidden`
 entry fields.
 
-Workstations track `niri-unstable` from `niri-nix` for animated cross-workspace
-window movement, the bare-`Super` release overview, press/release binds (used
-by push-to-talk), and the `GlobalShortcuts` portal via
-`xdg-desktop-portal-gnome`.
+Workstations use NixOS's built-in `programs.niri` with `pkgs.niri` (26.12+) for
+animated cross-workspace window movement, the bare-`Super` release overview,
+press/release binds (used by push-to-talk), and the `GlobalShortcuts` portal
+via `xdg-desktop-portal-gnome`. `home/desktop/niri.nix` validates the generated
+`config.kdl` at build time via `niri validate -c`.
 
 A Niri column can hold several windows, stacked or as tabs; browser tabs are a
 different object. Joining, swapping, and tab display do nothing to floating

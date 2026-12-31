@@ -2,9 +2,7 @@
   codexPackage,
   antigravityPackage,
   claudeCodePackage,
-  homeManagerModule ? null,
-  hjemModule ? null,
-  homeStateVersion ? null,
+  hjemModule,
   t3StateRel ? ".t3",
 }:
 {
@@ -28,17 +26,9 @@ let
     };
     text = builtins.readFile ./host-setup-ai.sh;
   };
-  useHomeManager = homeManagerModule != null;
-  useHjem = hjemModule != null;
 in
-assert lib.assertMsg (
-  useHomeManager != useHjem
-) "users/jungblee requires exactly one of homeManagerModule or hjemModule.";
-assert lib.assertMsg (
-  !useHomeManager || homeStateVersion != null
-) "users/jungblee requires homeStateVersion when using Home Manager.";
 {
-  imports = lib.optional useHomeManager homeManagerModule ++ lib.optional useHjem hjemModule;
+  imports = [ hjemModule ];
 
   # This concrete capsule keeps the system identity and its shared user
   # environment atomic without introducing a generic user registry or DSL.
@@ -58,24 +48,7 @@ assert lib.assertMsg (
 
   programs.ssh.knownHosts."github.com".publicKey =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
-}
-// lib.optionalAttrs useHomeManager {
-  home-manager.users.jungblee = {
-    imports = [ ../../home/common.nix ];
-    home = {
-      username = "jungblee";
-      homeDirectory = "/home/jungblee";
-      stateVersion = homeStateVersion;
-      packages = [
-        codexPackage
-        antigravityPackage
-        claudeCodePackage
-        hostSetupAi
-      ];
-    };
-  };
-}
-// lib.optionalAttrs useHjem {
+
   # NixOS defaults programs.nano.defaultEditor = true, which exports
   # EDITOR=nano in /etc/set-environment before Hjem's default-only shell
   # loader runs. Disable nano's global default so Hjem's per-user EDITOR=hx

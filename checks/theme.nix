@@ -6,9 +6,9 @@
   turing,
 }:
 let
-  neumannHome = neumann.config.home-manager.users.jungblee;
-  torvaldsHome = torvalds.config.home-manager.users.jungblee;
-  turingHome = turing.config.home-manager.users.jungblee;
+  neumannHome = neumann.config.hjem.users.jungblee;
+  torvaldsHome = torvalds.config.hjem.users.jungblee;
+  turingHome = turing.config.hjem.users.jungblee;
 
   workstationThemeTargets = [
     {
@@ -33,50 +33,54 @@ in
     let
       hasExactPackage =
         expected: packages: lib.any (candidate: (candidate.outPath or null) == expected.outPath) packages;
-      torvaldsGtk3RootText = (torvaldsHome.xdg.configFile."gtk-3.0/gtk.css" or { }).text or "";
-      torvaldsQt5Settings = torvaldsHome.qt.qt5ctSettings or { };
-      torvaldsQt6Settings = torvaldsHome.qt.qt6ctSettings or { };
+      torvaldsGtk3RootText = (torvaldsHome.xdg.config.files."gtk-3.0/gtk.css" or { }).text or "";
+      torvaldsQt5Text = (torvaldsHome.xdg.config.files."qt5ct/qt5ct.conf" or { }).text or "";
+      torvaldsQt6Text = (torvaldsHome.xdg.config.files."qt6ct/qt6ct.conf" or { }).text or "";
       desktopThemeFailures = lib.concatMap (
         target:
         let
           inherit (target) name home system;
-          interface = home.dconf.settings."org/gnome/desktop/interface" or { };
-          qt5Settings = home.qt.qt5ctSettings or { };
-          qt6Settings = home.qt.qt6ctSettings or { };
-          homeEnvironment = home.home.sessionVariables;
-          userEnvironment = home.systemd.user.sessionVariables;
+          dconfDbs = system.config.programs.dconf.profiles.user.databases or [ ];
+          dconfInterface = lib.foldl' (
+            acc: db: acc // (db.settings."org/gnome/desktop/interface" or { })
+          ) { } dconfDbs;
+          dconfLocks = lib.concatMap (db: db.locks or [ ]) dconfDbs;
+          dconfLockAll = lib.any (db: db.lockAll or false) dconfDbs;
+          qt5Text = (home.xdg.config.files."qt5ct/qt5ct.conf" or { }).text or "";
+          qt6Text = (home.xdg.config.files."qt6ct/qt6ct.conf" or { }).text or "";
+          homeEnvironment = home.environment.sessionVariables;
+          envDText = (home.xdg.config.files."environment.d/10-hjem.conf" or { }).text or "";
           gtkThemeEnvironments = [
             system.config.environment.variables
             system.config.environment.sessionVariables
             system.config.systemd.globalEnvironment
             homeEnvironment
-            userEnvironment
-            (home.wayland.windowManager.niri.settings.environment or { })
+            (home.programs.niri.environment or { })
           ];
-          gtk3RootText = (home.xdg.configFile."gtk-3.0/gtk.css" or { }).text or "";
-          gtk4RootText = (home.xdg.configFile."gtk-4.0/gtk.css" or { }).text or "";
+          gtk3RootText = (home.xdg.config.files."gtk-3.0/gtk.css" or { }).text or "";
+          gtk4RootText = (home.xdg.config.files."gtk-4.0/gtk.css" or { }).text or "";
+          gtk3IniText = (home.xdg.config.files."gtk-3.0/settings.ini" or { }).text or "";
+          gtk4IniText = (home.xdg.config.files."gtk-4.0/settings.ini" or { }).text or "";
           failures =
-            lib.optional (
-              !(home.gtk.enable && !home.gtk.gtk2.enable && home.gtk.gtk3.enable && home.gtk.gtk4.enable)
-            ) "gtk-version-policy"
+            lib.optional (home.files ? ".gtkrc-2.0") "gtk2-enabled"
             ++ lib.optional (!system.config.programs.dconf.enable) "gtk-dconf-runtime"
             ++ lib.optional (
               !(
-                home.gtk.theme == null
-                && home.gtk.gtk3.theme == null
-                && home.gtk.gtk4.theme == null
-                && home.gtk.colorScheme == null
-                && home.gtk.gtk3.colorScheme == null
-                && home.gtk.gtk4.colorScheme == null
-                && !(builtins.hasAttr "gtk-theme" interface)
-                && !(builtins.hasAttr "color-scheme" interface)
+                !(builtins.hasAttr "gtk-theme" dconfInterface)
+                && !(builtins.hasAttr "color-scheme" dconfInterface)
+                && dconfLocks == [ ]
+                && !dconfLockAll
+                && !(lib.hasInfix "gtk-theme-name" gtk3IniText)
+                && !(lib.hasInfix "gtk-theme-name" gtk4IniText)
+                && !(lib.hasInfix "gtk-application-prefer-dark-theme" gtk3IniText)
+                && !(lib.hasInfix "gtk-application-prefer-dark-theme" gtk4IniText)
               )
             ) "gtk-runtime-owner"
             ++ lib.optional (lib.any (
               environment: builtins.hasAttr "GTK_THEME" environment
             ) gtkThemeEnvironments) "gtk-global-override"
-            ++ lib.optional (!hasExactPackage pkgs.adw-gtk3 home.home.packages) "adw-gtk3-package"
-            ++ lib.optional (!hasExactPackage pkgs.glib home.home.packages) "gsettings-package"
+            ++ lib.optional (!hasExactPackage pkgs.adw-gtk3 home.packages) "adw-gtk3-package"
+            ++ lib.optional (!hasExactPackage pkgs.glib home.packages) "gsettings-package"
             ++ lib.optional (
               !(
                 lib.hasInfix ''@import url("noctalia.css");'' torvaldsGtk3RootText
@@ -84,21 +88,30 @@ in
                 && gtk4RootText == gtk3RootText
               )
             ) "gtk-root-css"
-            ++ lib.optional (home.qt.style.package != null) "qt-style-package"
             ++ lib.optional (
               !(
-                torvaldsQt5Settings != { }
-                && torvaldsQt6Settings != { }
-                && qt5Settings == torvaldsQt5Settings
-                && qt6Settings == torvaldsQt6Settings
+                system.config.qt.enable
+                && system.config.qt.platformTheme == "qt5ct"
+                && system.config.qt.style == null
+              )
+            ) "qt-system-module"
+            ++ lib.optional (
+              !(
+                torvaldsQt5Text != ""
+                && torvaldsQt6Text != ""
+                && qt5Text == torvaldsQt5Text
+                && qt6Text == torvaldsQt6Text
+                && lib.hasInfix "style=Fusion" qt5Text
+                && lib.hasInfix "style=Fusion" qt6Text
+                && lib.hasInfix ",400," qt6Text
               )
             ) "qtct-appearance"
             ++ lib.optional (
               !(
                 (homeEnvironment.QT_QPA_PLATFORMTHEME or null) == "qt5ct"
                 && (homeEnvironment.QT_STYLE_OVERRIDE or null) == "Fusion"
-                && (userEnvironment.QT_QPA_PLATFORMTHEME or null) == "qt5ct"
-                && (userEnvironment.QT_STYLE_OVERRIDE or null) == "Fusion"
+                && lib.hasInfix ''QT_QPA_PLATFORMTHEME="qt5ct"'' envDText
+                && lib.hasInfix ''QT_STYLE_OVERRIDE="Fusion"'' envDText
               )
             ) "qt-runtime-environment";
         in
@@ -123,8 +136,8 @@ in
         ) workstationThemeTargets
       );
       torvaldsGtkApplyScript = "${torvaldsHome.programs.noctalia.package}/share/noctalia/assets/templates/gtk/apply.sh";
-      validatedNoctaliaConfig = torvaldsHome.xdg.configFile."noctalia/config.toml".source;
-      niriStartupEntriesFor = home: home.wayland.windowManager.niri.settings.spawn-at-startup or [ ];
+      validatedNoctaliaConfig = torvaldsHome.xdg.config.files."noctalia/config.toml".source;
+      niriStartupEntriesFor = home: home.programs.niri.spawnAtStartup or [ ];
       communityThemeHelpers = builtins.filter (
         entry:
         entry != [ ] && builtins.match ".*apply-noctalia-community-themes.*" (builtins.head entry) != null
@@ -140,20 +153,20 @@ in
           noctalia = lib.getExe home.programs.noctalia.package;
           noctaliaEntries = builtins.filter (entry: entry != [ ] && builtins.head entry == noctalia) entries;
           directForegroundEntries = builtins.filter (entry: entry == [ noctalia ]) entries;
-          noctaliaUserServices = home.systemd.user.services or { };
+          noctaliaUserServices = home.systemd.services or { };
           templates = home.programs.noctalia.settings.theme.templates;
           gtkApplyTemplate = templates.user.nix_gtk_apply or { };
           gtk3Index = templates.user.nix_gtk3.index or 0;
           gtk4Index = templates.user.nix_gtk4.index or 0;
-          packageNames = map (package: package.pname or package.name or "") home.home.packages;
+          packageNames = map (package: package.pname or (lib.getName package)) home.packages;
           consumers = {
-            bat = home.programs.bat.enable;
-            discord = home.programs.vesktop.enable;
-            fastfetch = home.programs.fastfetch.enable;
-            lazygit = home.programs.lazygit.enable;
-            obsidian = home.programs.obsidian.enable;
-            yazi = home.programs.yazi.enable;
-            zed = home.programs.zed-editor.enable;
+            bat = builtins.elem "bat" packageNames;
+            discord = builtins.elem "vesktop" packageNames;
+            fastfetch = builtins.elem "fastfetch-unwrapped" packageNames;
+            lazygit = builtins.elem "lazygit" packageNames;
+            obsidian = builtins.elem "obsidian" packageNames;
+            yazi = builtins.elem "yazi" packageNames;
+            zed = builtins.any (p: lib.hasPrefix "zed-editor" p) packageNames;
             zen-browser = builtins.elem "zen-browser" packageNames;
           };
           enabledConsumerIds = builtins.attrNames (lib.filterAttrs (_: enabled: enabled) consumers);
@@ -202,7 +215,7 @@ in
           }
           {
             label = "${name}: Vesktop theme writer and selector";
-            assertion = home.programs.vesktop.vencord.settings.enabledThemes == [ "noctalia.theme.css" ];
+            assertion = (home.xdg.config.files."vesktop/settings.json".clobber or false);
           }
         ];
       failedThemeContracts = map (entry: entry.label) (
@@ -229,6 +242,17 @@ in
 
           # Force Noctalia's own build-time config validator to accept nix_gtk_apply.
           ${pkgs.gnugrep}/bin/grep -Fq 'nix_gtk_apply' ${validatedNoctaliaConfig}
+
+          # Verify Vencord enables the Noctalia theme on every workstation without IFD.
+          for vencord_cfg in ${
+            lib.escapeShellArgs (
+              map (
+                target: "${target.home.xdg.config.files."vesktop/settings/settings.json".source}"
+              ) workstationThemeTargets
+            )
+          }; do
+            ${lib.getExe pkgs.jq} -e '.enabledThemes == ["noctalia.theme.css"]' "$vencord_cfg" >/dev/null
+          done
 
           runtime_helper_closure=${lib.escapeShellArg "${noctaliaRuntimeHelperClosure}/store-paths"}
           candidate=${lib.escapeShellArg communityThemeHelper}

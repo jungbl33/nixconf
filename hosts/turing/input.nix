@@ -1,15 +1,12 @@
 { lib, pkgs, ... }:
 let
   wpctl = lib.getExe' pkgs.wireplumber "wpctl";
-  volumeKey = repeat: title: arguments: {
-    _props = {
-      inherit repeat;
-      allow-when-locked = true;
-      allow-inhibiting = false;
-      hotkey-overlay-title = title;
-    };
-    spawn = [ wpctl ] ++ arguments;
-  };
+  kdlArgs = args: lib.concatStringsSep " " (map builtins.toJSON args);
+  volumeBind =
+    key: repeat: title: arguments:
+    "    ${key} allow-inhibiting=false allow-when-locked=true hotkey-overlay-title=${builtins.toJSON title} repeat=${lib.boolToString repeat} { spawn ${
+          kdlArgs ([ wpctl ] ++ arguments)
+        }; }";
 in
 {
   # The GX701GX keyboard emits spontaneous mute and volume events. Suppress
@@ -29,23 +26,23 @@ in
   };
 
   # Replacements for the three keys disabled above.
-  home-manager.users.jungblee.wayland.windowManager.niri.settings.binds = {
-    "Mod+Equal" = volumeKey true "Raise volume" [
+  hjem.users.jungblee.programs.niri.extraBinds = ''
+    ${volumeBind "Mod+Equal" true "Raise volume" [
       "set-volume"
       "@DEFAULT_AUDIO_SINK@"
       "5%+"
       "--limit"
       "1.0"
-    ];
-    "Mod+Minus" = volumeKey true "Lower volume" [
+    ]}
+    ${volumeBind "Mod+Minus" true "Lower volume" [
       "set-volume"
       "@DEFAULT_AUDIO_SINK@"
       "5%-"
-    ];
-    "Mod+BackSpace" = volumeKey false "Toggle mute" [
+    ]}
+    ${volumeBind "Mod+BackSpace" false "Toggle mute" [
       "set-mute"
       "@DEFAULT_AUDIO_SINK@"
       "toggle"
-    ];
-  };
+    ]}
+  '';
 }

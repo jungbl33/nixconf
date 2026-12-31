@@ -1,8 +1,9 @@
 { pkgs, ... }:
 {
   i18n.inputMethod = {
-    # niri-nix enables XDG autostart for window-manager sessions, and this
-    # module publishes Fcitx's desktop entry. Niri must not start a duplicate.
+    # NixOS's programs.niri (via wayland-session.nix) enables XDG autostart for
+    # window-manager sessions, and this module publishes Fcitx's desktop entry.
+    # Niri must not start a duplicate.
     enable = true;
     type = "fcitx5";
     fcitx5 = {
@@ -40,7 +41,7 @@
     };
   };
 
-  home-manager.users.jungblee.wayland.windowManager.niri.settings.environment = {
+  hjem.users.jungblee.programs.niri.environment = {
     QT_IM_MODULE = "";
     QT_IM_MODULES = "wayland;fcitx";
     XMODIFIERS = "@im=fcitx";

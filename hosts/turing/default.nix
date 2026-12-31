@@ -3,10 +3,10 @@
   antigravityPackage,
   claudeCodePackage,
   hardwareModules,
-  homeManagerModule,
+  hjemModule,
   agenixNixosModule,
   jungbleeWorkstationRole,
-  nixIndexDatabaseHomeModule,
+  nixIndexDatabaseNixosModule,
 }:
 { pkgs, ... }:
 {
@@ -25,9 +25,8 @@
         codexPackage
         antigravityPackage
         claudeCodePackage
-        homeManagerModule
+        hjemModule
         ;
-      homeStateVersion = "26.05";
     })
     jungbleeWorkstationRole
     (import ../../profiles/workstation/gaming.nix {
@@ -37,7 +36,7 @@
     })
     ./memory.nix
     (import ../../profiles/workstation/package-search.nix {
-      inherit nixIndexDatabaseHomeModule;
+      inherit nixIndexDatabaseNixosModule;
     })
     ./power.nix
   ];
@@ -70,9 +69,9 @@
 
   nixpkgs.config.allowUnfree = true;
 
-  home-manager = {
-    useUserPackages = true;
-    users.jungblee.home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+  hjem = {
+    clobberByDefault = false;
+    users.jungblee.environment.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
   };
 
   system.stateVersion = "26.05";

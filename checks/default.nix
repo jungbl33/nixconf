@@ -73,6 +73,7 @@ in
   vega-contract = import ./vega.nix { inherit lib pkgs vega; };
   inspect-contract = import ./inspect.nix { inherit orion pkgs torvalds; };
   orion-hjem-contract = import ./hjem-orion.nix { inherit lib orion pkgs; };
+  workstation-hjem-contract = import ./hjem-workstation.nix workstationArgs;
   portable-dotfiles-contract = import ./portable-dotfiles.nix {
     inherit
       guestCli

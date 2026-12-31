@@ -3,10 +3,10 @@
   antigravityPackage,
   claudeCodePackage,
   hardwareModule,
-  homeManagerModule,
+  hjemModule,
   agenixNixosModule,
   jungbleeWorkstationRole,
-  nixIndexDatabaseHomeModule,
+  nixIndexDatabaseNixosModule,
 }:
 { lib, pkgs, ... }:
 {
@@ -29,9 +29,8 @@
         codexPackage
         antigravityPackage
         claudeCodePackage
-        homeManagerModule
+        hjemModule
         ;
-      homeStateVersion = "26.05";
     })
     jungbleeWorkstationRole
     # Biometric authority is a Torvalds host decision. Its implementation
@@ -46,7 +45,7 @@
     })
     ./memory.nix
     (import ../../profiles/workstation/package-search.nix {
-      inherit nixIndexDatabaseHomeModule;
+      inherit nixIndexDatabaseNixosModule;
     })
     ./power.nix
   ];
@@ -72,13 +71,12 @@
   # Steam and 1Password make unfree software a visible host-level policy.
   nixpkgs.config.allowUnfree = true;
 
-  # The workstation owns graphical Home Manager policy. User-package
-  # installation and this deployment's path stay visible here.
-  # File ownership conflicts fail activation and are migrated explicitly.
-  home-manager = {
-    useUserPackages = true;
+  # First activation backs up pre-existing unmanaged files to `.backup-*`;
+  # incremental switches refuse to overwrite locally modified managed targets.
+  hjem = {
+    clobberByDefault = false;
     users.jungblee = {
-      home.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
+      environment.sessionVariables.NH_FLAKE = "/home/jungblee/nixconf";
       programs.noctalia.settings.idle = {
         behavior_order = lib.mkAfter [ "lock-and-suspend" ];
         behavior.lock-and-suspend = {

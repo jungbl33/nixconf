@@ -4,17 +4,14 @@
   antigravityPackage,
   claudeCodePackage,
   jmapMailPluginSource,
-  lucioleHomeModule,
+  lucioleHjemModule,
   luciolePackage,
   niriFloatCtlPackage,
-  niriHomeModule,
-  niriNixosModule,
   niriPackage,
   niriWindowRules,
   noctaliaGreeterModule,
-  noctaliaHomeModule,
+  noctaliaHjemModule,
   noctaliaPackage,
-  stylixHomeModule,
   t3CodePackage,
   zenPackage,
   agenixNixosModule,
@@ -26,7 +23,6 @@ let
   # Share only semantic appearance values inside this exact persona role.
   # Each consumer selects ordinary packages from its host package set.
   appearance = {
-    colorScheme = "gruvbox-light";
     cursor = {
       name = "Maple";
       size = 64;
@@ -35,18 +31,21 @@ let
       monospace = "Sarasa Term J";
       sansSerif = "Sarasa Gothic J";
       emoji = "Noto Color Emoji";
+      applicationSize = 12;
+      terminalSize = 12;
     };
     icons.light = "WhiteSur";
   };
 in
 {
   config,
+  lib,
   pkgs,
   ...
 }:
 let
   ownerAccount = config.users.users.${userName} or { };
-  ownerHome = config.home-manager.users.${userName} or { };
+  ownerHjem = config.hjem.users.${userName} or { };
   hostSetupGuiApps = pkgs.writeShellApplication {
     name = "host-setup-gui-apps";
     runtimeInputs = [
@@ -61,11 +60,10 @@ let
 in
 {
   imports = [
-    niriNixosModule
     noctaliaGreeterModule
     (import ./browser-vault.nix { inherit zenPackage; })
     (import ./aven.nix { inherit avenDesktopPackage userName; })
-    (import ./system.nix { inherit luciolePackage niriPackage; })
+    (import ./system.nix { inherit appearance luciolePackage niriPackage; })
     (import ./greeter.nix { cursor = appearance.cursor; })
     ./input-method.nix
     ./onepassword.nix
@@ -93,21 +91,18 @@ in
       message = "Jungblee's workstation role requires Jungblee's user capsule.";
     }
     {
-      assertion = ownerHome.programs.yazi.enable or false;
-      message = "Jungblee's workstation role requires Yazi from the shared Home environment.";
+      assertion = builtins.any (pkg: (pkg.pname or (lib.getName pkg)) == "yazi") (
+        ownerHjem.packages or [ ]
+      );
+      message = "Jungblee's workstation role requires Yazi from the shared Hjem environment.";
     }
   ];
 
   # This is Jungblee's exact P7 persona composition, not a reusable option
   # interface or feature catalogue. Only the graphical NixOS integration and
-  # its Home session form an atomic capability; the nested Home modules are
-  # explicit persona selections. They use the host package set, while external
-  # packages that must stay pinned are passed directly instead of reconstructed
-  # by an overlay.
-  home-manager.useGlobalPkgs = true;
-  home-manager.users.${userName} = {
-    # Scope these actual dependencies to this persona's Home modules. Imports
-    # remain static; they never depend on module arguments during resolution.
+  # its Hjem session form an atomic capability; the nested Hjem modules are
+  # explicit persona selections.
+  hjem.users.${userName} = {
     _module.args = {
       inherit
         appearance
@@ -120,15 +115,13 @@ in
         ;
       t3CodeDesktopPackage = t3CodePackage.desktop;
     };
-    home.packages = [
+    packages = [
       hostSetupGuiApps
       ardiaPackage
     ];
     imports = [
-      niriHomeModule
-      stylixHomeModule
-      noctaliaHomeModule
-      lucioleHomeModule
+      noctaliaHjemModule
+      lucioleHjemModule
       ../../home/workstation.nix
     ];
   };

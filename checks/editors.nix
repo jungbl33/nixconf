@@ -6,6 +6,7 @@ let
   projectExpressions = settings: {
     nixpkgs = settings.nixpkgs.expr;
     nixos = settings.options.nixos.expr;
+    hjem = settings.options.hjem.expr;
     home-manager = settings.options.home-manager.expr;
   };
   zedExpressions = projectExpressions zedSettings.lsp.nixd.settings;

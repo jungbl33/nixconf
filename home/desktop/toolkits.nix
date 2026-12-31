@@ -7,59 +7,83 @@
 }:
 let
   noctaliaTemplateDirectory = "${config.programs.noctalia.package}/share/noctalia/assets/templates";
-  qt5ThemePath = "${config.xdg.configHome}/qt5ct/colors/noctalia.conf";
-  qt6ThemePath = "${config.xdg.configHome}/qt6ct/colors/noctalia.conf";
-  applicationFontSize = toString config.stylix.fonts.sizes.applications;
+  qt5ThemePath = "${config.xdg.config.directory}/qt5ct/colors/noctalia.conf";
+  qt6ThemePath = "${config.xdg.config.directory}/qt6ct/colors/noctalia.conf";
+  applicationFontSize = toString appearance.fonts.applicationSize;
   # Qt 6 uses OpenType weights and recognizes them only in its extended QFont
   # serialization; the shorter Qt 5 form is interpreted on the legacy scale.
   # Keep each qtct endpoint explicit so normal text cannot become weight 900.
   qt5Font = family: ''"${family},${applicationFontSize},-1,5,50,0,0,0,0,0"'';
   qt6Font = family: ''"${family},${applicationFontSize},-1,5,400,0,0,0,0,0,0,0,0,0,100,1"'';
-  qtAppearance = colorSchemePath: {
-    color_scheme_path = colorSchemePath;
-    custom_palette = true;
-    icon_theme = appearance.icons.light;
-    standard_dialogs = "xdgdesktopportal";
-    style = "Fusion";
-  };
+
+  gtkSettingsIni = ''
+    [Settings]
+    gtk-cursor-theme-name=${appearance.cursor.name}
+    gtk-cursor-theme-size=${toString appearance.cursor.size}
+    gtk-font-name=${appearance.fonts.sansSerif} ${applicationFontSize}
+    gtk-icon-theme-name=${appearance.icons.light}
+  '';
+
+  mkQtctConf = colorSchemePath: fontFn: ''
+    [Appearance]
+    color_scheme_path=${colorSchemePath}
+    custom_palette=true
+    icon_theme=${appearance.icons.light}
+    standard_dialogs=xdgdesktopportal
+    style=Fusion
+
+    [Fonts]
+    fixed=${fontFn appearance.fonts.monospace}
+    general=${fontFn appearance.fonts.sansSerif}
+  '';
+
+  cursorIndexTheme = ''
+    [Icon Theme]
+    Name=Default
+    Comment=Default Cursor Theme
+    Inherits=${appearance.cursor.name}
+  '';
 in
 {
-  # Stable, Home Manager-owned roots select or include Noctalia-owned leaves.
-  gtk.gtk2.enable = false;
-  qt = {
-    # Noctalia produces a qtct palette, not a Kvantum theme. Fusion consumes
-    # that palette directly. Keep the complete native Qt endpoint here instead
-    # of asking Stylix to select an unconfigured Kvantum style first.
-    enable = true;
-    platformTheme.name = "qtct";
-    style.name = "Fusion";
-    qt5ctSettings = {
-      Appearance = qtAppearance qt5ThemePath;
-      Fonts = {
-        fixed = qt5Font appearance.fonts.monospace;
-        general = qt5Font appearance.fonts.sansSerif;
-      };
-    };
-    qt6ctSettings = {
-      Appearance = qtAppearance qt6ThemePath;
-      Fonts = {
-        fixed = qt6Font appearance.fonts.monospace;
-        general = qt6Font appearance.fonts.sansSerif;
-      };
-    };
+  # Expose cursor and Qt platform-theme/style defaults across interactive shells
+  # and systemd user services (10-hjem.conf, .profile, .bashrc, env.nu).
+  environment.sessionVariables = {
+    XCURSOR_THEME = appearance.cursor.name;
+    XCURSOR_SIZE = toString appearance.cursor.size;
+    QT_QPA_PLATFORMTHEME = "qt5ct";
+    QT_STYLE_OVERRIDE = "Fusion";
+  };
+
+  files.".icons/default/index.theme".text = cursorIndexTheme;
+  xdg.data.files."icons/default/index.theme".text = cursorIndexTheme;
+
+  # Hjem owns the stable GTK roots and non-color settings.ini while Noctalia
+  # owns the imported palette leaves (noctalia.css) and runtime color-scheme/
+  # gtk-theme via dconf/gsettings.
+  xdg.config.files = {
+    "gtk-3.0/gtk.css".text = ''
+      @import url("noctalia.css");
+    '';
+    "gtk-4.0/gtk.css".text = ''
+      @import url("noctalia.css");
+    '';
+    "gtk-3.0/settings.ini".text = gtkSettingsIni;
+    "gtk-4.0/settings.ini".text = gtkSettingsIni;
+    "qt5ct/qt5ct.conf".text = mkQtctConf qt5ThemePath qt5Font;
+    "qt6ct/qt6ct.conf".text = mkQtctConf qt6ThemePath qt6Font;
   };
 
   programs.noctalia.settings.theme.templates.user = {
     nix_gtk3 = {
       enabled = true;
       input_path = "${noctaliaTemplateDirectory}/gtk/gtk3.css";
-      output_path = "${config.xdg.configHome}/gtk-3.0/noctalia.css";
+      output_path = "${config.xdg.config.directory}/gtk-3.0/noctalia.css";
       index = 300;
     };
     nix_gtk4 = {
       enabled = true;
       input_path = "${noctaliaTemplateDirectory}/gtk/gtk4.css";
-      output_path = "${config.xdg.configHome}/gtk-4.0/noctalia.css";
+      output_path = "${config.xdg.config.directory}/gtk-4.0/noctalia.css";
       index = 310;
     };
     # Hook-only synchronous barrier (no output_path, so Noctalia never skips it
@@ -81,24 +105,5 @@ in
       ];
       index = 600;
     };
-  };
-
-  stylix.targets.gtk = {
-    enable = true;
-    colors.enable = false;
-  };
-  # The explicit qtct endpoint selects Fusion instead of Stylix's Kvantum.
-  stylix.targets.qt.enable = false;
-
-  # Stylix's GTK color fragment is intentionally disabled, so Home Manager
-  # owns these stable roots directly while Noctalia owns only the imported
-  # palette leaves.
-  xdg.configFile = {
-    "gtk-3.0/gtk.css".text = ''
-      @import url("noctalia.css");
-    '';
-    "gtk-4.0/gtk.css".text = ''
-      @import url("noctalia.css");
-    '';
   };
 }

@@ -19,15 +19,15 @@ let
   rejectSystem =
     system: label: expectedMessage: overrides:
     requireRejection label expectedMessage (invalidConfig system overrides).assertions;
-  rejectHome =
+  rejectHjem =
     label: expectedMessage: overrides:
     requireRejection label expectedMessage
-      (invalidConfig torvalds overrides).home-manager.users.jungblee.assertions;
+      (invalidConfig torvalds overrides).hjem.users.jungblee.assertions;
 
   baselineAssertions = [
     orion.config.assertions
     torvalds.config.assertions
-    torvalds.config.home-manager.users.jungblee.assertions
+    torvalds.config.hjem.users.jungblee.assertions
   ];
   themeOwnerMessage = "Noctalia community hooks exclusively own the mutable Bat, Fastfetch, Lazygit, and Yazi theme roots.";
   assertionResults = [
@@ -44,10 +44,7 @@ let
       "Jungblee's workstation role requires Jungblee's user capsule."
       {
         users.users.jungblee.isNormalUser = lib.mkForce false;
-        # Keep Home Manager evaluable so this fixture isolates the role's
-        # account-cardinality assertion instead of failing on a derived
-        # /var/empty home directory first.
-        home-manager.users.jungblee.home.homeDirectory = lib.mkForce "/home/jungblee";
+        hjem.users.jungblee.directory = lib.mkForce "/home/jungblee";
       }
     )
     (rejectSystem torvalds "fingerprint PAM scope" "Only polkit may use PAM fingerprint authentication."
@@ -61,32 +58,32 @@ let
         services.greetd.settings.default_session.user = lib.mkForce "root";
       }
     )
-    (rejectHome "community theme writer target alias" themeOwnerMessage {
-      home-manager.users.jungblee.home.file.theme-writer-alias = {
+    (rejectHjem "community theme writer target alias" themeOwnerMessage {
+      hjem.users.jungblee.files.theme-writer-alias = {
         target = ".config/bat/config";
         text = "competing Bat writer";
       };
     })
-    (rejectHome "community theme writer ancestor" themeOwnerMessage {
-      home-manager.users.jungblee.home.file.theme-writer-ancestor = {
+    (rejectHjem "community theme writer ancestor" themeOwnerMessage {
+      hjem.users.jungblee.files.theme-writer-ancestor = {
         target = ".config/fastfetch";
         text = "competing Fastfetch ancestor writer";
       };
     })
-    (rejectHome "community theme writer dot-dot alias" themeOwnerMessage {
-      home-manager.users.jungblee.home.file.theme-writer-dot-dot = {
+    (rejectHjem "community theme writer dot-dot alias" themeOwnerMessage {
+      hjem.users.jungblee.files.theme-writer-dot-dot = {
         target = ".config/other/../bat/config";
         text = "competing Bat writer through dot-dot";
       };
     })
-    (rejectHome "community theme writer double-slash alias" themeOwnerMessage {
-      home-manager.users.jungblee.home.file.theme-writer-double-slash = {
+    (rejectHjem "community theme writer double-slash alias" themeOwnerMessage {
+      hjem.users.jungblee.files.theme-writer-double-slash = {
         target = ".config//bat/config";
         text = "competing Bat writer through an empty path component";
       };
     })
-    (rejectHome "community theme writer leading-dot alias" themeOwnerMessage {
-      home-manager.users.jungblee.home.file.theme-writer-leading-dot = {
+    (rejectHjem "community theme writer leading-dot alias" themeOwnerMessage {
+      hjem.users.jungblee.files.theme-writer-leading-dot = {
         target = "./.config/bat/config";
         text = "competing Bat writer through a leading dot";
       };
@@ -102,5 +99,4 @@ in
     pkgs.runCommand "assertion-contracts" { } ''
       touch "$out"
     '';
-
 }

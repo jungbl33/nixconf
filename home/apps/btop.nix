@@ -11,11 +11,14 @@ let
   '';
 in
 {
-  programs.btop.settings.color_theme = "noctalia";
+  xdg.config.files."btop/btop.conf".text = ''
+    color_theme = "noctalia"
+  '';
+
   programs.noctalia.settings.theme.templates.user.nix_btop = {
     enabled = true;
     input_path = "${noctaliaTemplateDirectory}/btop/btop.theme";
-    output_path = "${config.xdg.configHome}/btop/themes/noctalia.theme";
+    output_path = "${config.xdg.config.directory}/btop/themes/noctalia.theme";
     post_hook = toString reloadBtop;
     index = 100;
   };

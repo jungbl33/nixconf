@@ -25,7 +25,7 @@ let
     _: host:
     builtins.filter (
       pkg: (pkg.pname or null) == "aven-desktop"
-    ) host.config.home-manager.users.jungblee.home.packages
+    ) host.config.hjem.users.jungblee.packages
   ) workstations;
   torvaldsAvenOutPath =
     if workstationAvenPackages.torvalds == [ ] then
@@ -59,10 +59,6 @@ let
   workstationFailures = lib.concatLists (
     lib.mapAttrsToList (
       name: pkgsFound:
-      let
-        host = workstations.${name};
-        home = host.config.home-manager.users.jungblee;
-      in
       lib.optional (pkgsFound == [ ]) "${name}-aven-desktop-package-missing"
       ++ lib.optional (
         name != "torvalds"
@@ -70,12 +66,6 @@ let
         && torvaldsAvenOutPath != null
         && (builtins.head pkgsFound).outPath != torvaldsAvenOutPath
       ) "${name}-aven-desktop-package-mismatch"
-      ++ lib.optional (
-        pkgsFound != [ ]
-        &&
-          ((home.wayland.windowManager.niri.settings.binds."Mod+A" or { }).spawn or [ ])
-          == [ (lib.getExe (builtins.head pkgsFound)) ]
-      ) "${name}-aven-mod-a-bind-still-present"
     ) workstationAvenPackages
   );
   failures =
@@ -130,10 +120,10 @@ in
     let
       findSetup = builtins.filter (p: (lib.getName p) == "host-setup-aven");
       orionSetupPkgs = findSetup orion.config.environment.systemPackages;
-      hmSetupPkgs = host: findSetup (host.config.home-manager.users.jungblee.home.packages or [ ]);
-      neumannSetupPkgs = hmSetupPkgs neumann;
-      torvaldsSetupPkgs = hmSetupPkgs torvalds;
-      turingSetupPkgs = hmSetupPkgs turing;
+      hjemSetupPkgs = host: findSetup (host.config.hjem.users.jungblee.packages or [ ]);
+      neumannSetupPkgs = hjemSetupPkgs neumann;
+      torvaldsSetupPkgs = hjemSetupPkgs torvalds;
+      turingSetupPkgs = hjemSetupPkgs turing;
     in
     assert builtins.length orionSetupPkgs == 1;
     assert builtins.length neumannSetupPkgs == 1;
@@ -142,12 +132,24 @@ in
     let
       orionSetupPkg = builtins.head orionSetupPkgs;
       torvaldsSetupPkg = builtins.head torvaldsSetupPkgs;
-      daemonProgram = "${torvalds.config.home-manager.users.jungblee.home.profileDirectory}/bin/aven";
+      daemonProgram = "/etc/profiles/per-user/jungblee/bin/aven";
     in
     if failures != [ ] then
       throw "Aven contract failed: ${lib.concatStringsSep ", " failures}"
     else
       pkgs.runCommand "aven-contract" { } ''
+        for kdl in ${
+          lib.escapeShellArgs (
+            map (host: "${host.config.hjem.users.jungblee.xdg.config.files."niri/config.kdl".source}") (
+              builtins.attrValues workstations
+            )
+          )
+        }; do
+          if ${pkgs.gnugrep}/bin/grep -Fq -- ${lib.escapeShellArg (lib.getExe (builtins.head workstationAvenPackages.torvalds))} "$kdl"; then
+            echo "workstation niri config still binds aven-desktop directly: $kdl" >&2
+            exit 1
+          fi
+        done
         expect_exit() {
           local expected="$1" label="$2"
           shift 2

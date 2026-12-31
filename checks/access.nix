@@ -7,9 +7,9 @@
   turing,
 }:
 let
-  neumannHome = neumann.config.home-manager.users.jungblee;
-  torvaldsHome = torvalds.config.home-manager.users.jungblee;
-  turingHome = turing.config.home-manager.users.jungblee;
+  neumannHome = neumann.config.hjem.users.jungblee;
+  torvaldsHome = torvalds.config.hjem.users.jungblee;
+  turingHome = turing.config.hjem.users.jungblee;
 
   workstationClientPackages =
     home:
@@ -19,7 +19,7 @@ let
         "moonlight-qt"
       ]
       || (lib.getName package == "t3code" && (package.outputName or "out") == "desktop")
-    ) home.home.packages;
+    ) home.packages;
   referenceWorkstationClients = workstationClientPackages torvaldsHome;
   workstationClientPaths = packages: lib.sort builtins.lessThan (map (p: p.outPath) packages);
   workstationClientsAgree =
@@ -33,7 +33,7 @@ let
           home:
           workstationClientPaths (workstationClientPackages home)
           == workstationClientPaths referenceWorkstationClients
-          && !(builtins.any (p: lib.getName p == "grok-bot") home.home.packages)
+          && !(builtins.any (p: lib.getName p == "grok-bot") home.packages)
         )
         [
           neumannHome
@@ -44,19 +44,17 @@ let
   ritchieRdpClient =
     name: home:
     let
-      package = lib.findFirst (candidate: lib.getName candidate == "ritchie-rdp") null home.home.packages;
-      freerdp = lib.findFirst (candidate: lib.getName candidate == "freerdp") null home.home.packages;
-      remmina = lib.findFirst (candidate: lib.getName candidate == "remmina") null home.home.packages;
+      package = lib.findFirst (candidate: lib.getName candidate == "ritchie-rdp") null home.packages;
+      freerdp = lib.findFirst (candidate: lib.getName candidate == "freerdp") null home.packages;
+      remmina = lib.findFirst (candidate: lib.getName candidate == "remmina") null home.packages;
       desktopPackage = lib.findFirst (
         candidate: lib.getName candidate == "ritchie-rdp.desktop"
-      ) null home.home.packages;
-      legacyActivation = home.home.activation.seedRitchieRemminaProfile or null;
+      ) null home.packages;
     in
     {
       inherit
         freerdp
         remmina
-        legacyActivation
         ;
       launcher =
         if package == null then
@@ -87,7 +85,6 @@ let
       client:
       client.freerdp != null
       && client.remmina == null
-      && client.legacyActivation == null
       && client.freerdp.outPath == ritchieFreerdp.outPath
       && client.launcher == ritchieRdpLauncher
     ) ritchieRdpClients;
@@ -153,15 +150,15 @@ let
   workstationSshConfigs = [
     {
       name = "neumann";
-      file = pkgs.writeText "neumann-ssh-config" neumannHome.home.file.".ssh/config".text;
+      file = neumannHome.files.".ssh/config".source;
     }
     {
       name = "torvalds";
-      file = pkgs.writeText "torvalds-ssh-config" torvaldsHome.home.file.".ssh/config".text;
+      file = torvaldsHome.files.".ssh/config".source;
     }
     {
       name = "turing";
-      file = pkgs.writeText "turing-ssh-config" turingHome.home.file.".ssh/config".text;
+      file = turingHome.files.".ssh/config".source;
     }
   ];
   getUserEnv = import ./user-env.nix { inherit lib; };

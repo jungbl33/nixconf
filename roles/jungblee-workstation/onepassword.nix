@@ -6,9 +6,10 @@
 }:
 let
   userName = "jungblee";
-  ownerHome = config.home-manager.users.${userName};
-  ownerHomeDirectory = ownerHome.home.homeDirectory;
+  ownerHjem = config.hjem.users.${userName};
+  ownerHomeDirectory = ownerHjem.directory;
   onePassword = lib.getExe config.programs._1password-gui.package;
+  signingKey = (builtins.fromTOML (builtins.readFile ../../home/apps/jj-signing.toml)).signing.key;
   # Do not place pkgs._1password-cli in runtimeInputs: workstations must invoke
   # NixOS's setgid /run/wrappers/bin/op from PATH for desktop app integration.
   hostSetupOnePassword = pkgs.writeShellApplication {
@@ -20,7 +21,7 @@ let
       pkgs.procps
     ];
     runtimeEnv = {
-      EXPECTED_SIGNING_KEY = ownerHome.programs.jujutsu.settings.signing.key;
+      EXPECTED_SIGNING_KEY = signingKey;
       ONEPASSWORD_GUI = onePassword;
       USER_NAME = userName;
     };
@@ -38,15 +39,23 @@ in
     polkitPolicyOwners = [ userName ];
   };
 
-  # niri-nix enables GNOME Keyring by default, which otherwise also enables a
-  # competing GCR SSH agent. Keep the secret portal while selecting exactly one
-  # SSH signing provider for Jungblee's workstation role.
+  # GNOME Keyring enables a competing GCR SSH agent by default. Keep the secret
+  # portal while selecting exactly one SSH signing provider for Jungblee's
+  # workstation role.
   services.gnome.gcr-ssh-agent.enable = false;
 
-  home-manager.users.${userName} = {
-    home.packages = [ hostSetupOnePassword ];
+  hjem.users.${userName} = {
+    packages = [ hostSetupOnePassword ];
 
-    wayland.windowManager.niri.settings = {
+    # Inject 1Password agent env into Ghostty's systemd user service here rather
+    # than in ghostty.nix so ghostty.nix remains persona-neutral.
+    xdg.config.files."systemd/user/app-com.mitchellh.ghostty.service.d/55-onepassword.conf".text = ''
+      [Service]
+      Environment="SSH_AUTH_SOCK=${ownerHomeDirectory}/.1password/agent.sock"
+      Environment="OP_BIOMETRIC_UNLOCK_ENABLED=true"
+    '';
+
+    programs.niri = {
       # Scope local desktop integration to processes launched by Niri. SSH logins
       # retain sshd's forwarded socket instead of being redirected to an absent
       # local desktop app.
@@ -57,7 +66,7 @@ in
 
       # Niri owns the graphical lifecycle. The application's own Start at login
       # preference must remain disabled so there is only one startup writer.
-      spawn-at-startup = [
+      spawnAtStartup = [
         [
           onePassword
           "--silent"

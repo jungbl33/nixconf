@@ -39,6 +39,7 @@ let
     "runuser-l"
     "su"
     "sudo"
+    "swaylock"
     "systemd-run0"
     "systemd-user"
     "useradd"
@@ -72,7 +73,7 @@ in
     // {
       polkit-1.fprintAuth = true;
     };
-  home-manager.users.${userName}.programs.noctalia.settings.lockscreen.fingerprint = true;
+  hjem.users.${userName}.programs.noctalia.settings.lockscreen.fingerprint = true;
 
   assertions = [
     {
