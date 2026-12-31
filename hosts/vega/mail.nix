@@ -53,6 +53,21 @@ let
     '';
   };
 
+  drillWorkDir = "/srv/vega-mail-r2-drill";
+  vegaMailRestoreDrill = pkgs.writeShellApplication {
+    name = "vega-mail-restore-drill";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.python3
+      pkgs.restic
+      pkgs.util-linux
+      stalwartPkg
+    ];
+    text = ''
+      exec python3 ${./mail-restore-drill.py} "$@"
+    '';
+  };
+
   hostSetupMail = pkgs.writeShellApplication {
     name = "host-setup-mail";
     runtimeInputs = [
@@ -118,11 +133,18 @@ in
     ];
 
     users.groups.stalwart = { };
+    users.groups.stalwart-drill = { };
     users.groups.mail-certs = lib.mkIf cfg.openPublicMailPorts { };
     users.users.stalwart = {
       isSystemUser = true;
       group = "stalwart";
       extraGroups = lib.optionals cfg.openPublicMailPorts [ "mail-certs" ];
+    };
+    # Dedicated unprivileged UID/GID for the isolated R2 restore drill so the
+    # restored server never shares UID, groups, or mail-certs access with live stalwart.
+    users.users.stalwart-drill = {
+      isSystemUser = true;
+      group = "stalwart-drill";
     };
     users.users.caddy = lib.mkIf cfg.openPublicMailPorts {
       extraGroups = [ "mail-certs" ];
@@ -156,6 +178,10 @@ in
       "d /srv/stalwart 0750 stalwart stalwart -"
       "d ${stalwartBlobDir} 0750 stalwart stalwart -"
       "d /srv/restic/vega-mail 0750 root root -"
+      "d ${drillWorkDir} 0750 root root -"
+      "R! ${drillWorkDir}/restore - - - -"
+      "r! ${drillWorkDir}/stalwart.json - - - -"
+      "r! ${drillWorkDir}/snapshot.json - - - -"
     ];
 
     # Stalwart 1.x (stalwart_1) uses a minimal JSON DataStore pointer:
@@ -489,6 +515,195 @@ in
       };
     };
 
+    # Weekly isolated Cloudflare R2 mail restore drill on the 2 TB /srv disk
+    # (never sharing Vega's 60 GB NVMe root with live RocksDB):
+    # 1) `fetch` validates the Cloudflare R2 mail endpoint, enforces a restore
+    #    size cap and free-space headroom, restores a pinned snapshot ID with
+    #    live paths masked inaccessible, and hands ownership to `stalwart-drill`.
+    # 2) `verify` runs inside PrivateNetwork=true (lo only), PrivateIPC=true,
+    #    ProtectProc=invisible, neutralized /etc/resolv.conf, masked host IPC
+    #    sockets (/run/systemd/resolve, /run/nscd, /run/dbus, /run/tailscale),
+    #    and read-only bind-mounted restored blobs under dedicated UID
+    #    `stalwart-drill`; it sanitizes routes/certs/non-HTTP listeners, reads a
+    #    real RFC822 mail blob via JMAP, and requires full plaintext cleanup
+    #    before recording success.
+    # 3) `cleanup` runs on OnFailure of either stage, and tmpfiles `R!`/`r!`
+    #    sweeps any power-loss leftovers at boot.
+    systemd.services.vega-mail-r2-restore-drill-cleanup = {
+      description = "Remove leftover Vega R2 mail restore drill artifacts";
+      unitConfig.RequiresMountsFor = [ "/srv" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ProtectSystem = "strict";
+        ReadWritePaths = [ drillWorkDir ];
+        ExecStart = "${lib.getExe vegaMailRestoreDrill} cleanup --work-dir ${drillWorkDir}";
+      };
+    };
+
+    systemd.services.vega-mail-r2-restore-drill-fetch = {
+      description = "Restore latest Vega mail snapshot from Cloudflare R2 for isolated drill";
+      after = [
+        "network-online.target"
+        "restic-copy-vega-mail-to-r2.service"
+      ];
+      wants = [ "network-online.target" ];
+      onFailure = [ "vega-mail-r2-restore-drill-cleanup.service" ];
+      unitConfig = {
+        ConditionPathExists = [
+          r2MailRepoFile
+          r2MailPwFile
+          r2EnvFile
+        ];
+        RequiresMountsFor = [ "/srv" ];
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        EnvironmentFile = r2EnvFile;
+        ProtectSystem = "strict";
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+        ReadWritePaths = [
+          drillWorkDir
+          healthDir
+        ];
+        InaccessiblePaths = [
+          "/srv/restic"
+          "/srv/stalwart"
+          "/var/lib/stalwart"
+          "/var/lib/bulwark"
+          "/var/lib/acme"
+          secretsDir
+        ];
+        Nice = 10;
+        IOSchedulingClass = "idle";
+        TimeoutStartSec = "10min";
+        ExecStart = lib.concatStringsSep " " [
+          (lib.getExe vegaMailRestoreDrill)
+          "fetch"
+          "--work-dir"
+          drillWorkDir
+          "--health-dir"
+          healthDir
+          "--repo-file"
+          r2MailRepoFile
+          "--password-file"
+          r2MailPwFile
+          "--owner"
+          "stalwart-drill:stalwart-drill"
+          "--masked-path"
+          "/srv/restic"
+          "--masked-path"
+          "/srv/stalwart"
+          "--masked-path"
+          "/var/lib/stalwart"
+          "--masked-path"
+          "/var/lib/bulwark"
+          "--masked-path"
+          "/var/lib/acme"
+          "--masked-path"
+          secretsDir
+        ];
+      };
+    };
+
+    systemd.services.vega-mail-r2-restore-drill-verify = {
+      description = "Verify R2-restored Vega mail snapshot via air-gapped JMAP read";
+      requires = [ "vega-mail-r2-restore-drill-fetch.service" ];
+      after = [ "vega-mail-r2-restore-drill-fetch.service" ];
+      onFailure = [ "vega-mail-r2-restore-drill-cleanup.service" ];
+      unitConfig = {
+        ConditionPathExists = [
+          r2MailRepoFile
+          r2MailPwFile
+          r2EnvFile
+        ];
+        RequiresMountsFor = [ "/srv" ];
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        PrivateNetwork = true;
+        PrivateIPC = true;
+        PrivateDevices = true;
+        PrivateTmp = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        ProtectProc = "invisible";
+        ProcSubset = "pid";
+        TemporaryFileSystem = [ "/srv/stalwart:ro" ];
+        BindReadOnlyPaths = [
+          "${drillWorkDir}/restore/srv/stalwart/blobs:/srv/stalwart/blobs"
+          "/dev/null:/etc/resolv.conf"
+        ];
+        ReadWritePaths = [
+          drillWorkDir
+          healthDir
+        ];
+        InaccessiblePaths = [
+          "/srv/restic"
+          "/var/lib/stalwart"
+          "/var/lib/bulwark"
+          "/var/lib/acme"
+          secretsDir
+          r2SecretsDir
+          "/run/systemd/resolve"
+          "/run/nscd"
+          "/run/dbus"
+          "/run/tailscale"
+        ];
+        Nice = 10;
+        IOSchedulingClass = "idle";
+        TimeoutStartSec = "10min";
+        ExecStart = lib.concatStringsSep " " [
+          (lib.getExe vegaMailRestoreDrill)
+          "verify"
+          "--work-dir"
+          drillWorkDir
+          "--health-dir"
+          healthDir
+          "--blobs-mount-path"
+          stalwartBlobDir
+          "--resolv-conf-path"
+          "/etc/resolv.conf"
+          "--account-email"
+          "me@jungbl33.com"
+          "--stalwart-user"
+          "stalwart-drill"
+          "--masked-path"
+          "/srv/restic"
+          "--masked-path"
+          "/var/lib/stalwart"
+          "--masked-path"
+          "/var/lib/bulwark"
+          "--masked-path"
+          "/var/lib/acme"
+          "--masked-path"
+          secretsDir
+          "--masked-path"
+          r2SecretsDir
+          "--masked-path"
+          "/run/systemd/resolve"
+          "--masked-path"
+          "/run/nscd"
+          "--masked-path"
+          "/run/dbus"
+          "--masked-path"
+          "/run/tailscale"
+        ];
+        ExecStartPost = "${lib.getExe vegaMailHealth} --mark-success mail-r2-restore-drill";
+        ExecStopPost = "${lib.getExe vegaMailRestoreDrill} cleanup --work-dir ${drillWorkDir}";
+      };
+    };
+
+    systemd.timers.vega-mail-r2-restore-drill = {
+      description = "Weekly isolated Cloudflare R2 mail restore drill";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "Sun *-*-* 04:30:00";
+        Persistent = true;
+        Unit = "vega-mail-r2-restore-drill-verify.service";
+      };
+    };
+
     # Periodically snapshot non-sensitive unit, backup, R2, ACME, and disk
     # status into /var/lib/vega-health/health.json so Orion can monitor mail
     # backup/R2 failures over Tailscale without SSH keys or extra secrets.
@@ -519,6 +734,7 @@ in
       pkgs.stalwart-vandelay
       hostSetupMail
       vegaMailHealth
+      vegaMailRestoreDrill
     ];
   };
 }

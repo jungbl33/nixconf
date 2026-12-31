@@ -12,7 +12,26 @@ import subprocess
 import sys
 import tempfile
 
-VALID_MARKERS = ("mail-backup", "mail-r2-copy")
+VALID_MARKERS = ("mail-backup", "mail-r2-copy", "mail-r2-restore-drill")
+
+DRILL_SUMMARY_KEYS = (
+    "blob_count",
+    "email_count_sampled",
+    "mailbox_count",
+    "snapshot_id",
+    "snapshot_time",
+    "verified_at",
+    "verified_blob_bytes",
+)
+
+DRILL_ATTEMPT_KEYS = (
+    "attempted_at",
+    "cleanup_ok",
+    "error_code",
+    "snapshot_id",
+    "stage",
+    "status",
+)
 
 SERVICE_PROPS = (
     "ActiveState",
@@ -105,6 +124,17 @@ def read_marker(path: Path) -> str | None:
     return text or None
 
 
+def read_whitelisted_json(path: Path, allowed_keys: tuple[str, ...]) -> dict[str, object] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    summary = {k: raw[k] for k in allowed_keys if k in raw}
+    return summary or None
+
+
 def inspect_local_repo(repo_dir: Path) -> dict[str, object]:
     snapshots_dir = repo_dir / "snapshots"
     if not snapshots_dir.is_dir():
@@ -157,6 +187,8 @@ def collect(
     service_units = (
         "restic-backups-vega-mail.service",
         "restic-copy-vega-mail-to-r2.service",
+        "vega-mail-r2-restore-drill-fetch.service",
+        "vega-mail-r2-restore-drill-verify.service",
         f"acme-{mail_domain}.service",
         "stalwart.service",
         "bulwark.service",
@@ -165,6 +197,7 @@ def collect(
     timer_units = (
         "restic-backups-vega-mail.timer",
         "restic-copy-vega-mail-to-r2.timer",
+        "vega-mail-r2-restore-drill.timer",
         f"acme-renew-{mail_domain}.timer",
     )
     r2_configured = all(
@@ -181,9 +214,18 @@ def collect(
         "markers": {
             "mail_backup_last_success": read_marker(state_dir / "mail-backup.last-success"),
             "mail_r2_copy_last_success": read_marker(state_dir / "mail-r2-copy.last-success"),
+            "mail_r2_restore_drill_last_success": read_marker(
+                state_dir / "mail-r2-restore-drill.last-success"
+            ),
         },
         "local_mail_repo": inspect_local_repo(repo_dir),
         "r2_configured": r2_configured,
+        "r2_restore_drill": read_whitelisted_json(
+            state_dir / "mail-r2-restore-drill.json", DRILL_SUMMARY_KEYS
+        ),
+        "r2_restore_drill_last_attempt": read_whitelisted_json(
+            state_dir / "mail-r2-restore-drill-last-attempt.json", DRILL_ATTEMPT_KEYS
+        ),
         "disks": {p: inspect_disk(p) for p in disk_paths},
     }
 

@@ -179,9 +179,52 @@ assert lib.assertMsg
     && cfg.systemd.services ? vega-mail-health
     && cfg.systemd.timers ? vega-mail-health
     && cfg.systemd.timers ? "acme-renew-mx.jungbl33.com"
+    && cfg.users.users ? stalwart-drill
+    && cfg.users.users.stalwart-drill.group == "stalwart-drill"
+    && (cfg.users.users.stalwart-drill.extraGroups or [ ]) == [ ]
+    && builtins.elem "R! /srv/vega-mail-r2-drill/restore - - - -" cfg.systemd.tmpfiles.rules
+    && cfg.systemd.services ? vega-mail-r2-restore-drill-cleanup
+    && cfg.systemd.services ? vega-mail-r2-restore-drill-fetch
+    && cfg.systemd.services ? vega-mail-r2-restore-drill-verify
+    && cfg.systemd.timers ? vega-mail-r2-restore-drill
+    && builtins.elem "/srv" cfg.systemd.services.vega-mail-r2-restore-drill-fetch.unitConfig.RequiresMountsFor
+    && builtins.elem "vega-mail-r2-restore-drill-cleanup.service" cfg.systemd.services.vega-mail-r2-restore-drill-fetch.onFailure
+    &&
+      cfg.systemd.services.vega-mail-r2-restore-drill-fetch.serviceConfig.EnvironmentFile
+      == "/var/lib/vega-restic-secrets/r2-env"
+    && cfg.systemd.services.vega-mail-r2-restore-drill-fetch.serviceConfig.ProtectSystem == "strict"
+    && builtins.elem "/srv/restic" cfg.systemd.services.vega-mail-r2-restore-drill-fetch.serviceConfig.InaccessiblePaths
+    && builtins.elem "/srv/stalwart" cfg.systemd.services.vega-mail-r2-restore-drill-fetch.serviceConfig.InaccessiblePaths
+    && builtins.elem "/var/lib/stalwart" cfg.systemd.services.vega-mail-r2-restore-drill-fetch.serviceConfig.InaccessiblePaths
+    && builtins.elem "/var/lib/vega-mail-secrets" cfg.systemd.services.vega-mail-r2-restore-drill-fetch.serviceConfig.InaccessiblePaths
+    && builtins.elem "/srv" cfg.systemd.services.vega-mail-r2-restore-drill-verify.unitConfig.RequiresMountsFor
+    && builtins.elem "vega-mail-r2-restore-drill-cleanup.service" cfg.systemd.services.vega-mail-r2-restore-drill-verify.onFailure
+    && cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.PrivateNetwork == true
+    && cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.PrivateIPC == true
+    && cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.PrivateDevices == true
+    && cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.ProtectHome == true
+    && cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.ProtectSystem == "strict"
+    && cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.ProtectProc == "invisible"
+    && cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.ProcSubset == "pid"
+    && builtins.elem "/srv/stalwart:ro" cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.TemporaryFileSystem
+    && builtins.elem "/srv/vega-mail-r2-drill/restore/srv/stalwart/blobs:/srv/stalwart/blobs" cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.BindReadOnlyPaths
+    && builtins.elem "/dev/null:/etc/resolv.conf" cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.BindReadOnlyPaths
+    && builtins.elem "/var/lib/vega-restic-secrets" cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.InaccessiblePaths
+    && builtins.elem "/run/systemd/resolve" cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.InaccessiblePaths
+    && builtins.elem "/run/nscd" cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.InaccessiblePaths
+    && builtins.elem "/run/dbus" cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.InaccessiblePaths
+    && builtins.elem "/run/tailscale" cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.InaccessiblePaths
+    && builtins.elem "vega-mail-r2-restore-drill-fetch.service" cfg.systemd.services.vega-mail-r2-restore-drill-verify.requires
+    && (cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.ExecStartPost or "") != ""
+    && (cfg.systemd.services.vega-mail-r2-restore-drill-verify.serviceConfig.ExecStopPost or "") != ""
+    &&
+      cfg.systemd.timers.vega-mail-r2-restore-drill.timerConfig.Unit
+      == "vega-mail-r2-restore-drill-verify.service"
+    && cfg.systemd.timers.vega-mail-r2-restore-drill.timerConfig.Persistent == true
     && findSysPkg "vega-mail-health" != null
+    && findSysPkg "vega-mail-restore-drill" != null
   )
-  "Vega mail backup must quiesce NVMe RocksDB + HDD blobs together and wire optional R2 off-site copy.";
+  "Vega mail backup must quiesce NVMe RocksDB + HDD blobs together and wire optional R2 off-site copy and air-gapped weekly R2 restore drill.";
 assert lib.assertMsg
   (
     !vegaClosedMail.services.caddy.enable
@@ -312,11 +355,41 @@ pkgs.runCommand "vega-contract" { } ''
       systemctl_stub.chmod(0o700)
 
       env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"}
-      # Record marker for mail-backup only; leave mail-r2-copy unmarked.
+      # Record marker for mail-backup and mail-r2-restore-drill; leave mail-r2-copy unmarked.
       subprocess.run(
           [sys.executable, script, "--state-dir", str(state_dir), "--mark-success", "mail-backup"],
           env=env,
           check=True,
+      )
+      subprocess.run(
+          [sys.executable, script, "--state-dir", str(state_dir), "--mark-success", "mail-r2-restore-drill"],
+          env=env,
+          check=True,
+      )
+      (state_dir / "mail-r2-restore-drill.json").write_text(
+          json.dumps({
+              "snapshot_id": "eeae42dd",
+              "snapshot_time": "2026-12-31T03:45:23+09:00",
+              "verified_at": "2027-01-01T04:30:10Z",
+              "mailbox_count": 18,
+              "email_count_sampled": 5,
+              "verified_blob_bytes": 8160,
+              "blob_count": 119,
+              "secret_must_be_stripped": "TOP_SECRET_VALUE",
+          }),
+          encoding="utf-8",
+      )
+      (state_dir / "mail-r2-restore-drill-last-attempt.json").write_text(
+          json.dumps({
+              "attempted_at": "2027-01-01T04:30:10Z",
+              "stage": "verify",
+              "status": "ok",
+              "cleanup_ok": True,
+              "snapshot_id": "eeae42dd",
+              "error_code": None,
+              "secret_must_be_stripped": "TOP_SECRET_VALUE",
+          }),
+          encoding="utf-8",
       )
       subprocess.run(
           [
@@ -346,12 +419,352 @@ pkgs.runCommand "vega-contract" { } ''
       assert data["local_mail_repo"]["latest_snapshot_at"] is not None
       assert data["markers"]["mail_backup_last_success"] is not None
       assert data["markers"]["mail_r2_copy_last_success"] is None
+      assert data["markers"]["mail_r2_restore_drill_last_success"] is not None
+      assert data["r2_restore_drill"]["snapshot_id"] == "eeae42dd"
+      assert data["r2_restore_drill"]["verified_blob_bytes"] == 8160
+      assert "secret_must_be_stripped" not in data["r2_restore_drill"]
+      assert data["r2_restore_drill_last_attempt"]["status"] == "ok"
+      assert data["r2_restore_drill_last_attempt"]["cleanup_ok"] is True
+      assert "secret_must_be_stripped" not in data["r2_restore_drill_last_attempt"]
       assert data["units"]["restic-backups-vega-mail.service"]["result"] == "success"
       assert data["units"]["restic-copy-vega-mail-to-r2.service"]["result"] == "exit-code"
       assert data["units"]["restic-copy-vega-mail-to-r2.service"]["exec_main_status"] == 1
+      assert data["units"]["vega-mail-r2-restore-drill-fetch.service"]["result"] == "success"
+      assert data["units"]["vega-mail-r2-restore-drill-verify.service"]["result"] == "success"
       assert data["timers"]["restic-copy-vega-mail-to-r2.timer"]["active_state"] == "active"
+      assert data["timers"]["vega-mail-r2-restore-drill.timer"]["active_state"] == "active"
       assert data["timers"]["acme-renew-mx.jungbl33.com.timer"]["active_state"] == "active"
       assert str(work) in data["disks"] and data["disks"][str(work)]["total_bytes"] > 0
+  PY
+
+  # Exercise vega-mail-restore-drill end-to-end against real Stalwart 1.x and restic
+  # inside the network-isolated Nix sandbox: seed DB+FileSystem BlobStore+route+email,
+  # back up to restic, delete origin, restore, sanitize routes/listeners, and read RFC822 over JMAP.
+  SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt \
+  ${lib.getExe pkgs.python3} - \
+    ${../hosts/vega/mail-restore-drill.py} \
+    ${lib.escapeShellArg (lib.getExe pkgs.stalwart_1)} \
+    ${lib.escapeShellArg (lib.getExe pkgs.restic)} <<'PY'
+  import base64
+  import json
+  import os
+  from pathlib import Path
+  import shutil
+  import socket
+  import subprocess
+  import sys
+  import tempfile
+  import time
+  import urllib.request
+
+  drill_script, stalwart_bin, restic_bin = sys.argv[1:]
+
+  def free_port() -> int:
+      with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+          s.bind(("127.0.0.1", 0))
+          return s.getsockname()[1]
+
+  def wait_live(proc, base_url):
+      deadline = time.monotonic() + 45.0
+      while time.monotonic() < deadline:
+          if proc.poll() is not None:
+              out = proc.stdout.read().decode("utf-8", "replace")
+              raise AssertionError(f"seed stalwart exited {proc.returncode}:\n{out[-2000:]}")
+          try:
+              with urllib.request.urlopen(f"{base_url}/healthz/live", timeout=1.0) as r:
+                  if r.status == 200:
+                      return
+          except Exception:
+              time.sleep(0.25)
+      raise AssertionError("seed stalwart timed out")
+
+  def jmap(url, auth, using, calls):
+      req = urllib.request.Request(
+          url,
+          data=json.dumps({"using": using, "methodCalls": calls}).encode(),
+          headers={"Authorization": auth, "Content-Type": "application/json"},
+      )
+      with urllib.request.urlopen(req, timeout=20) as r:
+          data = json.load(r)
+      for name, payload, cid in data["methodResponses"]:
+          assert name != "error", (cid, payload)
+      return {cid: payload for _, payload, cid in data["methodResponses"]}
+
+  with tempfile.TemporaryDirectory(prefix="vega-mail-drill-test-") as tmp:
+      root = Path(tmp)
+      seed_root = root / "seed"
+      seed_db = seed_root / "var/lib/stalwart/db"
+      # Keep BlobStore path matching the restored read-only path used during verify.
+      work_dir = root / "work"
+      restored_blobs_path = work_dir / "restore/srv/stalwart/blobs"
+      seed_blobs = seed_root / "srv/stalwart/blobs"
+      seed_db.mkdir(parents=True)
+      seed_blobs.mkdir(parents=True)
+
+      # Point BlobStore to the exact path that verify will expose read-only.
+      # For seeding we temporarily use a symlink at restored_blobs_path -> seed_blobs,
+      # then remove it before restic restore so the restored files truly come from restic.
+      restored_blobs_path.parent.mkdir(parents=True)
+      restored_blobs_path.symlink_to(seed_blobs)
+
+      seed_cfg = root / "seed-stalwart.json"
+      seed_cfg.write_text(json.dumps({"@type": "RocksDb", "path": str(seed_db)}), encoding="utf-8")
+      port = free_port()
+      base_url = f"http://127.0.0.1:{port}"
+      admin_pw = "seed-admin-secret-123"
+      admin_auth = "Basic " + base64.b64encode(f"admin:{admin_pw}".encode()).decode()
+
+      env_rec = {
+          **os.environ,
+          "STALWART_PUBLIC_URL": base_url,
+          "STALWART_RECOVERY_ADMIN": f"admin:{admin_pw}",
+          "STALWART_RECOVERY_MODE": "true",
+          "STALWART_RECOVERY_MODE_BIND": "127.0.0.1",
+          "STALWART_RECOVERY_MODE_PORT": str(port),
+      }
+      proc = subprocess.Popen(
+          [stalwart_bin, f"--config={seed_cfg}"],
+          env=env_rec,
+          stdout=subprocess.PIPE,
+          stderr=subprocess.STDOUT,
+      )
+      try:
+          wait_live(proc, base_url)
+          mgmt = ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]
+          r1 = jmap(f"{base_url}/jmap", admin_auth, mgmt, [
+              ["x:BlobStore/set", {"accountId": "sys", "update": {"singleton": {"@type": "FileSystem", "path": str(restored_blobs_path), "depth": 2}}}, "bs"],
+              ["x:NetworkListener/set", {"accountId": "sys", "create": {
+                  "http": {"name": "http", "protocol": "http", "bind": {f"127.0.0.1:{port}": True}, "implicitTls": False},
+                  "smtp": {"name": "smtp", "protocol": "smtp", "bind": {"127.0.0.1:2525": True}, "implicitTls": False},
+              }}, "nl"],
+              ["x:MtaRoute/set", {"accountId": "sys", "create": {
+                  "relay": {"@type": "Relay", "name": "smtp2go", "host": "127.0.0.1", "port": 2526, "protocol": "smtp", "implicitTls": False},
+              }}, "rt"],
+              ["x:Domain/set", {"accountId": "sys", "create": {"d0": {"name": "jungbl33.com"}}}, "dom"],
+          ])
+          dom_id = r1["dom"]["created"]["d0"]["id"]
+          r2 = jmap(f"{base_url}/jmap", admin_auth, mgmt, [
+              ["x:Account/set", {"accountId": "sys", "create": {"u0": {"@type": "User", "name": "me", "domainId": dom_id}}}, "acc"],
+          ])
+          acct_id = r2["acc"]["created"]["u0"]["id"]
+          r3 = jmap(f"{base_url}/jmap", admin_auth, mgmt, [
+              ["x:ApiKey/set", {"accountId": acct_id, "create": {"k0": {
+                  "description": "seed import",
+                  "permissions": {"@type": "Replace", "permissions": {
+                      "authenticate": True,
+                      "jmapMailboxGet": True,
+                      "jmapMailboxCreate": True,
+                      "jmapEmailImport": True,
+                      "jmapEmailGet": True,
+                      "jmapEmailQuery": True,
+                  }},
+                  "allowedIps": {},
+              }}}, "key"],
+          ])
+          seed_token = r3["key"]["created"]["k0"]["secret"]
+      finally:
+          proc.terminate()
+          proc.wait(timeout=15)
+
+      # Boot normal mode briefly to import one genuine RFC822 message into RocksDB + FileSystem BlobStore.
+      env_norm = {
+          **os.environ,
+          "STALWART_PUBLIC_URL": base_url,
+          "STALWART_RECOVERY_ADMIN": f"admin:{admin_pw}",
+      }
+      proc2 = subprocess.Popen(
+          [stalwart_bin, f"--config={seed_cfg}"],
+          env=env_norm,
+          stdout=subprocess.PIPE,
+          stderr=subprocess.STDOUT,
+      )
+      raw_rfc822 = (
+          b"From: Intra 42 <no-reply@42.fr>\r\n"
+          b"To: me@jungbl33.com\r\n"
+          b"Subject: Restore Drill Verification Mail\r\n"
+          b"Date: Wed, 30 Dec 2026 15:00:59 +0000\r\n"
+          b"Message-ID: <drill-test@42.fr>\r\n"
+          b"\r\n"
+          b"Verified restore payload from restic.\r\n"
+      )
+      try:
+          wait_live(proc2, base_url)
+          bearer = f"Bearer {seed_token}"
+          with urllib.request.urlopen(urllib.request.Request(f"{base_url}/jmap/session", headers={"Authorization": bearer}), timeout=10) as r:
+              sess = json.load(r)
+          mail_acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+          upload_url = sess["uploadUrl"].replace("{accountId}", mail_acct)
+          up_req = urllib.request.Request(
+              upload_url,
+              data=raw_rfc822,
+              headers={"Authorization": bearer, "Content-Type": "message/rfc822"},
+          )
+          with urllib.request.urlopen(up_req, timeout=10) as r:
+              blob_id = json.load(r)["blobId"]
+          mail_using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"]
+          mres = jmap(sess["apiUrl"], bearer, mail_using, [
+              ["Mailbox/get", {"accountId": mail_acct}, "mg"],
+          ])
+          mboxes = mres["mg"]["list"]
+          if mboxes:
+              inbox_id = mboxes[0]["id"]
+          else:
+              cres = jmap(sess["apiUrl"], bearer, mail_using, [
+                  ["Mailbox/set", {"accountId": mail_acct, "create": {"ib": {"name": "Inbox", "role": "inbox"}}}, "mc"],
+              ])
+              inbox_id = cres["mc"]["created"]["ib"]["id"]
+          jmap(sess["apiUrl"], bearer, mail_using, [
+              ["Email/import", {"accountId": mail_acct, "emails": {"e0": {"blobId": blob_id, "mailboxIds": {inbox_id: True}}}}, "imp"],
+          ])
+      finally:
+          proc2.terminate()
+          proc2.wait(timeout=15)
+
+      # Back up seeded DB + blobs into a real restic repo with the exact archive layout (/var/lib/stalwart/db, /srv/stalwart/blobs).
+      repo_dir = root / "restic-repo"
+      pw_file = root / "repo-pw"
+      repo_file = root / "repo-url"
+      pw_file.write_text("drill-test-restic-passphrase\n", encoding="utf-8")
+      repo_file.write_text(f"{repo_dir}\n", encoding="utf-8")
+      restic_env = {**os.environ, "PATH": f"{Path(restic_bin).parent}:{os.environ['PATH']}"}
+      subprocess.run([restic_bin, "--no-cache", "-r", str(repo_dir), "--password-file", str(pw_file), "init"], env=restic_env, check=True)
+      # Run backup from seed_root using relative paths so restored layout is var/lib/stalwart/db and srv/stalwart/blobs.
+      subprocess.run(
+          [restic_bin, "--no-cache", "-r", str(repo_dir), "--password-file", str(pw_file), "backup", "var/lib/stalwart/db", "srv/stalwart/blobs"],
+          cwd=seed_root,
+          env=restic_env,
+          check=True,
+      )
+
+      # Destroy origin completely so restore can only come from restic!
+      shutil.rmtree(seed_root)
+      shutil.rmtree(work_dir)
+
+      health_dir = root / "health"
+      empty_resolv = root / "empty-resolv.conf"
+      empty_resolv.write_text("", encoding="utf-8")
+      non_empty_resolv = root / "non-empty-resolv.conf"
+      non_empty_resolv.write_text("nameserver 1.1.1.1\n", encoding="utf-8")
+
+      # Negative test 1: strict R2 endpoint regex rejects arbitrary HTTPS S3 URLs and records failure.
+      evil_repo_file = root / "evil-repo-url"
+      evil_repo_file.write_text("s3:https://evil.example.com/bucket/vega-mail\n", encoding="utf-8")
+      bad_url = subprocess.run(
+          [sys.executable, drill_script, "fetch", "--work-dir", str(work_dir), "--health-dir", str(health_dir), "--repo-file", str(evil_repo_file), "--password-file", str(pw_file)],
+          env=restic_env,
+          capture_output=True,
+          text=True,
+      )
+      assert bad_url.returncode != 0 and "invalid_repo_url" in bad_url.stderr, bad_url.stderr
+      attempt1 = json.loads((health_dir / "mail-r2-restore-drill-last-attempt.json").read_text(encoding="utf-8"))
+      assert attempt1["stage"] == "fetch" and attempt1["status"] == "failed" and attempt1["error_code"] == "invalid_repo_url" and attempt1["cleanup_ok"] is True
+
+      # Negative test 2: non-empty masked path triggers sandbox breach failure.
+      non_empty_mask = root / "non-empty-mask"
+      non_empty_mask.mkdir()
+      (non_empty_mask / "leak").write_text("x", encoding="utf-8")
+      bad_mask = subprocess.run(
+          [sys.executable, drill_script, "fetch", "--work-dir", str(work_dir), "--health-dir", str(health_dir), "--repo-file", str(repo_file), "--password-file", str(pw_file), "--repo-url-regex", "^/", "--min-free-bytes", "0", "--masked-path", str(non_empty_mask)],
+          env=restic_env,
+          capture_output=True,
+          text=True,
+      )
+      assert bad_mask.returncode != 0 and "sandbox_masked_path_nonempty" in bad_mask.stderr, bad_mask.stderr
+
+      # Negative test 3: restore budget cap rejects oversize restore before writing plaintext.
+      empty_mask = root / "empty-mask"
+      empty_mask.mkdir()
+      bad_budget = subprocess.run(
+          [sys.executable, drill_script, "fetch", "--work-dir", str(work_dir), "--health-dir", str(health_dir), "--repo-file", str(repo_file), "--password-file", str(pw_file), "--repo-url-regex", "^/", "--max-restore-bytes", "1", "--min-free-bytes", "0", "--owner", "", "--masked-path", str(empty_mask)],
+          env=restic_env,
+          capture_output=True,
+          text=True,
+      )
+      assert bad_budget.returncode != 0 and "restore_exceeds_budget" in bad_budget.stderr, bad_budget.stderr
+      assert not (work_dir / "restore").exists()
+
+      # Negative test 4: verify rejects non-empty resolv.conf and cleans up restored plaintext.
+      subprocess.run(
+          [sys.executable, drill_script, "fetch", "--work-dir", str(work_dir), "--health-dir", str(health_dir), "--repo-file", str(repo_file), "--password-file", str(pw_file), "--repo-url-regex", "^/", "--min-free-bytes", "0", "--owner", "", "--masked-path", str(empty_mask)],
+          env=restic_env,
+          check=True,
+      )
+      bad_dns = subprocess.run(
+          [
+              sys.executable, drill_script, "verify",
+              "--work-dir", str(work_dir), "--health-dir", str(health_dir),
+              "--blobs-mount-path", str(restored_blobs_path),
+              "--resolv-conf-path", str(non_empty_resolv),
+              "--stalwart-bin", stalwart_bin, "--stalwart-user", "",
+              "--masked-path", str(empty_mask),
+          ],
+          env=restic_env,
+          capture_output=True,
+          text=True,
+      )
+      assert bad_dns.returncode != 0 and "dns_sandbox_breach" in bad_dns.stderr, bad_dns.stderr
+      assert not (work_dir / "restore").exists(), "failed verify must clean up restored plaintext"
+      attempt_dns = json.loads((health_dir / "mail-r2-restore-drill-last-attempt.json").read_text(encoding="utf-8"))
+      assert attempt_dns["stage"] == "verify" and attempt_dns["status"] == "failed" and attempt_dns["cleanup_ok"] is True
+
+      # Positive fetch + read-only blob lock + real Stalwart 1.4.0 verify + verified cleanup!
+      subprocess.run(
+          [sys.executable, drill_script, "fetch", "--work-dir", str(work_dir), "--health-dir", str(health_dir), "--repo-file", str(repo_file), "--password-file", str(pw_file), "--repo-url-regex", "^/", "--min-free-bytes", "0", "--owner", "", "--masked-path", str(empty_mask)],
+          env=restic_env,
+          check=True,
+      )
+
+      # Make restored blobs read-only to exercise verify's RO check.
+      for dirpath, dirnames, filenames in os.walk(restored_blobs_path, topdown=False):
+          for fname in filenames:
+              os.chmod(os.path.join(dirpath, fname), 0o444)
+          os.chmod(dirpath, 0o555)
+
+      verify_port = free_port()
+      subprocess.run(
+          [
+              sys.executable,
+              drill_script,
+              "verify",
+              "--work-dir",
+              str(work_dir),
+              "--health-dir",
+              str(health_dir),
+              "--blobs-mount-path",
+              str(restored_blobs_path),
+              "--resolv-conf-path",
+              str(empty_resolv),
+              "--account-email",
+              "me@jungbl33.com",
+              "--port",
+              str(verify_port),
+              "--stalwart-bin",
+              stalwart_bin,
+              "--stalwart-user",
+              "",
+              "--masked-path",
+              str(empty_mask),
+          ],
+          env=restic_env,
+          check=True,
+      )
+
+      # Verify plaintext artifacts were completely removed before success was recorded.
+      assert not (work_dir / "restore").exists(), "verify must remove restored plaintext before exiting 0"
+      assert not (work_dir / "stalwart.json").exists()
+      assert not (work_dir / "snapshot.json").exists()
+
+      summary_text = (health_dir / "mail-r2-restore-drill.json").read_text(encoding="utf-8")
+      assert "Restore Drill Verification Mail" not in summary_text
+      assert "seed-admin-secret" not in summary_text
+      summary = json.loads(summary_text)
+      assert summary["mailbox_count"] >= 1, summary
+      assert summary["email_count_sampled"] == 1, summary
+      assert summary["verified_blob_bytes"] == len(raw_rfc822), summary
+      assert summary["blob_count"] >= 1, summary
+      assert summary["snapshot_id"], summary
+      attempt_ok = json.loads((health_dir / "mail-r2-restore-drill-last-attempt.json").read_text(encoding="utf-8"))
+      assert attempt_ok["status"] == "ok" and attempt_ok["cleanup_ok"] is True and attempt_ok["error_code"] is None
   PY
 
   # Exercise vega-morning-build orchestration, cache-split grimoire offload, and fallbacks.
