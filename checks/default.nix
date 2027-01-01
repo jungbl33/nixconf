@@ -69,6 +69,9 @@ in
       vega
       ;
   };
+  workstation-backup-contract = import ./workstation-backup.nix (
+    workstationArgs // { inherit vega; }
+  );
   grimoire-contract = import ./grimoire.nix (
     fleetArgs
     // {

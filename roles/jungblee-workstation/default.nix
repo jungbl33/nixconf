@@ -80,6 +80,9 @@ in
     (import ./jmap-mail-secrets.nix {
       inherit agenixNixosModule userName;
     })
+    (import ./backup.nix {
+      inherit userName;
+    })
     (import ./guest.nix {
       inherit
         appearance

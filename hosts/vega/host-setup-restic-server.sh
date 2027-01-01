@@ -2,17 +2,18 @@
 
 usage() {
   cat <<'EOF'
-Usage: host-setup-restic-server [--status] [--rotate-http-password] [--set-orion-password] [--setup-r2]
+Usage: host-setup-restic-server [--status] [--rotate-http-password] [--set-orion-password] [--setup-r2] [--add-client <host>]
 
 Initialize Vega's Tailscale-only append-only Restic REST server (/srv/restic,
-port 8000), Orion's local maintenance credentials, and optional weekly
-off-site copy to Cloudflare R2.
+port 8000), Orion's local maintenance credentials, optional weekly off-site copy
+to Cloudflare R2, and additional private append-only workstation clients.
 
 Options:
   --status               Check restic-rest-server, htpasswd, maintenance/R2 timers, and repo state
   --rotate-http-password Regenerate Orion's HTTP upload password in htpasswd
   --set-orion-password   Prompt for (or replace) Orion's restic repo encryption password used for local prune/check
   --setup-r2             Configure (or update) Cloudflare R2 credentials and initialize the R2 repo for weekly restic copy
+  --add-client <host>    Provision a private append-only client (torvalds, turing, or neumann) in htpasswd and store its maintenance key
   -h, --help             Show this help message
 EOF
 }
@@ -21,6 +22,7 @@ mode="setup"
 rotate_http=false
 set_orion_pw=false
 setup_r2=false
+add_client=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -44,6 +46,18 @@ while [[ $# -gt 0 ]]; do
       setup_r2=true
       shift
       ;;
+    --add-client)
+      shift
+      add_client="${1:-}"
+      case "$add_client" in
+        torvalds | turing | neumann) ;;
+        *)
+          printf 'host-setup-restic-server: --add-client expects torvalds, turing, or neumann\n' >&2
+          exit 2
+          ;;
+      esac
+      shift
+      ;;
     *)
       printf 'host-setup-restic-server: unknown argument: %s\n' "$1" >&2
       usage >&2
@@ -52,8 +66,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$mode" == "status" && ("$rotate_http" == "true" || "$set_orion_pw" == "true" || "$setup_r2" == "true") ]]; then
+if [[ "$mode" == "status" && ("$rotate_http" == "true" || "$set_orion_pw" == "true" || "$setup_r2" == "true" || -n "$add_client") ]]; then
   printf 'host-setup-restic-server: --status cannot be combined with write flags\n' >&2
+  exit 2
+fi
+
+if [[ -n "$add_client" && ("$rotate_http" == "true" || "$set_orion_pw" == "true" || "$setup_r2" == "true") ]]; then
+  printf 'host-setup-restic-server: --add-client cannot be combined with other write flags\n' >&2
   exit 2
 fi
 
@@ -143,6 +162,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
   [[ "$rotate_http" == "true" ]] && args+=(--rotate-http-password)
   [[ "$set_orion_pw" == "true" ]] && args+=(--set-orion-password)
   [[ "$setup_r2" == "true" ]] && args+=(--setup-r2)
+  [[ -n "$add_client" ]] && args+=(--add-client "$add_client")
   exec sudo "$0" "${args[@]}"
 fi
 
@@ -160,6 +180,69 @@ cleanup() {
   rm -f -- "${tmp_ht:-}" "${tmp_pw:-}" "${tmp_r2_repo:-}" "${tmp_r2_pw:-}" "${tmp_r2_env:-}" "${r2_err_file:-}"
 }
 trap cleanup EXIT
+
+if [[ -n "$add_client" ]]; then
+  client_pw_file="$secrets_dir/${add_client}-password"
+  client_http_pw="$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c 32)"
+  tmp_ht="$(mktemp "$secrets_dir/.htpasswd.XXXXXX")"
+  if [[ -s "$htpasswd_file" ]]; then
+    cp -- "$htpasswd_file" "$tmp_ht"
+    printf '%s\n' "$client_http_pw" | htpasswd -B -C 10 -i "$tmp_ht" "$add_client" >/dev/null
+  else
+    printf '%s\n' "$client_http_pw" | htpasswd -B -C 10 -c -i "$tmp_ht" "$add_client" >/dev/null
+  fi
+  chown root:restic "$tmp_ht"
+  chmod 0640 "$tmp_ht"
+  mv -f -- "$tmp_ht" "$htpasswd_file"
+  tmp_ht=""
+
+  generated_client_pw=""
+  if [[ -s "$client_pw_file" ]]; then
+    printf 'Enter %s restic repo encryption password (leave blank to keep existing key): ' "$add_client" >&2
+    IFS= read -rs client_repo_pw
+    printf '\n' >&2
+    if [[ -n "$client_repo_pw" ]]; then
+      tmp_pw="$(mktemp "$secrets_dir/.${add_client}-password.XXXXXX")"
+      printf '%s\n' "$client_repo_pw" >"$tmp_pw"
+      chown root:restic "$tmp_pw"
+      chmod 0440 "$tmp_pw"
+      mv -f -- "$tmp_pw" "$client_pw_file"
+      tmp_pw=""
+    fi
+  else
+    printf 'Enter %s restic repo encryption password (leave blank to generate a new 32-char key): ' "$add_client" >&2
+    IFS= read -rs client_repo_pw
+    printf '\n' >&2
+    if [[ -z "$client_repo_pw" ]]; then
+      client_repo_pw="$(openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c 32)"
+      generated_client_pw="$client_repo_pw"
+    fi
+    tmp_pw="$(mktemp "$secrets_dir/.${add_client}-password.XXXXXX")"
+    printf '%s\n' "$client_repo_pw" >"$tmp_pw"
+    chown root:restic "$tmp_pw"
+    chmod 0440 "$tmp_pw"
+    mv -f -- "$tmp_pw" "$client_pw_file"
+    tmp_pw=""
+  fi
+
+  systemctl restart restic-rest-server.socket
+  systemctl restart restic-rest-server.service
+
+  http_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$local_endpoint/${add_client}/" || true)"
+  if [[ "$http_code" != "401" ]]; then
+    printf 'host-setup-restic-server: expected HTTP 401 from %s/%s/, got %s\n' "$local_endpoint" "$add_client" "${http_code:-none}" >&2
+    exit 1
+  fi
+
+  printf '\nWorkstation append-only client %s is provisioned on Vega.\n' "$add_client"
+  printf '  Repository URL (save to 1Password & pass to %s host-setup workstation-backup):\n' "$add_client"
+  printf '    rest:http://%s:%s@vega:8000/%s\n' "$add_client" "$client_http_pw" "$add_client"
+  if [[ -n "$generated_client_pw" ]]; then
+    printf '  Generated %s repo encryption password (SAVE TO 1PASSWORD — required for restore):\n' "$add_client"
+    printf '    %s\n' "$generated_client_pw"
+  fi
+  exit 0
+fi
 
 if [[ "$setup_r2" == "true" ]]; then
   if [[ ! -f "$repo_dir/config" || ! -s "$orion_pw_file" ]]; then
