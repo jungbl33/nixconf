@@ -400,11 +400,8 @@ in
           mailHealthPort
         ];
 
-    # Daily consistent backup of NVMe RocksDB metadata + 2 TB HDD blobs +
-    # Bulwark state into /srv/restic/vega-mail. Stopping Stalwart briefly at
-    # 03:45 KST captures DB and blob store at the exact same point in time;
-    # RFC 5321 retries inbound SMTP on transient refusal, and NixOS restic runs
-    # backupCleanupCommand in postStop so Stalwart always restarts even on error.
+    # Keep only the snapshot here. Stalwart must stay stopped while Restic
+    # reads RocksDB and the blob store, and cleanup runs only in ExecStopPost.
     services.restic.backups.vega-mail = {
       repository = "/srv/restic/vega-mail";
       passwordFile = mailResticPwFile;
@@ -419,19 +416,23 @@ in
         "--tag=mail"
         "--tag=daily"
       ];
-      pruneOpts = [
-        "--keep-daily 14"
-        "--keep-weekly 8"
-        "--keep-monthly 6"
-      ];
-      checkOpts = [ "--read-data-subset=5%" ];
-      runCheck = true;
       timerConfig = {
         OnCalendar = "*-*-* 03:45:00";
         Persistent = true;
       };
       backupPrepareCommand = ''
         rm -f ${stalwartBackupMarker}
+        # After= orders queued jobs. If maintenance is already running, wait
+        # here while mail is online. A running oneshot is still "activating".
+        while true; do
+          state=$(${systemctlBin} show -P ActiveState restic-backups-vega-mail-maintenance.service) || exit 1
+          case "$state" in
+            inactive|failed) break ;;
+            activating|active|deactivating) sleep 5 ;;
+            *) exit 1 ;;
+          esac
+        done
+        ${lib.getExe pkgs.restic} --repo /srv/restic/vega-mail --password-file ${mailResticPwFile} unlock || exit 1
         if ${systemctlBin} is-active --quiet stalwart.service; then
           touch ${stalwartBackupMarker}
           ${systemctlBin} stop stalwart.service
@@ -512,6 +513,45 @@ in
       timerConfig = {
         OnCalendar = "*-*-* 04:00:00";
         Persistent = true;
+      };
+    };
+
+    # Run retention and verification with Stalwart online. Order persistent
+    # timer catch-ups after both users of the local repository.
+    services.restic.backups.vega-mail-maintenance = {
+      repository = "/srv/restic/vega-mail";
+      passwordFile = mailResticPwFile;
+      paths = [ ];
+      pruneOpts = [
+        "--keep-daily 14"
+        "--keep-weekly 8"
+        "--keep-monthly 6"
+      ];
+      checkOpts = [ "--read-data-subset=5%" ];
+      runCheck = true;
+      timerConfig = {
+        OnCalendar = "*-*-* 04:15:00";
+        Persistent = true;
+      };
+    };
+
+    systemd.services.restic-backups-vega-mail-maintenance = {
+      after = [
+        "restic-backups-vega-mail.service"
+        "restic-copy-vega-mail-to-r2.service"
+      ];
+      unitConfig = {
+        ConditionPathExists = [
+          mailResticPwFile
+          "/srv/restic/vega-mail/config"
+        ];
+        RequiresMountsFor = [ "/srv" ];
+      };
+      serviceConfig = {
+        Nice = 10;
+        IOSchedulingClass = "idle";
+        TimeoutStartSec = "2h";
+        ExecStartPost = "${lib.getExe vegaMailHealth} --mark-success mail-maintenance";
       };
     };
 

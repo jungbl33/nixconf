@@ -104,6 +104,8 @@ unset RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY 
 
 Vega 메일(`mx.jungbl33.com`, Stalwart 1.x + Bulwark)은 매일 `03:45 KST`에 Stalwart를 잠시 멈추고 NVMe RocksDB(`/var/lib/stalwart/db`)·HDD FileSystem BlobStore(`/srv/stalwart/blobs`)·Bulwark 상태(`/var/lib/bulwark`)를 한 시점으로 묶어 `/srv/restic/vega-mail`에 백업한 뒤, 매일 `04:00 KST`에 Cloudflare R2(`<bucket>/vega-mail`)로 비파괴 `restic copy latest` 복제한다.
 
+매일 `04:15 KST`에 `restic-backups-vega-mail-maintenance.service`가 Stalwart를 중지하지 않고 로컬 저장소의 오래된 스냅샷을 정리하고 데이터의 5%를 검증한다. 일별 14개·주별 8개·월별 6개를 보관하며, 마지막 성공 시각은 `http://vega:9108/health.json`의 `markers.mail_maintenance_last_success`에서 확인할 수 있다.
+
 ### A. 필요한 키와 Vega 밖 보관 위치
 
 Vega가 완전히 유실되었을 때 R2 사본에서 메일을 되살려 읽는 데 **실제로 필요한 키는 딱 2종**이다:
@@ -181,5 +183,5 @@ rm -rf -- "$RESTORE_DIR"
 ## 6. 운영 체크포인트
 
 - **Vega Tailscale 키 만료 해제**: Tailscale Admin Console → **Machines → `vega`**에서 **Disable key expiry**를 켜 두어야 키 만료로 03:30 백업과 05:00 캐시 접근이 동시에 끊기지 않는다.
-- **일일 점검**: 매일 08:20 T3 브리핑이 `journalctl -u restic-backups-orion-to-vega.service` 최근 28시간 기록, `http://vega:9108/health.json`(매일 03:45 메일 백업·04:00 R2 복제·매주 일 04:30 R2 복원 드릴·ACME 타이머), Orion 루트 디스크 8 GiB 미만 여부를 자동 점검한다.
+- **일일 점검**: 매일 08:20 T3 브리핑이 `journalctl -u restic-backups-orion-to-vega.service` 최근 28시간 기록, `http://vega:9108/health.json`(매일 03:45 메일 백업·04:00 R2 복제·04:15 저장소 유지보수(`restic-backups-vega-mail-maintenance.service`, `markers.mail_maintenance_last_success`)·매주 일 04:30 R2 복원 드릴·ACME 타이머), Orion 루트 디스크 8 GiB 미만 여부를 자동 점검한다.
 - **1Password 보관 확인**: Vega와 Orion이 동시에 유실되어도 복원하려면 1Password에 ① Orion restic 저장소 암호, ② 메일 restic 저장소 암호(`mail-restic-password`), ③ R2 버킷 URL·Access Key ID·Secret Access Key가 남아 있어야 한다.

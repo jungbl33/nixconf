@@ -193,7 +193,8 @@ check_status() {
   fi
 
   local unit
-  for unit in stalwart.service bulwark.service stalwart-admin-tailscale-serve.service bulwark-tailscale-serve.service caddy.service restic-backups-vega-mail.timer restic-copy-vega-mail-to-r2.timer; do
+  for unit in stalwart.service bulwark.service stalwart-admin-tailscale-serve.service bulwark-tailscale-serve.service caddy.service \
+    restic-backups-vega-mail.timer restic-copy-vega-mail-to-r2.timer restic-backups-vega-mail-maintenance.timer; do
     if systemctl list-unit-files "$unit" --no-legend 2>/dev/null | grep -q .; then
       printf '%-40s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
     fi

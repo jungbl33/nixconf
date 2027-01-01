@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-VALID_MARKERS = ("mail-backup", "mail-r2-copy", "mail-r2-restore-drill")
+VALID_MARKERS = ("mail-backup", "mail-r2-copy", "mail-maintenance", "mail-r2-restore-drill")
 
 DRILL_SUMMARY_KEYS = (
     "blob_count",
@@ -187,6 +187,7 @@ def collect(
     service_units = (
         "restic-backups-vega-mail.service",
         "restic-copy-vega-mail-to-r2.service",
+        "restic-backups-vega-mail-maintenance.service",
         "vega-mail-r2-restore-drill-fetch.service",
         "vega-mail-r2-restore-drill-verify.service",
         f"acme-{mail_domain}.service",
@@ -197,6 +198,7 @@ def collect(
     timer_units = (
         "restic-backups-vega-mail.timer",
         "restic-copy-vega-mail-to-r2.timer",
+        "restic-backups-vega-mail-maintenance.timer",
         "vega-mail-r2-restore-drill.timer",
         f"acme-renew-{mail_domain}.timer",
     )
@@ -214,6 +216,9 @@ def collect(
         "markers": {
             "mail_backup_last_success": read_marker(state_dir / "mail-backup.last-success"),
             "mail_r2_copy_last_success": read_marker(state_dir / "mail-r2-copy.last-success"),
+            "mail_maintenance_last_success": read_marker(
+                state_dir / "mail-maintenance.last-success"
+            ),
             "mail_r2_restore_drill_last_success": read_marker(
                 state_dir / "mail-r2-restore-drill.last-success"
             ),

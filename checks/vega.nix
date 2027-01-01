@@ -26,7 +26,15 @@ let
   hostSetupMail = findSysPkg "host-setup-mail";
   stalwartSvc = cfg.systemd.services.stalwart;
   bulwarkSvc = cfg.systemd.services.bulwark;
+  mailBackup = cfg.services.restic.backups.vega-mail;
   mailBackupSvc = cfg.systemd.services.restic-backups-vega-mail;
+  mailBackupCommands = mailBackupSvc.serviceConfig.ExecStart;
+  mailPrepareParts = lib.splitString "stop stalwart.service" mailBackup.backupPrepareCommand;
+  beforeMailStop = builtins.head mailPrepareParts;
+  mailUnlock = builtins.unsafeDiscardStringContext "${lib.getExe mailBackup.package} --repo ${mailBackup.repository} --password-file ${mailBackup.passwordFile} unlock || exit 1";
+  mailMaintenance = cfg.services.restic.backups.vega-mail-maintenance;
+  mailMaintenanceSvc = cfg.systemd.services.restic-backups-vega-mail-maintenance;
+  mailMaintenanceTimer = cfg.systemd.timers.restic-backups-vega-mail-maintenance.timerConfig;
   vegaClosedMail =
     (vega.extendModules {
       modules = [
@@ -164,16 +172,46 @@ assert lib.assertMsg
     && hostSetupMail != null
   )
   "Vega mail stack must wire NVMe/HDD Stalwart 1.x, shared ACME cert, Bulwark 1.26.1, migration CLIs, and secret guards.";
+assert lib.assertMsg (
+  builtins.elem "/srv" mailBackupSvc.unitConfig.RequiresMountsFor
+  && builtins.elem "/var/lib/vega-mail-secrets/mail-restic-password" mailBackupSvc.unitConfig.ConditionPathExists
+  && builtins.elem "/var/lib/stalwart/db" mailBackup.paths
+  && builtins.elem "/srv/stalwart/blobs" mailBackup.paths
+  && builtins.elem "/var/lib/bulwark" mailBackup.paths
+  && mailBackup.backupPrepareCommand != null
+  && builtins.length mailPrepareParts == 2
+  && lib.hasInfix "show -P ActiveState restic-backups-vega-mail-maintenance.service" beforeMailStop
+  && lib.hasInfix "activating|active|deactivating) sleep 5" beforeMailStop
+  && lib.hasInfix "done\n${mailUnlock}" beforeMailStop
+  && mailBackup.backupCleanupCommand != null
+  && mailBackup.pruneOpts == [ ]
+  && !mailBackup.runCheck
+  && builtins.length mailBackupCommands == 1
+  && lib.hasPrefix "${lib.getExe mailBackup.package} backup " (builtins.head mailBackupCommands)
+  && !lib.hasInfix "--retry-lock" (builtins.head mailBackupCommands)
+) "Vega must stop Stalwart only for the mail snapshot, without waiting on Restic locks.";
+assert lib.assertMsg (
+  mailMaintenance.repository == mailBackup.repository
+  && mailMaintenance.passwordFile == mailBackup.passwordFile
+  && mailMaintenance.paths == [ ]
+  && mailMaintenance.pruneOpts != [ ]
+  && mailMaintenance.runCheck
+  && mailMaintenance.checkOpts == [ "--read-data-subset=5%" ]
+  && mailMaintenance.backupPrepareCommand == null
+  && mailMaintenance.backupCleanupCommand == null
+  && builtins.elem "/srv" mailMaintenanceSvc.unitConfig.RequiresMountsFor
+  && builtins.elem "/srv/restic/vega-mail/config" mailMaintenanceSvc.unitConfig.ConditionPathExists
+  && builtins.elem "/var/lib/vega-mail-secrets/mail-restic-password" mailMaintenanceSvc.unitConfig.ConditionPathExists
+  && builtins.elem "restic-backups-vega-mail.service" mailMaintenanceSvc.after
+  && builtins.elem "restic-copy-vega-mail-to-r2.service" mailMaintenanceSvc.after
+  && mailMaintenanceTimer.OnCalendar == "*-*-* 04:15:00"
+  && mailMaintenanceTimer.Persistent
+  && mailMaintenanceSvc.serviceConfig.TimeoutStartSec == "2h"
+  && lib.hasSuffix " --mark-success mail-maintenance" mailMaintenanceSvc.serviceConfig.ExecStartPost
+) "Vega must prune and verify the local mail repository separately with Stalwart online.";
 assert lib.assertMsg
   (
-    builtins.elem "/srv" mailBackupSvc.unitConfig.RequiresMountsFor
-    && builtins.elem "/var/lib/vega-mail-secrets/mail-restic-password" mailBackupSvc.unitConfig.ConditionPathExists
-    && builtins.elem "/var/lib/stalwart/db" cfg.services.restic.backups.vega-mail.paths
-    && builtins.elem "/srv/stalwart/blobs" cfg.services.restic.backups.vega-mail.paths
-    && builtins.elem "/var/lib/bulwark" cfg.services.restic.backups.vega-mail.paths
-    && (cfg.services.restic.backups.vega-mail.backupPrepareCommand or null) != null
-    && (cfg.services.restic.backups.vega-mail.backupCleanupCommand or null) != null
-    && cfg.systemd.services ? restic-copy-vega-mail-to-r2
+    cfg.systemd.services ? restic-copy-vega-mail-to-r2
     && (mailBackupSvc.serviceConfig.ExecStartPost or "") != ""
     && (cfg.systemd.services.restic-copy-vega-mail-to-r2.serviceConfig.ExecStartPost or "") != ""
     && cfg.systemd.services ? vega-mail-health
@@ -224,7 +262,7 @@ assert lib.assertMsg
     && findSysPkg "vega-mail-health" != null
     && findSysPkg "vega-mail-restore-drill" != null
   )
-  "Vega mail backup must quiesce NVMe RocksDB + HDD blobs together and wire optional R2 off-site copy and air-gapped weekly R2 restore drill.";
+  "Vega mail backup must wire health reporting, optional R2 off-site copy and the isolated weekly R2 restore drill.";
 assert lib.assertMsg
   (
     !vegaClosedMail.services.caddy.enable
@@ -355,17 +393,13 @@ pkgs.runCommand "vega-contract" { } ''
       systemctl_stub.chmod(0o700)
 
       env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"}
-      # Record marker for mail-backup and mail-r2-restore-drill; leave mail-r2-copy unmarked.
-      subprocess.run(
-          [sys.executable, script, "--state-dir", str(state_dir), "--mark-success", "mail-backup"],
-          env=env,
-          check=True,
-      )
-      subprocess.run(
-          [sys.executable, script, "--state-dir", str(state_dir), "--mark-success", "mail-r2-restore-drill"],
-          env=env,
-          check=True,
-      )
+      # Leave mail-r2-copy unmarked.
+      for marker in ("mail-backup", "mail-maintenance", "mail-r2-restore-drill"):
+          subprocess.run(
+              [sys.executable, script, "--state-dir", str(state_dir), "--mark-success", marker],
+              env=env,
+              check=True,
+          )
       (state_dir / "mail-r2-restore-drill.json").write_text(
           json.dumps({
               "snapshot_id": "eeae42dd",
@@ -418,6 +452,7 @@ pkgs.runCommand "vega-contract" { } ''
       assert data["local_mail_repo"]["snapshot_count"] == 1
       assert data["local_mail_repo"]["latest_snapshot_at"] is not None
       assert data["markers"]["mail_backup_last_success"] is not None
+      assert data["markers"]["mail_maintenance_last_success"] is not None
       assert data["markers"]["mail_r2_copy_last_success"] is None
       assert data["markers"]["mail_r2_restore_drill_last_success"] is not None
       assert data["r2_restore_drill"]["snapshot_id"] == "eeae42dd"
@@ -427,11 +462,13 @@ pkgs.runCommand "vega-contract" { } ''
       assert data["r2_restore_drill_last_attempt"]["cleanup_ok"] is True
       assert "secret_must_be_stripped" not in data["r2_restore_drill_last_attempt"]
       assert data["units"]["restic-backups-vega-mail.service"]["result"] == "success"
+      assert data["units"]["restic-backups-vega-mail-maintenance.service"]["result"] == "success"
       assert data["units"]["restic-copy-vega-mail-to-r2.service"]["result"] == "exit-code"
       assert data["units"]["restic-copy-vega-mail-to-r2.service"]["exec_main_status"] == 1
       assert data["units"]["vega-mail-r2-restore-drill-fetch.service"]["result"] == "success"
       assert data["units"]["vega-mail-r2-restore-drill-verify.service"]["result"] == "success"
       assert data["timers"]["restic-copy-vega-mail-to-r2.timer"]["active_state"] == "active"
+      assert data["timers"]["restic-backups-vega-mail-maintenance.timer"]["active_state"] == "active"
       assert data["timers"]["vega-mail-r2-restore-drill.timer"]["active_state"] == "active"
       assert data["timers"]["acme-renew-mx.jungbl33.com.timer"]["active_state"] == "active"
       assert str(work) in data["disks"] and data["disks"][str(work)]["total_bytes"] > 0
