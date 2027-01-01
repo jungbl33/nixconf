@@ -34,6 +34,7 @@ DRILL_ATTEMPT_KEYS = (
 )
 
 SERVICE_PROPS = (
+    "LoadState",
     "ActiveState",
     "SubState",
     "Result",
@@ -43,6 +44,7 @@ SERVICE_PROPS = (
 )
 
 TIMER_PROPS = (
+    "LoadState",
     "ActiveState",
     "LastTriggerUSec",
     "NextElapseUSecRealtime",
@@ -90,12 +92,16 @@ def parse_service(unit: str) -> dict[str, object]:
     raw = systemctl_show(unit, SERVICE_PROPS)
     if "error" in raw:
         return {"error": raw["error"]}
+    load_state = raw.get("LoadState", "")
+    if load_state == "not-found":
+        return {"load_state": load_state, "error": f"unit {unit} not found"}
     status_str = raw.get("ExecMainStatus", "")
     try:
         exec_status: int | None = int(status_str) if status_str != "" else None
     except ValueError:
         exec_status = None
     return {
+        "load_state": load_state,
         "active_state": raw.get("ActiveState", ""),
         "sub_state": raw.get("SubState", ""),
         "result": raw.get("Result", ""),
@@ -109,7 +115,11 @@ def parse_timer(unit: str) -> dict[str, object]:
     raw = systemctl_show(unit, TIMER_PROPS)
     if "error" in raw:
         return {"error": raw["error"]}
+    load_state = raw.get("LoadState", "")
+    if load_state == "not-found":
+        return {"load_state": load_state, "error": f"unit {unit} not found"}
     return {
+        "load_state": load_state,
         "active_state": raw.get("ActiveState", ""),
         "last_trigger_usec": raw.get("LastTriggerUSec", "") or None,
         "next_elapse_usec": raw.get("NextElapseUSecRealtime", "") or None,
@@ -183,14 +193,16 @@ def collect(
     repo_dir: Path,
     r2_secrets_dir: Path,
     disk_paths: list[str],
+    acme_renew_unit: str | None = None,
 ) -> dict[str, object]:
+    renew_unit = acme_renew_unit or f"acme-order-renew-{mail_domain}.service"
     service_units = (
         "restic-backups-vega-mail.service",
         "restic-copy-vega-mail-to-r2.service",
         "restic-backups-vega-mail-maintenance.service",
         "vega-mail-r2-restore-drill-fetch.service",
         "vega-mail-r2-restore-drill-verify.service",
-        f"acme-{mail_domain}.service",
+        renew_unit,
         "stalwart.service",
         "bulwark.service",
         "caddy.service",
@@ -239,6 +251,10 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", default="/var/lib/vega-health")
     parser.add_argument("--mail-domain", default="mx.jungbl33.com")
+    parser.add_argument(
+        "--acme-renew-unit",
+        help="Exact systemd service unit started by the ACME renewal timer.",
+    )
     parser.add_argument("--repo-dir", default="/srv/restic/vega-mail")
     parser.add_argument("--r2-secrets-dir", default="/var/lib/vega-restic-secrets")
     parser.add_argument("--disk-path", action="append", dest="disk_paths")
@@ -261,6 +277,7 @@ def main(argv: list[str]) -> int:
         repo_dir=Path(args.repo_dir),
         r2_secrets_dir=Path(args.r2_secrets_dir),
         disk_paths=disk_paths,
+        acme_renew_unit=args.acme_renew_unit,
     )
     atomic_write(state_dir / "health.json", json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return 0

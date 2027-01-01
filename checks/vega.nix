@@ -217,6 +217,11 @@ assert lib.assertMsg
     && cfg.systemd.services ? vega-mail-health
     && cfg.systemd.timers ? vega-mail-health
     && cfg.systemd.timers ? "acme-renew-mx.jungbl33.com"
+    &&
+      cfg.systemd.timers."acme-renew-mx.jungbl33.com".timerConfig.Unit
+      == "acme-order-renew-mx.jungbl33.com.service"
+    && cfg.systemd.services ? "acme-order-renew-mx.jungbl33.com"
+    && lib.hasInfix "--acme-renew-unit acme-order-renew-mx.jungbl33.com.service" cfg.systemd.services.vega-mail-health.serviceConfig.ExecStart
     && cfg.users.users ? stalwart-drill
     && cfg.users.users.stalwart-drill.group == "stalwart-drill"
     && (cfg.users.users.stalwart-drill.extraGroups or [ ]) == [ ]
@@ -336,7 +341,16 @@ pkgs.runCommand "vega-contract" { } ''
   # Exercise vega-mail-health collector and success markers (zero secrets, atomic JSON).
   ${lib.getExe pkgs.python3} - \
     ${../hosts/vega/mail-health.py} \
-    ${lib.escapeShellArg pkgs.runtimeShell} <<'PY'
+    ${lib.escapeShellArg pkgs.runtimeShell} \
+    ${
+      lib.escapeShellArg (
+        builtins.toJSON (
+          map (n: "${n}.service") (builtins.attrNames cfg.systemd.services)
+          ++ map (n: "${n}.timer") (builtins.attrNames cfg.systemd.timers)
+        )
+      )
+    } \
+    ${lib.escapeShellArg cfg.systemd.timers."acme-renew-mx.jungbl33.com".timerConfig.Unit} <<'PY'
   import json
   import os
   from pathlib import Path
@@ -346,6 +360,8 @@ pkgs.runCommand "vega-contract" { } ''
 
   script = sys.argv[1]
   runtime_shell = sys.argv[2]
+  known_units = set(json.loads(sys.argv[3]))
+  acme_renew_unit = sys.argv[4]
 
   with tempfile.TemporaryDirectory() as tmp:
       work = Path(tmp)
@@ -356,6 +372,8 @@ pkgs.runCommand "vega-contract" { } ''
       (repo_dir / "snapshots").mkdir(parents=True)
       r2_dir = work / "r2"
       r2_dir.mkdir()
+      known_units_file = work / "known-units.json"
+      known_units_file.write_text(json.dumps(sorted(known_units)), encoding="utf-8")
 
       snap = repo_dir / "snapshots" / "4d0805dfdeadbeef"
       snap.write_text("encrypted-bytes\n")
@@ -367,9 +385,17 @@ pkgs.runCommand "vega-contract" { } ''
       systemctl_stub = stubs / "systemctl"
       systemctl_stub.write_text(
           f"#!{runtime_shell}\n"
-          f'{sys.executable} - "$0" "$@" <<\'EOF\'\n'
-          'import sys\n'
+          f'{sys.executable} - "$0" "{known_units_file}" "$@" <<\'EOF\'\n'
+          'import json, sys\n'
+          'known = set(json.loads(open(sys.argv[2], encoding="utf-8").read()))\n'
           'unit = sys.argv[-1]\n'
+          'if unit not in known:\n'
+          '    # Mirror real `systemctl show`: exit 0 with LoadState=not-found.\n'
+          '    print("LoadState=not-found")\n'
+          '    print("ActiveState=inactive")\n'
+          '    print("Result=success")\n'
+          '    sys.exit(0)\n'
+          'print("LoadState=loaded")\n'
           'if unit.endswith(".timer"):\n'
           '    print("ActiveState=active")\n'
           '    print("LastTriggerUSec=Wed 2026-12-30 04:00:00 KST")\n'
@@ -461,6 +487,36 @@ pkgs.runCommand "vega-contract" { } ''
       assert data["r2_restore_drill_last_attempt"]["status"] == "ok"
       assert data["r2_restore_drill_last_attempt"]["cleanup_ok"] is True
       assert "secret_must_be_stripped" not in data["r2_restore_drill_last_attempt"]
+      assert all("error" not in entry and entry.get("load_state") == "loaded" for entry in data["units"].values()), data["units"]
+      assert all("error" not in entry and entry.get("load_state") == "loaded" for entry in data["timers"].values()), data["timers"]
+      assert acme_renew_unit in data["units"], (acme_renew_unit, data["units"])
+      assert data["units"][acme_renew_unit]["result"] == "success"
+
+      # Negative test: a nonexistent ACME unit must surface an explicit error
+      # even when `systemctl show` exits 0 with LoadState=not-found.
+      subprocess.run(
+          [
+              sys.executable,
+              script,
+              "--state-dir",
+              str(state_dir),
+              "--mail-domain",
+              "mx.jungbl33.com",
+              "--acme-renew-unit",
+              "acme-nonexistent.service",
+              "--repo-dir",
+              str(repo_dir),
+              "--r2-secrets-dir",
+              str(r2_dir),
+              "--disk-path",
+              str(work),
+          ],
+          env=env,
+          check=True,
+      )
+      missing_data = json.loads((state_dir / "health.json").read_text(encoding="utf-8"))
+      assert missing_data["units"]["acme-nonexistent.service"]["load_state"] == "not-found"
+      assert "error" in missing_data["units"]["acme-nonexistent.service"]
       assert data["units"]["restic-backups-vega-mail.service"]["result"] == "success"
       assert data["units"]["restic-backups-vega-mail-maintenance.service"]["result"] == "success"
       assert data["units"]["restic-copy-vega-mail-to-r2.service"]["result"] == "exit-code"

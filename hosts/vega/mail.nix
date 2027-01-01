@@ -754,7 +754,9 @@ in
       serviceConfig = {
         Type = "oneshot";
         Nice = 10;
-        ExecStart = "${lib.getExe vegaMailHealth} --mail-domain ${cfg.mailDomain}";
+        ExecStart = "${lib.getExe vegaMailHealth} --mail-domain ${cfg.mailDomain} --acme-renew-unit ${
+          config.systemd.timers."acme-renew-${cfg.mailDomain}".timerConfig.Unit
+        }";
       };
     };
 

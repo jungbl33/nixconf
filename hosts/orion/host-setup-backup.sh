@@ -58,9 +58,59 @@ check_status() {
     ok=1
   fi
 
+  local svc_props active_state="" result="" condition_result="" condition_ts="" exit_ts="" k v
+  if svc_props="$(systemctl show --no-pager -p ActiveState -p Result -p ConditionResult -p ConditionTimestamp -p ExecMainExitTimestamp restic-backups-orion-to-vega.service 2>/dev/null)"; then
+    while IFS='=' read -r k v; do
+      case "$k" in
+        ActiveState) active_state="$v" ;;
+        Result) result="$v" ;;
+        ConditionResult) condition_result="$v" ;;
+        ConditionTimestamp) condition_ts="$v" ;;
+        ExecMainExitTimestamp) exit_ts="$v" ;;
+      esac
+    done <<<"$svc_props"
+    local condition_label="${condition_result:-unknown}"
+    if [[ "$condition_result" == "no" && -z "$condition_ts" ]]; then
+      condition_label="not-evaluated"
+    fi
+    printf 'Backup service:  %s (result=%s, condition=%s, last_exit=%s)\n' \
+      "${active_state:-unknown}" "${result:-unknown}" "$condition_label" "${exit_ts:-never}"
+    if [[ "$active_state" == "failed" ]] || [[ -n "$result" && "$result" != "success" ]]; then
+      ok=1
+    fi
+    if [[ "$condition_result" == "no" && -n "$condition_ts" ]]; then
+      printf 'Backup condition: unmet (credentials missing or unit condition failed)\n' >&2
+      ok=1
+    fi
+  else
+    printf 'Backup service:  unable to query systemd unit state\n' >&2
+    ok=1
+  fi
+
+  local state=/home/jungblee/.local/state db sidecar
+  for db in "$state/t3code/orion/userdata/statev2.sqlite" \
+    "$state/aven/db.sqlite" "$state/aven/server/sync-server.sqlite" \
+    "$state/bot-bus/bot.sqlite" "$state/bot-bus/bus.sqlite"; do
+    for sidecar in "$db"-{wal,shm}; do
+      if [[ -e "$sidecar" && "$(stat -c '%u' -- "$sidecar")" == 0 ]]; then
+        printf 'Root-owned SQLite sidecar: %s\n' "$sidecar" >&2
+        ok=1
+      fi
+    done
+  done
+
   if [[ "$(id -u)" -ne 0 ]]; then
+    printf 'Credentials/repo: not seen without root (run sudo host-setup-backup --status)\n'
     return "$ok"
   fi
+
+  local staging_dir=/var/tmp/orion-backup-sqlite
+  local dir
+  for dir in "$staging_dir"*; do
+    [[ -d "$dir" ]] || continue
+    printf 'Leftover SQLite staging directory: %s\n' "$dir" >&2
+    ok=1
+  done
 
   if [[ -s "$repo_file" ]]; then
     printf 'Repository file: present (%s)\n' "$repo_file"
@@ -75,7 +125,6 @@ check_status() {
     ok=1
   fi
 
-  local staging_dir=/var/tmp/orion-backup-sqlite
   local snapshot_db="$staging_dir/t3-statev2.sqlite" snapshots listing
   local -a restic_cmd=(restic --repository-file "$repo_file" --password-file "$pw_file")
   if [[ -s "$repo_file" && -s "$pw_file" ]]; then
@@ -96,23 +145,6 @@ check_status() {
       ok=1
     fi
   fi
-
-  local state=/home/jungblee/.local/state db sidecar dir
-  for db in "$state/t3code/orion/userdata/statev2.sqlite" \
-    "$state/aven/db.sqlite" "$state/aven/server/sync-server.sqlite" \
-    "$state/bot-bus/bot.sqlite" "$state/bot-bus/bus.sqlite"; do
-    for sidecar in "$db"-{wal,shm}; do
-      if [[ -e "$sidecar" && "$(stat -c '%u' -- "$sidecar")" == 0 ]]; then
-        printf 'Root-owned SQLite sidecar: %s\n' "$sidecar" >&2
-        ok=1
-      fi
-    done
-  done
-  for dir in "$staging_dir"*; do
-    [[ -d "$dir" ]] || continue
-    printf 'Leftover SQLite staging directory: %s\n' "$dir" >&2
-    ok=1
-  done
 
   return "$ok"
 }

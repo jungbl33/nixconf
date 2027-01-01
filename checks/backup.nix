@@ -240,5 +240,52 @@ pkgs.runCommand "backup-contract" { } ''
   test -d "$work/full"
   test -z "$(ls -A "$work/full")"
 
+  # Exercise non-root host-setup-backup --status against stubbed systemd states:
+  # healthy and post-reboot unevaluated runs report credentials as unseen without
+  # root, while a failed last result or evaluated ConditionResult=no must fail.
+  stubs="$work/stubs"
+  mkdir -p "$stubs"
+  cat >"$stubs/systemctl" <<'EOF'
+  #!${pkgs.runtimeShell}
+  if [ "$1" = "is-active" ]; then
+    [ "''${@: -1}" = "restic-backups-orion-to-vega.timer" ] || exit 1
+    exit "''${STUB_TIMER_RC:-0}"
+  fi
+  if [ "$1" = "show" ]; then
+    [ "''${@: -1}" = "restic-backups-orion-to-vega.service" ] || exit 1
+    printf 'ActiveState=%s\n' "''${STUB_ACTIVE_STATE:-inactive}"
+    printf 'Result=%s\n' "''${STUB_RESULT:-success}"
+    printf 'ConditionResult=%s\n' "''${STUB_CONDITION_RESULT:-yes}"
+    printf 'ConditionTimestamp=%s\n' "''${STUB_CONDITION_TS-Sat 2027-01-02 03:30:00 KST}"
+    printf 'ExecMainExitTimestamp=%s\n' "''${STUB_EXIT_TS:-Sat 2027-01-02 03:31:45 KST}"
+    exit 0
+  fi
+  exit 1
+  EOF
+  chmod 0700 "$stubs/systemctl"
+
+  status_ok="$(PATH="$stubs:$PATH" ${pkgs.bash}/bin/bash -euo pipefail ${../hosts/orion/host-setup-backup.sh} --status)"
+  grep -Fq "not seen without root" <<<"$status_ok"
+  grep -Fq "result=success, condition=yes" <<<"$status_ok"
+
+  # Freshly booted unit whose ConditionPathExists has never been evaluated yet
+  # reports ConditionResult=no with an empty ConditionTimestamp; must not fail.
+  status_uneval="$(PATH="$stubs:$PATH" STUB_CONDITION_RESULT=no STUB_CONDITION_TS="" \
+    ${pkgs.bash}/bin/bash -euo pipefail ${../hosts/orion/host-setup-backup.sh} --status)"
+  grep -Fq "condition=not-evaluated" <<<"$status_uneval"
+  grep -Fq "not seen without root" <<<"$status_uneval"
+
+  if PATH="$stubs:$PATH" STUB_ACTIVE_STATE=inactive STUB_RESULT=exit-code \
+    ${pkgs.bash}/bin/bash -euo pipefail ${../hosts/orion/host-setup-backup.sh} --status >/dev/null 2>&1; then
+    echo "non-root host-setup-backup --status succeeded despite inactive service with failed result" >&2
+    exit 1
+  fi
+
+  if PATH="$stubs:$PATH" STUB_CONDITION_RESULT=no STUB_CONDITION_TS="Sat 2027-01-02 03:30:00 KST" \
+    ${pkgs.bash}/bin/bash -euo pipefail ${../hosts/orion/host-setup-backup.sh} --status >/dev/null 2>&1; then
+    echo "non-root host-setup-backup --status succeeded despite evaluated ConditionResult=no" >&2
+    exit 1
+  fi
+
   touch "$out"
 ''
