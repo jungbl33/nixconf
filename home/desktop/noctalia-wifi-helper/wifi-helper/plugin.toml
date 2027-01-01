@@ -1,0 +1,39 @@
+id = "jungbl33/wifi-helper"
+name = "Wi-Fi Helper"
+version = "1.0.0"
+plugin_api = 56
+author = "jungbl33"
+license = "BlueOak-1.0.0"
+icon = "wifi"
+description = "Memory-only guest Wi-Fi connections and 802.1X enterprise Wi-Fi with optional CA verification skip."
+tags = ["bar", "panel", "network"]
+dependencies = ["nmcli"]
+
+[[setting]]
+key = "memory_only"
+type = "bool"
+label_key = "settings.memory_only.label"
+description_key = "settings.memory_only.description"
+default = false
+
+[[setting]]
+key = "helper_command"
+type = "string"
+label_key = "settings.helper_command.label"
+description_key = "settings.helper_command.description"
+default = "noctalia-wifi-helper"
+
+[[widget]]
+id = "wifi"
+entry = "widget.luau"
+
+[[panel]]
+id = "wifi-panel"
+entry = "panel.luau"
+width = 390
+height = "content"
+max_height = 560
+placement = "attached"
+position = "auto"
+open_near_click = true
+dismiss_on_outside_click = true

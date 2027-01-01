@@ -46,6 +46,7 @@ in
 let
   ownerAccount = config.users.users.${userName} or { };
   ownerHjem = config.hjem.users.${userName} or { };
+  wifiHelper = import ../../home/desktop/noctalia-wifi-helper { inherit pkgs; };
   hostSetupGuiApps = pkgs.writeShellApplication {
     name = "host-setup-gui-apps";
     runtimeInputs = [
@@ -78,6 +79,19 @@ in
     })
     (import ./jmap-mail-secrets.nix {
       inherit agenixNixosModule userName;
+    })
+    (import ./guest.nix {
+      inherit
+        appearance
+        ardiaPackage
+        lucioleHjemModule
+        luciolePackage
+        niriPackage
+        niriWindowRules
+        noctaliaHjemModule
+        noctaliaPackage
+        wifiHelper
+        ;
     })
   ];
 
@@ -118,7 +132,28 @@ in
     packages = [
       hostSetupGuiApps
       ardiaPackage
+      wifiHelper.helperPackage
     ];
+    # Keep jungblee's built-in Noctalia network bar widget while exposing the
+    # lightweight Wi-Fi helper panel on demand (System -> More -> f) for 42
+    # 802.1X (system-ca-certs=no) and optional temporary memory-only connections.
+    programs.noctalia.settings = {
+      plugins = {
+        enabled = [ "jungbl33/wifi-helper" ];
+        source = [
+          {
+            name = "wifi-helper";
+            kind = "path";
+            location = "${wifiHelper.pluginSource}";
+            enabled = true;
+          }
+        ];
+      };
+      plugin_settings."jungbl33/wifi-helper" = {
+        memory_only = false;
+        helper_command = lib.getExe wifiHelper.helperPackage;
+      };
+    };
     imports = [
       noctaliaHjemModule
       lucioleHjemModule

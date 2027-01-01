@@ -557,6 +557,7 @@ let
       (submenu "m" "More" (
         [
           (run "w" "Wallpaper" (noctaliaMsg "panel-toggle wallpaper"))
+          (run "f" "Wi-Fi (42 / Temp)" (noctaliaMsg "panel-toggle jungbl33/wifi-helper:wifi-panel"))
           (run "d" "Dark / light theme" (noctaliaMsg "theme-mode-toggle"))
           (run "n" "Night light" (noctaliaMsg "nightlight-toggle"))
           (run "o" "Opacity solid / translucent" (niriAction "toggle-window-rule-opacity"))

@@ -1,0 +1,6 @@
+{
+  "settings.memory_only.label": "Memory-only connections",
+  "settings.memory_only.description": "Force private in-memory NetworkManager profiles (save no) that are discarded on logout or reboot.",
+  "settings.helper_command.label": "Helper command",
+  "settings.helper_command.description": "Path or name of the noctalia-wifi-helper CLI."
+}

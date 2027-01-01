@@ -153,6 +153,52 @@ Tailscale enrollment and account passwords remain per-machine setup, not shared
 credentials. These declarations do not prove a Bluetooth adapter is detected or
 a device has paired successfully on a running host.
 
+### Ephemeral guest account and Wi-Fi helper
+
+Neumann, Torvalds, and Turing declare a passwordless, disk-backed ephemeral
+`guest` account (`roles/jungblee-workstation/guest.nix`) intended for lending
+a workstation locally without spending laptop RAM on a `tmpfs` home:
+
+- **Login & lifecycle**: `guest` has a locked password (`!`) and is admitted
+  only through local `greetd` / Noctalia Greeter (`pam_succeed_if.so`). TTY
+  `login`, `su`, `sudo`, `sshd` (`DenyUsers`), and lockscreens reject `guest`.
+  On boot (`guest-home-reset.service`, `RemainAfterExit=true`,
+  `restartIfChanged=false`), synchronously before login (`guest-session-prepare.service`
+  from `greetd` `open_session`, followed by `hjem-activate@guest` and
+  `hjem-update-state@guest`), and asynchronously after logout
+  (`guest-session-cleanup.service` queued from `greetd` `close_session` outside
+  `guest`'s scope), `guest-home-reset.sh` terminates residual `guest` processes,
+  unmounts nested mounts inside `/home/guest`, wipes `/home/guest`, guest-owned
+  files in `/tmp`, `/var/tmp`, and `/dev/shm`, linger, AccountsService,
+  coredumps, UID-1999 journal files, and all `user:guest` NetworkManager
+  profiles (both live via `nmcli` and on disk).
+- **Isolation**: `guest` has no `extraGroups`, `autoSubUidGidRange = false`, no
+  `nix-daemon` access (`nix.settings.allowed-users = [ "root" "jungblee" ]`),
+  no `/run/tailscale` access (`setfacl` + `tmpfiles` `u:guest:---`), Polkit
+  denial of `org.freedesktop.NetworkManager.wifi.share.{open,protected}`, and an
+  `nftables` `guest-isolation` table blocking `tailscale0` and tailnet CIDRs
+  (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) on both `output` and `forward`, plus
+  default-deny loopback on `output` except `systemd-resolved` DNS
+  (`127.0.0.53:53`). Its Hjem Niri + Noctalia session
+  exposes only Ardia, Ghostty, Luciole, Helix, and basic media controls (no
+  1Password, Tailscale, AIs, mail, or lockscreen).
+- **Noctalia Wi-Fi helper** (`home/desktop/noctalia-wifi-helper/`):
+  - In `guest`'s session, the bar replaces Noctalia's built-in `network` widget
+    with `jungbl33/wifi-helper:wifi` (`memory_only = true`), creating strictly
+    in-memory (`save no`, `connection.permissions user:guest`) Wi-Fi profiles
+    via `nmcli` + `0600` `passwd-file`.
+  - In `jungblee`'s session, Noctalia's built-in `network` widget stays
+    untouched, and `Super+S` -> `More` -> `f` toggles
+    `jungbl33/wifi-helper:wifi-panel` on demand for 42 campus 802.1X
+    (`802-1x.system-ca-certs=no` opt-in, default-verified elsewhere) or
+    temporary memory-only connections.
+
+`workstation-guest-contract` verifies evaluation invariants, Noctalia plugin
+lint/config validation, `wifi-helper.py` `nmcli` behavior, and
+`guest-home-reset.sh` / `guest-pam-hook` logic, but does not prove live
+`greetd` login/logout wiping, `nftables`/ACL runtime isolation, or physical
+42 campus 802.1X association until verified on a workstation.
+
 ### Browser picture-in-picture
 
 Firefox and Zen windows with app IDs ending in `firefox` or `zen` and the title

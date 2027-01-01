@@ -85,6 +85,7 @@ in
   inspect-contract = import ./inspect.nix { inherit orion pkgs torvalds; };
   orion-hjem-contract = import ./hjem-orion.nix { inherit lib orion pkgs; };
   workstation-hjem-contract = import ./hjem-workstation.nix workstationArgs;
+  workstation-guest-contract = import ./guest.nix workstationArgs;
   portable-dotfiles-contract = import ./portable-dotfiles.nix {
     inherit
       guestCli

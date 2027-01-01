@@ -88,7 +88,7 @@ let
       let
         inherit (ws) home sources jmapSource;
         settings = home.programs.noctalia.settings.plugin_settings.${pluginId};
-        expectedSources = [
+        expectedBuiltinSources = [
           {
             name = "official";
             kind = "git";
@@ -101,13 +101,13 @@ let
             location = "https://github.com/noctalia-dev/community-plugins";
             enabled = true;
           }
-          {
-            name = "jmap-mail";
-            kind = "path";
-            location = workstation.jmapSource.location or "";
-            enabled = true;
-          }
         ];
+        expectedJmapSource = {
+          name = "jmap-mail";
+          kind = "path";
+          location = workstation.jmapSource.location or "";
+          enabled = true;
+        };
         legacyDataFiles = builtins.any (rel: builtins.hasAttr rel home.xdg.data.files) [
           "noctalia/plugins/jmap-mail-notifier"
           "noctalia/plugins/jungbl33-jmap-mail-notifier"
@@ -142,7 +142,8 @@ let
       ++ lib.optional (
         jmapSource == null
         || (jmapSource.location or "") == ""
-        || sources != expectedSources
+        || lib.take 2 sources != expectedBuiltinSources
+        || !(builtins.elem expectedJmapSource (lib.drop 2 sources))
         || legacyDataFiles
       ) "${name}-noctalia-plugin-source"
     ) workstations
@@ -466,9 +467,12 @@ in
               cfg = tomllib.loads(pathlib.Path(path).read_text())
               assert plugin in cfg["plugins"]["enabled"], host
               sources = cfg["plugins"]["source"]
-              assert [s["name"] for s in sources] == ["official", "community", "jmap-mail"], (host, sources)
-              jmap_root = pathlib.Path(sources[2]["location"])
-              assert sources[2]["kind"] == "path" and sources[2]["enabled"] is True, (host, sources[2])
+              assert [s["name"] for s in sources[:2]] == ["official", "community"], (host, sources)
+              jmap_sources = [s for s in sources[2:] if s["name"] == "jmap-mail"]
+              assert len(jmap_sources) == 1, (host, sources)
+              jmap_entry = jmap_sources[0]
+              jmap_root = pathlib.Path(jmap_entry["location"])
+              assert jmap_entry["kind"] == "path" and jmap_entry["enabled"] is True, (host, jmap_entry)
               assert (jmap_root / "catalog.toml").is_file(), (host, jmap_root)
               manifest = tomllib.loads((jmap_root / plugin_subdir / "plugin.toml").read_text())
               assert manifest["id"] == plugin, (host, manifest)

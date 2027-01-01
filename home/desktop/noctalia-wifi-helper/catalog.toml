@@ -1,0 +1,13 @@
+# Local Noctalia plugin source catalog for nixconf's Wi-Fi helper.
+
+[[plugin]]
+id = "jungbl33/wifi-helper"
+name = "Wi-Fi Helper"
+version = "1.0.0"
+plugin_api = 56
+author = "jungbl33"
+license = "BlueOak-1.0.0"
+icon = "wifi"
+description = "Memory-only guest Wi-Fi connections and 802.1X enterprise Wi-Fi with optional CA verification skip."
+tags = ["bar", "panel", "network"]
+dependencies = ["nmcli"]
