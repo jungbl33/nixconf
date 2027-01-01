@@ -331,7 +331,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
     # Keep `autoconnect yes` + `secret-flags 0` even on `save no` profiles so
     # an active guest session reconnects after suspend/signal drops while the
     # entire profile remains strictly in NetworkManager RAM (/run/NetworkManager)
-    # and is wiped on logout and reboot.
+    # and is gone after a reboot.
     add_argv = [
         "connection",
         "add",

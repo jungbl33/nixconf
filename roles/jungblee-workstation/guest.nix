@@ -1,7 +1,7 @@
-# Ephemeral, passwordless workstation guest account with disk-backed reset
-# (preserving RAM on low-memory laptops like Torvalds), nftables + daemon
-# isolation, and a lightweight Hjem Niri + Noctalia desktop using memory-only
-# Wi-Fi connections.
+# Ephemeral, passwordless workstation guest account with a disk-backed home that
+# is reset only at boot (preserving RAM on low-memory laptops like Torvalds),
+# nftables + daemon isolation, and a lightweight Hjem Niri + Noctalia desktop
+# using memory-only Wi-Fi connections.
 {
   appearance,
   ardiaPackage,
@@ -20,6 +20,7 @@
   ...
 }:
 let
+  ephemeralRoot = config.preservation.enable or false;
   guestUser = "guest";
   guestUid = 1999;
   guestGid = 1999;
@@ -28,58 +29,24 @@ let
   greetdRules = config.security.pam.services.greetd.rules;
   pamPackage = config.security.pam.package;
 
-  guestHomeReset = pkgs.writeShellApplication {
-    name = "guest-home-reset";
+  # A saved per-user profile can bypass the memory-only GUI. Sweep the keyfiles
+  # before the first NetworkManager start of each boot, not on later restarts.
+  removeGuestNmKeyfiles = pkgs.writeShellApplication {
+    name = "remove-guest-keyfiles";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.findutils
-      pkgs.gawk
       pkgs.gnugrep
-      pkgs.networkmanager
-      pkgs.procps
-      pkgs.python3
-      pkgs.systemd
-      pkgs.util-linux
     ];
-    runtimeEnv = {
-      GUEST_USER = guestUser;
-      GUEST_UID = toString guestUid;
-      GUEST_GID = toString guestGid;
-      GUEST_HOME = guestHome;
-      GUEST_SCRATCH_WIPE = "${./guest-scratch-wipe.py}";
-      HJEM_STATE_DIR = "/var/lib/hjem";
-    };
-    text = builtins.readFile ./guest-home-reset.sh;
-  };
-
-  # Runs from greetd PAM outside any long-lived work:
-  # - open_session (before pam_systemd, required): synchronously starts
-  #   guest-session-prepare.service to guarantee a wiped, freshly Hjem-linked
-  #   home before the session starts; fails closed if reset fails.
-  # - close_session (after pam_systemd): queues guest-session-cleanup.service
-  #   with --no-block so loginctl terminate-user runs outside guest's scope.
-  guestPamHook = pkgs.writeShellApplication {
-    name = "guest-pam-hook";
-    runtimeInputs = [ pkgs.systemd ];
-    runtimeEnv = {
-      GUEST_USER = guestUser;
-    };
     text = ''
-      set -euo pipefail
-      expected="''${1:-}"
-      [ "''${PAM_USER:-}" = "$GUEST_USER" ] || exit 0
-      [ "''${PAM_TYPE:-}" = "$expected" ] || exit 0
-      case "$expected" in
-        open_session)
-          exec systemctl start guest-session-prepare.service
-          ;;
-        close_session)
-          exec systemctl start --no-block guest-session-cleanup.service
-          ;;
-        *)
-          exit 2
-          ;;
-      esac
+      keyfiles=/etc/NetworkManager/system-connections
+      marker=/run/guest-keyfiles-cleaned
+      [[ ! -e $marker ]] || exit 0
+      if [[ -d $keyfiles ]]; then
+        find "$keyfiles" -maxdepth 1 -type f \
+          -exec grep -Eq '^permissions=([^;]*;)*user:${guestUser}(:[^;]*)?(;|$)' {} \; -delete
+      fi
+      touch "$marker"
     '';
   };
 
@@ -362,9 +329,24 @@ in
   # jungblee and root permissions untouched. RuntimeDirectory=tailscale creates
   # /run/tailscale before ExecStartPre, closing any boot/restart socket race,
   # while tmpfiles also applies on live `nh os switch` without restarting tailscaled.
+  #
+  # The `!` rules run only at boot, so switching never touches a live session.
+  # /var/lib/hjem is persisted even on ephemeral-root hosts, so guest's Hjem
+  # state is cleared on every workstation; persistent-root hosts also empty
+  # /home/guest and /tmp.
   systemd.tmpfiles.rules = [
     "A+ /run/tailscale - - - - u:${guestUser}:---"
+    "r! /var/log/journal/*/user-${toString guestUid}*.journal* - - - -"
+    "r! /var/lib/AccountsService/users/${guestUser} - - - -"
+    "r! /var/lib/AccountsService/icons/${guestUser} - - - -"
+    "r! /var/lib/hjem/manifest-${guestUser}.json - - - -"
+    "r! /var/lib/hjem/actions-${guestUser}.json - - - -"
+    "R! /var/lib/hjem/gc-roots-${guestUser} - - - -"
+  ]
+  ++ lib.optionals (!ephemeralRoot) [
+    "D! ${guestHome} 0700 ${guestUser} ${guestUser} -"
   ];
+  boot.tmp.cleanOnBoot = lib.mkIf (!ephemeralRoot) true;
   systemd.services.tailscaled.serviceConfig.ExecStartPre = lib.mkAfter [
     "+${pkgs.acl}/bin/setfacl -m u:${guestUser}:--- /run/tailscale"
   ];
@@ -375,11 +357,7 @@ in
   # Allow empty password submissions from Noctalia Greeter to reach greetd PAM.
   services.displayManager.noctalia-greeter.settings.auth.allow_empty_password = true;
 
-  # Admit passwordless `guest` strictly through local `greetd`:
-  # - open_session (required, before login/pam_systemd) guarantees a clean,
-  #   freshly linked `/home/guest` via guest-session-prepare.service.
-  # - close_session (after login/pam_systemd) queues guest-session-cleanup.service
-  #   outside guest's session scope so terminate-user cannot kill cleanup.
+  # Admit passwordless `guest` strictly through local `greetd`.
   security.pam.services.greetd.rules = {
     auth.guest_passwordless = {
       order = greetdRules.auth.login.order - 100;
@@ -392,84 +370,37 @@ in
         guestUser
       ];
     };
-    session.guest_login_prepare = {
-      order = greetdRules.session.login.order - 100;
-      control = "required";
-      modulePath = "${pamPackage}/lib/security/pam_exec.so";
-      args = [
-        "quiet"
-        "seteuid"
-        "${lib.getExe guestPamHook}"
-        "open_session"
-      ];
-    };
-    session.guest_logout_cleanup = {
-      order = greetdRules.session.gnome_keyring.order + 100;
-      control = "optional";
-      modulePath = "${pamPackage}/lib/security/pam_exec.so";
-      args = [
-        "quiet"
-        "seteuid"
-        "${lib.getExe guestPamHook}"
-        "close_session"
-      ];
-    };
   };
 
-  # Boot-time cleanup (covers hard power-offs); RemainAfterExit + restartIfChanged=false
-  # prevents `nh os switch` from wiping an active guest session.
-  systemd.services.guest-home-reset = {
-    description = "Reset ephemeral workstation guest account on boot";
-    wantedBy = [ "multi-user.target" ];
-    after = [ "local-fs.target" ];
-    before = [
-      "greetd.service"
-      "hjem-activate@${guestUser}.service"
-    ];
-    restartIfChanged = false;
-    unitConfig.RequiresMountsFor = [ "/home" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStart = "${lib.getExe guestHomeReset} --boot";
-    };
+  # Link the emptied guest home before anyone can log in, without Wants=hjem.target
+  # (multi-user.target already pulls hjem.target; another Wants= can retrigger
+  # non-RemainAfterExit hjem-activate@ before hjem-update-state@ commits).
+  systemd.services.greetd.after = [ "hjem.target" ];
+
+  systemd.services.NetworkManager.serviceConfig.ExecStartPre = [
+    "+${lib.getExe removeGuestNmKeyfiles}"
+  ];
+
+  security.pam.loginLimits = [
+    {
+      domain = guestUser;
+      type = "hard";
+      item = "core";
+      value = "0";
+    }
+  ];
+  systemd.services."user@${toString guestUid}" = {
+    overrideStrategy = "asDropin";
+    serviceConfig.LimitCORE = 0;
   };
 
-  # Synchronous pre-login reset + Hjem re-link invoked by greetd PAM open_session.
-  # Conflicts+After guest-session-cleanup.service cancels or waits for any queued
-  # async logout wipe so a rapid logout->login cannot race with fresh Hjem linking.
-  systemd.services.guest-session-prepare = {
-    description = "Prepare a clean ephemeral guest home before login";
-    conflicts = [ "guest-session-cleanup.service" ];
-    after = [
-      "local-fs.target"
-      "guest-session-cleanup.service"
-    ];
-    unitConfig.RequiresMountsFor = [ "/home" ];
-    serviceConfig = {
-      Type = "oneshot";
-      ExecStart = "${lib.getExe guestHomeReset} --prepare";
-    };
-  };
-
-  # Out-of-scope post-logout termination and wipe queued by greetd PAM close_session.
-  systemd.services.guest-session-cleanup = {
-    description = "Terminate residual guest processes and wipe ephemeral state after logout";
-    after = [ "local-fs.target" ];
-    unitConfig.RequiresMountsFor = [ "/home" ];
-    serviceConfig = {
-      Type = "oneshot";
-      ExecStart = "${lib.getExe guestHomeReset} --cleanup";
-    };
-  };
-
-  # Deny guest Wi-Fi hotspot sharing in Polkit (defense in depth alongside the
-  # nftables forward chain below).
   security.polkit.extraConfig = ''
     polkit.addRule(function(action, subject) {
       if (
         subject.user == "${guestUser}" &&
         (
+          action.id == "org.freedesktop.login1.set-self-linger" ||
+          action.id == "org.freedesktop.accounts.change-own-user-data" ||
           action.id == "org.freedesktop.NetworkManager.wifi.share.open" ||
           action.id == "org.freedesktop.NetworkManager.wifi.share.protected"
         )
@@ -626,13 +557,10 @@ in
       assertion =
         lib.hasInfix "pam_succeed_if.so quiet user = ${guestUser}" greetdPamText
         && greetdRules.auth.guest_passwordless.order < greetdRules.auth.login.order
-        && greetdRules.session.guest_login_prepare.order < greetdRules.session.login.order
-        && greetdRules.session.guest_login_prepare.control == "required"
-        && greetdRules.session.guest_logout_cleanup.order > greetdRules.session.login.order
         && !(lib.hasInfix guestUser loginPamText)
         && !(lib.hasInfix guestUser suPamText)
         && !(lib.hasInfix guestUser sudoPamText);
-      message = "Passwordless guest auth and login-prepare PAM rules must be restricted strictly to greetd PAM.";
+      message = "Passwordless guest auth must be restricted strictly to greetd PAM.";
     }
     {
       assertion =

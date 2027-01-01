@@ -3,6 +3,8 @@
   antigravityPackage,
   claudeCodePackage,
   hardwareModule,
+  diskoNixosModule,
+  preservationNixosModule,
   hjemModule,
   agenixNixosModule,
   jungbleeWorkstationRole,
@@ -12,6 +14,10 @@
 {
   imports = [
     hardwareModule
+    diskoNixosModule
+    preservationNixosModule
+    ./disko.nix
+    ../../roles/jungblee-workstation/preservation.nix
     ./hardware-configuration.nix
     ../../profiles/baseline.nix
     ../../profiles/nix-ld.nix
@@ -50,6 +56,8 @@
     ./power.nix
   ];
 
+  # Preserve the firmware default previously supplied by the hardware scan.
+  hardware.enableRedistributableFirmware = lib.mkDefault true;
   boot.kernelPackages = pkgs.linuxPackages_latest;
   boot.loader = {
     timeout = 1;

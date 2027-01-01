@@ -22,6 +22,12 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    preservation.url = "github:nix-community/preservation";
+
     agenix = {
       url = "github:ryantm/agenix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -87,6 +93,8 @@
     {
       nixpkgs,
       agenix,
+      disko,
+      preservation,
       llm-agents,
       rex,
       hjem,
@@ -184,6 +192,8 @@
             aiCliPackages
             // {
               inherit jungbleeWorkstationRole;
+              diskoNixosModule = disko.nixosModules.disko;
+              preservationNixosModule = preservation.nixosModules.default;
               hardwareModule = nixos-hardware.nixosModules.lenovo-thinkpad-t14s-amd-gen1;
               hjemModule = hjem.nixosModules.default;
               agenixNixosModule = agenix.nixosModules.default;

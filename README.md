@@ -22,11 +22,15 @@ an approved deployment and reboot.
 
 ## Onboarding and recovery
 
+**Torvalds on this experimental topic requires [the Btrfs migration](docs/btrfs-preservation-migration.md).**
+Keep the ext4 deployment pinned until the SSD has been migrated. Running
+`nh os switch` from this topic on ext4 can leave the machine unbootable.
+
 Declarative Nix builds and switches cover packages, services, and policy; follow
 these four stages to complete non-declarative setup on a new or recovered host:
 
 1. **Install or switch**: mount filesystems and run `sudo ./install <host>` on a
-   fresh machine (`orion`, `vega`, `neumann`, `torvalds`, `turing`; Vega's
+   fresh machine (`orion`, `vega`, `neumann`, `turing`; Vega's
    kexec bootstrap uses `.#packages.x86_64-linux.vega-bootstrap-disk` so `/dev/vdb`
    `/srv` is formatted only when blank), or `nh os switch` on an existing host
    (rebooting first if kernel/NVIDIA changed).
@@ -162,20 +166,23 @@ a workstation locally without spending laptop RAM on a `tmpfs` home:
 - **Login & lifecycle**: `guest` has a locked password (`!`) and is admitted
   only through local `greetd` / Noctalia Greeter (`pam_succeed_if.so`). TTY
   `login`, `su`, `sudo`, `sshd` (`DenyUsers`), and lockscreens reject `guest`.
-  On boot (`guest-home-reset.service`, `RemainAfterExit=true`,
-  `restartIfChanged=false`), synchronously before login (`guest-session-prepare.service`
-  from `greetd` `open_session`, followed by `hjem-activate@guest` and
-  `hjem-update-state@guest`), and asynchronously after logout
-  (`guest-session-cleanup.service` queued from `greetd` `close_session` outside
-  `guest`'s scope), `guest-home-reset.sh` terminates residual `guest` processes,
-  unmounts nested mounts inside `/home/guest`, wipes `/home/guest`, guest-owned
-  files in `/tmp`, `/var/tmp`, and `/dev/shm`, linger, AccountsService,
-  coredumps, UID-1999 journal files, and all `user:guest` NetworkManager
-  profiles (both live via `nmcli` and on disk).
+  The guest home survives logout and is emptied only by a reboot, so **reboot
+  between borrowers**.
+- **Boot reset**: declarative `systemd-tmpfiles` rules marked `!` run at boot and
+  are skipped by `nh os switch`. On every workstation they delete guest journals,
+  AccountsService entries, and persisted `/var/lib/hjem` guest state, and
+  `NetworkManager.service` removes saved `user:guest` profiles before its first
+  start. Turing and Neumann keep their root, so they also empty `/home/guest` and
+  all of `/tmp` (including the owner's files there). Guest files in `/var/tmp`
+  remain until systemd's normal age-based cleanup. Migrated Torvalds deletes its
+  disposable `@root` subvolume (which holds `/home/guest`, `/tmp`, and `/var/tmp`)
+  and creates a fresh `@root` directly in initrd while keeping `/home/jungblee` on
+  its own durable `@home` subvolume, leaving no archived guest roots behind.
 - **Isolation**: `guest` has no `extraGroups`, `autoSubUidGidRange = false`, no
   `nix-daemon` access (`nix.settings.allowed-users = [ "root" "jungblee" ]`),
   no `/run/tailscale` access (`setfacl` + `tmpfiles` `u:guest:---`), Polkit
-  denial of `org.freedesktop.NetworkManager.wifi.share.{open,protected}`, and an
+  denial of self-linger, AccountsService edits and
+  `org.freedesktop.NetworkManager.wifi.share.{open,protected}`, no core dumps, and an
   `nftables` `guest-isolation` table blocking `tailscale0` and tailnet CIDRs
   (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) on both `output` and `forward`, plus
   default-deny loopback on `output` except `systemd-resolved` DNS
@@ -194,10 +201,11 @@ a workstation locally without spending laptop RAM on a `tmpfs` home:
     temporary memory-only connections.
 
 `workstation-guest-contract` verifies evaluation invariants, Noctalia plugin
-lint/config validation, `wifi-helper.py` `nmcli` behavior, and
-`guest-home-reset.sh` / `guest-pam-hook` logic, but does not prove live
-`greetd` login/logout wiping, `nftables`/ACL runtime isolation, or physical
-42 campus 802.1X association until verified on a workstation.
+lint/config validation, `wifi-helper.py` `nmcli` behavior, the boot-only tmpfiles
+rules, and the keyfile sweep. `preservation-contract` runs root reset
+against mocked Btrfs commands. Neither proves a real reboot, `greetd`
+login, `nftables`/ACL runtime isolation, or physical 42 campus 802.1X
+association until verified on a workstation.
 
 ### Browser picture-in-picture
 
@@ -474,7 +482,7 @@ standard NixOS installation procedure, check the selected host's hardware
 configuration, then run this checkout's installer entrypoint:
 
 ```sh
-sudo ./install torvalds
+sudo ./install turing
 ```
 
 Replace the host as needed; additional `nixos-install` options pass through.

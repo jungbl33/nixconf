@@ -1,19 +1,12 @@
 {
   # This is intentionally host-local: RAM capacity, physical swap, storage
   # pressure, and the preferred reclaim policy are hardware-sensitive facts.
-  # Torvalds pairs a 32 GiB swapfile with zram at priority 10.
+  # Torvalds pairs a 32 GiB Disko swap partition with zram at priority 10.
   zramSwap = {
     enable = true;
     memoryPercent = 150;
     priority = 10;
   };
-
-  swapDevices = [
-    {
-      device = "/swap/swapfile";
-      size = 32768;
-    }
-  ];
 
   boot.kernel.sysctl = {
     "vm.swappiness" = 150;
