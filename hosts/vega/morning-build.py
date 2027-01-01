@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -467,22 +468,20 @@ class GrimoireSession:
         )
         self.created_paths.clear()
 
-    def sync_home(self, desired_out: str, flake_ref: str) -> bool:
-        """Activate grimoire's standalone Home Manager profile only when its outPath changed.
+    def probe_home(
+        self,
+    ) -> tuple[bool, str | None, tuple[int, tuple[str, ...], tuple[str, ...]] | None]:
+        """Read grimoire's active standalone Hjem generation only when internally consistent.
 
-        Runs synchronously inside the active SSH session so Linger=no on the
-        shared club host can never terminate a switch mid-flight, and uses
-        `home-manager expire-generations` rather than global `nix store gc`.
+        Pinned Hjem updates files and `current/manifest.json` before creating
+        GC roots, installing packages, and committing `current-generation`.
+        Requiring `current/manifest.json` to match `generations/$gen/manifest.json`,
+        `generations/$gen/gc-roots` to exist, and `current-profile` to resolve to
+        `generations/$gen/profile` ensures a partially failed switch is never
+        mistaken for a completed sync.
         """
         if not self.active or self.ctl is None:
-            return False
-        probe_cmd = (
-            'if [ -L "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profiles/home-manager" ]; then '
-            'readlink -f "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profiles/home-manager"; '
-            'elif [ -L "$HOME/.local/state/home-manager/gcroots/current-home" ]; then '
-            'readlink -f "$HOME/.local/state/home-manager/gcroots/current-home"; '
-            "fi"
-        )
+            return False, None, None
         probe = run_cmd(
             [
                 "ssh",
@@ -492,29 +491,90 @@ class GrimoireSession:
                 "ForwardAgent=no",
                 "--",
                 self.host,
-                probe_cmd,
+                HJEM_PROBE_CMD,
             ],
             capture=True,
             check=False,
         )
         if probe.returncode != 0:
-            log(f"grimoire Home Manager probe failed (exit {probe.returncode}); deferring sync")
+            log(f"grimoire Hjem probe failed (exit {probe.returncode}); deferring sync")
+            return False, None, None
+        raw_current = probe.stdout.strip()
+        if not raw_current:
+            return True, None, None
+        try:
+            payload = json.loads(raw_current)
+        except json.JSONDecodeError:
+            log("grimoire Hjem probe returned invalid JSON; treating active state as drifted")
+            return True, None, None
+        generation = payload.get("generation") if isinstance(payload, dict) else None
+        if not isinstance(generation, str) or not generation:
+            generation = None
+        return True, generation, normalize_hjem_state(payload)
+
+    def sync_home(
+        self,
+        desired_state: tuple[int, tuple[str, ...], tuple[str, ...]],
+        flake_url: str,
+        flake_attr: str,
+    ) -> bool:
+        """Activate grimoire's standalone Hjem configuration only when its active state changed.
+
+        Runs synchronously inside the active SSH session so Linger=no on the
+        shared club host can never terminate a switch mid-flight, builds both
+        the pinned `hjem` CLI and CUE-validated `grimoire-hjem` config JSON from
+        the exact commit under grimoire's own `Trusted: 0` policy (avoiding
+        installed-CLI version skew while still requiring an initial operator
+        bootstrap before auto-syncing), re-probes to confirm generation
+        consistency, and uses `hjem standalone expire-generations` rather than
+        global `nix store gc`.
+        """
+        if not self.active or self.ctl is None:
             return False
-        current = probe.stdout.strip()
-        if current == desired_out:
-            log(f"grimoire Home Manager already at {desired_out}; skipping switch")
+        desired_digest = hjem_state_digest(desired_state)
+        ok, current_gen, current_state = self.probe_home()
+        if not ok:
+            return False
+        if current_state == desired_state:
+            log(f"grimoire Hjem already at {desired_digest} (gen {current_gen}); skipping switch")
             return True
 
+        current_digest = hjem_state_digest(current_state) if current_state is not None else "<none>"
+        hjem_pkg_ref = f"{flake_url}#packages.x86_64-linux.hjem"
+        cfg_pkg_ref = f"{flake_url}#packages.x86_64-linux.grimoire-hjem"
         switch_cmd = "\n".join(
             [
                 "set -eu",
-                'hm="$(command -v home-manager 2>/dev/null || echo "$HOME/.nix-profile/bin/home-manager")"',
-                '[ -x "$hm" ] || { echo "home-manager binary not installed" >&2; exit 127; }',
-                f'"$hm" switch --option accept-flake-config false --flake {shlex.quote(flake_ref)}',
-                '"$hm" expire-generations "-7 days" || true',
+                'state="${XDG_STATE_HOME:-$HOME/.local/state}/hjem/standalone"',
+                'if command -v hjem >/dev/null 2>&1; then',
+                '  existing_hjem="$(command -v hjem)"',
+                'elif [ -x "$state/current-profile/bin/hjem" ]; then',
+                '  existing_hjem="$state/current-profile/bin/hjem"',
+                'elif [ -x "$HOME/.nix-profile/bin/hjem" ]; then',
+                '  existing_hjem="$HOME/.nix-profile/bin/hjem"',
+                "else",
+                '  echo "hjem binary not installed — run one-time grimoire Hjem bootstrap first" >&2',
+                "  exit 127",
+                "fi",
+                'test -x "$existing_hjem"',
+                "export NIX_CONFIG='accept-flake-config = false",
+                "extra-experimental-features = nix-command flakes'",
+                'new_hjem=""',
+                'cfg=""',
+                f"for p in $(nix build --no-link --print-out-paths {shlex.quote(hjem_pkg_ref)} {shlex.quote(cfg_pkg_ref)}); do",
+                '  if [ -x "$p/bin/hjem" ]; then',
+                '    new_hjem="$p/bin/hjem"',
+                '  elif [ -f "$p" ]; then',
+                '    cfg="$p"',
+                "  fi",
+                "done",
+                '[ -n "$new_hjem" ] && [ -n "$cfg" ] || { echo "failed to resolve built hjem CLI or grimoire-hjem config path" >&2; exit 1; }',
+                '"$new_hjem" standalone switch --store-path "$cfg"',
+                '"$new_hjem" standalone expire-generations --keep-last 5 || true',
             ]
         )
-        log(f"updating grimoire Home Manager: {current or '<none>'} -> {desired_out}")
+        prev_note = f" (prev gen {current_gen})" if current_gen else ""
+        log(f"updating grimoire Hjem ({flake_attr}): {current_digest}{prev_note} -> {desired_digest}")
         res = run_cmd(
             [
                 "ssh",
@@ -532,9 +592,23 @@ class GrimoireSession:
         if res.returncode != 0:
             tail = (res.stderr or res.stdout).strip().splitlines()[-3:]
             detail = " | ".join(tail) if tail else "no output"
-            log(f"grimoire Home Manager switch failed (exit {res.returncode}): {detail}")
+            rollback_hint = (
+                f" (recover with: hjem standalone rollback --generation {current_gen})"
+                if current_gen
+                else ""
+            )
+            log(f"grimoire Hjem switch failed (exit {res.returncode}): {detail}{rollback_hint}")
             return False
-        log(f"updated grimoire Home Manager to {desired_out}")
+
+        post_ok, post_gen, post_state = self.probe_home()
+        if not post_ok or post_state != desired_state:
+            post_digest = hjem_state_digest(post_state) if post_state is not None else "<inconsistent>"
+            log(
+                f"grimoire Hjem post-switch verification failed: expected {desired_digest}, "
+                f"observed {post_digest} (gen {post_gen or '<none>'}); deferring marker"
+            )
+            return False
+        log(f"updated grimoire Hjem to {desired_digest} (gen {post_gen})")
         return True
 
     def close(self) -> None:
@@ -551,20 +625,87 @@ class GrimoireSession:
             self.ctl = None
 
 
+HJEM_PROBE_CMD = "\n".join(
+    [
+        'state="${XDG_STATE_HOME:-$HOME/.local/state}/hjem/standalone"',
+        'gen="$(cat "$state/current-generation" 2>/dev/null || true)"',
+        'case "$gen" in',
+        "  generation-[0-9]*-[0-9]*) ;;",
+        '  *) gen="" ;;',
+        "esac",
+        'if [ -n "$gen" ] '
+        '&& [ -f "$state/current/manifest.json" ] '
+        '&& [ -f "$state/generations/$gen/manifest.json" ] '
+        '&& cmp -s "$state/current/manifest.json" "$state/generations/$gen/manifest.json" '
+        '&& [ -d "$state/generations/$gen/gc-roots" ] '
+        '&& [ -L "$state/current-profile" ] '
+        '&& [ -d "$state/current-profile" ] '
+        '&& [ "$(readlink -f "$state/current-profile" 2>/dev/null || true)" = "$(readlink -f "$state/generations/$gen/profile" 2>/dev/null || true)" ]; then',
+        '  printf \'{"generation":"%s","manifest":\' "$gen"',
+        '  cat "$state/generations/$gen/manifest.json"',
+        '  printf \',"packages":\'',
+        '  if [ -f "$state/generations/$gen/packages.json" ]; then',
+        '    cat "$state/generations/$gen/packages.json"',
+        "  else",
+        "    printf '[]'",
+        "  fi",
+        "  printf '}\\n'",
+        "fi",
+    ]
+)
+
+
 def read_marker(path: Path) -> str:
     if not path.is_file():
         return ""
     return path.read_text(encoding="utf-8").strip()
 
 
-def eval_grimoire_home_out_path(repo_dir: Path, home_attr: str) -> str | None:
-    target = f'{repo_dir}#homeConfigurations."{home_attr}".activationPackage.outPath'
-    res = run_cmd(["nix", "eval", "--raw", target], capture=True, check=False)
-    out = res.stdout.strip()
-    if res.returncode != 0 or not out.startswith("/nix/store/"):
-        log(f"skipping grimoire Home Manager sync: could not evaluate {home_attr}")
+def normalize_hjem_state(data: object) -> tuple[int, tuple[str, ...], tuple[str, ...]] | None:
+    if not isinstance(data, dict):
         return None
-    return out
+    manifest = data.get("manifest")
+    packages = data.get("packages")
+    if not isinstance(manifest, dict) or not isinstance(packages, list):
+        return None
+    version = manifest.get("version")
+    files = manifest.get("files")
+    if not isinstance(version, int) or isinstance(version, bool) or not isinstance(files, list):
+        return None
+    if not all(isinstance(entry, dict) for entry in files):
+        return None
+    if not all(isinstance(pkg, str) for pkg in packages):
+        return None
+    norm_files = tuple(sorted(json.dumps(entry, sort_keys=True, separators=(",", ":")) for entry in files))
+    norm_pkgs = tuple(sorted(set(packages)))
+    return (version, norm_files, norm_pkgs)
+
+
+def hjem_state_digest(state: tuple[int, tuple[str, ...], tuple[str, ...]]) -> str:
+    payload = json.dumps(
+        {"version": state[0], "files": list(state[1]), "packages": list(state[2])},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:12]
+
+
+def eval_grimoire_hjem_state(
+    repo_dir: Path, home_attr: str
+) -> tuple[int, tuple[str, ...], tuple[str, ...]] | None:
+    flake_attr = f"hjemConfigurations.{json.dumps(home_attr)}"
+    target = f"{repo_dir}#{flake_attr}"
+    res = run_cmd(["nix", "eval", "--json", target], capture=True, check=False)
+    if res.returncode != 0:
+        log(f"skipping grimoire Hjem sync: could not evaluate {flake_attr}")
+        return None
+    try:
+        parsed = normalize_hjem_state(json.loads(res.stdout))
+    except json.JSONDecodeError:
+        parsed = None
+    if parsed is None:
+        log(f"skipping grimoire Hjem sync: unexpected JSON schema for {flake_attr}")
+        return None
+    return parsed
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -577,7 +718,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--grimoire-cores", type=int, default=12)
     parser.add_argument("--grimoire-max-jobs", type=int, default=4)
     parser.add_argument("--grimoire-home-attr", default="jungblee@grimoire")
-    parser.add_argument("--skip-grimoire-home", action="store_true", help="Skip grimoire Home Manager sync")
+    parser.add_argument("--skip-grimoire-home", action="store_true", help="Skip grimoire standalone Hjem sync")
     parser.add_argument("--attic-cache", default="vega:nixconf")
     parser.add_argument("--local-cache-url", default="http://127.0.0.1:8080/nixconf")
     parser.add_argument("--state-dir", default="/var/lib/vega-morning-build")
@@ -664,16 +805,17 @@ def main(argv: list[str]) -> int:
                 out_link.unlink(missing_ok=True)
 
         if grimoire_home_needed:
-            desired_home = eval_grimoire_home_out_path(repo_dir, args.grimoire_home_attr)
-            if desired_home is not None:
+            desired_hjem = eval_grimoire_hjem_state(repo_dir, args.grimoire_home_attr)
+            if desired_hjem is not None:
                 if args.dry_run:
-                    log(f"dry-run: grimoire Home Manager target={desired_home}")
+                    log(f"dry-run: grimoire Hjem target={hjem_state_digest(desired_hjem)}")
                 elif grimoire.active:
-                    flake_ref = f"git+{args.repo_url}?ref={args.branch}&rev={commit}#{args.grimoire_home_attr}"
-                    if grimoire.sync_home(desired_home, flake_ref):
+                    flake_url = f"git+{args.repo_url}?ref={args.branch}&rev={commit}"
+                    flake_attr = f"hjemConfigurations.{json.dumps(args.grimoire_home_attr)}"
+                    if grimoire.sync_home(desired_hjem, flake_url, flake_attr):
                         grimoire_home_marker_file.write_text(f"{commit}\n", encoding="utf-8")
                 else:
-                    log("grimoire unavailable; deferring Home Manager sync to next run")
+                    log("grimoire unavailable; deferring Hjem sync to next run")
     finally:
         grimoire.cleanup_remote_paths()
         grimoire.close()

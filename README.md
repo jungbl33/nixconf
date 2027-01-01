@@ -3,13 +3,17 @@
 Personal NixOS configurations for five machines. The Windows host `ritchie`
 is an external tailnet peer rather than a NixOS configuration.
 
-| Host | Nixpkgs / Home Manager | Deployment |
+| Host | Nixpkgs / User Env | Deployment |
 | --- | --- | --- |
-| `orion` | unstable / master | Headless remote server |
+| `orion` | unstable / Hjem | Headless remote server |
 | `vega` | unstable / none | Headless storage, Attic cache, backup, and mail VPS |
-| `neumann` | unstable / master | Intel/NVIDIA Niri + Noctalia desktop |
-| `torvalds` | unstable / master | Niri + Noctalia workstation |
-| `turing` | unstable / master | GX701GX Niri + Noctalia workstation |
+| `neumann` | unstable / Hjem | Intel/NVIDIA Niri + Noctalia desktop |
+| `torvalds` | unstable / Hjem | Niri + Noctalia workstation |
+| `turing` | unstable / Hjem | GX701GX Niri + Noctalia workstation |
+
+The shared club NixOS host `grimoire` is managed externally as a standalone
+Hjem profile (`hjemConfigurations."jungblee@grimoire"`, defined in
+`hjem/grimoire.nix` atop `hjem/base.nix`) synced by Vega's morning build.
 
 Workstations select `pkgs.linuxPackages_latest` from the unified
 `nixos-unstable` pin (following the latest stable kernel series rather than a
@@ -38,7 +42,7 @@ these four stages to complete non-declarative setup on a new or recovered host:
    exit-node approval, Torvalds BIOS/firmware, and any active
    feature module post-steps).
 4. **Verify**: run `nu scripts/doctor.nu` in a fresh session on Orion and the
-   graphical workstations (on Vega, which omits Home Manager and Nushell, use
+   graphical workstations (on Vega, which omits Hjem and Nushell, use
    `sudo host-setup status`) and repair any remaining `FAIL` or `UNPROVEN`
    prerequisites.
 
@@ -52,14 +56,14 @@ concrete host capabilities:
 - `hosts/<name>/default.nix` is an auditable bill of materials. Hardware facts,
   deployment history, host policy, and enabled capabilities remain visible there.
 - `users/jungblee/default.nix` atomically provides the system account and the
-  shared Home Manager environment across Orion and the three workstations.
+  shared Hjem environment across Orion and the three workstations.
   Codex, Antigravity CLI, and Claude Code are installed here from Numtide's
   pinned agent package set. Orion's host-local T3 capsule separately owns its
   persistent user service, and Vega declares a lean bash account directly in
-  `hosts/vega/default.nix` without Home Manager or AI CLIs.
+  `hosts/vega/default.nix` without Hjem or AI CLIs.
 - `roles/jungblee-workstation/` is Jungblee's exact graphical persona, not a
-  generic workstation interface. It pairs the NixOS and Home Manager session
-  and explicitly selects Niri, Noctalia, Stylix, Zen, Obsidian, Zed, the
+  generic workstation interface. It pairs the NixOS and Hjem session
+  and explicitly selects Niri, Noctalia, Luciole, Zen, Ardia, Obsidian, Zed, the
   1Password signer, and Orion access without exposing their private assembly.
 - `hosts/torvalds/fingerprint.nix` owns the host's biometric authority. It uses
   the role's Noctalia lockscreen but remains a separate Torvalds selection.
@@ -318,7 +322,7 @@ for Roblox installation, then sign in. If the launcher does not list Sober,
 log out and back in to pick up Flatpak's desktop export paths.
 
 Sober and its runtimes are Flatpak-managed, not pinned by `flake.lock` or
-installed during NixOS/Home Manager activation. Run `flatpak update --user`
+installed during NixOS/Hjem activation. Run `flatpak update --user`
 to update them, including matching NVIDIA runtime extensions after a driver
 update. No global sandbox overrides, custom install services, or additional
 flake inputs are needed. Sober is an unofficial, experimental Roblox runtime;
@@ -461,16 +465,16 @@ terminfo selection remains host-local.
 
 Ghostty starts Nushell directly so its upstream integration can wrap interactive
 SSH with `ssh-env,ssh-terminfo`, including connections to unmanaged hosts. Nushell
-loads Home Manager's session environment itself; SSH's Bash-to-Nushell login
+loads Hjem's session environment itself; SSH's Bash-to-Nushell login
 path stays in place. Ghostty installs missing remote terminfo when possible and
 falls back to `xterm-256color` if it cannot. Forwarded color/terminal metadata
 still requires the remote SSH server to accept those variables. Scripts, Git,
 SCP and other programs that invoke SSH directly do not use this shell wrapper.
 Place workstation Nushell environment customizations in
-`programs.nushell.extraEnv` because Home Manager manages `env.nu`.
+`xdg.config.files."nushell/env.nu"` because Hjem manages `env.nu`.
 
 Noctalia uses its pinned `noctalia/cachix` flake package (like Luciole), keeping
-its Home Manager module and runtime binary aligned and fetching prebuilt
+its Hjem module and runtime binary aligned and fetching prebuilt
 binaries from `noctalia.cachix.org`; update `noctalia` alongside `nixpkgs` when
 glibc advances. Noctalia Greeter stays on the workstation Nixpkgs release
 package so login remains aligned with the system Mesa/NVIDIA graphics ABI and
@@ -501,7 +505,7 @@ The official login server verifies Tailscale identity, opens a PAM login
 session and starts the terminal server as `jungblee`, with the existing home
 and login shell. Only the exact owner principal is admitted; root, wildcard and
 anonymous account grants are absent. The module installs the CLI, terminfo and
-SSH fallback globally. There is no separate Home Manager Rex service.
+SSH fallback globally. There is no separate Hjem Rex service.
 
 The module owns `rex-login-server.service` and `rex-tailscale-serve.service`.
 It maps HTTPS 7297 to a dedicated Unix socket. Keep other Serve mappings
@@ -1052,8 +1056,8 @@ process counts (`dom.ipc.processCount.webIsolated = 1`,
 trigger Little Zen on Wayland; enable Zen's in-app setting to open external
 links in Little Zen for that shortcut to float as a Little Zen window.
 
-Neumann, Torvalds, and Turing use Home Manager's Obsidian module with its desktop
-CLI enabled and Zed as their graphical development editor. Their commands are `obsidian`,
+Neumann, Torvalds, and Turing install Obsidian (with `obsidian-settings-sync.service`)
+and Zed as their graphical development editor. Their commands are `obsidian`,
 `obsidian-cli`, and `zeditor`. All hosts enable `nix-ld` as the compatibility
 fallback for ordinary Linux binaries downloaded by trusted editor extensions.
 Each host selects that ABI policy explicitly; nix-ld neither trusts nor
@@ -1061,7 +1065,7 @@ sandboxes a binary, and Nix packages remain the preferred source for stable
 language tooling. The bounded exception and its removal triggers are recorded
 in [ADR 0002](docs/adr/0002-enable-host-wide-nix-ld-compatibility.md).
 
-Neumann, Torvalds, and Turing use the locked nix-index-database Home Manager module for
+Neumann, Torvalds, and Turing use the locked `nix-index-database` NixOS module for
 `nix-locate`, Nushell command-not-found suggestions, and comma. Orion intentionally
 leaves that workstation profile disabled. The database advances only when its flake input is
 updated and the system is rebuilt; it is not downloaded into mutable user
@@ -1090,7 +1094,7 @@ zoom, and `Ctrl-a [` for vi-style copy mode.
 `hosts/vega/` configures a headless KVM VPS (60 GB OS volume `/dev/vda` labeled
 `vega-root` + 2 TB data volume `/dev/vdb` labeled `vega-data` mounted at `/srv`
 with `nofail`) with static `systemd-networkd` IPv4/IPv6, key-only SSH
-(`profiles/sshd-policy.nix`), Tailscale client, and no Home Manager or
+(`profiles/sshd-policy.nix`), Tailscale client, and no Hjem or
 `profiles/nix-ld.nix`:
 
 - **Bootstrap disk layout** (`hosts/vega/bootstrap-disk.nix`): kexec-only
@@ -1100,7 +1104,17 @@ with `nofail`) with static `systemd-networkd` IPv4/IPv6, key-only SSH
 - **Attic binary cache and morning builds** (`hosts/vega/attic.nix`,
   `morning-build.nix`): Tailscale-only Attic cache (`http://vega:8080/nixconf`)
   populated daily at 05:00 Asia/Seoul by offloading all five host closures to
-  `grimoire` (setup via `sudo host-setup attic` and `sudo host-setup morning-builder`).
+  `grimoire` (setup via `sudo host-setup attic` and `sudo host-setup morning-builder`),
+  and syncing `grimoire`'s standalone Hjem profile when active state differs.
+  Bootstrap `grimoire` once before relying on daily sync by realizing both
+  pinned outputs (`grimoire-hjem` and `hjem`) under `accept-flake-config = false`,
+  running `hjem standalone switch --store-path "$cfg"`, verifying a fresh SSH
+  login (`nu`, `hx`, `jj`, `git`, `TERMINFO_DIRS`), and retiring the old
+  Home Manager profile (`home-manager-path`, `~/.config/direnv/lib/hm-nix-direnv.sh`,
+  and any `.backup-*` files after review). If a switch fails mid-flight, recover
+  explicitly with `hjem standalone rollback --generation <known-good-id>`;
+  Vega's sync is commit-gated (`last-grimoire-home-commit`), so a manual
+  rollback stays pinned until a new commit lands or `--force` is passed.
 - **Append-only backups** (`hosts/vega/restic-server.nix`, `hosts/orion/backup.nix`):
   Tailscale-only Restic REST server storing Orion's daily 03:30 SQLite-safe
   snapshots on `/srv` with optional Cloudflare R2 off-site copy (setup via
@@ -1173,8 +1187,8 @@ enroll biometric data during activation.
 
 ## Dynamic theme ownership
 
-Nix owns one shared Starship prompt policy. Orion asks Home Manager to render it
-as a static configuration. Neumann, Torvalds, and Turing give the same policy to
+Nix owns one shared Starship prompt policy. Orion and `grimoire` render it
+as a static configuration in Hjem. Neumann, Torvalds, and Turing give the same policy to
 Noctalia, which renders the complete live configuration in Noctalia's XDG state directory
 whenever the palette changes. It first renders a staging file and then publishes
 with a same-directory atomic rename, so Starship never observes a partially
@@ -1219,7 +1233,7 @@ light/dark preference. It also selects the installed `adw-gtk3` or
 `adw-gtk3-dark` variant for GTK 3, while GTK 4 continues to use native
 Adwaita/libadwaita structure.
 
-Qt is an explicit Home Manager endpoint rather than a Stylix Qt target. Qt 5
+Qt is an explicit Hjem/NixOS endpoint (`home/desktop/toolkits.nix`) rather than a Stylix target. Qt 5
 and Qt 6 use qtct with the built-in Fusion style, enable their Noctalia custom
 palette, and retain the declared WhiteSur icons and Sarasa fonts. Standard file
 dialogs go through XDG Desktop Portal and Niri routes FileChooser to Luciole
@@ -1245,7 +1259,7 @@ ownership and evidence boundary is recorded in
 [ADR 0016](docs/adr/0016-separate-toolkit-structure-from-noctalia-palette.md).
 
 Nix owns that default selected-ID inventory and the stable consumer selections;
-Noctalia's UI overlay may choose a different effective inventory. Home Manager
+Noctalia's UI overlay may choose a different effective inventory. Hjem
 keeps the Bat, Fastfetch, and Lazygit settings roots absent and mutable instead
 of placing store-backed files where their reviewed community hooks must merge
 colors. The independent theme worker creates the mutable Bat root and its
@@ -1254,7 +1268,7 @@ missing. It preserves an existing path; the workstation closure also supplies
 the hook's declared `jq` prerequisite. Community hooks are likewise
 delegated the bounded root mutations needed to enable the generated theme in
 Obsidian vaults, Yazi, and discovered Zen profiles. These roots are
-runtime-owned rather than competing Home Manager files.
+runtime-owned rather than competing Hjem files.
 Vesktop and Zed watch their generated leaves and are the consumers for which the
 topology claims live color refresh. The Doctor's representative structure checks
 only show that a plausible generated leaf is present; the live claim additionally
@@ -1403,13 +1417,13 @@ its actual checking and lint rules in `pyproject.toml` (`[tool.ty]` and
 of editor-specific copies.
 
 The graphical workstation role declaratively installs the `nix` and
-`custom-code-folding-lsp` Zed extensions, and `home/apps/zed/base.nix` enables
+`custom-code-folding-lsp` Zed extensions, and `home/apps/zed/base-settings.nix` enables
 `document_folding_ranges = "on"` globally with `# region` / `# endregion`
 matching so region folding works across Python, Nix, and other languages. Zed
 automatically forwards installed extensions to Orion for remote sessions.
 
-Home Manager merges the declared Zed baseline into its mutable settings file at
-activation. Nix is the semantic authority for declared keys and reasserts them
+`zed-settings-sync.service` merges the declared Zed baseline into its mutable settings file on
+activation and config changes (and `hjem/grimoire.nix` links the same read-only baseline on `grimoire`). Nix is the semantic authority for declared keys and reasserts them
 then; Zed owns undeclared keys and direct experiments between activations. A key
 removed from Nix is not deleted from the mutable file automatically; retire such
 a key once in Zed's settings UI. This key-and-time ownership contract is
@@ -1418,11 +1432,11 @@ recorded in [ADR 0003](docs/adr/0003-split-zed-settings-authority-by-key-and-tim
 This repository tracks `.zed/settings.json` and `.helix/languages.toml` for
 nixconf-specific option graphs. Their expressions evaluate the current
 worktree instead of a hard-coded `~/nixconf`, and use the broader Torvalds
-NixOS and integrated Home Manager graphs as the default editing lens. Zed
+NixOS and integrated Hjem graphs as the default editing lens. Zed
 applies project settings only after the worktree is trusted. Try local editor
-changes in the current Jujutsu change; promote a value into Home Manager only
+changes in the current Jujutsu change; promote a value into Hjem only
 after it proves to be a stable cross-project default. `nix flake check` remains
-the whole-repository contract for all four hosts.
+the whole-repository contract for all five hosts.
 
 Helix keeps its stable editing behavior in the shared capsule. The graphical
 workstations select the Wayland clipboard provider; Orion uses an OSC 52 provider so Space-y and
@@ -1500,7 +1514,7 @@ nh os test
 ```
 
 Run `nh os switch` only after accepting the update. Do not add a permanent
-`experimental.nix` or a second Home Manager activation path: experiment in the
+`experimental.nix` or a second Hjem activation path: experiment in the
 canonical file, then abandon or refine the JJ change.
 
 ## Boundary rules
@@ -1519,7 +1533,7 @@ canonical file, then abandon or refine the JJ change.
 - Prefer valid-by-construction composition over defensive assertions. Assertions
   are reserved for relationships between independently owned values, especially
   security and recovery boundaries.
-- Personal applications and behavior belong to Home Manager. System services,
+- Personal applications and behavior belong to Hjem. System services,
   hardware support, global trust, and recovery tools belong to NixOS. When a
   capability spans OS policy and Niri session bindings or environment (browser
   allowlist, 1Password agent, input method), pair both halves in one vertical
@@ -1528,8 +1542,8 @@ canonical file, then abandon or refine the JJ change.
   its mutable projection. For a shared mutable file such as Zed settings,
   ownership is instead disjoint by semantic key and effective time: Nix
   reasserts declared keys at activation and the application owns the rest.
-- Keep `system.stateVersion` and `home.stateVersion` with the deployment that owns
-  their migration history. Do not update them as part of a channel upgrade.
+- Keep `system.stateVersion` with the deployment that owns
+  its migration history. Do not update it as part of a channel upgrade.
 - Do not add a reusable option interface until a second real consumer exposes a
   stable degree of freedom. An established public contract, a security or
   ownership boundary, or costly irreversibility may justify an earlier boundary
@@ -1561,7 +1575,7 @@ assertions.
 
 The doctor entrypoint (`scripts/doctor.nu`) delegates to domain modules under
 `scripts/doctor/{common,t3,workstation,orion}.nu`. It accepts `auto`,
-`neumann`, `orion`, `torvalds`, or `turing` (the four Home Manager hosts; Vega
+`neumann`, `orion`, `torvalds`, or `turing` (the four Hjem NixOS hosts; Vega
 verifies via `sudo host-setup status`) and is read-only. `auto` uses
 the observed short hostname and fails when it is unknown. An explicit selector
 is allowed in a recovery or container context with an unknown hostname, but a

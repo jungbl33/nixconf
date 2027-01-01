@@ -809,7 +809,7 @@ pkgs.runCommand "vega-contract" { } ''
       ssh_stub.write_text(
           f"#!{runtime_shell}\n"
           f'{sys.executable} - "$0" "$@" <<\'EOF\'\n'
-          'import json, os, sys\n'
+          'import json, os, pathlib, subprocess, sys\n'
           'argv = sys.argv[2:]\n'
           'with open(os.environ["VMB_LOG"], "a") as fh:\n'
           '    fh.write(json.dumps({"cmd": "ssh", "argv": argv}) + "\\n")\n'
@@ -823,11 +823,42 @@ pkgs.runCommand "vega-contract" { } ''
           '        sys.exit(rc)\n'
           '    print("4 store paths deleted, 100.00 MiB freed")\n'
           '    sys.exit(0)\n'
-          'if argv and "readlink -f" in argv[-1]:\n'
-          '    print(os.environ.get("VMB_GRIMOIRE_CUR_HOME", "/nix/store/old-grimoire-home"))\n'
-          '    sys.exit(0)\n'
+          'if argv and "current-generation" in argv[-1]:\n'
+          '    # Execute morning-build.py\'s actual probe command against a real\n'
+          '    # temporary standalone Hjem directory tree.\n'
+          '    fake_home = pathlib.Path(os.environ["VMB_REMOTE_HOME"])\n'
+          '    env = {**os.environ, "HOME": str(fake_home)}\n'
+          '    env.pop("XDG_STATE_HOME", None)\n'
+          '    p = subprocess.run([os.environ["VMB_SH"], "-c", argv[-1]], env=env, text=True, capture_output=True)\n'
+          '    sys.stdout.write(p.stdout)\n'
+          '    sys.stderr.write(p.stderr)\n'
+          '    sys.exit(p.returncode)\n'
           'if argv and "expire-generations" in argv[-1]:\n'
-          '    sys.exit(int(os.environ.get("VMB_GRIMOIRE_HM_RC", "0")))\n'
+          '    rc = int(os.environ.get("VMB_GRIMOIRE_HJEM_RC", "0"))\n'
+          '    if rc != 0:\n'
+          '        sys.exit(rc)\n'
+          '    if os.environ.get("VMB_SKIP_POST_STATE") != "1":\n'
+          '        state_dir = pathlib.Path(os.environ["VMB_REMOTE_HOME"]) / ".local/state/hjem/standalone"\n'
+          '        gen_id = "generation-1798768999-1"\n'
+          '        gen_dir = state_dir / "generations" / gen_id\n'
+          '        (gen_dir / "gc-roots").mkdir(parents=True, exist_ok=True)\n'
+          '        (gen_dir / "profile-1-link").mkdir(parents=True, exist_ok=True)\n'
+          '        prof = gen_dir / "profile"\n'
+          '        if prof.exists() or prof.is_symlink():\n'
+          '            prof.unlink()\n'
+          '        prof.symlink_to(gen_dir / "profile-1-link")\n'
+          '        desired = json.loads(os.environ.get("VMB_GRIMOIRE_NEW_HJEM", \'{"manifest":{"version":3,"files":[{"clobber":false,"source":"/nix/store/new-bashrc","target":"/home/jungblee/.bashrc","type":"symlink"},{"clobber":false,"source":"/nix/store/new-profile","target":"/home/jungblee/.profile","type":"symlink"}]},"packages":["/nix/store/new-pkg-b","/nix/store/new-pkg-a"]}\'))\n'
+          '        (state_dir / "current").mkdir(parents=True, exist_ok=True)\n'
+          '        m_bytes = json.dumps(desired["manifest"], indent=2)\n'
+          '        (state_dir / "current/manifest.json").write_text(m_bytes)\n'
+          '        (gen_dir / "manifest.json").write_text(m_bytes)\n'
+          '        (gen_dir / "packages.json").write_text(json.dumps(desired["packages"]))\n'
+          '        cur_prof = state_dir / "current-profile"\n'
+          '        if cur_prof.exists() or cur_prof.is_symlink():\n'
+          '            cur_prof.unlink()\n'
+          '        cur_prof.symlink_to(prof)\n'
+          '        (state_dir / "current-generation").write_text(gen_id + "\\n")\n'
+          '    sys.exit(0)\n'
           'if argv and "for p in " in argv[-1] and "[ -e " in argv[-1]:\n'
           '    if os.environ.get("VMB_REMOTE_PARTIAL_OUT"):\n'
           '        print(os.environ["VMB_REMOTE_PARTIAL_OUT"])\n'
@@ -848,10 +879,10 @@ pkgs.runCommand "vega-contract" { } ''
           'argv = sys.argv[2:]\n'
           'with open(os.environ["VMB_LOG"], "a") as fh:\n'
           '    fh.write(json.dumps({"cmd": "nix", "argv": argv, "sshopts": os.environ.get("NIX_SSHOPTS", "")}) + "\\n")\n'
-          'if argv[:2] == ["eval", "--json"]:\n'
+          'if argv[:2] == ["eval", "--json"] and "hjemConfigurations" in argv[-1]:\n'
+          '    print(os.environ.get("VMB_GRIMOIRE_NEW_HJEM", \'{"manifest":{"version":3,"files":[{"clobber":false,"source":"/nix/store/new-bashrc","target":"/home/jungblee/.bashrc","type":"symlink"},{"clobber":false,"source":"/nix/store/new-profile","target":"/home/jungblee/.profile","type":"symlink"}]},"packages":["/nix/store/new-pkg-b","/nix/store/new-pkg-a"]}\'))\n'
+          'elif argv[:2] == ["eval", "--json"]:\n'
           '    print(json.dumps(["orion", "torvalds"]))\n'
-          'elif argv[:2] == ["eval", "--raw"] and "homeConfigurations" in argv[-1]:\n'
-          '    print(os.environ.get("VMB_GRIMOIRE_NEW_HOME", "/nix/store/new-grimoire-home"))\n'
           'elif argv[0] == "build" and "--dry-run" in argv and "--json" in argv:\n'
           '    target = argv[-1]\n'
           '    if "torvalds" in target:\n'
@@ -905,17 +936,66 @@ pkgs.runCommand "vega-contract" { } ''
       attic_stub.write_text(
           f"#!{runtime_shell}\n"
           f'{sys.executable} - "$0" "$@" <<\'EOF\'\n'
-          'import json, os, sys\n'
+          'import json, os, pathlib, subprocess, sys\n'
           'with open(os.environ["VMB_LOG"], "a") as fh:\n'
           '    fh.write(json.dumps({"cmd": "attic", "argv": sys.argv[2:]}) + "\\n")\n'
           'EOF\n'
       )
       attic_stub.chmod(0o700)
 
-      def run_case(name, extra_args=None, extra_env=None, state=None):
+      def seed_remote_hjem(
+          remote_home: Path,
+          *,
+          gen_id: str = "generation-1798768000-1",
+          live_manifest: dict | None = None,
+          gen_manifest: dict | None = None,
+          packages: list[str] | None = None,
+          wrong_profile_target: bool = False,
+      ) -> None:
+          default_m = {
+              "version": 3,
+              "files": [
+                  {
+                      "target": "/home/jungblee/.bashrc",
+                      "source": "/nix/store/old-bashrc",
+                      "type": "symlink",
+                      "clobber": False,
+                  }
+              ],
+          }
+          lm = live_manifest if live_manifest is not None else default_m
+          gm = gen_manifest if gen_manifest is not None else lm
+          pkgs = packages if packages is not None else ["/nix/store/old-pkg"]
+          state_dir = remote_home / ".local/state/hjem/standalone"
+          gen_dir = state_dir / "generations" / gen_id
+          (gen_dir / "gc-roots").mkdir(parents=True, exist_ok=True)
+          (gen_dir / "profile-1-link").mkdir(parents=True, exist_ok=True)
+          prof = gen_dir / "profile"
+          if prof.exists() or prof.is_symlink():
+              prof.unlink()
+          prof.symlink_to(gen_dir / "profile-1-link")
+          (state_dir / "current").mkdir(parents=True, exist_ok=True)
+          (state_dir / "current/manifest.json").write_text(json.dumps(lm, indent=2))
+          (gen_dir / "manifest.json").write_text(json.dumps(gm, indent=2))
+          (gen_dir / "packages.json").write_text(json.dumps(pkgs))
+          cur_prof = state_dir / "current-profile"
+          if cur_prof.exists() or cur_prof.is_symlink():
+              cur_prof.unlink()
+          if wrong_profile_target:
+              other = state_dir / "other-profile"
+              other.mkdir(parents=True, exist_ok=True)
+              cur_prof.symlink_to(other)
+          else:
+              cur_prof.symlink_to(prof)
+          (state_dir / "current-generation").write_text(gen_id + "\n")
+
+      def run_case(name, extra_args=None, extra_env=None, state=None, seed_kwargs=None):
           log_file.unlink(missing_ok=True)
           st = state or (work / f"state-{name}")
           st.mkdir(parents=True, exist_ok=True)
+          remote_home = st / "remote-home"
+          if not remote_home.exists():
+              seed_remote_hjem(remote_home, **(seed_kwargs or {}))
           key = st / "grimoire_ed25519"
           if not key.exists():
               key.write_text("dummy-key\n")
@@ -923,6 +1003,8 @@ pkgs.runCommand "vega-contract" { } ''
           env = {
               **os.environ,
               "HOME": str(st / "home"),
+              "VMB_REMOTE_HOME": str(remote_home),
+              "VMB_SH": runtime_shell,
               "PATH": f"{stubs}:{os.environ['PATH']}",
               "VMB_LOG": str(log_file),
               **(extra_env or {}),
@@ -952,7 +1034,7 @@ pkgs.runCommand "vega-contract" { } ''
           and "-M" not in e["argv"]
           and "-O" not in e["argv"]
           and "nix-store --delete" not in e["argv"][-1]
-          and "readlink -f" not in e["argv"][-1]
+          and "current-generation" not in e["argv"][-1]
           and "expire-generations" not in e["argv"][-1]
       ]
       assert len(remote_builds) == 1, remote_builds
@@ -962,12 +1044,18 @@ pkgs.runCommand "vega-contract" { } ''
           "--no-link", "--print-out-paths", "--cores", "12", "--max-jobs", "4", "--keep-going",
           "/nix/store/111-niri.drv^*", "/nix/store/222-aerc.drv^*",
       ], remote_cmd
-      hm_switches = [e for e in events if e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1]]
-      assert len(hm_switches) == 1, hm_switches
-      hm_cmd = hm_switches[0]["argv"][-1]
-      assert "accept-flake-config false" in hm_cmd, hm_cmd
-      assert "git+https://github.com/jungbl33/nixconf.git?ref=push-mlnyurqqulwu&rev=deadbeef1234567890#jungblee@grimoire" in hm_cmd, hm_cmd
-      assert 'expire-generations "-7 days"' in hm_cmd and "nix store gc" not in hm_cmd, hm_cmd
+      hjem_switches = [e for e in events if e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1]]
+      assert len(hjem_switches) == 1, hjem_switches
+      hjem_cmd = hjem_switches[0]["argv"][-1]
+      assert "accept-flake-config = false" in hjem_cmd, hjem_cmd
+      assert "extra-experimental-features = nix-command flakes" in hjem_cmd, hjem_cmd
+      assert "'git+https://github.com/jungbl33/nixconf.git?ref=push-mlnyurqqulwu&rev=deadbeef1234567890#packages.x86_64-linux.hjem'" in hjem_cmd, hjem_cmd
+      assert "'git+https://github.com/jungbl33/nixconf.git?ref=push-mlnyurqqulwu&rev=deadbeef1234567890#packages.x86_64-linux.grimoire-hjem'" in hjem_cmd, hjem_cmd
+      assert 'standalone switch --store-path "$cfg"' in hjem_cmd, hjem_cmd
+      assert "standalone expire-generations --keep-last 5" in hjem_cmd and "nix store gc" not in hjem_cmd, hjem_cmd
+      # Probe runs both before switch and after switch to verify committed consistency.
+      hjem_probes = [e for e in events if e["cmd"] == "ssh" and "current-generation" in e["argv"][-1]]
+      assert len(hjem_probes) == 2, hjem_probes
       remote_deletes = [e for e in events if e["cmd"] == "ssh" and "nix-store --delete" in e["argv"][-1]]
       assert len(remote_deletes) == 1, remote_deletes
       delete_cmd = remote_deletes[0]["argv"][-1]
@@ -988,14 +1076,51 @@ pkgs.runCommand "vega-contract" { } ''
       assert res.returncode == 0, res.stderr
       assert not any(e["cmd"] in ("nix", "attic", "ssh") for e in events), events
 
-      # 3. Unchanged grimoire Home Manager outPath skips remote switch while recording marker.
+      # 3. Semantically identical consistent grimoire Hjem generation (different
+      #    key/list ordering) skips remote switch while recording marker.
+      same_manifest = {
+          "version": 3,
+          "files": [
+              {"type": "symlink", "target": "/home/jungblee/.profile", "source": "/nix/store/new-profile", "clobber": False},
+              {"type": "symlink", "target": "/home/jungblee/.bashrc", "source": "/nix/store/new-bashrc", "clobber": False},
+          ],
+      }
+      same_pkgs = ["/nix/store/new-pkg-a", "/nix/store/new-pkg-b"]
       res, events, st_same = run_case(
           "same-home",
-          extra_env={"VMB_GRIMOIRE_CUR_HOME": "/nix/store/new-grimoire-home"},
+          seed_kwargs={"live_manifest": same_manifest, "packages": same_pkgs},
       )
       assert res.returncode == 0, res.stderr
       assert not any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
       assert (st_same / "last-grimoire-home-commit").read_text().strip() == "deadbeef1234567890"
+
+      # 3b. Partial interrupted switch (current/manifest.json updated to desired,
+      #     but generations/$gen/manifest.json still old) MUST NOT skip switch!
+      res, events, st_partial_live = run_case(
+          "partial-live",
+          seed_kwargs={
+              "live_manifest": same_manifest,
+              "gen_manifest": {
+                  "version": 3,
+                  "files": [{"type": "symlink", "target": "/home/jungblee/.bashrc", "source": "/nix/store/old-bashrc", "clobber": False}],
+              },
+              "packages": same_pkgs,
+          },
+      )
+      assert res.returncode == 0, res.stderr
+      assert any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
+      assert (st_partial_live / "last-grimoire-home-commit").read_text().strip() == "deadbeef1234567890"
+
+      # 3c. Mismatched current-profile symlink MUST NOT skip switch; and if switch
+      #     exits 0 without committing consistent desired state, marker stays unset.
+      res, events, st_bad_prof = run_case(
+          "bad-profile",
+          seed_kwargs={"live_manifest": same_manifest, "packages": same_pkgs, "wrong_profile_target": True},
+          extra_env={"VMB_SKIP_POST_STATE": "1"},
+      )
+      assert res.returncode == 0, res.stderr
+      assert any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
+      assert not (st_bad_prof / "last-grimoire-home-commit").exists()
 
       # 4. Offline grimoire falls back cleanly to local Vega build + Attic push, leaves
       #    grimoire home marker unset, and catches up only grimoire home on next run.
@@ -1012,8 +1137,8 @@ pkgs.runCommand "vega-contract" { } ''
       assert any(e["cmd"] == "ssh" and "expire-generations" in e["argv"][-1] for e in events), events
       assert (st_off / "last-grimoire-home-commit").read_text().strip() == "deadbeef1234567890"
 
-      # 5. Mid-build grimoire failure or Home Manager switch failure stays non-fatal to Vega build.
-      res, events, st_hmfail = run_case("hmfail", extra_env={"VMB_GRIMOIRE_HM_RC": "1"})
+      # 5. Mid-build grimoire failure or Hjem switch failure stays non-fatal to Vega build.
+      res, events, st_hmfail = run_case("hmfail", extra_env={"VMB_GRIMOIRE_HJEM_RC": "1"})
       assert res.returncode == 0, res.stderr
       assert (st_hmfail / "last-built-commit").read_text().strip() == "deadbeef1234567890"
       assert not (st_hmfail / "last-grimoire-home-commit").exists()

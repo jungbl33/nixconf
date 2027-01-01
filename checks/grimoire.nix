@@ -1,5 +1,7 @@
 {
-  grimoireHome,
+  grimoireHjemConfigJson,
+  grimoireHjemEval,
+  hjemCli,
   lib,
   neumann,
   orion,
@@ -47,8 +49,8 @@ let
   grimoireBuildExe = builtins.head grimoireBuildBins;
   allHostsShareWrapper = lib.all (bin: bin == grimoireBuildExe) grimoireBuildBins;
 
-  grimoireCfg = grimoireHome.config;
-  grimoirePkgNames = map lib.getName grimoireCfg.home.packages;
+  grimoireCfg = grimoireHjemEval.config;
+  grimoirePkgNames = map lib.getName grimoireCfg.packages;
   forbiddenGrimoirePackages = [
     "1password-cli"
     "antigravity-cli"
@@ -67,6 +69,7 @@ let
     name: builtins.elem name grimoirePkgNames
   ) forbiddenGrimoirePackages;
   requiredGrimoirePackages = [
+    hjemCli
     pkgs.ghostty.terminfo
     pkgs.git
     pkgs.jjui
@@ -79,48 +82,72 @@ let
     pkgs.ty
   ];
   missingGrimoirePackages = builtins.filter (
-    pkg: !(builtins.elem pkg grimoireCfg.home.packages)
+    pkg: !(builtins.elem pkg grimoireCfg.packages)
   ) requiredGrimoirePackages;
-  forbiddenGrimoireFiles = [
+  forbiddenGrimoireHomeFiles = [
     ".claude/CLAUDE.md"
     ".codex/AGENTS.md"
     ".gemini/AGENTS.md"
     ".ssh/config"
+    ".ssh/rc"
   ];
-  leakedGrimoireFiles = builtins.filter (
-    path: grimoireCfg.home.file ? ${path}
-  ) forbiddenGrimoireFiles;
-  grimoireBashrc = grimoireCfg.home.file.".bashrc".source;
-  grimoireJjConfig = grimoireCfg.xdg.configFile."jj/config.toml".source;
-  grimoireHelixConfig = grimoireCfg.xdg.configFile."helix/config.toml".source;
-  grimoireStarshipConfig = grimoireCfg.home.file."${grimoireCfg.xdg.configHome}/starship.toml".source;
-  grimoireNuConfig = grimoireCfg.home.file."${grimoireCfg.xdg.configHome}/nushell/config.nu".source;
-  grimoireZedSettings = pkgs.writeText "grimoire-zed-settings.json" (
-    builtins.toJSON grimoireCfg.programs.zed-editor.userSettings
-  );
+  leakedGrimoireHomeFiles = builtins.filter (
+    path: grimoireCfg.files ? ${path}
+  ) forbiddenGrimoireHomeFiles;
+  forbiddenGrimoireXdgFiles = [
+    "jj/conf.d/20-signing.toml"
+    "systemd/user/zed-settings-sync.service"
+  ];
+  leakedGrimoireXdgFiles = builtins.filter (
+    path: grimoireCfg.xdg.config.files ? ${path}
+  ) forbiddenGrimoireXdgFiles;
+
+  # Mirror `nix profile install` conflict checks at build time so colliding
+  # files between standalone packages fail in `nix flake check` rather than
+  # on grimoire.
+  grimoireProfileCollisionCheck = pkgs.buildEnv {
+    name = "grimoire-hjem-profile-collision-check";
+    paths = grimoireCfg.packages;
+    ignoreCollisions = false;
+  };
+
+  grimoireProfile = grimoireCfg.files.".profile".source;
+  grimoireBashrc = grimoireCfg.files.".bashrc".source;
+  grimoireJjConfig = grimoireCfg.xdg.config.files."jj/config.toml".source;
+  grimoireJjIdentity = grimoireCfg.xdg.config.files."jj/conf.d/10-identity.toml".source;
+  grimoireHelixConfig = grimoireCfg.xdg.config.files."helix/config.toml".source;
+  grimoireStarshipConfig = grimoireCfg.xdg.config.files."starship.toml".source;
+  grimoireNuEnv = grimoireCfg.xdg.config.files."nushell/env.nu".source;
+  grimoireNuConfig = grimoireCfg.xdg.config.files."nushell/config.nu".source;
+  grimoireZedSettings = grimoireCfg.xdg.config.files."zed/settings.json".source;
+  grimoireGitConfig = grimoireCfg.xdg.config.files."git/config".source;
 in
 assert allHostsShareWrapper;
-assert grimoireCfg.home.username == "jungblee";
-assert grimoireCfg.home.homeDirectory == "/home/jungblee";
-assert grimoireCfg.programs.home-manager.enable;
-assert !grimoireCfg.programs.ssh.enable;
-assert !grimoireCfg.programs.gh.enable;
-assert grimoireCfg.programs.zed-editor.enable;
-assert grimoireCfg.programs.zed-editor.package == null;
+assert grimoireCfg.enable;
+assert grimoireCfg.user == "jungblee";
+assert grimoireCfg.directory == "/home/jungblee";
+assert !grimoireCfg.clobberFiles;
 assert leakedGrimoirePackages == [ ];
 assert missingGrimoirePackages == [ ];
-assert leakedGrimoireFiles == [ ];
+assert leakedGrimoireHomeFiles == [ ];
+assert leakedGrimoireXdgFiles == [ ];
 pkgs.runCommand "grimoire-contract" { } ''
-  # Standalone Home Manager boundary on shared club host `grimoire`.
+  # Ensure standalone package profile builds without file collisions and exposes
+  # both the self-updating `hjem` CLI and Ghostty terminfo.
+  test -x ${grimoireProfileCollisionCheck}/bin/hjem
+  test -f ${grimoireProfileCollisionCheck}/share/terminfo/x/xterm-ghostty
+
+  # Standalone Hjem boundary on shared club host `grimoire`.
   ${pkgs.gnugrep}/bin/grep -Fq '[[ -t 0 && -t 1 && -z "''${BASH_EXECUTION_STRING-}" && "''${TERM-}" != dumb ]]' ${grimoireBashrc}
-  if ${pkgs.gnugrep}/bin/grep -Eq 'SSH_AUTH_SOCK|auth_sock' ${grimoireBashrc}; then
-    echo "grimoire standalone bashrc must not configure SSH agent forwarding" >&2
+  if ${pkgs.gnugrep}/bin/grep -Eq 'SSH_AUTH_SOCK|auth_sock' ${grimoireBashrc} ${grimoireProfile}; then
+    echo "grimoire standalone shell init must not configure SSH agent forwarding" >&2
     exit 1
   fi
   for expected in 'editor = "hx"' 'stack = [' 'stage = [' 'restack = ['; do
     ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" ${grimoireJjConfig}
   done
-  if ${pkgs.gnugrep}/bin/grep -Eq 'signing|git-sign-on-push|push-main|fsmonitor|watchman' ${grimoireJjConfig}; then
+  ${pkgs.gnugrep}/bin/grep -Fq 'jungblee@student.42gyeongsan.kr' ${grimoireJjIdentity}
+  if ${pkgs.gnugrep}/bin/grep -Eq 'signing|git-sign-on-push|push-main|fsmonitor|watchman' ${grimoireJjConfig} ${grimoireJjIdentity}; then
     echo "grimoire standalone jj config must omit SSH signing and watchman" >&2
     exit 1
   fi
@@ -136,6 +163,368 @@ pkgs.runCommand "grimoire-contract" { } ''
   for expected in '"nixd"' '"nixfmt"' '"ty"' '"ruff"'; do
     ${pkgs.gnugrep}/bin/grep -Fq -- "$expected" ${grimoireZedSettings}
   done
+  ${pkgs.gnugrep}/bin/grep -Fq 'jungblee@student.42gyeongsan.kr' ${grimoireGitConfig}
+
+  # Exercise the real `hjem standalone` CLI lifecycle (`switch`, `rollback`,
+  # `expire-generations`, clobber protection), `jj`, `git`, `tmux`, Bash, and
+  # Nushell environment loading in an isolated fake $HOME.
+  ${lib.getExe pkgs.python3} - \
+    ${lib.escapeShellArg "${grimoireHjemConfigJson}"} \
+    ${lib.escapeShellArg (lib.getExe hjemCli)} \
+    ${lib.escapeShellArg (lib.getExe pkgs.jujutsu)} \
+    ${lib.escapeShellArg (lib.getExe pkgs.git)} \
+    ${lib.escapeShellArg (lib.getExe pkgs.tmux)} \
+    ${lib.escapeShellArg pkgs.runtimeShell} <<'PY'
+  import json
+  import os
+  import subprocess
+  import sys
+  import tempfile
+  import tomllib
+  from pathlib import Path
+
+  cfg_json_path, hjem_bin, jj_bin, git_bin, tmux_bin, runtime_shell = sys.argv[1:]
+  cfg_data = json.loads(Path(cfg_json_path).read_text(encoding="utf-8"))
+  assert cfg_data["manifest"]["version"] == 3, cfg_data["manifest"]
+  assert len(cfg_data["manifest"]["files"]) >= 12, len(cfg_data["manifest"]["files"])
+  assert len(cfg_data["packages"]) >= 25, len(cfg_data["packages"])
+
+  with tempfile.TemporaryDirectory(prefix="grimoire-hjem-") as tmp:
+      root = Path(tmp)
+      fake_home = root / "home"
+      fake_home.mkdir()
+      state_dir = root / "state"
+      stubs = root / "stubs"
+      stubs.mkdir()
+
+      # Sandbox has no Nix daemon: stub `nix` (profile install) and `nix-store`
+      # (--add-root) while running the real `hjem` standalone CLI binary.
+      nix_store_stub = stubs / "nix-store"
+      nix_store_stub.write_text(
+          f"#!{runtime_shell}\n"
+          f'{sys.executable} - "$@" <<\'EOF\'\n'
+          'import pathlib, sys\n'
+          'argv = sys.argv[1:]\n'
+          'if "--add-root" in argv:\n'
+          '    root_link = pathlib.Path(argv[argv.index("--add-root") + 1])\n'
+          '    target = argv[-1]\n'
+          '    root_link.parent.mkdir(parents=True, exist_ok=True)\n'
+          '    if root_link.exists() or root_link.is_symlink():\n'
+          '        root_link.unlink()\n'
+          '    root_link.symlink_to(target)\n'
+          'EOF\n'
+      )
+      nix_store_stub.chmod(0o700)
+
+      nix_stub = stubs / "nix"
+      nix_stub.write_text(
+          f"#!{runtime_shell}\n"
+          f'{sys.executable} - "$@" <<\'EOF\'\n'
+          'import json, os, pathlib, sys\n'
+          'argv = sys.argv[1:]\n'
+          'if argv[:2] == ["eval", "--json"]:\n'
+          '    # Return the target standalone config JSON wrapped in Hjem\'s eval envelope.\n'
+          '    cfg_path = pathlib.Path(os.environ["GRIMOIRE_TEST_FLAKE_CFG"])\n'
+          '    val = json.loads(cfg_path.read_text(encoding="utf-8"))\n'
+          '    print(json.dumps({"value": val, "context": {}}))\n'
+          'elif argv[:2] == ["build", "--no-link"]:\n'
+          '    pass\n'
+          'elif argv[:2] == ["profile", "install"] and "--profile" in argv:\n'
+          '    if os.environ.get("GRIMOIRE_TEST_PROFILE_FAIL") == "1":\n'
+          '        sys.stderr.write("simulated nix profile install failure\\n")\n'
+          '        sys.exit(1)\n'
+          '    prof = pathlib.Path(argv[argv.index("--profile") + 1])\n'
+          '    pkgs = argv[argv.index("--profile") + 2:]\n'
+          '    target_dir = prof.parent / (prof.name + "-1-link")\n'
+          '    (target_dir / "bin").mkdir(parents=True, exist_ok=True)\n'
+          '    (target_dir / "packages.list").write_text("\\n".join(pkgs) + "\\n")\n'
+          '    if prof.exists() or prof.is_symlink():\n'
+          '        prof.unlink()\n'
+          '    prof.symlink_to(target_dir)\n'
+          'else:\n'
+          '    sys.stderr.write(f"unexpected nix stub invocation: {argv!r}\\n")\n'
+          '    sys.exit(2)\n'
+          'EOF\n'
+      )
+      nix_stub.chmod(0o700)
+
+      # Pre-populate legacy Home Manager symlinks and mutable zed settings.json
+      # to exercise one-time HM -> Hjem standalone cutover.
+      hm_old = root / "old-hm"
+      for rel in (".bashrc", ".profile", ".config/helix/config.toml", ".config/tmux/tmux.conf"):
+          src = hm_old / rel
+          src.parent.mkdir(parents=True, exist_ok=True)
+          src.write_text("legacy-hm\n", encoding="utf-8")
+          dst = fake_home / rel
+          dst.parent.mkdir(parents=True, exist_ok=True)
+          dst.symlink_to(src)
+      zed_old = fake_home / ".config/zed/settings.json"
+      zed_old.parent.mkdir(parents=True, exist_ok=True)
+      zed_old.write_text('{"legacy_zed": true}\n', encoding="utf-8")
+
+      rewritten_files = []
+      for entry in cfg_data["manifest"]["files"]:
+          item = dict(entry)
+          assert item["target"].startswith("/home/jungblee/"), item
+          item["target"] = str(fake_home / item["target"].removeprefix("/home/jungblee/"))
+          rewritten_files.append(item)
+
+      v1_cfg_json = root / "v1-hjem.json"
+      v1_cfg_json.write_text(
+          json.dumps({"manifest": {"version": 3, "files": rewritten_files}, "packages": cfg_data["packages"]}),
+          encoding="utf-8",
+      )
+
+      env = {
+          **os.environ,
+          "HOME": str(fake_home),
+          "PATH": f"{stubs}:{os.environ['PATH']}",
+          "GRIMOIRE_TEST_FLAKE_CFG": str(v1_cfg_json),
+      }
+
+      # 1. Verify `--store-path` rejects non-/nix/store paths, then run initial
+      #    standalone switch via `--flake` so package installation (`packages.json`,
+      #    `nix profile install`, `current-profile`) is exercised end to end.
+      bad_sp = subprocess.run(
+          [hjem_bin, "standalone", "switch", "--store-path", str(v1_cfg_json), "--state-dir", str(state_dir)],
+          env=env,
+          capture_output=True,
+          text=True,
+          timeout=15,
+      )
+      assert bad_sp.returncode != 0 and "nix store" in (bad_sp.stdout + bad_sp.stderr).lower(), bad_sp
+
+      sw1 = subprocess.run(
+          [hjem_bin, "standalone", "switch", "--flake", "path:test", "--flake-attr", 'hjemConfigurations."jungblee@grimoire"', "--state-dir", str(state_dir)],
+          env=env,
+          capture_output=True,
+          text=True,
+          timeout=15,
+      )
+      assert sw1.returncode == 0, (sw1.stdout, sw1.stderr)
+      gen1 = (state_dir / "current-generation").read_text(encoding="utf-8").strip()
+      assert (state_dir / "current-profile").is_symlink()
+      assert (state_dir / "current-profile").resolve() == (state_dir / "generations" / gen1 / "profile").resolve()
+      gen1_pkgs = json.loads((state_dir / "generations" / gen1 / "packages.json").read_text(encoding="utf-8"))
+      assert gen1_pkgs == cfg_data["packages"], (len(gen1_pkgs), len(cfg_data["packages"]))
+      assert (state_dir / "generations" / gen1 / "profile" / "packages.list").read_text(encoding="utf-8").splitlines() == cfg_data["packages"]
+      assert (fake_home / ".config/zed/.backup-settings.json").read_text(encoding="utf-8") == '{"legacy_zed": true}\n'
+      for rel in (
+          ".profile",
+          ".bash_profile",
+          ".bashrc",
+          ".config/environment.d/10-hjem.conf",
+          ".config/environment.d/20-hjem-standalone.conf",
+          ".config/git/config",
+          ".config/helix/config.toml",
+          ".config/helix/languages.toml",
+          ".config/jj/config.toml",
+          ".config/jj/conf.d/10-identity.toml",
+          ".config/jjui/config.toml",
+          ".config/nushell/config.nu",
+          ".config/nushell/env.nu",
+          ".config/starship.toml",
+          ".config/tmux/tmux.conf",
+          ".config/zed/settings.json",
+      ):
+          p = fake_home / rel
+          assert p.is_symlink(), f"expected symlink at {rel}"
+          assert "old-hm" not in os.readlink(p), f"legacy HM symlink not replaced: {rel}"
+
+      # Verify Helix TOML, Zed JSON, real `jj`, real `git`, and real `tmux`.
+      helix_cfg = tomllib.loads((fake_home / ".config/helix/config.toml").read_text(encoding="utf-8"))
+      assert helix_cfg["editor"]["clipboard-provider"]["custom"]["yank"]["args"] == ["paste"]
+      assert helix_cfg["editor"]["clipboard-provider"]["custom"]["paste"]["args"] == ["copy"]
+      zed_cfg = json.loads((fake_home / ".config/zed/settings.json").read_text(encoding="utf-8"))
+      assert "nixd" in zed_cfg["languages"]["Nix"]["language_servers"]
+      assert "ty" in zed_cfg["languages"]["Python"]["language_servers"]
+
+      tool_env = {
+          "HOME": str(fake_home),
+          "XDG_CONFIG_HOME": str(fake_home / ".config"),
+          "PATH": os.environ["PATH"],
+      }
+      assert subprocess.check_output([jj_bin, "config", "get", "ui.editor"], env=tool_env, text=True).strip() == "hx"
+      assert subprocess.check_output([jj_bin, "config", "get", "user.name"], env=tool_env, text=True).strip() == "jungblee"
+      assert subprocess.check_output([jj_bin, "config", "get", "user.email"], env=tool_env, text=True).strip() == "jungblee@student.42gyeongsan.kr"
+      for key, expected in (("signing.backend", "none"), ("fsmonitor.backend", "none")):
+          val = subprocess.check_output([jj_bin, "config", "get", key], env=tool_env, text=True).strip()
+          assert val == expected, (key, val, expected)
+
+      assert subprocess.check_output([git_bin, "config", "--get", "user.name"], env=tool_env, text=True).strip() == "jungblee"
+      assert subprocess.check_output([git_bin, "config", "--get", "user.email"], env=tool_env, text=True).strip() == "jungblee@student.42gyeongsan.kr"
+
+      tmux_sock = f"grimoire-hjem-{os.getpid()}"
+      try:
+          subprocess.run(
+              [tmux_bin, "-L", tmux_sock, "-f", str(fake_home / ".config/tmux/tmux.conf"), "new-session", "-d", "-s", "t", "sleep 10"],
+              env=tool_env,
+              check=True,
+          )
+      finally:
+          subprocess.run([tmux_bin, "-L", tmux_sock, "kill-server"], env=tool_env, capture_output=True)
+
+      # 2. Switch to v2, verify clobber protection, simulated mid-switch package
+      #    install failure + retry, rollback switching both files & current-profile,
+      #    and expire-generations.
+      v2_starship = root / "v2-starship.toml"
+      v2_starship.write_text("add_newline = false\n", encoding="utf-8")
+      v2_files = []
+      for item in rewritten_files:
+          copy_item = dict(item)
+          if copy_item["target"].endswith("/starship.toml"):
+              copy_item["source"] = str(v2_starship)
+          v2_files.append(copy_item)
+      v2_pkgs = cfg_data["packages"][:-1]
+      v2_cfg_json = root / "v2-hjem.json"
+      v2_cfg_json.write_text(
+          json.dumps({"manifest": {"version": 3, "files": v2_files}, "packages": v2_pkgs}),
+          encoding="utf-8",
+      )
+      env_v2 = {**env, "GRIMOIRE_TEST_FLAKE_CFG": str(v2_cfg_json)}
+
+      # Locally modified managed file must block clobber=false switch.
+      starship_dst = fake_home / ".config/starship.toml"
+      starship_dst.unlink()
+      starship_dst.write_text("# user edit\n", encoding="utf-8")
+      blocked = subprocess.run(
+          [hjem_bin, "standalone", "switch", "--flake", "path:test", "--flake-attr", 'hjemConfigurations."jungblee@grimoire"', "--state-dir", str(state_dir)],
+          env=env_v2,
+          capture_output=True,
+          text=True,
+          timeout=15,
+      )
+      assert blocked.returncode != 0, (blocked.stdout, blocked.stderr)
+      assert starship_dst.read_text(encoding="utf-8") == "# user edit\n"
+
+      # Restore managed symlink, simulate a mid-switch `nix profile install`
+      # failure (proving current/manifest.json diverges from current-generation),
+      # then verify retry succeeds cleanly and re-aligns generation + profile.
+      starship_dst.unlink()
+      starship_dst.symlink_to(next(f["source"] for f in rewritten_files if f["target"].endswith("/starship.toml")))
+      failed_prof = subprocess.run(
+          [hjem_bin, "standalone", "switch", "--flake", "path:test", "--flake-attr", 'hjemConfigurations."jungblee@grimoire"', "--state-dir", str(state_dir)],
+          env={**env_v2, "GRIMOIRE_TEST_PROFILE_FAIL": "1"},
+          capture_output=True,
+          text=True,
+          timeout=15,
+      )
+      assert failed_prof.returncode != 0, (failed_prof.stdout, failed_prof.stderr)
+      assert (state_dir / "current-generation").read_text(encoding="utf-8").strip() == gen1
+      assert (state_dir / "current/manifest.json").read_bytes() != (state_dir / "generations" / gen1 / "manifest.json").read_bytes()
+
+      sw2 = subprocess.run(
+          [hjem_bin, "standalone", "switch", "--flake", "path:test", "--flake-attr", 'hjemConfigurations."jungblee@grimoire"', "--state-dir", str(state_dir)],
+          env=env_v2,
+          capture_output=True,
+          text=True,
+          timeout=15,
+      )
+      assert sw2.returncode == 0, (sw2.stdout, sw2.stderr)
+      gen2 = (state_dir / "current-generation").read_text(encoding="utf-8").strip()
+      assert gen2 != gen1
+      assert (state_dir / "current/manifest.json").read_bytes() == (state_dir / "generations" / gen2 / "manifest.json").read_bytes()
+      assert (state_dir / "current-profile").resolve() == (state_dir / "generations" / gen2 / "profile").resolve()
+      assert len((state_dir / "current-profile" / "packages.list").read_text(encoding="utf-8").splitlines()) == len(v2_pkgs)
+      assert starship_dst.read_text(encoding="utf-8") == "add_newline = false\n"
+
+      # Explicit rollback to gen1 (bypassing any leftover failed generation dir)
+      # restores both files and the gen1 package profile.
+      rb = subprocess.run(
+          [hjem_bin, "standalone", "rollback", "--generation", gen1, "--state-dir", str(state_dir)],
+          env=env,
+          capture_output=True,
+          text=True,
+          timeout=15,
+      )
+      assert rb.returncode == 0, (rb.stdout, rb.stderr)
+      assert (state_dir / "current-generation").read_text(encoding="utf-8").strip() == gen1
+      assert (state_dir / "current-profile").resolve() == (state_dir / "generations" / gen1 / "profile").resolve()
+      assert len((state_dir / "current-profile" / "packages.list").read_text(encoding="utf-8").splitlines()) == len(cfg_data["packages"])
+      assert "jj-starship" in starship_dst.read_text(encoding="utf-8")
+
+      # Switching forward to gen3 lets `--keep-last 1` prune older generations
+      # (including any partial directory) while preserving the active generation.
+      sw3 = subprocess.run(
+          [hjem_bin, "standalone", "switch", "--flake", "path:test", "--flake-attr", 'hjemConfigurations."jungblee@grimoire"', "--state-dir", str(state_dir)],
+          env=env_v2,
+          capture_output=True,
+          text=True,
+          timeout=15,
+      )
+      assert sw3.returncode == 0, (sw3.stdout, sw3.stderr)
+      exp = subprocess.run(
+          [hjem_bin, "standalone", "expire-generations", "--keep-last", "1", "--state-dir", str(state_dir)],
+          env=env,
+          capture_output=True,
+          text=True,
+          timeout=15,
+      )
+      assert exp.returncode == 0, (exp.stdout, exp.stderr)
+      gens = subprocess.check_output(
+          [hjem_bin, "standalone", "generations", "--state-dir", str(state_dir)],
+          env=env,
+          text=True,
+      ).strip().splitlines()
+      assert len(gens) == 1, gens
+  PY
+
+  # Verify POSIX .profile and Nushell env.nu prepend standalone current-profile/bin
+  # and share/terminfo idempotently, override NixOS's inherited EDITOR=nano default
+  # to hx while preserving explicit overrides (EDITOR=vim), and preserve trailing ':'.
+  env -i HOME="$TMPDIR" XDG_RUNTIME_DIR="/run/user/1234" PATH="/usr/bin" EDITOR="nano" VISUAL="nano" ${lib.getExe pkgs.bash} -c '
+    . ${grimoireProfile}
+    . ${grimoireProfile}
+    expected_bin="/home/jungblee/.local/state/hjem/standalone/current-profile/bin"
+    expected_ti="/home/jungblee/.local/state/hjem/standalone/current-profile/share/terminfo"
+    test "$PATH" = "$expected_bin:/usr/bin"
+    test "$TERMINFO_DIRS" = "$expected_ti:"
+    test "$EDITOR" = "hx"
+    test "$VISUAL" = "hx"
+  '
+  env -i HOME="$TMPDIR" XDG_RUNTIME_DIR="/run/user/1234" PATH="" EDITOR="vim" TERMINFO_DIRS="/run/current-system/sw/share/terminfo" ${lib.getExe pkgs.bash} -c '
+    . ${grimoireProfile}
+    expected_bin="/home/jungblee/.local/state/hjem/standalone/current-profile/bin"
+    expected_ti="/home/jungblee/.local/state/hjem/standalone/current-profile/share/terminfo"
+    test "$PATH" = "$expected_bin"
+    test "$TERMINFO_DIRS" = "$expected_ti:/run/current-system/sw/share/terminfo"
+    test "$EDITOR" = "vim"
+    test "$VISUAL" = "hx"
+  '
+  env -i HOME="$TMPDIR" PATH="${lib.makeBinPath [ pkgs.coreutils ]}" \
+    EDITOR="nano" VISUAL="nano" XDG_RUNTIME_DIR="/run/user/1234" \
+    ${lib.getExe pkgs.nushell} --no-config-file -c '
+      source ${grimoireNuEnv}
+      source ${grimoireNuEnv}
+      let expected_bin = "/home/jungblee/.local/state/hjem/standalone/current-profile/bin"
+      let expected_ti = "/home/jungblee/.local/state/hjem/standalone/current-profile/share/terminfo"
+      if ($env.PATH | first) != $expected_bin {
+        error make { msg: $"PATH did not prepend standalone profile: ($env.PATH)" }
+      }
+      if (($env.PATH | where $it == $expected_bin | length) != 1) {
+        error make { msg: $"PATH duplicated standalone profile on re-source: ($env.PATH)" }
+      }
+      if $env.TERMINFO_DIRS != $"($expected_ti):" {
+        error make { msg: $"TERMINFO_DIRS lost trailing default fallback: ($env.TERMINFO_DIRS)" }
+      }
+      if $env.EDITOR != "hx" or $env.VISUAL != "hx" {
+        error make { msg: $"env.nu failed to override inherited nano default: EDITOR=($env.EDITOR) VISUAL=($env.VISUAL)" }
+      }
+      if $env.TMUX_TMPDIR != "/run/user/1234" {
+        error make { msg: "env.nu did not set TMUX_TMPDIR" }
+      }
+    '
+  env -i HOME="$TMPDIR" PATH="${lib.makeBinPath [ pkgs.coreutils ]}" \
+    EDITOR="custom-editor" XDG_RUNTIME_DIR="/run/user/1234" \
+    ${lib.getExe pkgs.nushell} --no-config-file -c '
+      source ${grimoireNuEnv}
+      if $env.EDITOR != "custom-editor" {
+        error make { msg: "env.nu clobbered caller EDITOR override" }
+      }
+      if $env.VISUAL != "hx" {
+        error make { msg: "env.nu did not set VISUAL=hx" }
+      }
+    '
 
   ${lib.concatMapStringsSep "\n" (entry: ''
     resolved="$(${pkgs.openssh}/bin/ssh -G -F ${entry.file} grimoire)"

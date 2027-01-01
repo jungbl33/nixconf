@@ -1,5 +1,5 @@
-# Declarative Zed language/LSP base settings shared between Home Manager's
-# `home/apps/zed/base.nix` and Hjem's `hjem/jungblee.nix`.
+# Declarative Zed language/LSP base settings shared between `hjem/jungblee.nix`
+# and standalone `hjem/grimoire.nix`.
 let
   inherit (import ../../language-policy.nix) ruffSettings tySettings;
 in

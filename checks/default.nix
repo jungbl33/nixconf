@@ -7,7 +7,9 @@
   torvalds,
   turing,
   vega,
-  grimoireHome,
+  grimoireHjemEval,
+  grimoireHjemConfigJson,
+  hjemCli,
 }:
 let
   lib = pkgs.lib;
@@ -67,8 +69,17 @@ in
       vega
       ;
   };
-  grimoire-contract = import ./grimoire.nix (fleetArgs // { inherit grimoireHome; });
-  grimoire-home = grimoireHome.activationPackage;
+  grimoire-contract = import ./grimoire.nix (
+    fleetArgs
+    // {
+      inherit
+        grimoireHjemEval
+        grimoireHjemConfigJson
+        hjemCli
+        ;
+    }
+  );
+  grimoire-hjem = grimoireHjemConfigJson;
   nix-cache-trust = import ./nix-cache-trust.nix (fleetHosts // { inherit vega; });
   vega-contract = import ./vega.nix { inherit lib pkgs vega; };
   inspect-contract = import ./inspect.nix { inherit orion pkgs torvalds; };

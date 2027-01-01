@@ -23,13 +23,13 @@ Git 추적에 포함되어야 하며 `.direnv`, `.jj` 등의 무시된 상태는
 | 경로 | 내용 |
 | --- | --- |
 | `hosts.torvalds.system` | Torvalds의 합쳐진 NixOS 설정 |
-| `hosts.torvalds.home` | Jungblee의 합쳐진 Home Manager 설정 |
+| `hosts.torvalds.home` | Jungblee의 합쳐진 Hjem 설정 |
 | `hosts.torvalds.packages.system` | `environment.systemPackages`의 이름별 목록 |
-| `hosts.torvalds.packages.home` | `home.packages`의 이름별 목록 |
+| `hosts.torvalds.packages.home` | `hjem.users.jungblee.packages`의 이름별 목록 |
 | `hosts.torvalds.options.system` | 실제 NixOS 옵션의 선언·정의 metadata |
-| `hosts.torvalds.options.home` | 실제 사용자 Home submodule의 옵션 metadata |
+| `hosts.torvalds.options.home` | 실제 사용자 Hjem submodule의 옵션 metadata |
 
-`nixosConfigurations`는 기존 TUI의 NixOS/Home Manager 북마크가 사용하는 원래
+`nixosConfigurations`는 기존 TUI의 NixOS 북마크가 사용하는 원래
 구조를 유지한다. 위 경로들은 같은 평가 결과의 좁은 입구이며 별도 설정 사본이 아니다.
 
 화살표 또는 `h/j/k/l`로 이동한다. `/`는 현재 목록의 이름 검색, `.`은 경로 이동,

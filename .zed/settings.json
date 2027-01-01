@@ -11,9 +11,6 @@
           },
           "hjem": {
             "expr": "(builtins.getFlake (builtins.toString ./.)).nixosConfigurations.torvalds.options.hjem.users.type.getSubOptions []"
-          },
-          "home-manager": {
-            "expr": "(builtins.getFlake (builtins.toString ./.)).homeConfigurations.\"jungblee@grimoire\".options"
           }
         }
       }

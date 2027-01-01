@@ -93,7 +93,7 @@ empty child of `push-mlnyurqqulwu@origin`.
 - **System activation (`nh os switch`):** Remains human-owned on every NixOS
   host (for `vega`, an agent may invoke `ssh root@vega nh os switch` only on
   demand while a human-approved forwarded 1Password SSH agent is active; never
-  grant unattended Orion-to-`vega` root keys). User-level Home Manager
+  grant unattended Orion-to-`vega` root keys). User-level Hjem
   standalone switches on `grimoire` may be executed by an agent on request.
   With `exp/nh-os-flake` selected in `megamerge`, `profiles/baseline.nix` sets
   `NH_OS_FLAKE=github:jungbl33/nixconf/push-mlnyurqqulwu` across all NixOS

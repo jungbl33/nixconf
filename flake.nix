@@ -38,10 +38,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    home-manager = {
-      url = "github:nix-community/home-manager";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     hjem = {
       url = "github:feel-co/hjem";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -93,7 +89,6 @@
       agenix,
       llm-agents,
       rex,
-      home-manager,
       hjem,
       nix-index-database,
       nixos-hardware,
@@ -239,9 +234,56 @@
           ))
         ];
       };
-      grimoireHome = home-manager.lib.homeManagerConfiguration {
-        inherit pkgs;
-        modules = [ ./home/grimoire-standalone.nix ];
+      hjemCli = hjem.packages.${system}.hjem;
+      hjemLib = hjem.hjem-lib.${system};
+      grimoireHjemEval = nixpkgs.lib.evalModules {
+        class = "hjem";
+        specialArgs = {
+          inherit pkgs;
+          hjem-lib = hjemLib;
+          osConfig = { };
+        };
+        modules = [
+          "${hjem}/modules/common/user.nix"
+          (import ./hjem/grimoire.nix {
+            hjemPackage = hjemCli;
+          })
+        ];
+      };
+      grimoireHjemFailedAssertions = map (entry: entry.message) (
+        builtins.filter (entry: !entry.assertion) grimoireHjemEval.config.assertions
+      );
+      grimoireHjemCheckedConfig =
+        if grimoireHjemFailedAssertions != [ ] then
+          throw "grimoire Hjem assertions failed:\n${nixpkgs.lib.concatStringsSep "\n" grimoireHjemFailedAssertions}"
+        else
+          grimoireHjemEval.config;
+      grimoireHjemStandalone = {
+        manifest = {
+          version = 3;
+          files =
+            builtins.concatMap
+              (files: map hjemLib.fileToJson (builtins.filter (file: file.enable) (builtins.attrValues files)))
+              [
+                grimoireHjemCheckedConfig.files
+                grimoireHjemCheckedConfig.xdg.cache.files
+                grimoireHjemCheckedConfig.xdg.config.files
+                grimoireHjemCheckedConfig.xdg.data.files
+                grimoireHjemCheckedConfig.xdg.state.files
+              ];
+        };
+        packages = grimoireHjemCheckedConfig.packages;
+      };
+      grimoireHjemConfigJson = pkgs.writeTextFile {
+        name = "hjem-grimoire.json";
+        text = builtins.toJSON grimoireHjemStandalone;
+        checkPhase = ''
+          set -e
+          CUE_CACHE_DIR=$(pwd)/.cache
+          CUE_CONFIG_DIR=$(pwd)/.config
+          ${nixpkgs.lib.getExe pkgs.jq} '.manifest' "$target" > manifest.json
+          ${nixpkgs.lib.getExe pkgs.cue} vet -c ${hjem}/manifest/v3.cue manifest.json
+        '';
       };
 
       portableDotfiles = import ./portable-dotfiles.nix {
@@ -264,13 +306,15 @@
           ;
       };
 
-      homeConfigurations = {
-        "jungblee@grimoire" = grimoireHome;
+      hjemConfigurations = {
+        "jungblee@grimoire" = grimoireHjemStandalone;
       };
 
       packages.${system} = {
         agenix = agenix.packages.${system}.default;
         bootvine = pkgs.bootvine;
+        grimoire-hjem = grimoireHjemConfigJson;
+        hjem = hjemCli;
         vega-bootstrap-disk = import ./hosts/vega/bootstrap-disk.nix { inherit pkgs; };
         portable-dotfiles = portableDotfiles;
         guest-cli = guestCli;
@@ -287,7 +331,9 @@
             torvalds
             turing
             vega
-            grimoireHome
+            grimoireHjemEval
+            grimoireHjemConfigJson
+            hjemCli
             ;
         })
         // {

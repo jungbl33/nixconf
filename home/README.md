@@ -28,16 +28,16 @@
 | 프롬프트 문법 / 워크스테이션 동적 Starship | `prompt-policy.nix` · `apps/starship.nix` |
 | 에이전트 전역 안내(Grice 격률 · `jj-workflow` · `toolbox`) | `../hjem/jungblee.nix` · `agent-reply-policy.md` |
 | 공용 원격 빌더 `grimoire` SSH 별칭·온디맨드 래퍼 | `../hjem/jungblee.nix` · `grimoire-build.sh` |
-| 공용 호스트 `grimoire`용 standalone Home Manager 구성 | `grimoire-standalone.nix` (및 `apps/{helix/base,zed/base,nushell,tmux}.nix`) |
+| 공용 호스트 `grimoire`용 standalone Hjem 구성 | `../hjem/grimoire.nix` (`hjemConfigurations."jungblee@grimoire"`) |
 
 Helix·Zed의 순수 설정 원본(`apps/helix/config.toml`, `apps/zed/base-settings.nix`)은
-Hjem(`hjem/base.nix`·`hjem/jungblee.nix`·`apps/*/desktop.nix`), `portable-dotfiles`,
-`grimoire-standalone.nix`가 같은 단일 원본을 공유한다. 워크스테이션에서는
+Hjem(`hjem/base.nix`·`hjem/jungblee.nix`·`hjem/grimoire.nix`·`apps/*/desktop.nix`)과
+`portable-dotfiles`가 같은 단일 원본을 공유한다. 워크스테이션에서는
 `apps/zed/desktop.nix`가 로컬 GUI 키와 확장 목록을 `programs.zed-sync.settings`에
 병합해 `zed-settings-sync.service` 하나로 조정한다.
 
-NixOS 호스트 5대(`orion`, `torvalds`, `turing`, `neumann`, `vega`)는 모두 Home Manager와
-Stylix 없이 동작한다. `home-manager` flake 입력은 외부 공용 호스트 `grimoire`용
-standalone `homeConfigurations."jungblee@grimoire"`에만 남아 있다.
+NixOS 호스트 5대(`orion`, `torvalds`, `turing`, `neumann`, `vega`)와 공용 호스트
+`grimoire` 모두 Home Manager와 Stylix 없이 Hjem(및 `vega`의 경량 bash 계정)으로만
+동작한다. `home-manager` flake 입력은 완전히 퇴역했다.
 
 선언 파일에서 설정의 책임을 찾고, [구성 조회](../docs/inspection.md)에서 합쳐진 설정을 확인한다.

@@ -6,8 +6,8 @@
 let
   home = {
     config = {
-      programs.helix.enable = true;
-      home.packages = [
+      enable = true;
+      packages = [
         {
           name = "home-pkg-1";
           version = "1";
@@ -15,7 +15,7 @@ let
         }
       ];
     };
-    options.programs.helix.enable.definitionsWithLocations = [
+    options.enable.definitionsWithLocations = [
       {
         file = "actual-user.nix";
         value = true;
@@ -24,8 +24,8 @@ let
   };
   emptyHomeHost = {
     config.networking.hostName = "empty-home";
-    options.home-manager.users.valueMeta.attrs.jungblee.configuration = {
-      config.home.packages = [ ];
+    options.hjem.users.valueMeta.attrs.jungblee.configuration = {
+      config.packages = [ ];
       options = { };
     };
   };
@@ -68,7 +68,7 @@ let
           value = "fixture";
         }
       ];
-      home-manager.users = {
+      hjem.users = {
         valueMeta.attrs.jungblee.configuration = home;
         type.getSubOptions = throw "Schema is not the evaluated user's definitions";
       };
@@ -116,10 +116,10 @@ assert builtins.all (name: builtins.hasAttr name view.hosts.unselected) [
 ];
 assert view.hosts.system-only.system.networking.hostName == "system-only";
 assert view.nixosConfigurations.test.config.networking.hostName == "fixture";
-assert view.hosts.test.home.programs.helix.enable;
+assert view.hosts.test.home.enable;
 assert
-  view.hosts.test.options.home.programs.helix.enable.definitionsWithLocations
-  == home.options.programs.helix.enable.definitionsWithLocations;
+  view.hosts.test.options.home.enable.definitionsWithLocations
+  == home.options.enable.definitionsWithLocations;
 assert
   (builtins.head view.hosts.test.options.system.networking.hostName.definitionsWithLocations).file
   == "actual-system.nix";

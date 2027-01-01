@@ -25,7 +25,7 @@ let
     );
 in
 {
-  # nix-inspect's existing NixOS/Home Manager bookmarks use this root.
+  # nix-inspect's existing NixOS bookmarks use this root.
   nixosConfigurations = configurations;
 
   hosts = builtins.mapAttrs (
@@ -35,25 +35,9 @@ in
         (nixos.options ? hjem)
         && (nixos.options.hjem ? users)
         && (nixos.options.hjem.users.valueMeta.attrs ? jungblee);
-      hasHome =
-        (nixos.options ? home-manager)
-        && (nixos.options.home-manager ? users)
-        && (nixos.options.home-manager.users.valueMeta.attrs ? jungblee);
       # The evaluated user submodule includes its actual values and definitions.
-      user =
-        if hasHjem then
-          nixos.options.hjem.users.valueMeta.attrs.jungblee.configuration
-        else if hasHome then
-          nixos.options.home-manager.users.valueMeta.attrs.jungblee.configuration
-        else
-          null;
-      userPackages =
-        if hasHjem then
-          user.config.packages
-        else if hasHome then
-          user.config.home.packages
-        else
-          [ ];
+      user = if hasHjem then nixos.options.hjem.users.valueMeta.attrs.jungblee.configuration else null;
+      userPackages = if hasHjem then user.config.packages else [ ];
     in
     {
       system = nixos.config;

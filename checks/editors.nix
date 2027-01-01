@@ -7,11 +7,12 @@ let
     nixpkgs = settings.nixpkgs.expr;
     nixos = settings.options.nixos.expr;
     hjem = settings.options.hjem.expr;
-    home-manager = settings.options.home-manager.expr;
   };
   zedExpressions = projectExpressions zedSettings.lsp.nixd.settings;
   helixExpressions = projectExpressions helixLanguages.language-server.nixd.config.nixd;
 in
+assert !(zedSettings.lsp.nixd.settings.options ? home-manager);
+assert !(helixLanguages.language-server.nixd.config.nixd.options ? home-manager);
 {
   editor-nixd-contract =
     pkgs.runCommand "editor-nixd-contract" { nativeBuildInputs = [ pkgs.nix ]; }

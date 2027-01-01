@@ -37,7 +37,7 @@ release notes and source for relevant changes. A fixed tag stays fixed unless a 
 Keep external packages' own dependency graph when it is needed to reuse their
 binary cache.
 
-Evaluate all four hosts, including NixOS and Home Manager assertions and
+Evaluate all five NixOS hosts (plus standalone `grimoire`), including NixOS and Hjem assertions and
 warnings. Check the selected package versions, generated configuration, and
 only the existing lightweight fixtures affected by the update. Pay particular
 attention to Orion's T3 native browser, Connect build settings, declared
@@ -101,6 +101,6 @@ The scheduled task can update local commits and bookmarks and, once verified
 checks pass, publish the personal integration bookmark `push-mlnyurqqulwu`
 unsigned over HTTPS (`jj git push --bookmark push-mlnyurqqulwu --config
 'revsets.git-sign-on-push=none()'`). Publishing `main` (signed via
-`jj push-main`) and all system activation (`nh os switch` / Home Manager) remain
+`jj push-main`) and all system activation (`nh os switch`) remain
 human-owned. Keep `stateVersion`, credentials, and provider enrollment under
 their existing ownership.
