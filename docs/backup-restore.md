@@ -46,7 +46,18 @@ sudo host-setup-restic-server --status
 
 > **경고:** Orion의 루트 디스크(59 GiB)에는 3.6 GiB 이상의 스냅샷을 복원하지 않는다. 복원 훈련과 파일 추출은 반드시 여유 디스크가 충분한 워크스테이션(`torvalds`, `neumann`, `turing`)의 임시 디렉터리에서 수행한다.
 
-워크스테이션에서 1Password에 보관한 자격 증명만 사용해 아래 절차를 수행한다(`restic`과 `sqlite3`이 없으면 `nix shell nixpkgs#restic nixpkgs#sqlite`로 일시 실행).
+워크스테이션에서는 Nushell·Bash 구분 없이 패키징된 단일 명령으로 Orion R2 복원(SQLite `PRAGMA integrity_check` + 핵심 6개 경로 검증 + 임시 디렉터리 자동 정리)과 Vega 메일 R2 암호 교차 확인을 한 번에 실행할 수 있다:
+
+```sh
+# Orion R2 복원 + SQLite 무결성 + Vega 메일 R2 복호화를 1Password 자격 증명만으로 한 번에 검증
+backup-restore-drill
+
+# 개별 실행이 필요할 때:
+backup-restore-drill --orion        # Orion R2 복원·무결성만
+backup-restore-drill --vega-mail    # Vega 메일 R2 복호화 확인만
+```
+
+`nixconf`가 없는 별도 복구 리눅스 머신(POSIX/Bash)에서 수동으로 수행할 때는 아래 원시 명령을 참고한다(`restic`과 `sqlite3`이 없으면 `nix shell nixpkgs#restic nixpkgs#sqlite`로 일시 실행).
 
 ### A. Vega Tailscale 저장소에서 복원 검증
 
@@ -120,7 +131,7 @@ Vega가 완전히 유실되었을 때 R2 사본에서 메일을 되살려 읽는
 
 ### B. 한계와 주의 사항
 
-1. **Vega 위의 자동 드릴은 1Password 복사본을 검증하지 않는다**: 아래 주간 자동 드릴(`vega-mail-r2-restore-drill.timer`)은 Vega 자신의 키로 실행되므로 R2 스냅샷의 복원 가능성과 메일 본문 무결성은 입증하지만, **재발급이 불가능한 `mail-restic-password`가 1Password에 정확히 들어 있어 Vega 없이도 열리는지**는 입증하지 않는다. 노트북(`torvalds`)에서 1Password 암호만으로 아래 1분 확인을 별도로 수행해야 한다:
+1. **Vega 위의 자동 드릴은 1Password 복사본을 검증하지 않는다**: 아래 주간 자동 드릴(`vega-mail-r2-restore-drill.timer`)은 Vega 자신의 키로 실행되므로 R2 스냅샷의 복원 가능성과 메일 본문 무결성은 입증하지만, **재발급이 불가능한 `mail-restic-password`가 1Password에 정확히 들어 있어 Vega 없이도 열리는지**는 입증하지 않는다. 노트북(`torvalds`)에서는 Nushell에서 `backup-restore-drill --vega-mail`(또는 Orion 복원까지 함께 `backup-restore-drill`) 한 줄로 바로 확인할 수 있다. 별도 복구 머신(POSIX/Bash)에서는 아래 원시 명령을 사용한다:
 
 ```sh
 # 1Password의 R2 항목 + 메일 restic 비밀번호만 사용

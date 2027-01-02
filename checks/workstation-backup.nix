@@ -65,6 +65,14 @@ let
       ) null torvaldsCfg.environment.systemPackages;
     in
     if pkg == null then throw "missing host-setup-workstation-backup on torvalds" else lib.getExe pkg;
+
+  drillExe =
+    let
+      pkg = lib.findFirst (
+        p: lib.getName p == "backup-restore-drill"
+      ) null torvaldsCfg.environment.systemPackages;
+    in
+    if pkg == null then throw "missing backup-restore-drill on torvalds" else lib.getExe pkg;
 in
 assert lib.assertMsg
   (lib.all (
@@ -108,6 +116,160 @@ assert lib.assertMsg (
 pkgs.runCommand "workstation-backup-contract" { } ''
   set -euo pipefail
   ${hostSetupExe} --help >/dev/null
+  ${drillExe} --help >/dev/null
+
+  # Exercise the real backup-restore-drill CLI against real Restic repos and
+  # real SQLite databases (URL parser validation, inherited RESTIC_* immunity,
+  # read-only dir cleanup, corrupt-SQLite detection + cleanup, and bad password).
+  ${lib.getExe pkgs.python3} - \
+    ${lib.escapeShellArg (lib.getExe pkgs.restic)} \
+    ${lib.escapeShellArg drillExe} \
+    ${lib.escapeShellArg "${../roles/jungblee-workstation/backup-restore-drill.py}"} <<'PY'
+  import importlib.util
+  import os
+  from pathlib import Path
+  import sqlite3
+  import subprocess
+  import sys
+  import tempfile
+
+  restic_bin, drill_exe, drill_py = sys.argv[1:]
+
+  # 1. Strict R2 URL parser checks (including authority spoofing & bucket preservation).
+  spec = importlib.util.spec_from_file_location("backup_restore_drill", drill_py)
+  assert spec and spec.loader
+  mod = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(mod)
+  assert mod.parse_r2_base("0123456789abcdef", "jungbl33-backups") == (
+      "https://0123456789abcdef.r2.cloudflarestorage.com",
+      "jungbl33-backups",
+  )
+  assert mod.parse_r2_base("s3:https://0123456789abcdef.r2.cloudflarestorage.com/custom-bucket/orion") == (
+      "https://0123456789abcdef.r2.cloudflarestorage.com",
+      "custom-bucket",
+  )
+  for bad_url in (
+      "https://example.invalid/a.r2.cloudflarestorage.com/bucket",
+      "http://0123456789abcdef.r2.cloudflarestorage.com/bucket",
+      "https://user:pass@0123456789abcdef.r2.cloudflarestorage.com/bucket",
+  ):
+      try:
+          mod.parse_r2_base(bad_url, "jungbl33-backups")
+      except ValueError:
+          pass
+      else:
+          raise AssertionError(f"expected ValueError for {bad_url}")
+
+  with tempfile.TemporaryDirectory(prefix="backup-drill-test-") as tmp:
+      root = Path(tmp)
+      orion_src = root / "orion-src"
+      sqlite_dir = orion_src / "var/tmp/orion-backup-sqlite"
+      sqlite_dir.mkdir(parents=True)
+      for name in ("t3-statev2.sqlite", "aven-db.sqlite"):
+          conn = sqlite3.connect(sqlite_dir / name)
+          conn.executescript("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1);")
+          conn.close()
+      for rel_dir in (
+          "home/jungblee/Documents",
+          "home/jungblee/Projects",
+          "home/jungblee/.local/share/t3code/workspaces/conversation",
+          "home/jungblee/.local/state/bot-bus",
+          "home/jungblee/.claude/projects/-home-jungblee--local-state-t3code-orion-projects-bot-bus/memory",
+          "home/jungblee/.config/systemd/user",
+      ):
+          (orion_src / rel_dir).mkdir(parents=True, exist_ok=True)
+      (orion_src / "home/jungblee/.local/state/bot-bus/cases.md").write_text("case\n", encoding="utf-8")
+      ro_dir = orion_src / "home/jungblee/Documents/readonly-dir"
+      ro_dir.mkdir()
+      (ro_dir / "note.txt").write_text("hi\n", encoding="utf-8")
+      ro_dir.chmod(0o500)
+
+      mail_src = root / "mail-src"
+      mail_src.mkdir()
+      (mail_src / "marker.txt").write_text("mail\n", encoding="utf-8")
+
+      orion_repo = root / "repo-orion"
+      mail_repo = root / "repo-mail"
+      env_base = {**os.environ, "RESTIC_CACHE_DIR": str(root / "rcache")}
+
+      try:
+          for repo, src, pw in (
+              (orion_repo, orion_src, "orion-pass"),
+              (mail_repo, mail_src, "mail-pass"),
+          ):
+              e = {**env_base, "RESTIC_REPOSITORY": str(repo), "RESTIC_PASSWORD": pw}
+              subprocess.run([restic_bin, "init"], env=e, check=True, capture_output=True, text=True)
+              subprocess.run([restic_bin, "backup", "."], cwd=src, env=e, check=True, capture_output=True, text=True)
+      finally:
+          ro_dir.chmod(0o700)
+
+      drill_tmp = root / "drill-tmp"
+      drill_tmp.mkdir()
+      # Hostile inherited RESTIC_PASSWORD_FILE / COMMAND must be ignored.
+      drill_env = {
+          **env_base,
+          "RESTIC_PASSWORD_FILE": "/nonexistent-override",
+          "RESTIC_PASSWORD_COMMAND": "false",
+          "BACKUP_DRILL_ORION_REPO": str(orion_repo),
+          "BACKUP_DRILL_ORION_PASSWORD": "orion-pass",
+          "BACKUP_DRILL_MAIL_REPO": str(mail_repo),
+          "BACKUP_DRILL_MAIL_PASSWORD": "mail-pass",
+          "BACKUP_DRILL_HEADROOM_BYTES": "0",
+          "BACKUP_DRILL_TMPDIR": str(drill_tmp),
+      }
+      ok_res = subprocess.run([drill_exe], env=drill_env, check=True, capture_output=True, text=True)
+      assert "[ALL PASS]" in ok_res.stdout, ok_res.stdout
+      assert list(drill_tmp.iterdir()) == [], f"temp restore dir leaked: {list(drill_tmp.iterdir())}"
+
+      # Corrupt SQLite database must fail AND still clean up the temp restore directory.
+      (sqlite_dir / "aven-db.sqlite").write_bytes(b"not a valid sqlite database" * 64)
+      subprocess.run(
+          [restic_bin, "backup", "."],
+          cwd=orion_src,
+          env={**env_base, "RESTIC_REPOSITORY": str(orion_repo), "RESTIC_PASSWORD": "orion-pass"},
+          check=True,
+          capture_output=True,
+          text=True,
+      )
+      corrupt_res = subprocess.run([drill_exe, "--orion"], env=drill_env, capture_output=True, text=True)
+      assert corrupt_res.returncode != 0, "expected corrupt SQLite DB to fail"
+      assert list(drill_tmp.iterdir()) == [], f"temp dir leaked after corrupt DB failure: {list(drill_tmp.iterdir())}"
+
+      # Remote URL overrides must be rejected (overrides are local-dir test hooks only).
+      bad_override = subprocess.run(
+          [drill_exe, "--orion"],
+          env={**drill_env, "BACKUP_DRILL_ORION_REPO": "s3:https://evil.invalid/b/orion"},
+          capture_output=True,
+          text=True,
+      )
+      assert bad_override.returncode != 0, "expected remote repo override to be rejected"
+
+      # Ancestor symlink redirecting a required path must fail and clean up.
+      bad_sym_src = root / "orion-symlink-src"
+      bad_sym_src.mkdir()
+      (bad_sym_src / "var").symlink_to(orion_src / "var")
+      bad_sym_repo = root / "repo-symlink"
+      sym_env = {**env_base, "RESTIC_REPOSITORY": str(bad_sym_repo), "RESTIC_PASSWORD": "orion-pass"}
+      subprocess.run([restic_bin, "init"], env=sym_env, check=True, capture_output=True, text=True)
+      subprocess.run([restic_bin, "backup", "."], cwd=bad_sym_src, env=sym_env, check=True, capture_output=True, text=True)
+      sym_res = subprocess.run(
+          [drill_exe, "--orion"],
+          env={**drill_env, "BACKUP_DRILL_ORION_REPO": str(bad_sym_repo)},
+          capture_output=True,
+          text=True,
+      )
+      assert sym_res.returncode != 0, "expected ancestor symlink to fail"
+      assert list(drill_tmp.iterdir()) == [], f"temp dir leaked after symlink failure: {list(drill_tmp.iterdir())}"
+
+      # Wrong password on mail repo must fail cleanly.
+      bad_res = subprocess.run(
+          [drill_exe, "--vega-mail"],
+          env={**drill_env, "BACKUP_DRILL_MAIL_PASSWORD": "wrong-pass"},
+          capture_output=True,
+          text=True,
+      )
+      assert bad_res.returncode != 0, "expected wrong password to fail"
+  PY
 
   # Exercise the real restic-rest-server (--append-only --private-repos),
   # real restic backup/restore/append-only enforcement, dynamicFilesFrom,

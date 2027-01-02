@@ -73,6 +73,17 @@ let
     };
     text = builtins.readFile ./host-setup-workstation-backup.sh;
   };
+
+  backupRestoreDrill = pkgs.writeShellApplication {
+    name = "backup-restore-drill";
+    runtimeInputs = [
+      pkgs.python3
+      pkgs.restic
+    ];
+    text = ''
+      exec python3 ${./backup-restore-drill.py} "$@"
+    '';
+  };
 in
 {
   systemd.tmpfiles.rules = [
@@ -154,6 +165,7 @@ in
   };
 
   environment.systemPackages = [
+    backupRestoreDrill
     hostSetupWorkstationBackup
   ];
 }
